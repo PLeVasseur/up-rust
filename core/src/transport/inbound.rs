@@ -750,6 +750,7 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
     /// Caller owns RX-owner's initialized index exclusively with no live views.
     /// Drop completes the retained owner and any owned decoded value before
     /// consuming the one pool obligation; unwind keeps that index withheld.
+    #[allow(clippy::unnecessary_operation, reason = "The redundant braces are inside unsafe code, which is not edited for a style lint")]
     unsafe fn release_slot(&self, index: u32) {
         // SAFETY: RX-owner and the caller's unique initialized index prove meta's
         // assume_init_ref and retained frame's assume_init_drop. No callback can
@@ -1453,6 +1454,7 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
     /// Success initializes its retained frame/meta at final address; Err leaves
     /// no live frame and preserves the raw index for caller return. Unwind may
     /// leak the owned slot, but cannot publish or return a partially stored owner.
+    #[allow(clippy::unnecessary_operation, reason = "The redundant braces are inside unsafe code, which is not edited for a style lint")]
     unsafe fn retain_in_slot(
         &'static self,
         index: u32,
@@ -2252,6 +2254,7 @@ impl<T: 'static, M: WireMode> TypedInbound<T, M> {
     /// # Safety
     /// Caller owns the sole Received obligation for this initialized RX-owner
     /// index; all derived borrows have ended. Consumes the slot after full drop.
+    #[allow(clippy::unnecessary_operation, reason = "The redundant braces are inside unsafe code, which is not edited for a style lint")]
     unsafe fn release_lease(&self, index: u32) {
         // SAFETY: RX-owner and caller contract prove initialized meta/frame and
         // exclusive destruction of frame and decoded value. DecodedSlot::clear

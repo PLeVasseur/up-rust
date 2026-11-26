@@ -136,6 +136,7 @@ impl MonitorConfig {
     /// # Safety-usable invariant
     /// Pure scalar function of copied values: reads no shared state, invokes no
     /// callback, destructor or metadata operation, and cannot panic.
+    #[allow(dead_code, reason = "Used by CoherentDeadline in metadata/deadline.rs (targets without the host wide-CAS backend) and by checked_schedule_tests")]
     pub(crate) fn tick_of(self, ns: u64) -> u64 {
         ns.checked_shr(self.shift).unwrap_or(0)
     }
@@ -146,6 +147,7 @@ impl MonitorConfig {
     /// `u128`. For every value this type can hold (constructor domain: shift in
     /// 0..=53, C in 1024..=2048, no mutator) the value is below
     /// `(2^64 + 2^12) * 2^53 < 2^118`, so `None` is unreachable (PROOF.md P-1).
+    #[allow(dead_code, reason = "Used by CoherentDeadline in metadata/deadline.rs (targets without the host wide-CAS backend) and by checked_schedule_tests")]
     pub(crate) fn first_eligible_ns(self, origin_ns: u64) -> Option<u128> {
         let quantum = 1_u128.checked_shl(self.shift)?;
         u128::from(self.tick_of(origin_ns))
@@ -157,6 +159,7 @@ impl MonitorConfig {
     /// Exact maintenance event `previous + inner span` (the span reported as
     /// `MonitorReport::inner_wait_from_sample_ns`). Both operands are `u64`, so
     /// the exact sum is below `2^65` and the checked add is always `Some`.
+    #[allow(dead_code, reason = "Used by CoherentDeadline in metadata/deadline.rs (targets without the host wide-CAS backend) and by checked_schedule_tests")]
     pub(crate) fn maintenance_ns(self, previous_ns: u64) -> Option<u128> {
         u128::from(previous_ns).checked_add(u128::from(self.sample_wait_span_ns()))
     }

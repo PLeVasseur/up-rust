@@ -179,6 +179,7 @@ pub struct QosSupport {
 impl QosSupport {
     /// Starts with no supported policies. A binding enables only what it honors.
     #[must_use]
+    #[allow(clippy::new_without_default, reason = "A Default impl would add public API; new() and NONE already name the empty support set")]
     pub const fn new() -> Self {
         Self::NONE
     }

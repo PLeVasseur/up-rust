@@ -1,7 +1,9 @@
 //! The same Reading schema for host and no_std publisher services.
 #[path = "independent_schema/reading.rs"]
 mod reading;
-pub use reading::{Format, Reading, ReadingProtobuf, PRESSURE_RESOURCE, TEMPERATURE_RESOURCE};
+pub use reading::{Format, Reading, ReadingProtobuf};
+#[allow(unused_imports, reason = "Used by independent_apps/multiple_publishers.rs and tests/independent_roles_proof.rs, not by every includer of this file")]
+pub use reading::{PRESSURE_RESOURCE, TEMPERATURE_RESOURCE};
 
 #[cfg(feature = "typed-communication")]
 mod legacy {

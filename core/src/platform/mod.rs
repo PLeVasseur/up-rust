@@ -167,6 +167,7 @@ pub trait PlatformInit: Sync {
     /// permanent storage. The opaque result cannot be implemented or constructed
     /// by a safe caller. It is correlated again with this exact setup before arm.
     /// Platform implementations without a worker remain explicitly incomplete.
+    #[allow(clippy::result_large_err, reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator")]
     fn prepare_deadline_service(
         &'static self, _memory: &crate::memory::StartupMemory,
         _request: crate::transport::DeadlineServiceRequest,

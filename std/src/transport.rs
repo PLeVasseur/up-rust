@@ -31,6 +31,7 @@ pub trait TransportSetupExt: Sized {
     /// # Errors
     /// Returns startup allocation failure or the errors of
     /// [`TransportSetup::lending_in`].
+    #[allow(clippy::result_large_err, reason = "Setup-only; returns the core's StartupError, which keeps its diagnosis inline")]
     fn lending<S>(binding: S) -> Result<Self, StartupError>
     where
         S: BindingSetup,
@@ -41,6 +42,7 @@ pub trait TransportSetupExt: Sized {
     /// # Errors
     /// Returns startup allocation failure or the errors of
     /// [`TransportSetup::handoff_in`].
+    #[allow(clippy::result_large_err, reason = "Setup-only; returns the core's StartupError, which keeps its diagnosis inline")]
     fn handoff<S>(binding: S) -> Result<Self, StartupError>
     where
         S: BindingSetup,

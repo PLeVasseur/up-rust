@@ -93,7 +93,7 @@ use crate::uattributes::{PayloadEncoding, UMessageType};
 use crate::uri::UUri;
 use crate::wire::{WireIdentity, WireInfo, WirePayloadIdentity};
 
-/// How many eviction attempts a producer makes before refusing under contention.
+// How many eviction attempts a producer makes before refusing under contention.
 
 /// One wire a carrier route agrees to carry, in a closed set (R24).
 ///
@@ -384,6 +384,7 @@ impl CarrierInbound {
     /// Caller owns this initialized C-owner index's sole release obligation;
     /// hold is HOLD_NONE and every payload/meta/frame borrow has ended. Consumes
     /// the frame and pool obligation exactly once, after full destructor return.
+    #[allow(clippy::unnecessary_operation, reason = "The redundant braces are inside unsafe code, which is not edited for a style lint")]
     unsafe fn release_slot(&self, index: u32) {
         // SAFETY: C-owner and caller contract give a live uniquely owned frame in
         // the checked slot. assume_init_drop has exclusive access/no remaining

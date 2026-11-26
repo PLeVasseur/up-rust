@@ -70,6 +70,7 @@ impl Attributes {
     /// # Safety-usable invariant
     /// Success owns one initialized C attribute object at a stable address.
     /// Failure exposes no object eligible for native destruction.
+    #[allow(clippy::result_large_err, reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator")]
     fn new(memory: &StartupMemory) -> Result<Self, StartupError> {
         let storage = memory.place(MaybeUninit::<Attr>::uninit())?;
         // SAFETY: pthread_attr_init accepts writable uninitialized Attr storage;
@@ -122,6 +123,7 @@ fn with_join_cleanup(error: StartupError, code: i32) -> StartupError {
 /// thread. Its stack/control are permanent disjoint StartupMemory reservations;
 /// only this SDK's Native platform and worker_entry execute before activation.
 /// Failure never exposes an uninitialized handle or a shorter-lived pointer.
+#[allow(clippy::result_large_err, reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator")]
 pub(crate) fn prepare(memory: &StartupMemory, native: &'static Native) -> Result<Worker, StartupError> {
     let mut attributes = Attributes::new(memory)?;
     let result = prepare_with_attributes(memory, native, &mut attributes);
@@ -138,6 +140,7 @@ pub(crate) fn prepare(memory: &StartupMemory, native: &'static Native) -> Result
     }
 }
 
+#[allow(clippy::result_large_err, reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator")]
 fn prepare_with_attributes(memory: &StartupMemory, native: &'static Native, attributes: &mut Attributes)
     -> Result<Worker, StartupError>
 {

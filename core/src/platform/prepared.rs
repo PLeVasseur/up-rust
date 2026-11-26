@@ -255,6 +255,7 @@ mod native;
 #[cfg(any(all(target_os = "macos", target_pointer_width = "64"),
     all(target_os = "linux", target_env = "gnu", target_pointer_width = "64",
         any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))))]
+#[allow(clippy::result_large_err, reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator")]
 pub(crate) fn prepare(memory: &crate::memory::StartupMemory,
     native: &'static crate::platform::Native, _signal: &'static crate::signal::Signal)
     -> Result<Worker, crate::transport::error::StartupError>

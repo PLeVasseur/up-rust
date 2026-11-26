@@ -193,7 +193,7 @@ impl<S: LocalBindingSetup> ErasedSetup for SetupHolder<S> {
     }
     fn cancel(&self) { drop(self.0.take()); }
 }
-struct Identity(u8);
+struct Identity(#[expect(dead_code, reason = "Never read: the byte gives Identity a nonzero size, so each placement has its own address for ptr::eq")] u8);
 struct Slot {
     // Safety invariant: claimed excludes all other producers/leases. True
     // initialized means owner contains one live final-address LocalRetainedFrame.

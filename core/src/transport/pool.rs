@@ -350,7 +350,7 @@ impl LifetimePolicy {
     {
         if rate_per_second == 0 || response_ms == 0 { return Err(CapacityError); }
         let work = (rate_per_second as u128) * (response_ms as u128);
-        let cycles = work / 1000 + (if work % 1000 != 0 { 1 } else { 0 }) + in_flight as u128;
+        let cycles = work / 1000 + (if !work.is_multiple_of(1000) { 1 } else { 0 }) + in_flight as u128;
         if cycles > Self::MAX_REUSES as u128 { return Err(CapacityError); }
         Self::new(cycles as u64)
     }

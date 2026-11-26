@@ -23,7 +23,7 @@ impl PublisherOnly {
 
 #[path = "independent_apps/multiple_publishers.rs"]
 mod multiple_publishers;
-pub use multiple_publishers::{MultiplePublishers, MultiplePublishersSetup};
+pub use multiple_publishers::MultiplePublishers;
 
 #[cfg(feature = "typed-communication")]
 pub struct SubscriberOnly {

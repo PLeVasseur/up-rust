@@ -539,6 +539,7 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// In a shared pass (CALLBACK-002) it runs no hook: a completion records
     /// the call's wake request, and an abandoned call's cleanup is left due on
     /// the slot for the route's own next operation.
+    #[allow(clippy::unnecessary_operation, reason = "The redundant braces are inside unsafe code, which is not edited for a style lint")]
     unsafe fn finish_delivery(&self, index: usize, slot: &CallSlot, state: u64, pass: Pass) {
         // SAFETY: the caller binds current index/state/slot and unique DELIVERING
         // ownership. No state other than ABANDONED may defeat the COMPLETE comparison for

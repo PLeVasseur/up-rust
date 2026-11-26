@@ -26,6 +26,8 @@
 
 #![allow(clippy::result_large_err)]
 
+// Only the test modules use this, through `use super::*` (retirement_integration_tests calls its methods).
+#[cfg(test)]
 use crate::transport::inbound::InboundDispatch;
 use crate::platform::context::{self, NativeScope};
 use core::any::TypeId;
