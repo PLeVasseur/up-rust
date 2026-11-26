@@ -50,7 +50,7 @@ The https://cloudevents.io/[CloudEvents] project has defined a set of *Formats* 
 The accompanying CloudEvents *protocol bindings* describe how events can be sent via well-known transport protocols like https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/bindings/http-protocol-binding.md[HTTP], https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/bindings/mqtt-protocol-binding.md[MQTT] etc.
 ====
 
-[.specitem,oft-sid="dsn~cloudevents-umessage-mapping~3",oft-needs="impl,utest",oft-title="Mapping of UMessages to CloudEvents"]
+[.specitem,oft-sid="dsn~cloudevents-umessage-mapping~4",oft-needs="impl,utest",oft-title="Mapping of UMessages to CloudEvents"]
 == uMessage Mapping
 
 uProtocol uses xref:../basics/umessage.adoc[UMessages] to exchange information between uEntities.
@@ -124,6 +124,10 @@ link:../up-core-api/uprotocol/v1/uattributes.proto[UPriority enum].
 |Integer
 a|The amount of time (in milliseconds) after which this message MUST no longer be delivered/processed.
 
+* This mapping admits only the values `0` to `2147483647` (source: the CloudEvents specification, version 1.0.2, section Type System, type `Integer`). A sender *MUST* fail the conversion of a larger value with `UCode.OutOfRange`, and *MUST NOT* clamp, wrap or reinterpret it.
+* A receiver *MUST* reject a negative value before it converts the value to `UInt32`.
+* The UAttributes `ttl` stays a `UInt32`. This mapping does not carry a larger value; a deployment that needs one cannot select this mapping.
+
 
 |`token`
 |`token`
@@ -133,7 +137,11 @@ a|Defined in xref:../basics/uattributes.adoc[uProtocol Attributes (UAttributes)]
 |`permission_level`
 |`plevel`
 |Integer
-|The service consumer's permission level as defined in xref:../basics/permissions.adoc#_code_based_access_permissions_caps[Code-Based uEntity Access Permissions (CAPs)]
+a|The service consumer's permission level as defined in xref:../basics/permissions.adoc#_code_based_access_permissions_caps[Code-Based uEntity Access Permissions (CAPs)]
+
+* This mapping admits only the values `0` to `2147483647` (source: the CloudEvents specification, version 1.0.2, section Type System, type `Integer`). A sender *MUST* fail the conversion of a larger value with `UCode.OutOfRange`, and *MUST NOT* clamp, wrap or reinterpret it.
+* A receiver *MUST* reject a negative value before it converts the value to `UInt32`.
+* The UAttributes `permission_level` stays a `UInt32`. This mapping does not carry a larger value; a deployment that needs one cannot select this mapping.
 
 
 |`reqid`
@@ -174,6 +182,11 @@ xref:../basics/payload_encoding_registry.adoc[payload-encoding registry].
 
 |===
 
+*Revision 4 of this mapping.*
+For each uProtocol Transport Library that uses this mapping, revision 4 of `dsn~cloudevents-umessage-mapping` replaces the full `UInt32` range that revision 3 implied for `ttl` and `permission_level` by the rows above: the mapping admits `0` to `2147483647` for both, a sender fails a larger value with `UCode.OutOfRange`, and a receiver rejects a negative one.
+Revision 4 also covers the rows of `id` and `reqid` as they stand above, with the lower-case hyphenated string form of the UUID that RFC 9562 defines: for the same libraries, it replaces a revision 3 text of those two rows that names the hyphenated form of RFC 4122.
+`ttl` and `permission_level` stay `UInt32` in the UAttributes, and the other rows are those of revision 3.
+
 [#ce-formats]
 === uPayload Mapping
 
@@ -185,7 +198,7 @@ NOTE: When sending an opaque payload, `datacontenttype` is
 byte sequence, while `pformat` carries the payload's uProtocol encoding
 identity. The value does not change with the encoding.
 
-[.specitem,oft-sid="dsn~ce-payload-opaque-carriage~1",oft-needs="impl,utest",oft-tags="TransportLayerImpl"]
+[.specitem,oft-sid="dsn~ce-payload-opaque-carriage~2",oft-needs="impl,utest",oft-tags="TransportLayerImpl"]
 --
 .UMessage to CloudEvent
 [cols="2,5", options="header"]
@@ -215,10 +228,13 @@ bytes to choose a data property.
 |===
 |Condition |Required result
 
-|No payload data property
+|No payload data property and `pformat` absent
 |Both `payload` and `payload_encoding_id` *MUST* be absent.
 
-|Binary payload (`binary_data` or `data_base64`)
+|No payload data property and `pformat` present
+|The binding *MUST* reject the event, even if `pformat` is an integer in the range `0` to `65535`; the binding *MUST NOT* erase `pformat` or fabricate a payload.
+
+|Binary payload (`binary_data` or `data_base64`) with valid `pformat` (`0` to `65535`)
 |`payload` *MUST* contain exactly those octets and `payload_encoding_id` *MUST*
 equal `pformat`, even when `datacontenttype` is absent or is not
 `application/octet-stream` (source: Protobuf Event Format for CloudEvents, Version 1.0.2, section 3 Data; JSON Event Format for CloudEvents, Version 1.0.2, section 3.1.2 Payload Deserialization).
@@ -296,7 +312,7 @@ Base64 expansion and readability.
 
 ==== Additional Recommendations
 
-CloudEvents *SHOULD* only be serialized when they are about to be sent via the xref:README.adoc#_utransport[UTransport interface]
+CloudEvents *SHOULD* only be serialized when they are about to be sent via the xref:utransport.adoc#_utransport[UTransport interface]
 
 == Examples
 

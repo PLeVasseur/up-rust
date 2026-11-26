@@ -109,8 +109,8 @@ So heap use on its path would break runtime mode for every route it carries (xre
 
 An ASIL route through the Streamer is only as sound as the Streamer, so it cannot be left as a QM carrier.
 
-A serialized leg's declared allocation belongs to that leg's wire or binding and is reported per route.
-It never reaches the Streamer's own forwarding paths, or a native leg (xref:../up-l1/payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path]).
+A serialized leg's declared allocation belongs to that leg's wire or binding and is reported per route, and any separately admitted Class 2 middleware lifecycle allocation on a native leg stays confined to its own permit and waiver.
+This requirement governs the Streamer's own forwarding code and never permits heap use in the Streamer's own forwarding paths (xref:../up-l1/payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path]).
 
 [[req-ssr-streamer-no-panic]]
 == The Streamer does not panic in runtime mode
@@ -169,7 +169,7 @@ A carrier is a part that forwards frames on a carrier route: the element, in wha
 The word names a role and gives no part a duty: a requirement that binds a carrier names the element, the Streamer or both, each for its own part in the forwarding.
 
 *Kinds of leg.*
-A lending leg is a leg whose transport's binding is a lending binding (xref:../up-l1/bindings.adoc#req-ssr-binding-scope[What a binding is, and the binding contract]), and a lending ingress and a lending egress are such legs.
+A lending leg is a leg whose transport's binding is a lending binding (xref:../up-l1/bindings/interface.adoc#req-ssr-binding-scope[What a binding is, and the binding contract]), and a lending ingress and a lending egress are such legs.
 A byte-only egress is an egress that has no loan to copy the ingress bytes into.
 
 *A hop.*
@@ -218,7 +218,7 @@ A leg that could attach to several services would have no one memory to lend and
 [[req-ssr-streamer-byte-identity]]
 == Carriage keeps the bytes
 
-[.specitem,oft-sid="req~ssr-streamer-byte-identity~3",oft-title="Carriage keeps the bytes",oft-needs="impl,utest",oft-tags="SafetyStreamer,SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-streamer-byte-identity~4",oft-title="Carriage keeps the bytes",oft-needs="impl,utest",oft-tags="SafetyStreamer,SafetyUpRustCore"]
 --
 *Who carries.*
 This requirement binds each carrier (<<req-ssr-carrier-route,A carrier route takes each frame at its ingress and sends it at its egress>>): the element, in what its carrier primitives do on a carrier route, and the Streamer, in what it does on each of its routes.
@@ -245,13 +245,53 @@ A carrier *MUST NOT* stage already-serialized input:
 * it *MUST* give a byte-only egress the ingress bytes directly;
 * it *MUST* copy the bytes for a lending egress once, into that egress's loan, and nowhere else.
 
+*A native frame at a lending egress.*
+A carrier that forwards a frame whose header names a native representation into a lending egress produces the egress's sample, and the egress payload's extent is its element extent in the sense of xref:../up-l1/bindings/storage.adoc#req-ssr-binding-initialized-extent[A sample's bytes are initialized before a path needs them, each by the part that owns it]; what the carrier owes for that extent is stated here.
+
+* The carrier *MUST* fill that extent with its one payload copy of the frame's outer extent: the value's bytes, or, on a route that selects the native protection composition, the whole protected extent (xref:../up-l1/wires/e2e.adoc#req-ssr-e2e-wraps-any-wire[The E2E wire wraps any wire and leaves its bytes alone], "The native protection composition").
+* Where the frame is held, its writer at or above the egress's level, the frame's bytes are stable while it is held, and the carrier *MUST* read them in place (xref:../up-l1/integrity.adoc#req-ssr-integrity-zero-copy[Zero-copy only from a writer at or above the reader], "When a view is allowed").
+An untyped copy keeps each byte's initialization and initializes nothing, so the carrier's fact for the egress payload's extent is the source's: it holds where the ingress binding's delivered-initialized extent covers the extent that is copied.
+* Where the frame crosses upward, or its writer's level is unknown, the carrier *MUST* copy it through a source-access mechanism, as xref:../up-l1/integrity.adoc#req-ssr-integrity-carrier-crossing[Upward carrier crossings copy once, or are refused] states, and *MUST NOT* read anything of the shared source again: what is validated, admitted and sent is the acquired copy.
+The carrier's fact for the egress payload's extent then rests on that mechanism's own contract, that each byte that it writes into the destination is initialized, and the carrier *MUST* name that contract, at setup, as the basis of its fact.
+* At setup, for each such route, the carrier *MUST* compare the egress binding's required-initialized extent for the payload's extent with the fact of the case that applies, and *MUST* refuse the route, naming it, where that fact does not cover the requirement.
+* The carrier *MUST NOT* zero, normalize or re-encode a payload byte to meet the egress's requirement, and *MUST NOT* make a second copy.
+
+The egress binding establishes its complement as on any send.
+
 *Metadata at egress.*
-Where the egress envelope differs from the ingress envelope, a carrier *MUST* re-encode the metadata only.
-Where the egress route selects a wire to decode frame metadata, a carrier *MUST* use that wire's stated metadata format for any metadata that it re-encodes for that egress (xref:../up-l1/wires/README.adoc#req-ssr-wire-metadata-format[A wire states the format of its frame metadata, and decodes it]).
+A carrier *MUST* give each frame's metadata at egress by the action of the row of this table that applies to it, and by no other; the layout relation is that of the egress envelope's layout to the ingress envelope's:
+
+[cols="2,6,6",options="header"]
+|===
+| Layout relation | Metadata condition | Carrier action
+
+| Same
+| The metadata bytes are valid in the egress's selected format, mean there what they meant at ingress, lie within the egress's limits, and have no field update pending
+| It *MAY* reuse the bytes; where it does not, it *MUST* convert the metadata by a specified conversion that preserves its meaning and its context.
+
+| Same
+| Any other
+| It *MUST* convert the metadata by a specified conversion that preserves its meaning and its context, or else refuse the frame under a named cause.
+
+| Different
+| The metadata bytes are valid in the egress's selected format, mean there what they meant at ingress, lie within the egress's limits, and have no field update pending
+| It *MUST* rebuild the metadata's placement, and *MAY* reuse the bytes; where it does not, it *MUST* convert the metadata by a specified conversion that preserves its meaning and its context.
+
+| Different
+| Any other
+| It *MUST* rebuild the metadata's placement and convert the metadata by a specified conversion that preserves its meaning and its context, or else refuse the frame under a named cause.
+|===
+
+A changed layout needs a new placement, and does not by itself force a conversion; the same layout does not by itself permit reuse.
+Where the egress route selects a wire to decode frame metadata, a carrier *MUST* use that wire's stated metadata format for any metadata that it converts for that egress (xref:../up-l1/wires/README.adoc#req-ssr-wire-metadata-format[A wire states the format of its frame metadata, and decodes it]).
+On opaque carriage, whichever row applies, a carrier *MUST NOT* decode the payload, replace its encoding identifier, erase its native or protection context, or use a resource that its route does not declare.
+A carrier *MUST NOT* take a received sample to be publishable as it stands: the egress uses its own admitted storage and ownership operation.
+A conversion of the metadata alone keeps a protection claim only where every input that the protection profile covers is unchanged.
+For the element, in what its carrier primitives do, and for the Streamer, this revision replaces the duty of revision 3 of this item to re-encode the metadata only, wherever the egress envelope differs from the ingress envelope.
 --
 
 [horizontal]
-ID:: `+req~ssr-streamer-byte-identity~3+`
+ID:: `+req~ssr-streamer-byte-identity~4+`
 ASIL:: B
 Allocated to:: the element, for what its carrier primitives do on a carrier route; the Streamer, for what it does on its routes
 Verification:: test
@@ -262,9 +302,15 @@ Verification:: test
 ** A lending egress given one copy of the bytes, written at the address of its loan.
 ** On a route with no encoding filter, a serialized payload under an identifier that no wire of the route names, carried with its identifier and bytes unchanged: an assigned identifier, an unassigned one, a reserved one, a private-use one, `0` and `0xFFFF`.
 ** An absent payload kept absent, and a present zero-length payload kept present with its identifier, between two different envelopes.
-** Between different ingress and egress envelopes, with different selected metadata formats: the re-encoded metadata checked against the egress route's selected wire's stated format by an independent reader of that format; the payload's identifier, presence and bytes unchanged, including a serialized payload whose encoding no wire of the route reads; a control that re-encodes in the ingress format to produce metadata outside the egress format fails this check.
+** Between different ingress and egress envelopes, with different selected metadata formats: the converted metadata checked against the egress route's selected wire's stated format by an independent reader of that format; the payload's identifier, presence and bytes unchanged, including a serialized payload whose encoding no wire of the route reads; a control that converts into the ingress format, to produce metadata outside the egress format, fails this check.
+** Each row of the table of "Metadata at egress", with the same layout and with a different one: metadata bytes that are valid at the egress with the same meaning, within its limits and with no update pending, reused, with their placement rebuilt where the layout differs; and metadata that needs a conversion, converted by its specified conversion, or refused under its named cause.
+** A control: metadata whose bytes parse in both formats with different meanings, such as `01 00 00 00` under a little-endian and under a big-endian UInt32 grammar, reused as bytes: fails.
 ** The same frames carried the same way after a wire that reads their encoding is added to the route.
 ** A control: a carrier that refuses a frame because no wire of the route names its identifier fails.
+** A held native frame forwarded from an ingress whose delivered-initialized extent covers the outer extent into an egress of the iceoryx2 profile: the route admitted at setup; one copy of the outer extent into the egress's loan; the egress binding's complement written; the frame published.
+** A held native frame from an ingress that declares no delivered-initialized extent, or one that does not cover the outer extent, into an egress that requires it: the route refused at setup by name, with no payload byte normalized or re-encoded and nothing inferred from the egress's requirement.
+** An upward crossing whose shared source changes while the copy is made, and afterwards: one copy through the source-access mechanism, whose contract is named at setup as the basis of the carrier's fact; the acquired copy validated, admitted and sent; the later source bytes never read.
+** A control: a carrier that zeroes or normalizes a native frame's padding to meet an egress's requirement, or copies it twice, fails.
 
 *Rationale.*
 up-spec makes a component that only carries or forwards a message keep its identifier and payload bytes unchanged, with no decoder needed (xref:../basics/payload_encoding_registry.adoc#acceptance[the payload encoding registry, "Carrying a Payload versus Reading It"]).
@@ -285,11 +331,20 @@ It is kept apart from what a carrier can read, so that no route starts to refuse
 _Presence._
 A payload and its identifier are present together or absent together (xref:../basics/uattributes.adoc#common-attributes[UAttributes], `payloadEncodingId`).
 So keeping the identifier unchanged keeps the presence too.
-A different egress envelope writes the metadata again, and an envelope that could not tell an absent payload from an empty one would lose the difference.
+A different egress envelope places the metadata anew, and an envelope that could not tell an absent payload from an empty one would lose the difference.
 
 _A native representation._
 A reader borrows a native representation in place, so a frame that names one has no serialized payload and is not carried as serialized bytes.
 <<req-ssr-streamer-qos-per-leg,Both legs are checked, at setup and per frame>> says when a leg carries it.
+
+_Metadata at egress._
+The same layout does not make the bytes valid at the egress, and a different layout does not make a conversion necessary: the bytes are reused only where they mean at the egress what they meant at the ingress, and they are converted only by a conversion that keeps that meaning.
+Anything else is refused, so that no loss is hidden behind "compatible".
+
+_A native frame at a lending egress._
+A carrier that forwards a native frame into a lending egress is one more producer of the egress's sample.
+An untyped copy keeps each byte as it found it, so a held frame gives the egress what its ingress delivered, and a crossing's copy gives what the source-access mechanism's contract states.
+Setup compares that fact with what the egress requires, because the carrier may neither change the bytes nor copy them twice.
 
 Unchanged bytes let a check made at the endpoints, such as end-to-end protection, cover every hop (xref:../up-l1/wires/e2e.adoc#req-ssr-e2e-survives-hops[Protection survives every allowed hop]).
 A copy staged on the way would add work and a buffer for nothing.
@@ -356,7 +411,7 @@ When a route is set up, the Streamer *MUST* check the QoS of both of the route's
 The Streamer *MUST* report at setup, for each route, whether it has an encoding filter and which identifiers the filter names.
 
 *Per frame.*
-Before each frame is forwarded, the Streamer *MUST* check it against the egress leg's own limits on every forwarding path, and, where the frame's TTL is positive, against its TTL as xref:../up-l1/bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed] states.
+Before each frame is forwarded, the Streamer *MUST* check it against the egress leg's own limits on every forwarding path, and, where the frame's TTL is positive, against its TTL as xref:../up-l1/route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed] states.
 A leg's limits are:
 
 * the payload size;
@@ -367,7 +422,7 @@ A leg's limits are:
 
 *Counting.*
 The Streamer *MUST* ensure that each frame that a check of this requirement refuses is counted exactly once on its route, under a cause that names the limit.
-Where the element's carrier primitives make a check and count its refusal (xref:../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]), that count is the one count, and the Streamer *MUST NOT* count the frame again.
+Where the element's carrier primitives make a check and count its refusal (xref:../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]), that count is the one count, and the Streamer *MUST NOT* count the frame again.
 The Streamer *MUST* count each refusal that its own check makes.
 
 *A native representation.*
@@ -419,7 +474,7 @@ A limit checked on one forwarding path and not on another lets a frame through o
 
 _What a leg can refuse._
 A leg refuses what it cannot hold or cannot express: a payload longer than its storage, a token longer than its bound, a header that its envelope cannot represent.
-One count per refused frame, under the limit that it met, shows which limit stopped it; where the element's carrier primitives make the check, their count is that one count (xref:../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]).
+One count per refused frame, under the limit that it met, shows which limit stopped it; where the element's carrier primitives make the check, their count is that one count (xref:../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]).
 
 _A native representation._
 A reader borrows a native representation in place, so carrying one is not carrying bytes.
@@ -529,7 +584,7 @@ It is neither a component conformance claim nor a deployment conformance claim, 
 The Streamer *MUST NOT* present the startup report, or any startup-provisioning entry in it, as a safety qualification, a conformance claim or a discharge of an assumption of use.
 
 *Replacement.*
-For the Streamer under the bounded-runtime Streamer profile, this revision replaces revision 4 of this item for the content of the startup report and the refused-startup report, adding the reporting of startup-provisioning helper selection, declared route-table startup storage, retention and failure-disposition policy, named startup-provisioning refusals, and explicit observation limits, while keeping every reporting field, fixed-size no-heap constraint, digest rule and refusal cause of revision 4 in force.
+For the Streamer under the bounded-runtime Streamer profile, revision 5 of this item replaces revision 4 of this item for the content of the startup report and the refused-startup report.
 --
 
 [horizontal]
@@ -547,7 +602,7 @@ Verification:: test, heap-window, review
 * *review*: the startup report and refused-startup report formats: no statement presenting the report or any startup-provisioning entry as a safety qualification, a conformance claim or a discharge of an assumption of use.
 
 *Rationale.*
-The report lists the admitted routes and their resources after the transition, in runtime mode, so producing it uses no heap (xref:../up-l1/payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path]).
+The report lists the admitted routes and their resources after the transition, in runtime mode, so the Streamer's own report-production work—including every reporting helper it invokes—uses no heap and produces fixed-size records (xref:../up-l1/payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path]).
 Recording whether a startup-provisioning helper supplied the route-table share of startup storage, together with its declared storage and policy or its named refusal, keeps startup backing inspectable without turning a runtime observation into a qualification claim or an assumption discharge.
 
 [[req-ssr-streamer-config-integrity]]
@@ -940,7 +995,7 @@ It is no delivery to the message's receiver, and this requirement states no deli
 *When a message is discarded.*
 The Streamer *MUST* discard a message only in these cases:
 
-* its TTL check refuses it, as xref:../up-l1/bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed] states: its positive TTL has passed, or its positive TTL cannot be judged because the wall clock cannot be read;
+* its TTL check refuses it, as xref:../up-l1/route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed] states: its positive TTL has passed, or its positive TTL cannot be judged because the wall clock cannot be read;
 * its egress is full (<<req-ssr-streamer-no-ingress-block,An egress never blocks an ingress>>);
 * one of four admission refusals, each stated by its own item:
 ** a gate that is not enabled, at admission or for a frame that its route holds parked (<<req-ssr-streamer-route-gate,Each route has a heap-free gate>>; "Bounded retry" below);
@@ -949,12 +1004,12 @@ The Streamer *MUST* discard a message only in these cases:
 ** the route's encoding filter (<<req-ssr-streamer-qos-per-leg,Both legs are checked, at setup and per frame>>).
 
 The Streamer *MUST* count each admission refusal under its own cause, apart from expiry and apart from a full egress.
-A refusal of the TTL check is counted as xref:../up-l1/bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed] states.
+A refusal of the TTL check is counted as xref:../up-l1/route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed] states.
 A malformed frame carries no message: the Streamer refuses it and counts it as a fault on its route (<<req-ssr-streamer-containment,A fault stays on its route>>).
 
 *Bounded retry.*
 The Streamer *MUST NOT* wait for an egress: a carrier egress has no QoS wait (xref:../up-l1/runtime.adoc#req-ssr-bound-wait[Every bounded wait has a logical deadline]).
-The Streamer's only retry *MUST* be the resending of a parked frame, within the route's retained budget and until the frame expires (xref:../up-l1/bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed]).
+The Streamer's only retry *MUST* be the resending of a parked frame, within the route's retained budget and until the frame expires (xref:../up-l1/route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed]).
 The Streamer *MUST NOT* resend a parked frame, or forward any other frame, on a route whose gate is not enabled, and *MUST* count each frame that such a route held parked as dropped.
 
 *Overflow.*

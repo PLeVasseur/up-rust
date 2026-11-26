@@ -16,7 +16,7 @@ Rust-specific mechanisms referenced in these items are cross-linked from xref:..
 [[req-ssr-platform-contract]]
 == Every platform backend of the element keeps the platform's rules
 
-[.specitem,oft-sid="req~ssr-platform-contract~4",oft-title="Every platform backend of the element keeps the platform's rules",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-platform-contract~5",oft-title="Every platform backend of the element keeps the platform's rules",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
 --
 *Basic rules.*
 Every runtime platform backend of the element *MUST NOT* use the heap, panic, create a thread, or need global state that requires first-use setup.
@@ -27,13 +27,15 @@ In runtime mode, the element *MUST* reach the operating system from the safety c
 *Waits.*
 
 * Each platform backend *MUST NOT* let its wait lose a wake that happens after the caller observed the expected value.
-* After its wait returns spuriously, after an interruption or late, in the element's deliberate idle wait (xref:../up-l1/runtime.adoc#req-ssr-bound-wait[Every bounded wait has a logical deadline]), the element *MUST* recheck the expected value and the time before it waits again or returns; after such a return in every other wait, it rechecks as that item states.
+* After a backend wait returns spuriously, after an interruption or late, the element *MUST* recheck the awaited condition and the time before waiting again or returning.
+Transport-specific deliberate-idle eligibility and bounded-wait deadline rules are stated in the transport runtime layer.
 
 *Clock reads.*
 
 * Each platform backend of the element *MUST* report a failed clock read instead of panicking or substituting another time base.
-* The element *MUST* treat a monotonic reading earlier than one it already holds as a failed read.
-* The element *MUST* treat a failed read as fail-closed: a bounded operation that depends on it ends as expired and is counted, and the TTL check of a frame whose TTL is greater than 0 refuses the frame, as xref:../up-l1/bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed] states.
+* The element *MUST* treat a monotonic reading earlier than one it already holds as a failed read (this rollback condition applies to monotonic clock reads and does not reinterpret ordinary wall-clock adjustment as monotonic rollback).
+* The element *MUST* treat a failed clock read as fail-closed so that no operation depending on that clock reading succeeds on an unknown time: a still-pending bounded operation that depends on a failed read of its required clock—whether monotonic or wall time—ends as expired and is counted, so later clock recovery does not leave it pending or allow a later completion to succeed, while an operation whose contract requires no clock reading is not refused for an unreadable clock.
+Message-TTL expiry and unreadable-clock refusal causes are specialized by the transport observation rules.
 
 *Prefault.*
 Each platform backend *MUST* have its prefault service make the memory that the service is given resident before it returns.
@@ -52,17 +54,21 @@ Each platform backend of the element *MUST* state, in the package of each suppor
 A platform backend that an integrator supplies is no part of the element.
 Each such backend *MUST* keep the rules that this item gives a platform backend of the element, and the element keeps its own rules of this item with it.
 The integrator's duties for such a backend, its qualification and the evidence that it keeps these rules, are stated in xref:../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-integrator-platform[A custom platform keeps the platform's rules].
+
+*Scoped replacement.*
+Revision 5 of this item replaces revision 4 of this item for each platform backend and for the element across all configurations; transport-specific deliberate-idle wait rechecks and message-TTL expiry rules are governed by their transport-layer items.
 --
 
 [horizontal]
-ID:: `+req~ssr-platform-contract~4+`
+ID:: `+req~ssr-platform-contract~5+`
 ASIL:: B
 Allocated to:: each platform backend of the element (part E4); each platform backend that an integrator supplies, for the rules that this item gives a platform backend of the element; the element, for reaching the operating system only through a platform backend, for its recheck after its backend's wait returns, for its handling of a failed read or of a reading that steps back, and for having its startup memory made resident
 Verification:: gate, test, review
 * *gate*: no path from the safety crate to the operating system outside its platform backends.
 * *test*
 ** The platform contract test, run inside heap windows, for each backend on the targets that its configuration names.
-** A fault-injected backend whose clock read fails or steps back, ending a wait as expired, counted, and refusing the TTL check of a frame whose TTL is greater than 0, with a frame whose TTL is 0 not refused.
+** A fault-injected backend whose wait returns spuriously, interrupted or late: the element rechecks the awaited condition and the time before waiting again or returning.
+** A fault-injected backend whose clock read fails (on either the monotonic clock or the wall clock) or whose monotonic clock steps back: any still-pending bounded operation that depends on that required clock read ends as expired and is counted—so later clock recovery does not allow a later completion to succeed—ordinary wall-clock adjustment is not treated as monotonic rollback, and an operation that needs no clock reading is not refused.
 ** Startup memory made resident by the prefault service before anything is placed in it.
 * *review*: each backend's source and its package's stated contracts.
 
@@ -71,7 +77,7 @@ Runtime code reaches the operating system only through a backend, as the stateme
 So a backend that broke one of these rules would break the element's runtime requirements from below, such as xref:../up-l1/payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path] and xref:error_model.adoc#req-ssr-refuse-no-panic[No panic on runtime paths].
 
 _Failed clock reads._
-The contract treats a read of the monotonic clock as one that can fail.
+The contract treats a clock read—whether of the monotonic clock or of the wall clock—as one that can fail.
 An OS call can fail, and a read that succeeded during initialization does not show that a later one will succeed.
 
 A failed read that ended a wait as satisfied, or a TTL check that passed with an unknown time, would turn a platform fault into a silent timing or expiry error.
@@ -284,7 +290,7 @@ The windows that remain are:
 
 * a flow counter's wrap: fewer than 2^32^ increments between two reads that are compared (xref:../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-application-reacts[The application reacts to what the element reports]);
 * a fault counter's saturation at 2^32^ − 1, which a read reports as saturated, not as a difference;
-* a deadline count's saturation at the end of its range, which the report states (xref:../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored]);
+* a deadline count's saturation at the end of its range, which the report states (xref:../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored]);
 * a pool's reuse count and a call slot's generation, whose exhaustion retires that pool for good, after the warning its lifetime policy states, instead of reusing a value;
 * the message-ID generator's period, 2^64^ IDs of one route, stated with its refusal bounds (xref:uuid.adoc#req-ssr-ids-unique[Message IDs are unique]).
 

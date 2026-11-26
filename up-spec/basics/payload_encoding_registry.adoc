@@ -57,7 +57,7 @@ to the maintainers of this registry.
 *MUST* and *SHALL* both retain their BCP14 meaning of an absolute requirement.
 The convention distinguishes the responsible party, not the obligation's strength.
 For example, application-level preservation is an assumption of use here, while
-the Transport Layer's xref:../up-l1/README.adoc#send[Send() contract]
+the Transport Layer's xref:../up-l1/utransport.adoc#send[Send() contract]
 defines preservation requirements for transport implementations.
 
 [#partition]
@@ -74,9 +74,7 @@ partitioned as follows:
 
 |`0x0000`
 |Contract-defined
-|The concrete encoding is defined by an applicable xref:../up-l1/README.adoc#communication-protocol-binding[communication protocol binding], service
-contract, or schema contract rather than by this registry. The identifier is
-present; its meaning is delegated.
+|The concrete encoding is defined by an applicable binding, service contract, or schema contract under xref:#allocation[Allocation and Origination]. The identifier is present; its meaning is delegated.
 
 |`0x0001` to `0xDFFF`
 |Registry assignments
@@ -97,9 +95,9 @@ deployment-level agreement.
 
 |`0xFFFF`
 |Reserved
-|Reserved for possible future matching on payload-encoding identity. Not
-available for assignment or private use. Structurally valid for preservation;
-producer restrictions are defined in xref:#allocation[Allocation and Origination].
+|Reserved. Not available for assignment or private use. Structurally valid for
+preservation; producer restrictions are defined in
+xref:#allocation[Allocation and Origination].
 |===
 
 This partition applies to payload-encoding identifiers only.
@@ -107,6 +105,8 @@ This partition applies to payload-encoding identifiers only.
 
 This revision defines no wildcard matching behavior. A carrying component
 preserves `0xFFFF` as an opaque reserved identifier, not a match-all value.
+Moving an existing private use of `0xFFFF` to another agreed identifier is a
+deployment-level migration, not a relabeling performed by intermediaries.
 
 NOTE: This is an independent uProtocol registry. Its identifiers do not reuse the
 numeric values of the IANA CoAP Content-Formats registry, and identifiers
@@ -248,6 +248,10 @@ Each assignment *MUST* provide:
   encoding; and
 * a registered media type when one accurately identifies the encoding, or
   `None registered` otherwise.
+
+Assignments 4 and 5 are excepted from the normative reference, and from it only: they are existing assignments, the registry gives them no formal reference, and their cells in the Specification column of xref:#assignments[Registry Assignments] stay blank.
+The rule above holds unchanged for every other assignment, and for every new one.
+The exception supplies no replacement definition of either encoding, and it gives neither of them a claim of completeness or interoperability.
 
 NOTE: The representation category and media type are semantic descriptions of the
 encoding. They support explicit, application-aware operations such as

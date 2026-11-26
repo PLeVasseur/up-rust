@@ -163,7 +163,7 @@ Each part that a requirement of the up-rust SEooC requirement family binds, its 
 *The supplier.*
 The supplier of each such part *MUST* release the part's declaration, and each component conformance claim made for the part, with the part.
 The supplier *MUST* keep a record of where the part implements each item of the up-rust SEooC requirement family that binds it, and of who made each entry of that record.
-For an SDK, this duty of its supplier replaces the earlier convention of the up-rust SEooC requirement family that an SDK which implements an item keeps its own record of where it does so.
+For an SDK, this duty of its supplier replaces the requirement-family rule under which an implementing SDK kept its own record of where it implements each item.
 The record is kept with the part, outside the specification, and it is no statement of the up-rust SEooC requirement family.
 What the supplier shows as the evidence of a claim is stated in xref:safety/assurance.adoc#req-ssr-verification-methods[The verification methods, and what a Verification line asks for].
 
@@ -226,7 +226,7 @@ It *MUST NOT* claim conformance to the classic protocol-chapter rule for that be
 * Where the two texts do not settle whether one implementation can meet both, a claim of conformance to one is no claim about the other, and the part *MUST NOT* rest a claim on an answer to that question.
 
 *Scoped replacement.*
-This revision replaces revision 2 of this item for each part that a requirement of the up-rust SEooC requirement family binds, the supplier of each such part, the releaser of a supported composition package (including the element's supplier for each element-supported configuration package that it provides) and each explicit extension composer, preserving all declaration, claim, dependency-closure, replacement and classic-rule interaction rules of revision 2 while explicitly separating the two partial-claim grammars, distinguishing formal conformance claims, composition-package function admission selections, assurance-scope selections and scoped assessment observations, codifying that reusable supplier or composition-package evidence never discharges an applicable assumption of use, and incorporating the composition-package releaser and explicit-extension-composer responsibilities stated in xref:safety/profiles/up-rust-asil-b.adoc#req-ssr-element-configurations[The ASIL path and supported configurations].
+Revision 3 of this item replaces revision 2 of this item for each part that a requirement of the up-rust SEooC requirement family binds, the supplier of each such part, each releaser of a supported composition package (including the element's supplier for each element-supported configuration package that it provides) and each explicit extension composer.
 --
 
 [horizontal]
@@ -446,7 +446,7 @@ Every item of the owned-frame SDK contract carries a tag of this legend, and no 
 [.specitem,oft-sid="req~sdk-owned-frame-classic-apis~1",oft-title="The classic APIs keep their contract beside owned-frame routes",oft-needs="impl,utest",oft-tags="OwnedFrameSdk"]
 --
 *The classic APIs.*
-The classic APIs are the Transport Layer API of xref:up-l1/README.adoc[uP-L1], which sends and receives a xref:basics/umessage.adoc[`UMessage`], and the Communication Layer APIs of xref:up-l2/api.adoc[uP-L2], with their default implementation over it.
+The classic APIs are the Transport Layer API of xref:up-l1/utransport.adoc[uP-L1], which sends and receives a xref:basics/umessage.adoc[`UMessage`], and the Communication Layer APIs of xref:up-l2/api.adoc[uP-L2], with their default implementation over it.
 
 *Their contract.*
 The classic protocol-chapter rules that state them stay their contract, each key word with the strength that its chapter gives it.
@@ -503,7 +503,7 @@ ISO 26262:: 6-7.4.8 (part-clause numbers only)
 
 *Rationale.*
 A classic route is declared and admitted by no two-mode setup, so nothing checks it or places its storage before traffic, and its contract states no heap class.
-A waiver covers allocation inside a binding's middleware only (xref:up-l1/bindings.adoc#req-ssr-waiver-scope[A waiver covers middleware and nothing else]).
+A waiver covers allocation inside a binding's middleware only (xref:up-l1/bindings/lifecycle.adoc#req-ssr-waiver-scope[A waiver covers middleware and nothing else]).
 So no waiver can admit a classic route.
 
 A two-mode type is not a classic route, whichever crate re-exports it.

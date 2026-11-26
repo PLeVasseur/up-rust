@@ -8,7 +8,7 @@ The key words "*MUST*", "*MUST NOT*", "*REQUIRED*", "*SHALL*", "*SHALL NOT*", "*
 This page holds common transport-wire contract and boundary requirements of the up-rust SEooC requirement family (`+req~ssr-*+`, `ASIL:: B`, `Safety*` tags).
 Filing on this page does not broaden any requirement to all uP-L1 implementations: whom each item binds, and how the repository's requirement families meet, is stated in xref:../../contract-generations.adoc[Which requirements an implementation follows] (xref:../../contract-generations.adoc#req-ssr-requirements-bind[A requirement binds the actors to which it gives a duty]; xref:../../contract-generations.adoc#req-ssr-item-reading[How an item is read]).
 
-Each item's statement says whom it binds: here, each wire under the conditions that the statement gives, and the element for the metadata encoding duty in <<req-ssr-wire-metadata-format,A wire states the format of its frame metadata, and decodes it>> and the wire-boundary memory-safety duty in <<req-ssr-unsafe-wire-untrusted,No wire can break the element's memory safety>>.
+Each item's statement says whom it binds: here, each wire under the conditions that the statement gives, and the element for the metadata encoding and no-fallback-decoding duties in <<req-ssr-wire-metadata-format,A wire states the format of its frame metadata, and decodes it>> and the wire-boundary memory-safety duty in <<req-ssr-unsafe-wire-untrusted,No wire can break the element's memory safety>>.
 What a wire is, and what is not one: <<req-ssr-wire-scope,What a wire is, and the wire contract>>.
 
 Conventions and tags: xref:../../safety/README.adoc[Safety and assurance view].
@@ -17,19 +17,46 @@ Related `+unsafe+` inventory governance and Rust soundness rules: xref:../../saf
 
 What depends on the kind of payload a wire carries is listed in <<one-wire>>.
 Each kind of wire has a page of its own: xref:native.adoc[the native wire], xref:serialized.adoc[serialized wires, and the values they own], xref:xcdrv2.adoc[the XCDR2 little-endian appendable profile], and xref:e2e.adoc[the end-to-end protection wire].
+The concrete E2E records are xref:e2e-profile-v1.adoc[E2E Protection Profile Records 1].
 ====
+
+== Wire family, format profile and composition selector
+
+NOTE: Wire selection is independent of middleware binding choice (xref:../bindings/README.adoc[uP-L1 Transport Bindings Catalog]).
+A serialized wire can run over either a lending or a handoff binding; each wire keeps its own contract.
+
+[cols="2,2,5",options="header"]
+|===
+| Kind | Chapter | Role
+
+| Wire family (native)
+| xref:native.adoc[`native.adoc`]
+| In-place fixed-layout Rust representation (`SafetyWire`, `SafetyUpRustCore`)
+
+| Wire family (serialized)
+| xref:serialized.adoc[`serialized.adoc`]
+| Format-neutral serialized encoding/decoding and owned-value rules (`SafetyWire`, `SafetyWireSerialized`)
+
+| Concrete format profile
+| xref:xcdrv2.adoc[`xcdrv2.adoc`]
+| XCDR2 little-endian appendable wire profile (`SafetyXcdr2`)
+
+| Protection composition
+| xref:e2e.adoc[`e2e.adoc`] & xref:e2e-profile-v1.adoc[`e2e-profile-v1.adoc`]
+| End-to-end protection wrapping another wire and Profile 1 concrete records (`SafetyE2eWire`)
+|===
 
 [[req-ssr-wire-scope]]
 == What a wire is, and the wire contract
 
 [.specitem,oft-sid="req~ssr-wire-scope~2",oft-title="What a wire is, and the wire contract",oft-needs="uman",oft-tags="SafetyWire"]
 --
-*What a wire is.*
-A wire is the part through which a route writes a payload into the storage that carries its frame, and reads a payload that has arrived.
-It is written against the interface between the element and a wire, whose side in the element is in part E1 of the element (xref:../../safety/elements/up-rust/README.adoc#req-ssr-element-boundary[The parts of the element, and element code]).
+*Canonical vocabulary and uP-L1 wire interface.*
+The terms _wire_, _serialized_ wire, _native_ wire, _ordinary_ wire, _sequenced_ wire, _native_ route and _serialized_ route have the canonical meanings stated in xref:../../basics/resources.adoc#req-ssr-mode-two-types[Two modes, as two types] ("Shared transport, binding, wire and route vocabulary").
+At uP-L1, a wire is written against the interface between the element and a wire whose side in the element is in part E1 of the element (xref:../../safety/elements/up-rust/README.adoc#req-ssr-element-boundary[The parts of the element, and element code]); a codec not written against that interface is not a wire.
 
 *The wire contract.*
-The wire contract of a wire is that interface together with every duty that the statement of a requirement of the up-rust SEooC requirement family gives that wire (xref:../../contract-generations.adoc#req-ssr-requirements-bind[A requirement binds the actors to which it gives a duty]):
+The wire contract of a wire is that part E1 interface together with every duty that the statement of a requirement of the up-rust SEooC requirement family gives that wire (xref:../../contract-generations.adoc#req-ssr-requirements-bind[A requirement binds the actors to which it gives a duty]):
 
 * each duty that a statement gives each wire;
 * each duty that a statement gives the wires of its kind or of its profile, such as each serialized wire or each wire of one profile;
@@ -37,17 +64,8 @@ The wire contract of a wire is that interface together with every duty that the 
 
 A duty that a statement gives another part is not part of a wire's contract, even where the same item gives that wire a duty too.
 
-*What is not a wire.*
-A codec that is not written against that interface is not a wire.
-
-*Kinds of wire.*
-
-* A serialized wire is one that encodes a value into the bytes of a format, and decodes such bytes into a value.
-* The native wire carries a native representation: the value of a native type as it lies in memory (xref:native.adoc#req-ssr-native-type[A native payload type holds its whole value in one fixed layout]).
-
-*Native and serialized routes.*
-A native route is a route whose wire carries a native type in place.
-A serialized route is a route whose wire carries an encoding of the value in one stated format.
+*Native type layout specialization.*
+For the native wire, the native type whose in-place value it carries satisfies xref:native.adoc#req-ssr-native-type[A native payload type holds its whole value in one fixed layout].
 
 *More than one wire.*
 A route that declares more than one wire is a composition of those wires, and so is a wire that wraps another wire together with the wire that it wraps.
@@ -55,10 +73,6 @@ The route's declaration names each wire of a composition.
 It also names the one of them that decodes the metadata of the route's frames (<<req-ssr-wire-metadata-format,A wire states the format of its frame metadata, and decodes it>>, "The selected wire").
 Each of them keeps its own kind and its own wire contract, under the conditions that the statements of that contract give: a wrapping wire meets its own contract, and the wire that it wraps meets its own.
 A composition gives no wire a duty of another, and what is shown for one of its wires is shown for that wire alone.
-
-*Ordinary and sequenced.*
-A sequenced wire is one that deliberately changes its encoding from one encode to the next.
-Every other wire is an ordinary wire.
 
 *A separate element.*
 The native wire is in part E1 of the element (xref:../../safety/elements/up-rust/README.adoc#req-ssr-element-boundary[The parts of the element, and element code]), as the element's own wire for the Rust-only native domain (xref:native.adoc#req-ssr-native-agreement[A native type is read only under its exactly agreed layout], "Only between binaries that use the element").
@@ -161,7 +175,7 @@ So the same rule holds for it.
 [[req-ssr-wire-metadata-format]]
 == A wire states the format of its frame metadata, and decodes it
 
-[.specitem,oft-sid="req~ssr-wire-metadata-format~1",oft-title="A wire states the format of its frame metadata, and decodes it",oft-needs="impl,utest,uman",oft-tags="SafetyWire,SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-wire-metadata-format~2",oft-title="A wire states the format of its frame metadata, and decodes it",oft-needs="impl,utest,uman",oft-tags="SafetyWire,SafetyUpRustCore"]
 --
 *The selected wire.*
 The wire that a route selects to decode the metadata of its frames is one of the wires that the route declares.
@@ -181,21 +195,29 @@ Where a requirement that is specific to one binding fixes one of these facts for
 
 *Writing.*
 On a route that selects a wire to decode its frame metadata, the element *MUST* encode the metadata of each frame that it originates in that wire's stated metadata format.
-Metadata re-encoding when a frame is forwarded is stated in xref:../../up-l2/streamer.adoc#req-ssr-streamer-byte-identity[Carriage keeps the bytes], "Metadata at egress".
+What a carrier does with a forwarded frame's metadata, reuse, conversion or refusal, is stated in xref:../../up-l2/streamer.adoc#req-ssr-streamer-byte-identity[Carriage keeps the bytes], "Metadata at egress".
 
 *Decoding.*
 The wire *MUST* decode metadata in that format only.
 It *MUST* report to the element, for the metadata of each frame, whether that metadata decodes in the format, and it *MUST NOT* give the element a field that the metadata does not hold, by a default or by a lenient reading of its own.
+
+*Grammar before fields.*
+The exact grammar of a frame's metadata is the wire's stated format at its fixed version, with the generation of each field type that the format names, such as a UUri's (xref:../../basics/uri.adoc[UUri]).
+The wire *MUST* establish that grammar before it decodes any field whose meaning depends on it, from fixed setup context or from a selector that it reads without that grammar.
+It *MUST NOT* choose a grammar by trying decoders and keeping one that succeeds, and *MUST NOT* choose one from a package name, a payload encoding identifier or an envelope's version: a decoding that succeeds selects no grammar, and a range check is no detector of one.
+The element *MUST NOT* have a frame's metadata decoded under another grammar where the selected wire reports that the metadata does not decode.
+Revision 2 of this item replaces no duty of revision 1 of this item; the clause "Grammar before fields" applies alongside all duties of revision 1 for each wire that a route selects to decode frame metadata and for the element.
 --
 
 [horizontal]
-ID:: `+req~ssr-wire-metadata-format~1+`
+ID:: `+req~ssr-wire-metadata-format~2+`
 ASIL:: B
-Allocated to:: each wire that a route selects to decode the metadata of its frames; the element, for encoding the metadata of each frame that it originates on a route that selects a wire to decode frame metadata
+Allocated to:: each wire that a route selects to decode the metadata of its frames; the element, for encoding the metadata of each frame that it originates on a route that selects a wire to decode frame metadata, and for having no frame's metadata decoded under another grammar where the selected wire reports that it does not decode
 Verification:: review, test, fault-injection
 * *review*: the stated format, against the wire's code and against the fields on which the items of each binding that carries the wire's frames rely.
 * *test*: metadata written from the stated format, for each field and for a frame with and without a payload, decoded by the wire and compared field by field; metadata that does not decode in the format, reported as not decoding; metadata that lacks a field, with no value supplied for it.
 * *test*: metadata of frames originated by the element, checked against the selected wire's stated format and the frame's fields by a reader written from that format independently of the element's writer and the selected wire's decoder: each field, an absent payload, a present empty payload and a present nonempty payload; on a route declaring two wires with different metadata formats, the format of the one selected for metadata; a control whose writer uses the other wire's format to produce metadata outside the selected wire's format fails this check.
+* *test*: metadata bytes that decode under two grammars with different meanings: decoded only under the grammar that setup fixes or that a selector read without that grammar names; a control that tries the other decoder after a failure, or that picks a grammar from a package name, a payload encoding identifier or an envelope's version, fails.
 * *fault-injection*: arbitrary metadata bytes, each decoded or reported as not decoding.
 
 *Rationale.*
@@ -203,6 +225,9 @@ A frame's metadata says what the frame is: which wire, payload family and layout
 The binding carries it unchanged and reads only what it needs to hand the frame over, and the element decides from it whether the frame is the route's.
 So the format has one owner, the wire that the route selects, and an independent implementation reads it from that wire's statement.
 A field that a decoder made up could let a frame pass for another route's.
+
+_Grammar before fields._
+Two grammars can both decode the same bytes with different meanings, so a decoding that succeeds says nothing about the grammar that the writer used, and the grammar has to be known before the first field is read.
 
 [[req-ssr-wire-heap-claim-tested]]
 == A heap-free claim is true, and encoding is repeatable
@@ -296,22 +321,22 @@ What a release was verified with changes with each release, so it belongs in a r
 [[req-ssr-unsafe-wire-untrusted]]
 == No wire can break the element's memory safety
 
-[.specitem,oft-sid="req~ssr-unsafe-wire-untrusted~2",oft-title="No wire can break the element's memory safety",oft-needs="impl,utest",oft-tags="SafetyUpRustCore,SafetyGateUpRust"]
+[.specitem,oft-sid="req~ssr-unsafe-wire-untrusted~3",oft-title="No wire can break the element's memory safety",oft-needs="impl,utest",oft-tags="SafetyUpRustCore,SafetyGateUpRust"]
 --
 The element *MUST NOT* let its memory safety depend on a wire's code being right.
 
 Where memory safety depends on a byte count, a length or a claim, the element *MUST NOT* take it from wire code on trust:
 
 * it *MUST* check the writer after encoding and refuse one that was replaced;
-* it *MUST* refuse a frame for which the wire reports more bytes than it wrote, and *MUST NOT* send or read a byte that the wire did not write;
+* it *MUST* refuse a frame for which the wire reports more bytes than it wrote, and *MUST NOT* send or read a byte that the wire did not write; on a native route, protected or not, a byte that code which the element controls initializes as xref:native.adoc#req-ssr-native-in-place[A native payload is written and read where it is carried, or its route is refused] states, such as the value's padding or the alignment gap of the native protection composition, counts as written for this rule;
 * it *MUST* give decoding only a valid mutable reference to an initialized value.
 --
 
 [horizontal]
-ID:: `+req~ssr-unsafe-wire-untrusted~2+`
+ID:: `+req~ssr-unsafe-wire-untrusted~3+`
 ASIL:: B
 Allocated to:: the element
-Verification:: test (a replaced writer is refused; a wire that reports more bytes than it wrote has its frame refused, with no byte beyond those that it wrote sent or read), miri
+Verification:: test (a replaced writer is refused; a wire that reports more bytes than it wrote has its frame refused, with no byte beyond those that it wrote sent or read; on a native route, a value with padding, and under the native protection composition a frame with an alignment gap, each sent with the bytes that code which the element controls initialized, while a wire that reports more bytes than it wrote is still refused), miri
 
 *Rationale.*
 A wire can be written in safe code alone, against a safe interface.
@@ -320,6 +345,10 @@ So its code can be wrong without any `+unsafe+`, and the element cannot rely on 
 Encoding goes through a checked writer that keeps the count of the bytes written itself.
 So a safe wire cannot claim more initialized bytes than it wrote.
 A frame sent at a length above that count would carry bytes that nothing wrote, so the element refuses it.
+
+_Bytes that the element initializes._
+On a native route, a value's padding and the alignment gap of the native protection composition are no wire's output: code that the element controls initializes them, so they count as written, while every length and every claim of a wire is still checked.
+For a serialized writer nothing changes.
 
 [[one-wire]]
 == What depends on the payload a wire carries
@@ -363,6 +392,7 @@ a|
 | End-to-end protection around another wire's payload
 a|
 * The items of xref:e2e.adoc[the end-to-end protection wire]
+* Concrete header, native-composition and Data-ID derivation records: xref:e2e-profile-v1.adoc[E2E Protection Profile Records 1]
 * xref:e2e.adoc#req-ssr-e2e-not-required[The element requires end-to-end protection on no route, outside strict mode's black-channel rule], "A route that selects the E2E wire"
 |===
 

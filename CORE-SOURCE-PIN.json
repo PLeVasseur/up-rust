@@ -18,10 +18,10 @@
   ],
   "source_content_bytes_recorded_by_owner": 26379715,
   "source_content_bytes_verified_against_manifest": 26379932,
-  "up_spec_commit": "fc32a01fe7ec772940c143bce4f0973896a9decb",
-  "up_spec_packaging": "Exact copied tree of the published specification commit; ordinary files, not a submodule. Reviewed specification adopted as a Draft documentary baseline. The paired manual and trace note retain their historical baselines pending reconciliation; this pairing establishes no implementation conformance or safety qualification.",
+  "up_spec_commit": "73b08860e9e7454d8d69661f38e9cd9d5143c7d5",
+  "up_spec_packaging": "Exact copied tree of the published specification commit; ordinary files, not a submodule. Mirrored as the working baseline of the current-spec alignment programme. This is source availability only, not adoption, whole-source closure, implementation conformance or safety qualification. The paired manual, trace note and implementation trace tags retain their historical baselines pending reconciliation.",
   "up_spec_repository": "https://github.com/PLeVasseur/up-spec",
-  "up_spec_branch": "codex/20261112-api-redesign-backup",
-  "up_spec_tree": "f37601079155bef80609bdb3b1bb673e25362ba1",
-  "up_spec_safety_tree": "409fad7d49c60cab292bb93d784aecf25cfd0ecd"
+  "up_spec_branch": "facet/v6-closeout-resources",
+  "up_spec_tree": "94aed879d278429f9d48359181887d470f885c9a",
+  "up_spec_safety_tree": "ae19cd358dd17d0b6f76bca974b3dafae875c6dc"
 }

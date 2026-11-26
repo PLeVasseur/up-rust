@@ -16,7 +16,7 @@ Whom each item binds, and how the three requirement families meet, is stated in 
   <<sec-route-qos,Route QoS declarations and overflow>>.
 * *Related chapters:*
   Shared two-mode types, startup storage, heap classes and stronger resource guarantees are stated in xref:../basics/resources.adoc[shared resource lifecycle and storage] (including xref:../basics/resources.adoc#req-ssr-mode-two-types[Two modes, as two types], xref:../basics/resources.adoc#req-ssr-mode-no-setup-at-runtime[Setup is impossible in runtime mode] and xref:../basics/resources.adoc#req-ssr-mode-no-traffic-before-runtime[Traffic is impossible before runtime mode]).
-  Binding-facing loss counting, route reporting, arrival-deadline monitoring, TTL expiry checks and middleware waivers are stated in xref:bindings.adoc[uP-L1 binding observation, deadlines, TTL and waivers].
+  Binding-facing loss counting, route reporting, arrival-deadline monitoring and TTL expiry checks are stated in xref:route-observation.adoc[uP-L1 route observation, deadlines and TTL], and middleware waivers in xref:bindings/lifecycle.adoc[uP-L1 binding lifecycle, waivers and bounds].
 ====
 
 [[sec-mode-transitions]]
@@ -85,8 +85,8 @@ The entry conditions are these, each a requirement of its own:
 * the wall clock read, from a time provider that passed its setup check (<<req-ssr-mode-entry-clock,The wall clock is read before runtime mode>>);
 * no declaration admitted whose traffic would be refused for a reason setup already knows (<<req-ssr-mode-entry-no-latent-refusal,Nothing is refused at runtime for a reason setup already knew>>);
 * every heap class declared and admissible for its route, and every decoded type admitted as its route's class admits (xref:../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default]; <<req-ssr-heap-slot-types,A decoded value is destroyed once, as its route's class admits>>);
-* lazy state forced, in the element and in each binding (xref:../basics/resources.adoc#req-ssr-heap-lazy-forced[Lazy state is forced before runtime mode]; xref:bindings.adoc#req-ssr-binding-lazy-forced[Lazy state is forced, and threads are idle, before running]);
-* a waiver for every permit, complete and approved by someone other than its author (xref:bindings.adoc#req-ssr-waiver-required[Middleware heap needs a named waiver]; xref:../safety/assurance.adoc#req-ssr-waiver-record[Waivers are recorded and can be found]);
+* lazy state forced, in the element and in each binding (xref:../basics/resources.adoc#req-ssr-heap-lazy-forced[Lazy state is forced before runtime mode]; xref:bindings/lifecycle.adoc#req-ssr-binding-lazy-forced[Lazy state is forced, and threads are idle, before running]);
+* a waiver for every permit, complete and approved by someone other than its author (xref:../basics/resources.adoc#req-ssr-waiver-required[Middleware heap needs a named waiver]; xref:../safety/assurance.adoc#req-ssr-waiver-record[Waivers are recorded and can be found]);
 * QoS that can be honored, means something, and agrees between declarations, and every timing or assurance claim that a route requires admitted under its configuration (<<req-ssr-qos-no-downgrade,QoS is honored or refused, never weakened>>; <<req-ssr-qos-invalid-refused,Meaningless QoS is refused at setup>>; <<req-ssr-qos-consistent-declarations,Two declarations of one route agree>>);
 * integrity levels declared, and every crossing they imply admissible (xref:integrity.adoc#req-ssr-integrity-declared[Each transport declares one integrity level]);
 * all runtime storage placed under the startup-memory policy of the configuration (xref:../basics/resources.adoc#req-ssr-memory-static[ASIL-path storage is static or caller-provided]; xref:../safety/profiles/up-rust-asil-b.adoc#req-ssr-element-configurations[The ASIL path and supported configurations]): on the ASIL path, from static or caller-provided non-heap memory in a no-helper configuration, or from declared startup backing obtained before the transition by an explicitly selected, admitted startup-provisioning helper—and where that selection is an assured startup-provisioning helper admission, with recoverable exhaustion and panic-free cleanup named explicitly and established across every covered startup-backing acquisition and failure-disposition cleanup operation for every transport and route backed by that helper, native-only transports included, in every strict-mode state (xref:../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused]);
@@ -238,7 +238,7 @@ Startup memory that is sealed admits no new setup, so a later initialization nee
 A fault of a transport in runtime mode is recovered by a restart of the whole process, partition or bare-metal firmware-instance reset domain, which a supervisor outside it makes (xref:../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-supervisor-restart[A supervisor outside the process restarts it]), and the restarted instance initializes as <<req-ssr-mode-restart,A restart is an initialization>> states.
 
 *Scoped replacement.*
-This revision replaces the process- and partition-only runtime-lifetime and restart wording of revision 4 of this item for the element, each binding and the Streamer, extending runtime-mode end, fresh-initialization and external recovery scope consistently to bare-metal firmware instances and whole reset domains while preserving all one-way mode, no-rollback and non-reuse duties of revision 4 of this item.
+Revision 5 of this item replaces revision 4 of this item for the element, each binding and the Streamer across processes, partitions and bare-metal firmware-instance whole reset domains.
 --
 
 [horizontal]
@@ -383,19 +383,19 @@ The element *MUST NOT* refuse or change that initialization because the predeces
 *Whole reset domain.*
 Reinitialization after a runtime fault requires the whole-process or whole-partition restart semantics of <<req-ssr-mode-one-way,There is no way back>> and xref:../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-supervisor-restart[A supervisor outside the process restarts it], realized on a bare-metal or multi-participant target as the corresponding reset of the whole reset domain: all relevant users that share ownership of the restarted instance's runtime backing.
 Where a partial reset occurs, such as a producer-only watchdog reset, the element and each binding *MUST NOT* revoke, recycle or overwrite backing storage that is still owned by another core, peer or DMA engine that has not been stopped or quiesced.
-Before reusing or reinitializing shared or cross-participant backing storage after a reset, each binding *MUST* either preserve valid ownership held by every surviving core, peer or DMA engine, or refuse setup by name where those participants have not been stopped or quiesced and the binding cannot establish exclusive recovery (<<req-ssr-mode-init-failure,Initialization failure>>; xref:bindings.adoc#req-ssr-binding-predecessor-cleanup[A binding cleans up after a dead predecessor, in initialization]).
+Before reusing or reinitializing shared or cross-participant backing storage after a reset, each binding *MUST* either preserve valid ownership held by every surviving core, peer or DMA engine, or refuse setup by name where those participants have not been stopped or quiesced and the binding cannot establish exclusive recovery (<<req-ssr-mode-init-failure,Initialization failure>>; xref:bindings/lifecycle.adoc#req-ssr-binding-predecessor-cleanup[A binding cleans up after a dead predecessor, in initialization]).
 
 *What a dead predecessor left.*
-What a binding does with what a dead predecessor left in its middleware, and when, is stated in xref:bindings.adoc#req-ssr-binding-predecessor-cleanup[A binding cleans up after a dead predecessor, in initialization].
+What a binding does with what a dead predecessor left in its middleware, and when, is stated in xref:bindings/lifecycle.adoc#req-ssr-binding-predecessor-cleanup[A binding cleans up after a dead predecessor, in initialization].
 Where a binding refuses setup because it could not recover or remove what a predecessor left, the element returns that refusal as <<req-ssr-mode-init-failure,Initialization failure>> states, and no transport of that binding enters runtime mode.
 
 *Peers that stayed up.*
 In a restart, the element and each binding *MUST NOT* revoke storage that a peer, core or DMA engine that stayed up still retains.
 In a process, partition or firmware instance that stayed up, the element *MUST NOT* need anything from the restarted instance in order to continue (xref:peers.adoc#req-ssr-peer-failure-normal[Peer failure is normal input]).
-A surviving binding's recovery, removal or takeover of what a dead predecessor left is governed by xref:bindings.adoc#req-ssr-binding-predecessor-cleanup[A binding cleans up after a dead predecessor, in initialization]; ordinary release and peer-failure accounting stay as xref:peers.adoc#req-ssr-peer-failure-normal[Peer failure is normal input] and <<req-ssr-release-lease-drop,A lease gives back its slot and nothing else>> state.
+A surviving binding's recovery, removal or takeover of what a dead predecessor left is governed by xref:bindings/lifecycle.adoc#req-ssr-binding-predecessor-cleanup[A binding cleans up after a dead predecessor, in initialization]; ordinary release and peer-failure accounting stay as xref:peers.adoc#req-ssr-peer-failure-normal[Peer failure is normal input] and <<req-ssr-release-lease-drop,A lease gives back its slot and nothing else>> state.
 
 *Scoped replacement.*
-This revision replaces revision 3 of this item for the element and each binding across hosted, partitioned and bare-metal targets, clarifying process, partition and firmware-instance restart lifetime and whole-reset-domain ownership preservation—including forbidding revocation, recycling or overwriting of backing still owned by another core, peer or DMA engine after a partial or producer-only watchdog reset—while preserving every restart, predecessor-cleanup and surviving-peer duty of revision 3 of this item.
+Revision 4 of this item replaces revision 3 of this item for the element and each binding across hosted, partitioned and bare-metal targets.
 --
 
 [horizontal]
@@ -438,7 +438,7 @@ The element *MUST NOT* react to such an event by stopping or suspending another 
 What a gate of the Streamer does on one of its routes is stated in xref:../up-l2/streamer.adoc#req-ssr-streamer-route-gate[Each route has a heap-free gate] and xref:../up-l2/streamer.adoc#req-ssr-streamer-containment[A fault stays on its route].
 
 *Scoped replacement.*
-This revision replaces the process-only termination wording of revision 2 of this item for the element, extending runtime-mode end and unchanged-rule scope to processes, partitions and bare-metal firmware instances while preserving all no-shutdown, destructor-independence and no-degraded-mode duties of revision 2 of this item.
+Revision 3 of this item replaces revision 2 of this item for the element across processes, partitions and bare-metal firmware instances.
 --
 
 [horizontal]
@@ -485,7 +485,7 @@ Each binding that refuses a route whose peer is missing *MUST* refuse it by name
 In runtime mode, the element *MUST* treat a route's missing peer as silence, under the route's deadline.
 
 *Scoped replacement.*
-This revision replaces revision 3 of this item for the element and extends its logical startup-wait bound and expiry-refusal duties to each startup-provisioning helper admitted on the ASIL path, establishing the logical setup-wait bound source for admitted startup-provisioning helpers invoked under <<req-ssr-mode-init-failure,Initialization failure>> while preserving all missing-peer and declared-allocation-domain wait duties of revision 3 of this item unchanged.
+Revision 4 of this item replaces revision 3 of this item for the element and extends its logical startup-wait bound and expiry-refusal duties to each startup-provisioning helper admitted on the ASIL path.
 --
 
 [horizontal]
@@ -571,7 +571,7 @@ Where the item relies on such a frame within a time, bounding the stall is the i
 [[req-ssr-bound-wait]]
 === Every bounded wait has a logical deadline
 
-[.specitem,oft-sid="req~ssr-bound-wait~4",oft-title="Every bounded wait has a logical deadline",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-bound-wait~5",oft-title="Every bounded wait has a logical deadline",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
 --
 *No unbounded blocking.*
 Element code in a runtime operation *MUST NOT* block without a bound, except in a deliberate idle wait that the transport's documented contract supports while no bounded operation, timeout or deadline check is due.
@@ -579,7 +579,8 @@ Element code in a runtime operation *MUST NOT* block without a bound, except in 
 *The idle wait.*
 In such an idle wait, the element:
 
-* *MUST* use a wake protocol that cannot lose the wake that makes work due;
+* *MUST* use a wake protocol that cannot lose the wake that makes work due (xref:../basics/platform.adoc#req-ssr-platform-contract[Every platform backend of the element keeps the platform's rules], "Waits");
+* after a spurious wake, an interruption or a late resumption, *MUST* recheck the expected value and the time before it waits again or returns;
 * *MUST NOT* let the wait stand in for a bounded operation or hide unbounded internal work.
 
 *Every other wait.*
@@ -587,20 +588,20 @@ For every other wait of its own, for a peer, a wake, capacity, a completion or a
 
 * *MUST* give the wait a finite logical deadline and *MUST NOT* intentionally wait beyond it;
 * *MUST* return on a wake, on its deadline, or when the peer it waits for has died;
-* after a spurious wake, an interruption or a late resumption, *MUST* recheck the authoritative state and the time before it waits again or returns.
+* after a spurious wake, an interruption or a late resumption, *MUST* recheck the authoritative state and the time before it waits again or returns (xref:../basics/platform.adoc#req-ssr-platform-contract[Every platform backend of the element keeps the platform's rules], "Waits").
 
 *Waits inside a declared allocation domain.*
-On a serialized route whose declared heap class admits allocation, an acquisition, a destruction or a release can wait inside the allocation domain that the route's declared policy names, such as behind an allocator's lock (xref:../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default]).
-Such a wait is the allocation domain's, not a wait of the element's own, and it cannot observe a deadline.
+On a serialized route whose declared heap class admits Class 3 allocation, or on a route whose binding declares exact enumerated Class 2 permitted middleware acquisition or lifecycle operations under an admitted permit and matching waiver, an admitted allocation, resize, destruction, release or retirement can wait inside the allocation domain that the route's declared policy names, such as behind an allocator's lock (xref:../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default]).
+Such a wait is the allocation domain's, not a wait of the element's own, and it cannot observe a deadline; an unknown wait bound supplies no finite latency bound.
 
 * The element *MUST* admit such a wait only where the route's declared policy states it, and *MUST* show it in the route's report.
-* On a route that requires non-waiting acquisition, no acquisition waits.
-On a route that requires non-waiting release, a release that could wait leaves the path that ended its value as pending cleanup (xref:../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused]).
+* On a route or covered scope that requires non-waiting acquisition, no covered acquisition waits.
+On a route or covered scope that requires non-waiting release, a covered release that could wait leaves the path that ended its value or owner as pending cleanup (xref:../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused]).
 * Each of the two limits its own operation only.
 On a route that does not require non-waiting acquisition, an acquisition's wait runs on the path that performs it.
-On a route that does not require non-waiting release, a release's wait runs on the path that performs it.
+On a route that does not require non-waiting release, a serialized release's wait runs on the path that performs it.
 How long either wait takes is the allocation domain's.
-* It never occurs in a native operation, in the work one causes or in work that a native route shares, as xref:payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path] and <<req-ssr-heap-slot-types,A decoded value is destroyed once, as its route's class admits>> state.
+* Outside exact enumerated Class 2 permitted middleware operations admitted under xref:payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path], an allocation-domain wait never occurs in a native operation, in the work one causes or in work that a native route shares, as xref:payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path] and <<req-ssr-heap-slot-types,A decoded value is destroyed once, as its route's class admits>> state.
 * The element *MUST NOT* hold a lock or exclusion of its own across such a wait, in an acquisition or in a release that no destruction reaches; for a destruction and what it reaches, <<req-ssr-heap-slot-types,A decoded value is destroyed once, as its route's class admits>> states the same.
 
 It changes no logical deadline.
@@ -615,7 +616,7 @@ A wait inside a declared allocation domain and pending cleanup are the only wait
 They cover none of the following:
 
 * a wait of the element's own, such as a completion or an overflow wait;
-* a wait in a binding or callback call outside the declared allocation domain (xref:bindings.adoc#req-ssr-binding-bounded[A binding bounds its own work and its waits]);
+* a wait in a binding or callback call outside the declared allocation domain (xref:bindings/lifecycle.adoc#req-ssr-binding-bounded[A binding bounds its own work and its waits]);
 * a worker loop;
 * a lock or other primitive shared with another process (<<req-ssr-bound-no-cross-process-lock,No lock shared with another process>>).
 
@@ -634,10 +635,12 @@ The element *MUST* state, in the contract of each operation that takes a deadlin
 
 * A wait's timeout and a setup bound are compared with the platform's monotonic clock.
 The acceptance event is the observation of the awaited state.
-* An RPC call's TTL is compared in wall time from the request's creation (xref:bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed]).
+* An RPC call's TTL is compared in wall time from the request's creation (xref:route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed]).
 The acceptance event is the element's completion of the call with a response that its wire check accepted (xref:../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it]).
 
 For every logical deadline in the element, a wait's timeout, an RPC call's TTL and a setup bound alike, the deadline decides the outcome.
+If a read of the clock required by a still-pending bounded operation fails before the deadline is reached—whether its declared deadline uses monotonic time (including a monotonic reading that steps back, without reinterpreting ordinary wall-clock adjustment as monotonic rollback) or wall time (such as a pending RPC call's wall-clock TTL deadline with no arriving frame)—the element *MUST* end that still-pending bounded operation as expired and count it, exposing that terminal outcome when the operation next runs so later clock recovery does not allow a later completion or response to complete that ended operation, while keeping any result already committed before the failure (xref:../basics/platform.adoc#req-ssr-platform-contract[Every platform backend of the element keeps the platform's rules], "Clock reads").
+The message-TTL check of a received, taken or forwarded frame whose TTL is greater than 0 is a distinct operation that keeps its separate unreadable-clock refusal cause—ending a pending call on a failed deadline read adds no second count or frame refusal—and a non-RPC frame whose TTL is 0 needs no clock reading (xref:route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed]).
 
 *Physical timing.*
 A finite bound on when the caller physically resumes, or on when a callback or reaction runs, is a separate timing claim.
@@ -649,10 +652,13 @@ The element *MUST* refuse it at setup where the route's binding cannot bound it,
 
 *Idle waiters.*
 The element *MUST NOT* let idle waiters wake each other.
+
+*Scoped replacement.*
+Revision 5 of this item replaces revision 4 of this item for the element across all configurations.
 --
 
 [horizontal]
-ID:: `+req~ssr-bound-wait~4+`
+ID:: `+req~ssr-bound-wait~5+`
 ASIL:: B
 Allocated to:: the element
 Verification:: test, heap-window, fault-injection, review
@@ -662,6 +668,8 @@ Verification:: test, heap-window, fault-injection, review
 ** A deadline that passes while the caller is not running, reported as its outcome.
 ** A result committed before the deadline and observed after it, kept.
 ** A completion first offered after the deadline, refused, with the expiry reported.
+** A still-pending bounded operation whose required monotonic clock read fails or steps back before its deadline passes: ended as expired and counted, exposed when the operation next runs, with no later completion accepted after clock recovery (while any result already committed before the failure is kept).
+** A pending RPC call with a positive TTL and no arriving frame whose required wall-clock deadline read fails before the TTL passes: ended as expired and counted, exposed when the operation next runs, and later wall-clock recovery followed by a valid response arriving before the original TTL expires does not complete that ended call (while preserving any result already committed before the failure, distinct from a received frame's positive-TTL unreadable-clock refusal with no second count or spurious frame refusal, preserving non-RPC TTL-0 clock independence, and without treating ordinary wall-clock adjustment as monotonic rollback).
 ** An idle wait woken by the arrival that makes work due.
 ** An operation whose deadline passes while the release of what it ended is pending, reporting its outcome without waiting for that release.
 ** On a route that requires neither non-waiting guarantee, an acquisition and a release that wait inside the declared allocation domain, with the operation's outcome decided by its deadline and the wait shown in the route's report.
@@ -735,23 +743,30 @@ Runtime resource retention, fixed-table lease returns, isolated release services
 [[req-ssr-release-none]]
 === Nothing is released in runtime mode
 
-[.specitem,oft-sid="req~ssr-release-none~4",oft-title="Nothing is released in runtime mode",oft-needs="impl,utest",oft-tags="SafetyUpRustCore,SafetyBinding"]
+[.specitem,oft-sid="req~ssr-release-none~5",oft-title="Nothing is released in runtime mode",oft-needs="impl,utest",oft-tags="SafetyUpRustCore,SafetyBinding"]
 --
-In runtime mode the element *MUST* keep each route, role, slot table, binding resource, worker and transport allocated and attached for the life of the process, partition or firmware instance.
-In runtime mode each binding *MUST* keep its resources, its workers and its transport allocated and attached for the life of the process, partition or firmware instance.
+In runtime mode the element *MUST* keep each route, role, slot table, startup region, permanent binding endpoint or service resource, worker and transport allocated and attached for the life of the process, partition or firmware instance.
+In runtime mode each binding *MUST* keep its permanent endpoint, service, port, node, arena, worker and transport infrastructure allocated and attached for the life of the process, partition or firmware instance.
 
 * The element *MUST* keep each worker created during initialization running and *MUST NOT* let one be joined in runtime mode.
 * Each binding *MUST* keep each of its workers created during initialization running and *MUST NOT* let one be joined in runtime mode.
+
+*Finite-lifetime local middleware connection and view retirement.*
+As a narrow exception to permanent attachment of binding resources, a binding *MAY* retire and release separately owned, separately charged, finite-lifetime local middleware connection, local-view or descriptor resources in runtime mode only where:
+
+* every live, held, pending and in-service local dependency on that connection incarnation has ended with synchronized quiescence;
+* the retirement is explicitly enumerated in the binding's admitted Class 2 lifecycle policy and finite resource envelope (xref:../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default]);
+* permanent infrastructure (transports, ports, nodes, services, outer arenas, own workers, routes, tables and sealed startup backing) remains retained, and no live held backing or peer-owned predecessor backing is freed or revoked.
 
 *The Streamer.*
 What the Streamer's routes and gates, and the workers of the Streamer binary, keep in runtime mode is stated with the Streamer (xref:../up-l2/streamer.adoc#req-ssr-streamer-route-lock[Routes and subscriptions are locked at activation]; xref:../up-l2/streamer.adoc#req-ssr-streamer-route-gate[Each route has a heap-free gate]; xref:../up-l2/streamer.adoc#req-ssr-streamer-workers[Workers are fixed at initialization]).
 
 *Scoped replacement.*
-This revision replaces the process-only lifetime wording of revision 3 of this item for the element and each binding, extending runtime retention scope consistently to processes, partitions and bare-metal firmware instances while preserving all resource-retention, attachment and worker-non-joining duties of revision 3 of this item unchanged.
+Revision 5 of this item replaces revision 4 of this item for the element and each binding across hosted, partitioned and bare-metal targets.
 --
 
 [horizontal]
-ID:: `+req~ssr-release-none~4+`
+ID:: `+req~ssr-release-none~5+`
 ASIL:: B
 Allocated to:: the element; each binding, for its resources, its workers and its transport
 Verification:: compile-fail (for the Streamer, a delete after activation), review (retention for the life of the process, partition or firmware instance)
@@ -764,7 +779,7 @@ So disabling a route remains compatible with retaining its runtime storage.
 [[req-ssr-release-lease-drop]]
 === A lease gives back its slot and nothing else
 
-[.specitem,oft-sid="req~ssr-release-lease-drop~7",oft-title="A lease gives back its slot and nothing else",oft-needs="impl,utest",oft-tags="SafetyUpRustCore,SafetyBinding"]
+[.specitem,oft-sid="req~ssr-release-lease-drop~8",oft-title="A lease gives back its slot and nothing else",oft-needs="impl,utest",oft-tags="SafetyUpRustCore,SafetyBinding"]
 --
 *The drop.*
 The element *MUST* have the drop of a per-message lease (a received message, an RPC call, a request, a parked frame, a loan) give the lease's slot back to a fixed table exactly once:
@@ -778,7 +793,8 @@ The element *MUST NOT* let its own work in the drop block or panic, or take a lo
 A lock-free retry is allowed only as <<req-ssr-bound-work,Work per call is bounded by setup data>> states for each lock-free retry loop of the element.
 
 *Native routes.*
-On a native route the element *MUST NOT* let the drop do anything else: the drop frees no heap, cannot panic and never waits.
+On a native route the element *MUST NOT* let its own drop or hand-off work do anything else: element drop and hand-off acquire and release no heap, cannot panic and never wait.
+Any separately admitted Class 2 middleware deferred lifecycle work runs only after hand-off under its admitted permit and policy without releasing live backing or permanent infrastructure (xref:bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]).
 
 *Heap-free routes.*
 On a serialized route whose heap class is none, the drop frees no heap.
@@ -812,19 +828,19 @@ A destruction in progress, or pending on a release service, is not a completed o
 The rest of this item binds the element for every release service and all pending cleanup, a binding's deferred return included, and each binding for its deferred return: each for its part.
 
 *The release service.*
-Each for its part, the element and each binding *MUST* create each release service that it uses, a binding's mechanism for its deferred return included, during initialization, and run it as an autonomous service for the life of the process, partition or firmware instance (<<req-ssr-release-none,Nothing is released in runtime mode>>), with hand-off capacity fixed at setup.
+Each for its part, the element and each binding *MUST* create each release service that it uses, a binding's mechanism for its deferred return included, during initialization, and run it as an autonomous service for the life of the process, partition or firmware instance (<<req-ssr-release-none,Nothing is released in runtime mode>>), with pre-reserved owner-return representation fixed at setup.
 
-* Each for its part, the element and each binding *MUST* size a route's capacity, its slots together with that hand-off capacity, to cover every value the route can own at once, counting a hand-off in progress, a value queued or in service and a value whose lease was forgotten.
-* Each for its part, they *MUST NOT* let the service acquire heap memory, and *MUST* have it perform only the destructions and slot returns handed to it, with autonomous progress that does not depend on the next application call.
+* Each for its part, the element and each binding *MUST* pre-reserve return representation and capacity covering the full aggregate budget of every owner the route or shared port can hold at once—counting acquisition reservations, refused frames, held owners, hand-offs in progress, queued or in-service returns and forgotten owners—so that no admitted owner can face a second fallible hand-off queue refusal; any separately retained finite local connection or view resource is charged distinctly from sample/owner capacity and never holds completed sample credit.
+* Each for its part, they *MUST NOT* let own service code acquire heap memory (any permitted Class 2 middleware lifecycle work inside deferred cleanup stays confined to its exact permit and policy), and *MUST* have the service perform only the destructions and owner returns handed to it, with autonomous progress that does not depend on the next application call.
 * Neither a generic caller main-loop pump that relies on later application calls to drive cleanup nor merely placing a blocking destructor in a timer interrupt service routine or in another execution context satisfies this requirement.
-* Each for its part, they *MUST* bound the service's own work for each value, the hand-off, dispatch, bookkeeping and the change of charge, as <<req-ssr-bound-work,Work per call is bounded by setup data>> states.
+* Each for its part, they *MUST* bound the service's own work for each value or owner, the hand-off, dispatch, bookkeeping and the change of charge, as <<req-ssr-bound-work,Work per call is bounded by setup data>> states.
 
 *Pending cleanup.*
-A value handed to a release service, and a retained owner or the binding's own allocation for a frame handed to a binding's deferred return (xref:bindings.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]), is _pending cleanup_ from its hand-off until its release completes.
-Pending cleanup is ownership awaiting release, neither a completed release nor unfinished traffic.
+A value handed to a release service, and a retained owner or the binding's own allocation for a frame handed to a binding's deferred return (xref:bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]), is _pending cleanup_ from its hand-off until actual release or physical sample return completes.
+Pending cleanup is ownership awaiting completion, neither a completed release nor unfinished traffic; hand-off, destructor return, physical offset publication before full in-cell completion, and finite dormant connection retention remain distinct states.
 
 *A wait without a deadline.*
-Each for its part, the element and each binding *MAY* let pending cleanup wait without a finite logical deadline, and only for the dependency that its policy names, such as the lock of an allocation domain or of the middleware's port.
+Each for its part, the element and each binding *MAY* let pending cleanup wait without a finite logical deadline, and only for the dependency that its policy names, such as the lock of an allocation domain, while preserving full isolation from protected traffic, arrival, health and unrelated returns.
 
 * A release handed to the service contains no unbounded computation of its own, which the evidence for non-waiting release establishes.
 * Each for its part, they *MUST NOT* let pending cleanup wait for a lock or other primitive shared with another process, or for another process's progress (<<req-ssr-bound-no-cross-process-lock,No lock shared with another process>>).
@@ -833,21 +849,21 @@ A supported configuration's package can establish a finite cleanup deadline only
 A deadline decides the outcome of the operation that ended the value (<<req-ssr-bound-wait,Every bounded wait has a logical deadline>>), never whether or when its cleanup completes.
 
 *Ownership and charge.*
-Each for its part, the element and each binding *MUST* pass ownership to pending cleanup exactly once, and *MUST* change its route's charge and its count of completed releases only when the release completes.
+Each for its part, the element and each binding *MUST* pass whole ownership to pending cleanup exactly once, and *MUST* restore its route's or shared port's sample/owner charge and increment its count of completed releases once only when actual release or return completes.
 
-* Each for its part, the element and each binding *MUST NOT* start a pending or partly completed release again as a new destruction.
+* Each for its part, the element and each binding *MUST NOT* start, steal or replay a pending, paused or partly completed release again as a new destruction or publication.
 * They *MUST NOT* let an observer, on a timeout or otherwise, revoke its owner, end its release, reuse its storage, report it complete or free its backing or any runtime infrastructure.
 
 *Isolation.*
-While pending cleanup waits, or if it never completes, the element and each binding, each for its part, *MUST NOT* let it hold or occupy a lock, an exclusion section, an execution context, a worker, a task, an interrupt context or any other resource that the element needs for:
+While pending cleanup waits, pauses or never completes, the element and each binding, each for its part, *MUST NOT* let it hold or occupy a lock, an exclusion section, a lock-backed atomic emulation, a shared blocking wake or report path, an execution context, a worker, a task, an interrupt context or any other resource that the element or binding needs for:
 
-* a bounded operation, a drop or a hand-off;
+* a bounded operation, a caller receive or send with genuine remaining capacity, a drop or a hand-off;
 * arrival, deadline, expiry and peer-failure accounting;
 * health and capacity observation; or
 * the return of any owner whose release does not itself need the dependency that the stalled release waits for.
 
-They *MUST* keep this isolation transitively, through the allocation domain's locks—any admitted serialized owned-value runtime adapter acting within its wire or allocation-provider role and its reached dependencies included—the middleware's port locks, the service's dispatch and wake paths, shared exclusion and every callback that the release can reach.
-Neither a separate thread nor merely placing a blocking destructor in a timer interrupt service routine or in another execution context is by itself this isolation.
+They *MUST* keep this isolation transitively, through the allocation domain's locks—any admitted serialized owned-value runtime adapter acting within its wire or allocation-provider role and its reached dependencies included—any middleware port or retirement lock, the service's dispatch, atomic and wake paths, shared exclusion and every callback that the release can reach.
+Neither a separate thread, a short critical section, nor merely placing a blocking destructor in a timer interrupt service routine or in another execution context is by itself this isolation.
 
 The exception in the last entry reaches only an owner whose own release needs the same dependency, the one that the stalled release's policy names.
 What a survivor's operations, accounting, health reports and other owners' returns may wait for after a peer's failure is stated in xref:peers.adoc#req-ssr-peer-failure-normal[Peer failure is normal input].
@@ -867,14 +883,14 @@ On a route that requires non-waiting release it never shows as a drop that waits
 The hand-off to a release service or to a binding's deferred return holds ownership awaiting release, not unread traffic, so it is not a second receive queue.
 
 *Bindings.*
-The duties of a binding's frame destructor are stated in xref:bindings.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do].
+The duties of a binding's frame destructor are stated in xref:bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do].
 
 *Scoped replacement.*
-This revision replaces revision 6 of this item for the element and each binding across hosted, partitioned and bare-metal or no-OS targets and all configurations, incorporating serialized owned-value runtime adapter release paths strictly within their wire or allocation-provider roles, clarifying inline proven non-waiting release versus an initialization-created autonomous release service whose progress does not depend on the next application call and cannot be satisfied by a generic caller main-loop pump or by merely placing a blocking destructor in a timer interrupt service routine or another execution context, requiring setup refusal by name where a platform or composition cannot establish that autonomous service and transitive isolation while keeping ordinary serialized routes with a disclosed waiting route-specific cleanup path separately admissible, and preserving all ownership, capacity-charge, finite-deadline-evidence, non-duplication, non-revocation and infrastructure-retention duties of revision 6 of this item.
+Revision 8 of this item replaces revision 7 of this item for the element and each binding across hosted, partitioned and bare-metal or no-OS targets and all configurations.
 --
 
 [horizontal]
-ID:: `+req~ssr-release-lease-drop~7+`
+ID:: `+req~ssr-release-lease-drop~8+`
 ASIL:: B
 Allocated to:: the element; each binding, for its deferred return
 Verification:: heap-window, test, miri, review
@@ -938,7 +954,7 @@ So its route counts it until then, and a destruction that stalls shows as pressu
 _Deferred return of a retained owner._
 Where a middleware's own release of a retained owner can wait, the return is deferred.
 The drop hands the retained owner over without waiting and returns, and the binding's deferred return completes the release.
-A stalled return shows as counted capacity pressure, never as a drop that waits (xref:bindings.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]).
+A stalled return shows as counted capacity pressure, never as a drop that waits (xref:bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]).
 
 _Completion deadlines._
 Moving a wait off the drop does not bound it, and does not by itself isolate it.
@@ -965,10 +981,10 @@ Returning a preallocated loan never frees the backing it lives in (xref:payload-
 [[req-ssr-heap-slot-types]]
 === A decoded value is destroyed once, as its route's class admits
 
-[.specitem,oft-sid="req~ssr-heap-slot-types~5",oft-title="A decoded value is destroyed once, as its route's class admits",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-heap-slot-types~6",oft-title="A decoded value is destroyed once, as its route's class admits",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
 --
 *Native routes.*
-On a native route, the element *MUST* refuse at setup a message type whose values run a destructor when they end, wherever it decodes into a startup slot.
+On a native route, the element *MUST* refuse at setup a message type whose values run a destructor when they end, wherever it decodes into a startup slot; no wrapper or middleware permit reclassification licenses a native payload destructor.
 So overwriting a slot in runtime mode never runs a destructor there.
 
 *Heap-free routes.*
@@ -986,8 +1002,8 @@ On a serialized route whose declared heap class admits allocation, a type whose 
 * Destroying its values frees what the route's wire, binding or allocation provider—including any admitted serialized owned-value runtime adapter acting strictly within its wire or allocation-provider role to produce, resize or release serialized message-owned values (xref:../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default])—allocated, under the declared policy.
 
 *What a route requires.*
-Where a route requires panic-free cleanup or non-waiting release—including panic-free cleanup required as an explicit claim dependency for covered assured helper scope (xref:../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused])—a type on it is admitted, or the route is refused by name, as xref:../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused] states: the guarantee has to be established for the type with the route's wires, binding and allocation provider, including any admitted serialized owned-value runtime adapter acting within its wire or allocation-provider role and every reached dependency.
-Where neither the route nor a covered assured helper scope requires those stronger guarantees, the element *MUST NOT* refuse ordinary serialized destruction for their absence.
+Where a route requires panic-free cleanup or non-waiting release on its route-wide operations—or where an assured helper admission requires panic-free cleanup as an explicit claim dependency across the helper's actual transitive operations on affected routes (xref:../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused])—each covered type and operation is admitted, or the route or setup is refused by name, as xref:../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused] states: the guarantee has to be established across the exact covered scope (actual helper-transitive operations for helper-scoped claims, or full route operations for route-wide claims), including any admitted serialized owned-value runtime adapter acting within its wire or allocation-provider role and every reached dependency.
+Where neither the route nor a covered helper-transitive scope requires those stronger guarantees, the element *MUST NOT* refuse ordinary serialized destruction for their absence.
 
 *Never in native work.*
 The element *MUST NOT* run the ending of an owned value—one produced, resized or released via an admitted serialized owned-value runtime adapter included—its destructor, its release and a wait for either included, in a native operation, in the work one causes or in work that a native route shares.
@@ -1025,8 +1041,8 @@ The element *MUST* call it only with its own invariants restored and while holdi
 So none of these leaves element state inconsistent or adds an element lock to a wait.
 
 *Capacity and charge.*
-How a route's capacity covers a value whose destruction is in progress or pending, how the value stays owned and charged, and is not reported as released, until its destruction completes, and how a destruction that stalls or fails shows as capacity pressure, in every transition and wherever the destruction runs, is stated in <<req-ssr-release-lease-drop,A lease gives back its slot and nothing else>>, clause "Every decoded value", with what a release service, pending cleanup and a retained owner add.
-In destroying a value, the element *MUST* return its slot to the fixed table and *MUST NOT* release any other runtime resource.
+How a route's capacity covers a value whose destruction or frame return is in progress or pending, how the value or owner stays owned and charged—and is not reported as released—until actual destruction or physical return completes, and how a destruction or return that stalls or fails shows as capacity pressure, in every transition and wherever it runs, is stated in <<req-ssr-release-lease-drop,A lease gives back its slot and nothing else>>, clause "Every decoded value", with what a release service, pending cleanup and a retained owner add.
+Fixed element slots and permanent runtime infrastructure remain distinct from declared external value or sample cleanup and from any separately charged finite local middleware connection or view resources (<<req-ssr-release-none,Nothing is released in runtime mode>>): in destroying a value, the element *MUST* return its slot to the fixed table and *MUST NOT* release any other runtime resource.
 
 *No reuse while owned.*
 The element *MUST NOT* reuse a slot while its value is still owned:
@@ -1036,11 +1052,11 @@ The element *MUST NOT* reuse a slot while its value is still owned:
 * The element *MUST NOT* let a destruction that stalls or fails make a slot reusable early.
 
 *Scoped replacement.*
-This revision replaces revision 4 of this item for the element across all configurations, incorporating serialized message-owned values produced, resized or released via an admitted serialized owned-value runtime adapter acting strictly within its wire or allocation-provider role into exactly-once destruction, the non-native, non-shared ending-path requirement and setup refusal, outcome, identity and deadline decisions preceding and remaining unchanged by destruction, restoring element invariants with no element lock or exclusion held across external destruction, and panic-free cleanup admission for covered assured helper scope, while preserving ordinary serialized destruction without imposing unrequested stronger guarantees by default and preserving all other duties of revision 4 of this item.
+Revision 6 of this item replaces revision 5 of this item for the element across all configurations.
 --
 
 [horizontal]
-ID:: `+req~ssr-heap-slot-types~5+`
+ID:: `+req~ssr-heap-slot-types~6+`
 ASIL:: B
 Allocated to:: the element
 Verification:: test, heap-window, review
@@ -1102,7 +1118,7 @@ Waiting and panicking are different properties, and neither follows from ownersh
 
 An ordinary allocator's release can take a lock that waits.
 On a route that does not require non-waiting release, that wait is the declared policy's, on a path of that route: the path that ended the value or, where that path is native or shared work, a later operation of the same route.
-A route that requires non-waiting release moves a possibly waiting destruction off that path to an initialization-created autonomous release service, in the same way as a retained owner's deferred return (xref:bindings.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]).
+A route that requires non-waiting release moves a possibly waiting destruction off that path to an initialization-created autonomous release service, in the same way as a retained owner's deferred return (xref:bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]).
 
 That hand-off to the route's release service holds ownership awaiting destruction, not unread traffic, so it is not a second receive queue.
 Deferral does not bound the release.
@@ -1167,7 +1183,7 @@ Priority and TTL stay per message.
 
 * Reliability, overflow and history belong to the route: on one transport, every declaration of one route agrees on them (<<req-ssr-qos-consistent-declarations,Two declarations of one route agree>>).
 * Depth is the capacity of the declaring endpoint's queue: the number of frames that it holds before the overflow policy applies.
-* A deadline is the declaring receive endpoint's monitoring of arrivals (xref:bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored]).
+* A deadline is the declaring receive endpoint's monitoring of arrivals (xref:route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored]).
 * Whether priority is required is a demand on the capability of the route's binding.
 
 *A deadline or `+event_only()+`.*
@@ -1186,7 +1202,7 @@ A detector route of the E2E wire is a receive route that selects the E2E wire an
 * The element *MUST* refuse at setup, in every state of strict mode and at every integrity level, a detector route of the E2E wire that declares `+event_only()+` or no deadline, naming the route and the setting (xref:../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-e2e-protection[The integrator decides which routes need end-to-end protection]).
 * The element *MUST* refuse such a route that gives a deadline together with `+event_only()+`, as it refuses any other.
 * The route's deadline is the timeout of its end-to-end detection.
-The element monitors it as xref:bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored] states; that the E2E wire keeps no timeout of its own is stated in xref:wires/e2e.adoc#req-ssr-e2e-detects[The E2E wire detects each fault].
+The element monitors it as xref:route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored] states; that the E2E wire keeps no timeout of its own is stated in xref:wires/e2e.adoc#req-ssr-e2e-detects[The E2E wire detects each fault].
 * An RPC client's response route is no detector route: the E2E wire keeps no receiving slot for it (xref:wires/e2e.adoc#req-ssr-e2e-receiver-state[E2E receiving state is one fixed slot per declared data ID]), and each call ends by its TTL (xref:../up-l2/api.adoc#req-ssr-peer-rpc-ends[RPC calls always end]).
 The clauses on a deadline or `+event_only()+` apply to it.
 * In strict mode's Enforce and Locked states, the element *MUST* refuse at setup, as a forbidden finding (xref:../safety/elements/up-rust/strict-mode.adoc#req-ssr-strict-states[Strict mode has four states]), at every integrity level, an RPC client's response route that selects the E2E wire and declares neither, naming the route and the setting.
@@ -1245,7 +1261,7 @@ Otherwise the element *MUST* refuse the route at setup, naming the route, the cl
 * Apart from the refusal that the last entry states for strict mode's Enforce and Locked states, the element *MUST NOT* refuse a route that requires only functional QoS for want of an optional timing bound or assurance scope.
 * Where a configuration offers no finite bound for an endpoint, the element *MUST* still operate and report functionally on routes admitted under this item.
 The first and last entries state which routes setup refuses.
-* In strict mode's Enforce and Locked states, the element *MUST* refuse at setup, as a forbidden finding (xref:../safety/elements/up-rust/strict-mode.adoc#req-ssr-strict-states[Strict mode has four states]), a route that declares a deadline and a reaction budget where its detection bound exceeds that budget or no finite detection bound is established for it (xref:bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored]; xref:../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-timing-budgets[Timing claims rest on a supported configuration, and the item's budgets are the integrator's]).
+* In strict mode's Enforce and Locked states, the element *MUST* refuse at setup, as a forbidden finding (xref:../safety/elements/up-rust/strict-mode.adoc#req-ssr-strict-states[Strict mode has four states]), a route that declares a deadline and a reaction budget where its detection bound exceeds that budget or no finite detection bound is established for it (xref:route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored]; xref:../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-timing-budgets[Timing claims rest on a supported configuration, and the item's budgets are the integrator's]).
 In the Report state, the element *MUST* report such a route as that finding (xref:../safety/elements/up-rust/strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run]) and *MUST NOT* refuse it for that finding.
 A declared reaction budget is by itself no requirement of a finite timing bound in the sense of the first entry.
 
@@ -1288,7 +1304,7 @@ Granting a required stronger claim without its evidence would be a silent downgr
 [[req-ssr-qos-overflow]]
 === Overflow acts as declared
 
-[.specitem,oft-sid="req~ssr-qos-overflow~3",oft-title="Overflow acts as declared",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-qos-overflow~4",oft-title="Overflow acts as declared",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
 --
 *The policy.*
 In runtime mode the element *MUST* ensure that a full route applies exactly its declared overflow policy (drop the oldest, drop the newest, or wait within a bound).
@@ -1298,7 +1314,8 @@ The element *MUST* count every discard observable to it or to the route's bindin
 The element *MUST* ensure that choosing and applying the policy, waiting and counting acquire and release no heap memory.
 
 *Native and heap-free routes.*
-On a native route, and on any route whose heap class is none, the element *MUST* ensure that a discard releases nothing.
+On a native route, and on any route whose heap class is none, the element *MUST* ensure that its own code acquires and releases no heap memory on a discard, decides and counts the discard before ownership ends, releases no route, table or runtime infrastructure, and hands any discarded or evicted retained frame's whole owner once through the route's and binding's pre-reserved return contract (xref:bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]; <<req-ssr-release-lease-drop,A lease gives back its slot and nothing else>>), keeping the owner charged until actual return completes.
+Any separately admitted Class 2 middleware lifecycle work remains strictly bounded by its permit and policy and never runs as part of deciding or counting the overflow.
 
 *Routes that declare allocation.*
 On a serialized route whose declared heap class admits allocation, the policy ends ownership of one of these:
@@ -1307,15 +1324,18 @@ On a serialized route whose declared heap class admits allocation, the policy en
 * a refused newest frame;
 * a waiting sender's frame whose bound ran out.
 
-That ownership is released exactly once as <<req-ssr-heap-slot-types,A decoded value is destroyed once, as its route's class admits>> and xref:bindings.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do] state.
-The element *MUST* ensure that this release is the only heap use an overflow causes, and that it releases no route, table or other runtime resource.
+That ownership is released exactly once as <<req-ssr-heap-slot-types,A decoded value is destroyed once, as its route's class admits>> and xref:bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do] state, after the discard decision and count are recorded.
+The element *MUST* ensure that this release is the only heap use an overflow causes in its own or Class 3 path, and that it releases no route, table or other runtime resource.
 
 *Discards the binding cannot observe.*
-If a discard occurs entirely inside middleware and the binding cannot observe it, the element *MUST* explicitly disclose that limitation in the route's report and make no claim there to count it (xref:bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]).
+If a discard occurs entirely inside middleware and the binding cannot observe it, the element *MUST* explicitly disclose that limitation in the route's report and make no claim there to count it (xref:route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]).
+
+*Scoped replacement.*
+Revision 4 of this item replaces revision 3 of this item for the element across all configurations.
 --
 
 [horizontal]
-ID:: `+req~ssr-qos-overflow~3+`
+ID:: `+req~ssr-qos-overflow~4+`
 ASIL:: B
 Allocated to:: the element
 Verification:: test, heap-window
@@ -1346,7 +1366,7 @@ Six QoS declarations cannot be honored as written, and the element *MUST* refuse
 
 * a zero deadline;
 * a deadline under 1,024 ns;
-* a deadline on a pull route whose binding cannot report arrivals (xref:bindings.adoc#req-ssr-binding-arrival-reports[A binding reports each arrival within the latency that it declares, and each event as what it is]);
+* a deadline on a pull route whose binding cannot report arrivals (xref:bindings/interface.adoc#req-ssr-binding-arrival-reports[A binding reports each arrival within the latency that it declares, and each event as what it is]);
 * a deadline shorter than the route's binding's declared arrival latency;
 * a wait policy with a zero timeout;
 * history on an RPC route.

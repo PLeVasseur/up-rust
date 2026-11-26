@@ -47,14 +47,15 @@ Requiring it in the element would make protection a condition even of routes tha
 [[req-ssr-e2e-wraps-any-wire]]
 == The E2E wire wraps any wire and leaves its bytes alone
 
-[.specitem,oft-sid="req~ssr-e2e-wraps-any-wire~5",oft-title="The E2E wire wraps any wire and leaves its bytes alone",oft-needs="impl,utest",oft-tags="SafetyE2eWire"]
+[.specitem,oft-sid="req~ssr-e2e-wraps-any-wire~6",oft-title="The E2E wire wraps any wire and leaves its bytes alone",oft-needs="impl,utest",oft-tags="SafetyE2eWire,SafetyUpRustCore"]
 --
 The E2E wire, `+E2e<W>+`, *MUST* wrap any ordinary wire `+W+` that meets its wire contract on its own, for the same message type.
+Where `+W+` is the native wire, the E2E wire wraps it only as the native protection composition, as the clause "The native protection composition" states.
 
 *The header.*
 The E2E wire *MUST* add a header, 32 bytes on a topic and 48 on an RPC route, in the formats of <<req-ssr-e2e-header-format,The E2E header has one documented format>>.
 In this E2E protection contract, a topic is a route of published messages or of notifications.
-The header *MUST* carry a data ID, a counter, its sender's incarnation, the frame's length, and a CRC over every other header field and the inner payload.
+The header *MUST* carry a data ID, a counter, its sender's incarnation, the frame's length, and a CRC over every other header field and the inner payload; under the native protection composition, the CRC covers the inner value's meaningful spans in place of the inner payload.
 A method header also carries the fields that <<req-ssr-e2e-header-format,The E2E header has one documented format>> adds.
 
 *The inner wire.*
@@ -64,6 +65,7 @@ The E2E wire *MUST* leave the inner wire's encoded bytes unchanged.
 
 * The E2E wire *MUST* state its own wire identity, and its own payload encoding from the private-use range.
 * Its maximum encoded length *MUST* include the header, and it *MUST* be exact when the inner wire is.
+Under the native protection composition it is E, and exact: on a response route a Value's actual extent is E, and a Control's or a Failed response's is H.
 * The E2E wire *MUST NOT* add heap use of its own, and *MUST* state the inner wire's heap claim for each direction.
 
 *Two wires, two contracts.*
@@ -84,12 +86,41 @@ The value that an accepted frame decodes to still depends on the input alone, an
 * *The order of its writes.* A serialized wire writes its encoding once, in order.
 The E2E wire *MAY* instead write its header after the inner payload, which its CRC covers.
 The inner payload is still written once, in order, directly into the storage that carries the frame: this permission allows no second encoding of it and no copy of it.
+
+Under the native protection composition, the E2E wire meets none of the duties that this clause takes from those two items: for that composition only, the in-place and view duties of the clause "The native protection composition" replace them.
+
+*The native protection composition.*
+The native protection composition is the E2E wire wrapping the native wire.
+On a route that selects it:
+
+* *Identity.* Its frames *MUST* carry the composition's own payload encoding identifier, which the E2E wire *MUST* state from the private-use range, and which is the E2E wire's encoding on that route.
+The route stays a native route: its native agreement names that identifier, the inner value has no second identifier on the wire, and the value's type, complete layout and ABI are agreed and compared as on any native route (xref:native.adoc#req-ssr-native-agreement[A native type is read only under its exactly agreed layout]).
+* *The header.* The composition *MUST* use the two header formats of <<req-ssr-e2e-header-format,The E2E header has one documented format>> unchanged, 32 bytes on a topic and 48 on an RPC route, and the header's length field *MUST* give the whole protected extent of the frame.
+* *Extents.* With H the header's length, and A and N the inner type's alignment and size, the inner offset I is H rounded up to a multiple of A, and the value extent E is I + N, each computed with checked arithmetic.
+The element *MUST* give the outer extent as the payload length of each frame that it sends, so that the frame's physical header declares it; P is the payload length that a frame's physical header declares.
+N stays the type's size wherever a native type's size is declared or reported (xref:native.adoc#req-ssr-native-type[A native payload type holds its whole value in one fixed layout], "Size").
+* *Alignment.* The route's declared payload alignment is A, so that its binding places the outer payload at a multiple of A in every mapping: the element *MUST* refuse at setup, naming the route, a route that selects the composition and declares another payload alignment. For a value, the element also checks the inner value's actual address (xref:../integrity.adoc#req-ssr-integrity-checked-at-admission[In-place frames are checked once, at admission]).
+* *The gap.* In a value-carrying frame (a topic or request frame, or a Value response, each of outer extent E), the inner alignment gap — the bytes from H to I — exists only where A does not divide H; an H-only Control or Failed response has outer extent H and contains no inner alignment gap.
+For each value-carrying frame that contains this gap, the element *MUST* initialize the bytes from H to I before sending (xref:native.adoc#req-ssr-native-in-place[A native payload is written and read where it is carried, or its route is refused], "Sending"); the CRC excludes them, and they carry no meaning.
+Any remaining bytes of the physical sample outside a frame's outer extent (such as a binding complement, tail, or bytes relinquished when a loan is shortened to H) stay the binding's to initialize (xref:../bindings/storage.adoc#req-ssr-binding-initialized-extent[A sample's bytes are initialized before a path needs them, each by the part that owns it]).
+* *A value of size zero.* Where N is 0, E is I: the outer payload is present, and its extent is never zero.
+A view of a value of size zero still needs an address that is not null and is a multiple of A.
+* *The admitted set.* The outer extents that a route admits are E on a topic's or a request's route, and E and H on a response route.
+* *The shape selector.* The shape selector *MUST* give the value branch where P is E and E is not H, and the header-only branch where P is H and H is not E.
+Where P, E and H are equal, on a response route, it reads the result and the status fields inside the H bytes, and gives the value branch where they read as a Value's pair (<<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>, "Shapes of a protected native response"), and otherwise the header-only branch.
+On a topic's or a request's route the only shape is a value.
+The selector is a documented function of P, of those two fields where P, E and H are equal, and of the composition's constants E, H, N and A, and of nothing else; in the element's evaluation, before it gives the frame to the E2E wire, the result decides only which of the element's checks run before the CRC (xref:../integrity.adoc#req-ssr-integrity-checked-at-admission[In-place frames are checked once, at admission]), and in the E2E wire's own evaluation it also decides the CRC's input and, on an RPC route, the row of the shape table that the frame must form (<<req-ssr-e2e-detects,The E2E wire detects each fault>>, "Under the native protection composition").
+* *Coverage.* The CRC *MUST* cover the header fields other than the CRC, then the inner value's meaningful spans: ranges of the type that its supplier controls, ordered, not overlapping and always initialized, tied to the complete type, layout, ABI and protection identity, which together cover every meaningful field, recursively.
+Native padding and the gap are no CRC input, and no safe callback and no span list that a frame carries supplies the spans.
+For a 16-byte record with a `+u8+` at 0 and a `+u64+` at 8, the spans are the bytes from 0 to 1 and from 8 to 16.
+* *Refused at setup.* The element *MUST* refuse at setup, naming the route and the type, a route that selects the composition for a type, a union among them, for which it cannot establish complete coverage; the type stays a native type for every route that does not select the composition.
+* *In place.* The value is initialized once in its final storage at I (xref:native.adoc#req-ssr-native-in-place[A native payload is written and read where it is carried, or its route is refused]) and read through a checked, read-only view inside the frame's retained ownership (xref:../integrity.adoc#req-ssr-integrity-checked-at-admission[In-place frames are checked once, at admission]); the composition makes no encoding, no decoding and no copy of the value.
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-wraps-any-wire~5+`
+ID:: `+req~ssr-e2e-wraps-any-wire~6+`
 ASIL:: B
-Allocated to:: the E2E wire
+Allocated to:: the E2E wire; the element, for giving the outer extent as the payload length of each frame that it sends under the native protection composition and initializing the inner alignment gap from H to I of each value-carrying frame that contains one, and for refusing at setup a route that selects the native protection composition and declares a payload alignment other than A, or that selects it for a type whose complete coverage it cannot establish
 Verification:: test, heap-window
 * *test*
 ** The sequenced wire contract suite on the E2E wire, over a serialized wire and over a test wire.
@@ -99,19 +130,30 @@ Verification:: test, heap-window
 ** Each inner wire of these cases passing the ordinary wire contract suite on its own.
 ** The duties of the two serialized-wire items that the E2E wire keeps, on the E2E wire itself: its largest encoding and an exact size against the bytes written; where it states a smallest encoding, no encoding that it writes shorter; a value too large for the route's bound refused, with nothing sent and the value unchanged; a value left unchanged by each encode; a value that the inner wire cannot represent, an error with nothing sent; an accepted frame decoded into a slot that held each of several earlier values, with the same value each time and each earlier value ended exactly once; a refused frame, and a frame whose inner decode fails, each leaving a valid value in the slot and nothing half-owned; a decoded value used after its frame was returned.
 ** The header written after the inner payload: that payload written once, at the place in the frame's storage where it is carried, with no second encoding and no copy of it.
+** Under the native protection composition, I and E for each of these, as header length, alignment and size: 32, 8 and 16, giving 32 and 48; 48, 8 and 16, giving 48 and 64; 32 or 48, 64 and 64, giving 64 and 128, with an inner alignment gap from 32 or from 48 to 64 in a value-carrying frame; 48, 64 and 0, giving 64 and 64, with an inner alignment gap from 48 to 64 initialized by the element and excluded from the CRC in a value-carrying frame (including a Value response), and with outer extent 48 and no inner alignment gap in an H-only Control or Failed response (whose physical sample complement or tail stays the binding's to initialize); and 48, 1 and 0, giving 48 and 48, with no inner alignment gap.
+** The shape selector on each admitted extent and, where E and H are equal, on a Value's pair and on every other pair, with the same branch given by every evaluation of it on the same bytes.
+** The CRC of a 16-byte record with a `+u8+` at 0 and a `+u64+` at 8, over the header fields and the spans from 0 to 1 and from 8 to 16: unchanged by a change of padding or of the gap only.
+** A union with no always-initialized spans: a route that selects the composition for it refused at setup by name, and the same type admitted as an ordinary native type on a route that does not select it.
+** A route that selects the native protection composition for an inner type of alignment A and declares a payload alignment other than A: refused at setup by the element, naming the route.
+** The composition's maximum encoded length, E, stated as exact.
 
 *Rationale.*
 Wrapping preserves the inner wire as a separate choice, and the wrapper can claim only the heap behavior and size guarantees that the combined encoding supports.
 
+_The native protection composition._
+A native route gives an owner-bound view and takes no staged copy, so the serialized duties of an owned decode do not fit it.
+The composition keeps the capability: the value is initialized once in its final storage and checked in place, and its padding, which has no meaning, is left out of the CRC.
+A type whose coverage cannot be established is refused for this composition only, and stays an ordinary native type.
+
 [[req-ssr-e2e-header-format]]
 == The E2E header has one documented format
 
-[.specitem,oft-sid="req~ssr-e2e-header-format~3",oft-title="The E2E header has one documented format",oft-needs="impl,utest",oft-tags="SafetyE2eWire"]
+[.specitem,oft-sid="req~ssr-e2e-header-format~4",oft-title="The E2E header has one documented format",oft-needs="impl,utest,uman",oft-tags="SafetyE2eWire"]
 --
 The E2E wire's headers *MUST* have two fixed formats, each with a 64-bit CRC, documented with the crate:
 
 * a 32-byte data header for topics;
-* a 48-byte method header for RPC routes, which adds a Source ID, a message type, a result and a status.
+* a 48-byte method header for RPC routes, which adds a Source ID, a message type, a result, a status, a refusal-kind byte (offset 32) and seven reserved zero octets (offsets 33 through 39).
 
 The record *MUST* cover:
 
@@ -120,30 +162,48 @@ The record *MUST* cover:
 * the CRC's polynomial, initial value, reflection and final XOR;
 * known-answer vectors for each header and the CRC;
 * the CRC's Hamming distance at the largest frame the wire admits, from which an integrator works out each route's residual error rate.
+
+For the native protection composition (<<req-ssr-e2e-wraps-any-wire,The E2E wire wraps any wire and leaves its bytes alone>>, "The native protection composition"), the record *MUST* also cover:
+
+* the CRC's input order: the header fields other than the CRC, in their documented order, then the inner value's meaningful spans in ascending order;
+* how the meaningful spans of each type are stated, and that they leave out the type's padding and the gap;
+* the table of the shapes of a protected native response, with the result, the status, the refusal-kind byte (offset 32) and the seven reserved zero octets (offsets 33 through 39) of each, and the value of each result, the result of a Failed response included (<<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>, "Shapes of a protected native response");
+* the largest extent that the composition supports;
+* known-answer vectors for the composition, among them a padded type, a type of size zero and an over-aligned type;
+* the basis of its residual-error figure: the CRC's Hamming distance at the largest covered input that the composition admits;
+* the protection's limits: that the CRC is no authentication, and which fields of the message header the check of a frame's data ID leaves unprotected (<<req-ssr-e2e-data-id,One data ID per sender and route>>).
+
+The common numerical header and CRC parameters are xref:e2e-profile-v1.adoc#req-ssr-e2e-common-profile-v1[The E2E wire uses one numerical header and CRC record].
+The native record, maximum extent, meaningful-span definition, closed shapes, vectors and residual basis are xref:e2e-profile-v1.adoc#req-ssr-e2e-native-profile-v1[The native composition uses profile 1].
+The E2E wire's supplier *MUST* identify immutable revisions of those records in the wire's crate documentation.
+Serialized compositions retain their own identifiers, format extent and detail rules (for ordinary responses and wire refusal answers), maximum extents, vectors and residual bases; they acquire neither the native identifier, its extent limit nor a universal header-only serialized refusal rule.
+
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-header-format~3+`
+ID:: `+req~ssr-e2e-header-format~4+`
 ASIL:: B
-Allocated to:: the E2E wire
-Verification:: test (the known-answer vectors, encoded and decoded), review (the stated Hamming distance, against the CRC's published properties)
+Allocated to:: the E2E wire; its supplier, for the crate documentation's immutable record references
+Verification:: test (the known-answer vectors, encoded and decoded, those of the native protection composition for a padded type, a type of size zero and an over-aligned type among them), review (the stated Hamming distance, against the CRC's published properties; the record's table of shapes and its result values, against <<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>)
 
 *Rationale.*
 A fixed, documented header permits independent implementations to check the same protected bytes.
 Undetected header corruption remains part of the residual error analysis.
+For the native protection composition the record also fixes what the CRC reads and in which order, and the values that tell a Value, a Control and a Failed response apart, so that an independent implementation checks the same bytes and the same shapes.
 
 
 [[req-ssr-e2e-detects]]
 == The E2E wire detects each fault
 
-[.specitem,oft-sid="req~ssr-e2e-detects~7",oft-title="The E2E wire detects each fault",oft-needs="impl,utest",oft-tags="SafetyE2eWire"]
+[.specitem,oft-sid="req~ssr-e2e-detects~8",oft-title="The E2E wire detects each fault",oft-needs="impl,utest",oft-tags="SafetyE2eWire"]
 --
 *Header, CRC and data ID first.*
 Decoding through the E2E wire *MUST* first check each frame's header, its CRC and its data ID.
 
 * The E2E wire *MUST* refuse as corrupt a frame whose length field does not match its size, or whose CRC does not match.
 * A frame whose data ID was not declared is refused as <<req-ssr-e2e-data-id,One data ID per sender and route>> states.
-* Either refusal *MUST NOT* change any state.
+* A frame whose data ID was declared and differs from the expected data ID that the element gives the wire for it (<<req-ssr-e2e-data-id,One data ID per sender and route>>, "The expected data ID") *MUST* be refused as an identity mismatch.
+* None of these refusals changes any state: the E2E wire *MUST NOT* change any state for one of them, and for an identity mismatch it *MUST NOT* take the slot's try-lock, so that such a frame is never contended, starts or extends no run, and moves no window, reference or incarnation.
 
 *Method fields.*
 The E2E wire *MUST* check a request's method fields before its counter, *MUST* refuse as corrupt a request that fails them, and *MUST NOT* change any state for it.
@@ -151,7 +211,13 @@ What a request carries in them is stated in <<req-ssr-e2e-rpc-echo,An E2E respon
 
 *Corrupt comes first.*
 The E2E wire *MUST* refuse as corrupt each frame that it finds corrupt, whatever data ID the frame names.
-It refuses a frame as an undeclared data ID only where it does not find the frame corrupt.
+It refuses a frame as an undeclared data ID only where it does not find the frame corrupt, and as an identity mismatch only where it neither finds the frame corrupt nor refuses it as an undeclared data ID.
+So the first of these that applies names the refusal: corrupt; undeclared data ID; identity mismatch; then the counter, the window and the incarnation rules, or at a client the remaining conditions of <<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>.
+
+*Under the native protection composition.*
+On a route that selects the native protection composition (<<req-ssr-e2e-wraps-any-wire,The E2E wire wraps any wire and leaves its bytes alone>>, "The native protection composition"), the corruption-class checks are: the header's length field against the outer extent; the CRC, over the header fields and, where the shape selector gives the value branch, the value's meaningful spans; on an RPC route, the seven reserved method-header bytes (offsets 33 through 39); a request's method fields; and, on an RPC route, that the verified result, status and refusal-kind byte (offset 32) form a row of the table of <<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>, "Shapes of a protected native response", for the shape that the selector gives.
+The E2E wire *MUST* refuse as corrupt a frame that fails one of them, and *MUST* evaluate the selector itself, on the same bytes that the element acquired; it is given no branch.
+An accepting verdict names the verified shape: a Value, a Control or a Failed response.
 
 *The counter.*
 On every route but a response route, the E2E wire, as the receiver, then judges the counter, for each declared sender:
@@ -165,16 +231,17 @@ A response is judged by <<req-ssr-e2e-rpc-echo,An E2E response answers exactly i
 *After the checks.*
 
 * A frame that passes these checks and then fails the inner wire's decode *MUST* have advanced the reference.
+Under the native protection composition, no inner decode and no native check follow these checks (xref:../integrity.adoc#req-ssr-integrity-checked-at-admission[In-place frames are checked once, at admission]).
 * Each refusal *MUST* name what failed, without heap and without panicking.
 * Which refused requests are answered, and how, is stated in <<req-ssr-e2e-refusal-answered,A refused request is answered, final or advisory>> and xref:../../up-l2/api.adoc#req-ssr-peer-rpc-undecodable-answered[An undecodable request is answered].
 
 *No timeout of its own.*
 The E2E wire *MUST NOT* keep a timeout of its own: it judges only the frames that it is given.
-How the element requires a detector route's deadline at setup, and monitors it as the timeout of end-to-end detection, is stated in xref:../runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup] and xref:../bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored].
+How the element requires a detector route's deadline at setup, and monitors it as the timeout of end-to-end detection, is stated in xref:../runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup] and xref:../route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored].
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-detects~7+`
+ID:: `+req~ssr-e2e-detects~8+`
 ASIL:: B
 Allocated to:: the E2E wire
 Verification:: test, fault-injection, heap-window, review
@@ -186,6 +253,10 @@ Verification:: test, fault-injection, heap-window, review
 ** Each header check refuses, and changes no state.
 ** A frame that passes and then fails the inner decode advances the reference, and a later copy of it is refused as a repeat.
 ** With the receiver's last counter at exactly `+resync_frames+`, a restart is not refused as a repeat.
+** On a request route, a frame whose admitted metadata names declared sender B and whose intact header carries declared sender A's distinct data ID: refused as an identity mismatch, with the states and the figures of A and B unchanged, and a later genuine frame of A with the same counter admitted; the same frame as a candidate for a replay of A: refused as an identity mismatch, with A's window untouched.
+** The same frame with corrupt method fields, and with a corrupt CRC: refused as corrupt, not as an identity mismatch, and changing no state.
+** A frame from declared source B whose header carries an undeclared data ID: refused as an undeclared data ID, as before.
+** Under the native protection composition, where E and H differ: a frame of extent E with a refusal's result, and one of extent H with a Value's result, each refused as corrupt; a frame of extent E whose header's length field gives H, refused as corrupt.
 * *fault-injection*: a byte corrupted between hops; a torn copy on copy route.
 * *review*: the E2E wire keeps no timeout of its own.
 ISO 26262:: 6-Annex D.2.4 (part-clause numbers only)
@@ -194,7 +265,12 @@ ISO 26262:: 6-Annex D.2.4 (part-clause numbers only)
 Checking framing and integrity before changing receiver state keeps a corrupt header from becoming a valid sequence observation.
 An undetected corruption remains a residual.
 
-A wire that is given no route context cannot time a silence, so the route's deadline monitor does.
+A wire that is given no route context but the expected data ID cannot time a silence, so the route's deadline monitor does.
+
+_The expected data ID._
+A frame's metadata can name one sender while its intact header carries another declared sender's data ID.
+Comparing the header's data ID with the one that the frame's attributed source derives ties the protection to that source.
+Membership still comes first, so every published outcome for an undeclared data ID stays, and the new refusal changes no state, so it cannot move another sender's window.
 
 [[req-ssr-e2e-resync]]
 == A restart resynchronizes, stale frames are refused, and no arrival order locks a sender out
@@ -358,7 +434,7 @@ A separate floor preserves the evidence needed for final refusal answers.
 [[req-ssr-e2e-rpc-echo]]
 == An E2E response answers exactly its call
 
-[.specitem,oft-sid="req~ssr-e2e-rpc-echo~3",oft-title="An E2E response answers exactly its call",oft-needs="impl,utest",oft-tags="SafetyE2eWire,SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-e2e-rpc-echo~4",oft-title="An E2E response answers exactly its call",oft-needs="impl,utest",oft-tags="SafetyE2eWire,SafetyUpRustCore"]
 --
 On an RPC route, the E2E wire *MUST* use the method header of <<req-ssr-e2e-header-format,The E2E header has one documented format>>.
 
@@ -376,13 +452,15 @@ At a client, the E2E wire *MUST* accept a response that meets all of these condi
 * its length, reserved bytes and CRC are intact;
 * its type is response and its result agrees with its status;
 * its data ID is a server the client declares;
+* its data ID is the expected data ID that the element derives for it, from its admitted source and the call's method (<<req-ssr-e2e-data-id,One data ID per sender and route>>);
 * its Source ID is the client's own data ID;
 * its incarnation is the client's own;
 * its counter is the call's own, compared per call and not as a sequence over responses;
 * its status is the response's commstatus.
 
 *Refusal at a client.*
-The E2E wire *MUST* name the cause of each such refusal: corrupt, undeclared data ID, misaddressed, stale, wrong call or status mismatch.
+The E2E wire *MUST* name the cause of each such refusal: corrupt, undeclared data ID, identity mismatch, misaddressed, stale, wrong call or status mismatch.
+A response refused as an identity mismatch completes nothing, and its call stays open (xref:../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it]).
 A copy that another server answers is refused as an undeclared data ID when the client declares one server for the method.
 
 *Several declared servers.*
@@ -392,14 +470,65 @@ The element's own checks of a response still apply (xref:../../up-l2/api.adoc#re
 *A response with no E2E header.*
 How the element refuses, names and counts a response with no E2E header on an RPC client's response route that selects the E2E wire is stated in <<req-ssr-e2e-refusal-counted,End-to-end refusals are named, and counted once>>.
 
+*Shapes of a protected native response.*
+On an RPC route that selects the native protection composition (<<req-ssr-e2e-wraps-any-wire,The E2E wire wraps any wire and leaves its bytes alone>>, "The native protection composition"), a response has one of three shapes.
+All three are frames of the method's one response wire, all carry the composition's encoding identifier, and each is checked by the E2E wire before it has any effect:
+
+[cols="2,4,2,2,3,3,3,4",options="header"]
+|===
+| Shape | When | Outer extent | Value | Result | Status | Refusal-kind byte (offset 32) | CRC input
+
+| Value
+| Success
+| E
+| At I
+| `+normal+`
+| `+Ok+`
+| 0
+| The header fields, then the value's meaningful spans
+
+| Control
+| A refusal answer of the E2E wire (<<req-ssr-e2e-refusal-answered,A refused request is answered, final or advisory>>)
+| H
+| None
+| 2, final, or 3, advisory
+| `+Aborted+`
+| The refusal's kind
+| The header fields
+
+| Failed
+| Every other response whose commstatus is not `+Ok+`, an application's own `+Aborted+` and the element's `+InvalidArgument+` answers included
+| H
+| None
+| The error result that the header's record gives such a response
+| That commstatus
+| 0
+| The header fields
+|===
+
+* *Every other combination is corrupt*: a result, a status and a refusal-kind byte (offset 32) that form no row of this table for the branch that the shape selector gives, or any nonzero byte in the seven reserved bytes (offsets 33 through 39).
+Among them: a result of 2 or 3 with a status other than `+Aborted+`; a Failed response's error result with `+Ok+`; a refusal-kind byte (offset 32) other than 0 outside a Control; a kind that the header's record does not define; and a Value's result and status on the header-only branch, or another shape's on the value branch.
+* *The result of a Failed response* is the error result value that the header's record (<<req-ssr-e2e-header-format,The E2E header has one documented format>>) gives a response whose status is not `+Ok+` and that is not a refusal answer (result 1 in xref:e2e-profile-v1.adoc#req-ssr-e2e-common-profile-v1[The E2E wire uses one numerical header and CRC record]); the composition adds no result value.
+An application's `+Aborted+` is a Failed response (result 1, refusal-kind byte 0) and a refusal answer is a Control (result 2 or 3, defined nonzero refusal kind), so a client tells them apart by the result.
+* *No value is made up.* A response that carries no value is a Control or a Failed response, and no wire is added for it.
+* *A failed response carries no detail payload.* On such a route, the element *MUST* send a failed response as a Failed shape, with no UStatus payload, and at a client *MUST* complete the call with the response's commstatus, decode no UStatus from the protected header, and build no value.
+For the element, as service provider and as service consumer on an RPC route that selects the native protection composition, and for the payload of a failed response there only, this item replaces two recommendations of xref:../../basics/error_model.adoc[uProtocol Error Model (UStatus)]: that of `+dsn~service-error-model-error-response~1+`, that a service provider populate the response's payload with a UStatus, and that of `+dsn~service-error-model-failed-rpc~1+`, that a service consumer try to extract a UStatus from it.
+The duties of both rules stay: a failed execution sets a commstatus other than `+Ok+`, and a consumer treats such a response as a failed call.
+Other compositions keep their detail behaviour.
+* *Detail inside the value is a Value.* A service that wants typed outcome detail on this composition carries it as fields of the value and answers `+Ok+`: that is a Value, and not a Failed response; a service that needs a response other than `+Ok+` with detail selects a serialized inner wire.
+* *A value of size zero.* Where N is 0 and I is H, a Value and a header-only response have the same extent, and the shape selector gives the branch: a verified `+normal+` with `+Ok+` is a present value of size zero, a Control or a Failed response is no value, and an absent outer payload has no E2E header (<<req-ssr-e2e-refusal-counted,End-to-end refusals are named, and counted once>>).
+* *Requests and topics* have the Value shape only; a method with no request value uses a type of size zero.
+* *Writing a header-only response.* On a lending binding, the element invokes xref:../bindings/storage.adoc#req-ssr-binding-loan-sizing[A lending binding declares whether a transmit loan's payload extent can be shortened]: on a binding whose held loan can be shortened to H (with H among its declared supported resulting extents), the element *MUST* shorten the payload of a Control or a Failed response to H, and the binding zeroes every surrendered byte before sending; whenever shortening the held loan to H is unavailable—whether the binding declares fixed-size loans or declares shortenable loans whose supported resulting extents exclude H—the element *MUST* ask for a fresh transmit loan at exact length H.
+* *Echo and state are unchanged.* Every answer echoes its request's tag; the wire classes final and advisory; and the element sends the class unchanged, tries a refusal answer once and counts one that it cannot send (<<req-ssr-e2e-refusal-answered,A refused request is answered, final or advisory>>).
+
 *One response wire per method.*
 On an RPC route that selects the E2E wire, the element *MUST* provide one response wire per method.
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-rpc-echo~3+`
+ID:: `+req~ssr-e2e-rpc-echo~4+`
 ASIL:: B
-Allocated to:: the E2E wire; the element, for one response wire per method
+Allocated to:: the E2E wire; the element, for one response wire per method, and, on an RPC route that selects the native protection composition, for sending a failed response as a Failed shape with no detail payload, for completing a call with a Failed response's commstatus with no UStatus decoded, and for writing a header-only response at length H
 Verification:: test, heap-window
 * *test*
 ** Each acceptance condition: a response that meets all of them accepted, and one that fails each refused, its cause named.
@@ -408,23 +537,159 @@ Verification:: test, heap-window
 ** A copy that another server answers.
 ** An answer from another declared server to a misaddressed copy, accepted where the client declares several servers for the method.
 ** One response wire per method, which the element provides: on a route that selects the E2E wire, a response that names another payload encoding reaching no wire and refused, as <<req-ssr-e2e-refusal-counted,End-to-end refusals are named, and counted once>> states.
+** A response that the element's call correlation has admitted, with admitted source S1 and a header that carries declared server S2's distinct data ID: refused as an identity mismatch at the client, its call kept open.
+** A response from another declared server whose metadata and data ID agree, on a call that the element's correlation does not tie to one server: accepted, the published limitation; on a call tied to one peer, the element's correlation refuses it first.
+** Under the native protection composition: a success with a 16-byte value, a Value of extent E; a final refusal, a Control of extent H; an advisory refusal, a Control, then the real response, a Value; a response whose commstatus is not `+Ok+`, a Failed response of extent H with no value read.
+** An application's handler failing with `+Aborted+`: a Failed response with the record's error result for it and a refusal-kind byte (offset 32) of 0; a refusal answer of the wire: a Control with result 2 or 3 and a kind; the two told apart by the result.
+** A Failed response under the composition: sent with no UStatus payload, and completed at the client with its commstatus, with no UStatus decoded from the header.
+** A type of size zero with I equal to H: a success, a refusal answer and a failed response, all of extent H; the success taken on the value branch and accepted as a present value of size zero, the other two taken on the header-only branch, with no layout check and no value.
+** A Control or a Failed response written on a binding whose loan can be shortened to H, shortened to H (with surrendered bytes zeroed and held storage unmoved), and on one where shortening the held loan to H is unavailable—both a fixed-size loan binding and a shortenable loan binding whose declared supported resulting extents exclude H—asked for at exact length H.
 
 *Rationale.*
 A response sequence alone does not identify the outstanding call.
 Echoing the protected request identity ties the answer to that call.
 The protection rests on one response wire per method: a response under a second wire's encoding would reach that wire and escape the E2E wire's check.
 
+_Three shapes._
+A refusal answer, an `+InvalidArgument+` answer and a failed response carry no application value, and one extent for every response would force an author to make one up, refuse a shorter answer or add a second response wire.
+Three shapes of the one response wire, with one closed table, keep every answer protected and every value checked.
+The two error-model rules that the composition specializes are recommendations, so the specialization takes away no duty.
+
 [[req-ssr-e2e-data-id]]
 == One data ID per sender and route
 
-[.specitem,oft-sid="req~ssr-e2e-data-id~5",oft-title="One data ID per sender and route",oft-needs="impl,utest",oft-tags="SafetyE2eWire,SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-e2e-data-id~6",oft-title="One data ID per sender and route",oft-needs="impl,utest,uman",oft-tags="SafetyE2eWire,SafetyUpRustCore"]
 --
 *Derivation.*
 The E2E wire *MUST* ensure that each sender on a route has its own data ID, derived the same way on both sides from deployment data, by one documented function of the sender's URI, the route's resource ID, the message type, and the route's fixed sink where it has one: a notification's destination, a request's method.
+The route's locality context is a further argument of that function (the clause "One canonical form").
+For each kind of message, the four inputs are these, and the receiver takes them as the last column states; of them, only the source comes from the frame:
+
+[cols="2,3,2,2,2,4",options="header"]
+|===
+| Kind | Sender's URI | Resource ID | Type | Fixed sink | Where the receiver takes them
+
+| A published message
+| The publisher: the message's source
+| The topic's
+| Publish
+| None
+| The source from the frame's admitted metadata; the resource and the type from the receive route
+
+| A notification
+| The notifier: the message's source
+| The notification's
+| Notification
+| The destination: the message's sink
+| The source from the frame's admitted metadata; the resource, the type and the sink from the receive route, whose sink is the receiver's own declared address
+
+| An RPC request
+| The client: the request's source, its reply-to address
+| The method's
+| RPC request
+| The method: the request's sink
+| The source from the frame's admitted metadata; the resource, the type and the sink from the server's route
+
+| An RPC response
+| The server: the response's source, the invoked method
+| The method's
+| RPC response
+| None
+| The source from the frame's admitted metadata; the resource and the type from the call's method
+|===
+
+A response's data ID identifies the server and the method.
+The caller's reply-to address, which is a response's sink, is no input: a client *MUST NOT* add it as its route's fixed sink, because the server derives one data ID for all its callers.
+The Source ID field keeps its use: a request carries the client's data ID there, and a response echoes it (<<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>).
+
+*One canonical form.*
+The element *MUST* use the function and canonical forms of xref:e2e-profile-v1.adoc#req-ssr-e2e-data-id-profile-v1[Data-ID derivation 1 has one canonical byte sequence].
+The element's supplier *MUST* identify an immutable revision of that record and its vectors in the element's crate documentation beside the header record (<<req-ssr-e2e-header-format,The E2E header has one documented format>>).
+The element *MUST* apply the following context rules:
+
+* *A declared locality context.* An empty authority name means local, and the deployment data of each route that selects the E2E wire declare the route's _locality context_: the one authority name that an empty authority stands for on that route, or that it stands for none.
+The declaration is part of each sending and receiving role's deployment data.
+For every sending and receiving role on a route that selects the E2E wire, an explicit declaration that no authority stands for empty (`none`) is a complete value; the element *MUST NOT* treat a missing or omitted locality declaration as `none` or default an invalid declaration to it, and *MUST* refuse at setup, naming the route and role, any missing, invalid or uncanonicalizable required local locality declaration (xref:../../basics/configurations.adoc#req-ssr-config-validated[Deployment data is validated in full]; xref:../../basics/configurations.adoc#req-ssr-config-one-path[Direct construction and deployment data are one path]).
+For a sender relation whose effective derivation inputs can contain an empty authority, the sender and receiver declarations agree as complete canonical values; explicit-only relations need no such equality.
+The element *MUST* give the derivation function that declaration as an explicit argument.
+Before derivation, an empty authority in the sender's URI, and in the fixed sink where the kind has one, is replaced by the context's name; where the context declares none, it stays empty on both sides.
+* *A setup check where a part can know.* The element *MUST* refuse at setup, by name, a route that selects the E2E wire where the canonical authority name that the element is configured with differs from the canonical locality context that the route declares while an input of the element's role on that route has an empty authority — including where the element is configured with a nonempty canonical authority name while the route's locality context is explicitly declared `none` (a nonempty configured authority differs from explicit `none`, and explicit `none` equals only explicit `none`).
+An element configured with no authority name relies on the declared route context; that reliance does not exempt any sending or receiving role from complete valid declarations.
+Where the element holds both declarations for a sender relation that admits empty-authority derivation, it *MUST* refuse the route at setup by name if their complete canonical locality values differ; explicit `none` equals only explicit `none`.
+* *No empty authority across contexts.* On a route whose sender and receiver lie in different locality contexts, the inputs carry explicit authority names, in the frames' metadata and in both sides' deployment data, and a receiver *MUST NOT* complete a received empty authority with its own name.
+* *One spelling.* The derivation *MUST* compare authority names as exact strings, in the canonical form that the derivation record states for each admitted kind of authority: a registered name, which the UUri rules already restrict to lower case (xref:../../basics/uri.adoc[UUri]), an IPv4 address, and an IP literal with its hexadecimal digits in lower case.
+
+*Complete declarations at a receiver.*
+This clause states setup checks kept distinct from runtime admission below.
+For each declared sender relation of a receiving role, _empty-authority derivation_ is possible if any input that can reach the derivation for that relation has an empty authority: the declared or admitted source or a kind-applicable fixed sink (a Notification's destination or an RPC request's method).
+A declared sender relation is _explicit-only_ only when both its declared sender UUri and any kind-applicable fixed sink carry explicit nonempty authorities (and effective admission enforces that explicit source).
+The effective domain is the domain permitted by metadata admission, declared-source checks and the route or call configuration together, not a label on the route or declaration.
+A Response's caller sink and a Publish's optional sink (absent or uStreamer-routed with nonempty authority and wildcard fields under `dsn~up-attributes-publish-sink~2` in xref:../../basics/uattributes.adoc[UAttributes]) are excluded inputs and do not trigger this condition.
+
+Before enabling the receiving role, the element *MUST* account for every declared sender relation and determine whether that relation permits empty-authority derivation.
+For each relation that permits it, the element *MUST* hold the receiver's route locality declaration and that sending role's route locality declaration, and *MUST* bind the supplied declaration to the actual declared sending role, source, route resource, message kind and applicable fixed sink.
+The element *MUST* refuse the receiving role at setup, naming the role and affected sender, for a missing, invalid or ambiguous required declaration, including failed canonicalization or a declaration bound to another role or tuple.
+As under "One canonical form", explicit `none` is a complete value; the element *MUST NOT* treat an omitted declaration as `none` or default an invalid declaration to it.
+
+For every applicable relation, the element *MUST* compare complete canonical locality values under the derivation record and *MUST* refuse the receiving role at setup by name if they differ: explicit `none` equals only explicit `none`, and named contexts equal only equal canonical names.
+The element *MUST NOT* substitute equal data IDs for this comparison.
+An enforced explicit-only relation needs no context equality merely because another sender on the receiving role admits empty-authority derivation; a mixed set of explicit cross-context senders and equal-context empty-authority senders is permitted.
+On a mixed-sender Request or Notification receiving route that shares one fixed sink, preserving cross-context explicit-only sender relations without requiring sender/receiver context equality requires an explicit (nonempty) fixed sink alongside explicit declared sender UUris; where that shared fixed sink has an empty authority, every declared sender relation on that route admits empty-authority derivation and requires complete agreeing locality declarations.
+
+The element *MUST NOT* exempt a relation merely because its declaration carries an explicit label while the effective admission path permits an empty derivation input, and *MUST NOT* use a computed or received data ID to select a relation's declaration or to partition ambiguous relations.
+Where admitted metadata and configured route inputs cannot reliably distinguish declared sender relations before derivation, the element *MUST* refuse the ambiguous setup configuration rather than partition relations by hash.
+No canonicalization or setup declaration makes a frame pass a raw metadata or declared-source filter that it otherwise fails.
+
+These setup duties bind the element in every strict-mode state, for serialized inner wires and native composition, for topics, Notifications, Requests and Responses, including an RPC client without an E2E receiving slot.
+The element *MUST NOT* reuse a successful local check after the checked role inputs, effective admission domain, sender set or supplied declarations change, and *MUST* keep the receiving role disabled until setup checks those changed values.
+This permits no setup change in runtime mode (xref:../../basics/resources.adoc#req-ssr-mode-no-setup-at-runtime[Setup is impossible in runtime mode]).
+A supplied peer declaration is integrator deployment data; its comparison does not attest that the remote role applied it or detect a later remote change.
+This clause gives a sending role no receiver-roster duty; its local declaration and configured-authority checks still apply.
+
+*Pre-substitution declared-sender membership.*
+All locality declarations above are setup data, and no name is looked up at runtime.
+After the binding's envelope checks, the element's metadata admission (including its filters) and peer classification (xref:../peers.adoc#req-ssr-peer-stale-rejected[Stale peers are rejected]; xref:../peers.adoc#req-ssr-peer-admission[Undeclared peers cannot lock out declared ones]) have admitted a frame — and, for a Response, after the element has also successfully tied the response to the current tenure of its call as xref:../../up-l2/api.adoc#req-ssr-peer-rpc-correlation[A response reaches only its own call] requires — the element *MUST* make the applicable pre-substitution declared-sender membership check below before its TTL check (xref:../route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed]), before its payload encoding, unprotected and protected-native preflight checks, before substituting any locality context into a received derivation input, and before deriving an expected data ID.
+A frame refused by an earlier envelope, metadata, peer or Response correlation check gets no check under this clause.
+This additional gate is distinct from ordinary early peer classification: it neither relaxes any restriction of xref:../peers.adoc#req-ssr-peer-admission[Undeclared peers cannot lock out declared ones] nor permits a peer-table entry that that item forbids, and it neither requires a per-method receive route nor permits an unprotected call-slot lookup before protected Response correlation.
+
+Wherever either the frame's uncompleted source UUri or a kind-applicable fixed sink (on a Notification or Request route) has an empty authority, the element *MUST* establish that the frame's uncompleted source UUri matches a declared sender relation for that receiving role, bound to the route's or tied call's actual derivation inputs (route resource, message kind and applicable fixed sink — for a Response, the matched call's method), whose required complete-declaration agreement passed at setup:
+
+* This membership check *MUST* use exact field equality of the uncompleted `UUri` under xref:../../basics/uri.adoc[UUri], with no wildcards; it uses neither text nor serialization equality and applies no canonicalization or substitution to manufacture a match.
+* Neither the substituted authority, nor a union of declarations across different methods, nor a received or computed data ID establishes membership or selects another method; in particular, a received source with an empty authority *MUST NOT* match an explicitly named declared sender by filling its authority.
+* Where a kind-applicable fixed sink on a Request or Notification route has an empty authority, this same pre-substitution membership check applies even when the received frame's source UUri carries an explicit authority.
+* If the frame's uncompleted source UUri matches no such declared sender relation, the element *MUST* refuse and count the frame once on its route under the undeclared-source cause (not in the E2E counter, not as `+unprotected+`, and not under a TTL, native shape or agreement, or undeclared-data-ID cause) and *MUST* make no later TTL, encoding, unprotected or protected-native preflight check for it, derive no expected data ID, invoke no E2E payload check, allocate or mutate no E2E receiving state or figures, and send no wire refusal answer or `+InvalidArgument+` answer.
+The element *MUST* immediately hand off the refused frame's whole owner once under the route's and binding's pre-reserved return contract (xref:../runtime.adoc#req-ssr-release-lease-drop[A lease gives back its slot and nothing else]; xref:../bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]), keeping the owner charged until actual return completes; on a Request it gives the application no means to answer (xref:../../up-l2/api.adoc#req-ssr-peer-rpc-undecodable-answered[An undecodable request is answered]), and on a Response successfully tied to its current call the required call last-refusal bookkeeping, arrival-claim return, advisory-answer precedence and continued openness for another copy are stated in xref:../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it].
+An earlier ordinary peer refusal or a failed Response tenure tie records nothing in any call; call bookkeeping is distinct from E2E receiving state, and an RPC client continues to keep no E2E receiving slot (<<req-ssr-e2e-receiver-state,E2E receiving state is one fixed slot per declared data ID>>).
+* Where no received derivation input has an empty authority — that is, the frame's uncompleted source authority is nonempty and any kind-applicable fixed sink authority is nonempty, so no locality substitution occurs — this pre-substitution gate does not apply, and metadata admission, peer admission and the explicit-only undeclared-data-ID path govern the frame.
+
+This runtime admission duty binds the element in every strict-mode state, for serialized inner wires and native composition, for topics, Notifications, Requests and Responses, including an RPC client without an E2E receiving slot.
+It adds no handshake, authentication, remote attestation, extra state lock or publisher receiver roster, and does not make the 32-bit derivation function injective.
+
+A frame that fails earlier metadata or source admission is refused there, before E2E derivation; in particular, an empty source does not match a receive's explicit authority filter.
+After admission, the wire's comparisons are the numeric comparisons in "Acceptance" below, in their stated order.
+Different canonical tuples can have the same data ID, so equality of the transmitted, declared and expected IDs does not establish equality of those tuples or the truth of a supplied remote locality declaration.
+Two residuals remain explicit: a different actual sender emitting the same declared raw empty-source UUri while the receiver holds false or stale agreeing locality records remains observationally indistinguishable to these local checks when its colliding ID and other checks pass; and an undeclared colliding identity on an explicit-only path (no substitution) that passes earlier metadata and peer admission remains outside numeric data-ID discrimination.
+The deployment's collision freedom and the truth and currency of its declarations remain the integrator's duties (xref:../../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-e2e-protection[The integrator decides which routes need end-to-end protection]).
+
+*The expected data ID.*
+For each frame that it gives the E2E wire, the element *MUST* derive one _expected data ID_ with that function, from the inputs that the table gives for the frame's kind, and *MUST* give the wire that one fixed-width value beside the frame's bytes, and nothing else of the route (<<req-ssr-e2e-receiver-state,E2E receiving state is one fixed slot per declared data ID>>, "Route context").
+The wire compares two data-ID values for equality, and evaluates no URI.
+A wildcard has no data ID, so a source that holds one never matches.
+This holds on every route that selects the E2E wire: serialized inner wires and the native protection composition, topics, notifications, requests and responses.
 
 *Acceptance.*
 As a receiver, the E2E wire *MUST* accept only the data IDs declared for its route's senders (an RPC server's declared clients; a topic's publisher), and *MUST* refuse a frame with any other as an undeclared data ID, unless it refuses the frame as corrupt (<<req-ssr-e2e-detects,The E2E wire detects each fault>>).
-How the element counts that refusal, and answers a request so refused, is stated in <<req-ssr-e2e-refusal-counted,End-to-end refusals are named, and counted once>> and <<req-ssr-e2e-refusal-answered,A refused request is answered, final or advisory>>.
+It *MUST* also refuse a frame whose data ID is declared and differs from the frame's expected data ID, as an identity mismatch, unless it refuses the frame as corrupt.
+How the element counts those refusals, and answers a request so refused, is stated in <<req-ssr-e2e-refusal-counted,End-to-end refusals are named, and counted once>> and <<req-ssr-e2e-refusal-answered,A refused request is answered, final or advisory>>.
+
+*The sending side, at setup.*
+
+* The element *MUST* derive a sending role's data ID itself, from that role's configured source, resource, type and fixed sink.
+* Where an interface accepts a data ID, or an E2E value built elsewhere, the element *MUST* derive the data ID again at construction, and refuse a difference by name, before runtime mode and in every state of strict mode.
+* Which roles cannot select the E2E wire, because an input of their tuple is not fixed at setup, is stated in <<req-ssr-e2e-sender-state,E2E sending state is one counter per E2E value>>.
+
+The element and E2E wire *MUST NOT* bypass any check of a received frame because setup succeeded.
+Re-derivation of a supplied data ID or an E2E value built elsewhere detects a different original tuple only where that tuple produces a different ID; equality does not establish the value's original tuple.
 
 *Construction.*
 
@@ -437,26 +702,61 @@ What a response carries, and how a client judges it, is stated in <<req-ssr-e2e-
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-data-id~5+`
+ID:: `+req~ssr-e2e-data-id~6+`
 ASIL:: B
-Allocated to:: the E2E wire; the element, for the derivation that it provides as a function
-Verification:: test
-* Two clients of one method.
-* An undeclared sender.
-* A second publisher on one topic.
-* A collision in the declared list, refused at construction.
-* A notification for another destination, refused.
-* The function's test vectors.
-* A wildcard in the declared list, refused at construction.
+Allocated to:: the E2E wire; the element, for the derivation that it provides as a function, for applying the canonical derivation rules, for deriving each frame's expected data ID and giving it to the wire, for deriving a sending role's data ID and refusing a supplied one that differs, for refusing at setup, by name, a missing, invalid or uncanonicalizable local locality declaration on any sending or receiving role, a route on which a configured canonical authority name differs from the declared canonical locality context (including a nonempty configured authority against explicit `none`) while an input of its role has an empty authority, and a route whose held sender's and receiver's canonical context declarations differ on a relation admitting empty-authority derivation, for completing no received empty authority with its own name, for complete per-relation receiving declarations, effective admission-domain checks, named setup refusal and invalidation of local approval, and for runtime pre-substitution declared-sender membership after binding envelope, metadata and existing peer checks (and, for a Response, after a successful current-tenure call tie) and before TTL and payload checks, refusing and counting an unmatched source once under the undeclared-source cause with no later checks, no E2E payload check and no wire answer; the element's supplier, for its crate documentation's immutable derivation record reference
+Verification:: test, review
+* *test*
+** Two clients of one method.
+** An undeclared sender.
+** A second publisher on one topic.
+** A collision in the declared list, refused at construction.
+** A notification for another destination, refused.
+** The function's test vectors.
+** A wildcard in the declared list, refused at construction.
+** The function's vectors for each kind of message, with a response's sink and a published message's optional sink (absent or legal uStreamer wildcard sink) entering no derivation.
+** A legitimate response whose client's reply-to address differs from the server's view of any sink: accepted.
+** A frame from declared source B whose intact header carries declared sender A's distinct data ID: refused as an identity mismatch.
+** Both sides' deployment data declaring locality context `+x+`, the sender configured with authority name `+x+`, its frames carrying an empty authority in their source: both sides replace the empty name by `+x+` before derivation, and the data IDs are equal.
+** For any sending or receiving role on a route selecting the E2E wire: a missing, omitted or invalid local locality declaration refused at setup by name (under deployment data and direct construction alike), never defaulted to explicit `none`; a nonempty configured canonical authority paired with explicit `none` while a role input has an empty authority refused at setup by name.
+** For each sender relation that admits empty-authority derivation: a missing receiver declaration, a missing or invalid declaration for an applicable declared sender, an ambiguous sender-to-role binding, and a declaration bound to another tuple, each refused at setup by name before the role is enabled.
+** Both declarations explicitly saying that no authority stands for empty: complete and equal; an absent declaration is refused rather than defaulted to that value.
+** Sender context `+n16531.example+`, receiver context `+n86120.example+`, empty-source Publish with type `+0x1234+`, instance `+1+`, major `+1+`, source and route resource `+0x8001+`: the derivation record's vectors give `+0x42869DB0+` on both sides, but the complete-context comparison refuses the receiving role at setup by name.
+** Different contexts whose data IDs differ: the same setup refusal, before any numeric receive comparison. An element holding both declarations on that applicable relation also keeps the setup refusal.
+** The local configured authority differing from the declared route context while a role input is empty: refused at setup; no configured authority relies on the declared context and does not exempt a sending or receiving role from complete valid declarations.
+** Several declared senders: every applicable declaration checked; one missing or disagreeing declaration prevents the receiving role from being enabled. Two declared sender tuples with a colliding ID are also refused by the existing construction check.
+** On a Publish route, declared explicit sender `+up://n86120.example/1234/1/1/8001+` at a receiver in context `+n86120.example+` receiving a metadata- and peer-admitted undeclared empty-authority frame `+up:/1234/1/1/8001+` (carrying `+0x42869DB0+`): pre-substitution declared-sender membership compares the uncompleted source UUri using exact UUri equality and refuses and counts the frame once on its route under the existing undeclared-source cause before TTL and payload checks, without deriving an expected data ID, invoking an E2E payload check, allocating or mutating E2E receiving state or figures, or sending a wire refusal or `+InvalidArgument+` answer.
+** An undeclared explicit source arriving on a Request or Notification route whose kind-applicable fixed sink has an empty authority (after metadata and existing peer admission): refused and counted once on its route under the existing undeclared-source cause before TTL, payload checks and locality substitution, with no expected data ID derived, no E2E payload check, no E2E receiving state or figures mutation, no wire answer and, on a Request, no means given to the application to answer.
+** A genuine declared empty-authority sender whose complete-declaration agreement passed at setup: its received uncompleted empty source matches the declared sender relation by exact UUri equality, substitutes the agreed context, derives the expected data ID and enters the E2E wire checks.
+** An explicit-only route whose received source and any kind-applicable fixed sink both have nonempty authorities (no substitution occurs): an undeclared explicit source that passes earlier metadata and peer admission preserves the existing explicit-only undeclared-data-ID path (including `+InvalidArgument+` on a non-corrupt RPC request).
+** A role described as explicit-only whose effective admission still permits an empty derivation authority: no exemption from a label alone; empty inputs require complete setup declarations and runtime pre-substitution declared-sender membership.
+** A cross-context route with explicit derivation inputs and an explicit-only admission path: legitimate explicit frames remain eligible; an empty source is refused before E2E derivation independently of its numeric ID and is never completed from the receiver's own name.
+** An explicit source with an empty kind-applicable fixed sink on a Request or Notification: complete receiving declarations required; an empty caller sink on a Response, or an absent or uStreamer-routed optional sink on a Publish, alone does not trigger that requirement.
+** Topic, Notification, Request and Response receiving roles, on serialized and native compositions, in every strict-mode state: the same setup declaration checks and runtime pre-substitution membership checks, including an RPC response client without an E2E receiving slot (where, after a successful current-tenure call tie, an unmatched empty source is refused and counted once under the undeclared-source cause before TTL and payload checks, recorded as that call's last refusal with its arrival claim returned and the call kept open for another copy until its TTL, with no E2E receiving slot allocated or mutated). A publisher gains no receiver-roster requirement.
+** Multi-fault precedence controls across Publish, Notification, Request and Response (serialized and native, in every strict-mode state): a well-formed, metadata- and peer-admitted frame (and for a Response, successfully tied to an open current-tenure call) whose uncompleted source fails pre-substitution membership while also carrying an expired message TTL, a Request TTL of 0, an absent or wrong-encoding (`+unprotected+`) payload, or a protected-native invalid outer extent within envelope bounds (such as P 40 for Topic/Notification H 32, A 8, N 16, E 48 or P 56 for Request/Response H 48, A 8, N 16, E 64) is refused and counted once under the undeclared-source cause with no TTL, `+unprotected+`, native-shape or E2E count, no expected data ID derived and no wire answer; by contrast, a frame failing an earlier binding envelope, metadata presence/extent or existing peer-admission check is refused and counted at that earlier stage with no membership check, no second count and no call record.
+** Response tenure and matched-call method controls: a delayed response naming an earlier request at a reused call slot (or failing full peer/incarnation correlation) whose raw source would also fail membership is refused by correlation first and records nothing in the later call; a response tied to a call for method A whose raw empty source is declared only for method B is evaluated against method A's actual inputs (never a union of method rosters or the received source to select B), refused once under undeclared-source, recorded as A's last refusal, and keeps A open for a later valid copy (preserving advisory-answer precedence at call TTL).
+** Changing a checked local role input, admission domain, sender set or supplied declaration: the earlier approval not reused, and no receiving-role enablement before setup checks the changed values.
+** A supplied E2E value built from a distinct tuple with an equal data ID: numeric re-derivation alone does not establish its original tuple; a sending role given an E2E value whose data ID differs from the one that its configured tuple derives remains refused at construction by name.
+** A mixed sender set: sender A has enforced explicit inputs under context x, sender B uses empty under context y, and the receiver uses y; on Publish/Response (or Request/Notification with an explicit shared fixed sink), A stays usable without an x/y comparison while B requires full y/y agreement; on Request/Notification with an empty shared fixed sink, both A and B require complete agreeing declarations. Ambiguous pre-derivation partitions are refused at setup rather than partitioned by hash.
+* *review*: truthful/applied peer-record assumption, the distinction between setup declaration checks, ordinary early peer admission, pre-TTL pre-substitution declared-sender membership and tied-call last-refusal bookkeeping (distinct from E2E receiving state), absence of unprotected pre-tie slot lookup or per-method receive-route restrictions, same-raw-empty-source false/stale-record residual (including the Publish collision witness where local setup and raw UUri membership pass while remote truth is violated, with no claim of identity-mismatch refusal), explicit-only undeclared-collision residual, canonical-comparison compatibility, changed-role invalidation, and the absence of handshake, authentication, remote attestation or a sending receiver roster.
 
 *Rationale.*
 A route-only identity would merge different senders, and omitting the destination would admit a misaddressed frame.
 So each data ID is derived from its sender and, where the route has one, from the route's fixed sink.
 
+_A response's inputs._
+A server answers many clients with one data ID, so no caller's address enters the response's derivation on either side.
+
+_One canonical form._
+An empty authority means local, and local to what must be the same on both sides, so each applicable sender relation has complete agreeing canonical context declarations; a relation with enforced explicit inputs uses no locality substitution and needs no context equality. Across contexts only explicit names are carried. Checking uncompleted source membership against declared sender relations before substituting a context keeps an undeclared empty source from aliasing an explicit sender in the receiver's context without disturbing the explicit-only path where no substitution occurs.
+
+_The expected data ID._
+The element knows the frame's admitted source and its route, and the wire knows neither, so the element derives the expected data ID and gives the wire that one value, and the wire compares two numbers.
+
 [[req-ssr-e2e-sender-state]]
 == E2E sending state is one counter per E2E value
 
-[.specitem,oft-sid="req~ssr-e2e-sender-state~3",oft-title="E2E sending state is one counter per E2E value",oft-needs="impl,utest",oft-tags="SafetyE2eWire,SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-e2e-sender-state~4",oft-title="E2E sending state is one counter per E2E value",oft-needs="impl,utest",oft-tags="SafetyE2eWire,SafetyUpRustCore"]
 --
 *The E2E value.*
 The E2E wire *MUST* keep its sending state in the E2E value: one counter and one incarnation per E2E value.
@@ -482,12 +782,18 @@ The E2E wire *MUST* keep its sending state in the E2E value: one counter and one
 
 *RPC servers.*
 An RPC server's E2E value *MUST NOT* read a start value or entropy: its responses echo their requests' counters and incarnations (<<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>).
+
+*A tuple fixed at setup.*
+Each input of a sending role's derivation tuple, as <<req-ssr-e2e-data-id,One data ID per sender and route>> gives it for the role's kind of message, is fixed at setup for the route.
+A role for which an input of that tuple would be chosen for each message *MUST NOT* select the E2E wire for that route, and the element *MUST* refuse such a route at setup, by name.
+The fixed sink is such an input for a notification and an RPC request only: a response's sink, which is the caller's reply-to address, and the optional sink of a published message are not, and neither causes the refusal.
+A notifier that addresses several destinations has one route, and one E2E value, for each of them.
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-sender-state~3+`
+ID:: `+req~ssr-e2e-sender-state~4+`
 ASIL:: B
-Allocated to:: the E2E wire; the element, for giving each E2E value to one role only
+Allocated to:: the E2E wire; the element, for giving each E2E value to one role only, and for refusing at setup a route whose sending role's derivation tuple is not fixed
 Verification:: compile-fail, test, heap-window
 * *compile-fail*: an `+E2e+` value as a transport default; one E2E value given to two roles, where the element's builders rule it out at compile time.
 * *test*
@@ -501,16 +807,19 @@ Verification:: compile-fail, test, heap-window
 ** One E2E value given to two roles, refused at setup, where the element's builders do not rule it out at compile time.
 ** Each E2E value's counter starting at 0.
 ** An RPC server's E2E value constructed while the clock reads none and the entropy fails.
+** A notifier whose destination is chosen for each message, on a route that selects the E2E wire: refused at setup by name; one route and one E2E value for each destination, admitted.
+** An RPC server that answers several clients with one data ID, and a publisher whose messages carry an optional sink: neither refused.
 
 *Rationale.*
 Sharing one sequence between independent senders would manufacture apparent loss and reordering.
 Refusing overlapping encodes preserves the counter state.
 The element's builders hand out the E2E values, so the element answers for giving each to one role, and an integrator's own wire keeps the same rule under its assumption of use (xref:../../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-e2e-protection[The integrator decides which routes need end-to-end protection]).
+A data ID that changed with each message could not be declared at a receiver, so a sending role's whole tuple is fixed at setup.
 
 [[req-ssr-e2e-receiver-state]]
 == E2E receiving state is one fixed slot per declared data ID
 
-[.specitem,oft-sid="req~ssr-e2e-receiver-state~3",oft-title="E2E receiving state is one fixed slot per declared data ID",oft-needs="impl,utest",oft-tags="SafetyE2eWire"]
+[.specitem,oft-sid="req~ssr-e2e-receiver-state~4",oft-title="E2E receiving state is one fixed slot per declared data ID",oft-needs="impl,utest",oft-tags="SafetyE2eWire"]
 --
 *One slot per data ID.*
 The E2E wire *MUST* keep its receiving state in one fixed-size slot per declared data ID, in storage the caller provides at construction.
@@ -524,36 +833,42 @@ A frame that finds its slot held *MUST* be refused and counted as contended, and
 The figures are read without the slot's lock, as <<req-ssr-e2e-figures,The E2E wire's figures cover the stretch from encode to decode>> states.
 
 *Route context.*
-The E2E wire *MUST NOT* take route context: it judges a frame by the frame's bytes and by its own state, and a response at a client also by the call's tag (<<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>).
+The E2E wire *MUST NOT* take route context other than the expected data ID (<<req-ssr-e2e-data-id,One data ID per sender and route>>, "The expected data ID"): it judges a frame by the frame's bytes and their length, by that value, by its own state, and a response at a client also by the call's tag (<<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>).
+The constants of the native protection composition for which it was constructed, the header's length and the inner type's size, alignment and meaningful spans, are no route context, and the E2E wire *MUST* evaluate the composition's shape selector itself, from them and from the frame's bytes (<<req-ssr-e2e-wraps-any-wire,The E2E wire wraps any wire and leaves its bytes alone>>, "The native protection composition").
 
 *RPC clients.*
 For an RPC client, the E2E wire *MUST NOT* keep a receiving slot: it checks a response against the call's tag (<<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>).
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-receiver-state~3+`
+ID:: `+req~ssr-e2e-receiver-state~4+`
 ASIL:: B
 Allocated to:: the E2E wire
 Verification:: test, miri, heap-window, review
 * *test*
 ** A contended frame is refused and counted, never waited on.
+** A frame whose declared header data ID differs from the expected data ID that it is given: refused as an identity mismatch without the slot's try-lock, with the slot's state unchanged, and never refused as contended.
 ** Frames of one route decoded concurrently, including from a push-binding test double that delivers them from two threads: a frame that finds its slot held refused and counted as contended, every other judged as <<req-ssr-e2e-detects,The E2E wire detects each fault>> states, and the slot's state never corrupted.
 * *miri*: the try-lock under threads.
-* *review*: one fixed-size slot per declared data ID, each in storage that the caller provides at construction, no route context reaching the wire, and an RPC client keeping no receiving slot.
+* *review*: one fixed-size slot per declared data ID, each in storage that the caller provides at construction, no route context reaching the wire other than the expected data ID, the shape selector evaluated by the wire itself, and an RPC client keeping no receiving slot.
 
 *Rationale.*
 Receiver state is larger than a single atomic word.
 So it requires exclusive updates while its published figures remain readable without waiting for the state lock.
 
+_One value of route context._
+The expected data ID is one fixed-width value, so the wire gains no routing service and keeps one decode, one lock scope and its rules for concurrent decodes.
+A split into a verify step and a commit step would either hold the slot's lock across element code or let another frame commit between the two, so the wire takes the one value instead.
+
 [[req-ssr-e2e-refusal-counted]]
 == End-to-end refusals are named, and counted once
 
-[.specitem,oft-sid="req~ssr-e2e-refusal-counted~3",oft-title="End-to-end refusals are named, and counted once",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-e2e-refusal-counted~4",oft-title="End-to-end refusals are named, and counted once",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
 --
 *Named.*
 The element *MUST* report each end-to-end refusal as one fixed-size wire error variant that names what failed.
 
-* For a refusal by the E2E wire, the name is the wire's own: corrupt, undeclared data ID, repeat, late, below the floor, out of window, stale, retired, older, contended, misaddressed, wrong call or status mismatch.
+* For a refusal by the E2E wire, the name is the wire's own: corrupt, undeclared data ID, identity mismatch, repeat, late, below the floor, out of window, stale, retired, older, contended, misaddressed, wrong call or status mismatch.
 * For a response, a request or a frame on a topic's or a notification's receive route with no E2E header, the name is `+unprotected+`.
 
 *Counted once.*
@@ -564,6 +879,9 @@ The element *MUST* count each refusal by the E2E wire once, in one route counter
 * when a response arrives.
 
 How the element keeps that count at a server, under each refusal's name, is stated in <<req-ssr-e2e-refusal-answered,A refused request is answered, final or advisory>>.
+
+*A native refusal under the composition.*
+On a route that selects the native protection composition, a frame whose outer extent the route does not admit, or that fails the element's checks on the value branch, is no refusal by the E2E wire: the element refuses it before the wire reads it, under the native shape or agreement cause, and counts it once in the route's counter, not in the E2E counter and not as `+unprotected+` (xref:../integrity.adoc#req-ssr-integrity-checked-at-admission[In-place frames are checked once, at admission]).
 
 *A response with no E2E header.*
 On an RPC client's response route that selects the E2E wire, a response that carries no payload of the E2E wire's encoding, a response with no payload included, has no E2E header.
@@ -584,41 +902,43 @@ For such a frame, these rules replace that item's refusal, result and count for 
 
 *Calls and frames.*
 
-* The element *MUST* release a refused frame at once.
+* After deciding and counting the refusal, the element *MUST* immediately hand off the refused frame's whole owner once under the route's and binding's pre-reserved return contract (xref:../runtime.adoc#req-ssr-release-lease-drop[A lease gives back its slot and nothing else]; xref:../bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]), keeping the owner charged until actual return completes.
 * What a refused response does to its call is stated in xref:../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it].
 * Which refused requests are answered is stated in <<req-ssr-e2e-refusal-answered,A refused request is answered, final or advisory>>; whether a request with no E2E header is answered, in xref:../../up-l2/api.adoc#req-ssr-peer-rpc-undecodable-answered[An undecodable request is answered].
-* Which check counts a response, a request or a frame on a topic's or a notification's receive route with no E2E header that a check of its TTL also refuses is stated in xref:../bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed].
+* Which check counts a response, a request or a frame on a topic's or a notification's receive route with no E2E header that a check of its TTL also refuses is stated in xref:../route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed].
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-refusal-counted~3+`
+ID:: `+req~ssr-e2e-refusal-counted~4+`
 ASIL:: B
 Allocated to:: the element
 Verification:: test, heap-window
 * *test*
-** Each kind of refusal by the E2E wire, on a subscriber's receive route and on a client's response decode, counted once in the E2E counter, with `+refused+` unchanged.
+** Each kind of refusal by the E2E wire, an identity mismatch included, on a subscriber's receive route and on a client's response decode, counted once in the E2E counter, with `+refused+` unchanged.
 ** On a client's response route that selects the E2E wire, a response with no payload and one whose payload names another encoding, also one of length zero: each given to no wire, refused, and counted once as `+unprotected+` in its own counter, not in the E2E counter and under no other cause.
 ** On a server's request route that selects the E2E wire, a request with no payload to an operation that requires a value, one with no payload to an operation whose declared contract permits a message with no payload, one whose payload names an encoding that no wire of the route declares, and one whose payload names the inner wire's encoding, also one of length zero: each given to no wire, not delivered, refused, and counted once as `+unprotected+` in its own counter, not in the E2E counter and under no other cause, with no `+missing_payload+` result.
 ** On each of a topic's and a notification's receive routes that selects the E2E wire, a frame with no payload to an operation that requires a value, one with no payload to an operation whose declared contract permits a message with no payload, one whose payload names an encoding that no wire of the route declares, one whose payload names the inner wire's encoding, and one whose payload names the encoding of another wire of the route, also one of length zero, none refused by an earlier check: each given to no wire, not delivered, refused, and counted once as `+unprotected+` in its own counter, not in the E2E counter and under no other cause, with no `+missing_payload+` result and no absence reported.
-** On those routes, a present-empty payload bearing the E2E wire's encoding identifier and admitted by the preceding checks reaches that wire and is refused by its header check, counted in the E2E counter and not as `+unprotected+`.
+** On those routes, a present-empty payload bearing the E2E wire's encoding identifier and admitted by the preceding checks reaches that wire and is refused by its header check, counted in the E2E counter and not as `+unprotected+`; on a route that selects the native protection composition, such a payload, an outer extent of zero, is not admitted by the element's checks of the composition: it is refused under the native shape cause, counted once in the route's counter, and not given to the wire.
 ** The same unprotected frames refused by an earlier TTL check: only that check's count, with no wire called and no `+unprotected+` count.
-** A frame that reached the route's queue and is then refused as `+unprotected+` remains an arrival for the deadline monitor, as xref:../bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored] defines it.
-** A refused request's frame released at once.
+** A frame that reached the route's queue and is then refused as `+unprotected+` remains an arrival for the deadline monitor, as xref:../route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored] defines it.
+** A refused frame's whole owner handed off once under the route's and binding's return contract immediately after the refusal decision and count, staying charged until actual return completes.
 
 *Rationale.*
 A response rejected before completion needs a visible cause, and a response with no E2E header is not corrupt protected traffic, so it has a counter of its own.
 A request or a frame on a topic's or a notification's receive route with no E2E header has passed no end-to-end check, whatever its operation accepts, so delivering it would bypass the protection that its route selects.
+Under the native protection composition, an outer extent that the route does not admit never reaches the wire, so it has one owner, the element, and one count.
 
 [[req-ssr-e2e-refusal-answered]]
 == A refused request is answered, final or advisory
 
-[.specitem,oft-sid="req~ssr-e2e-refusal-answered~2",oft-title="A refused request is answered, final or advisory",oft-needs="impl,utest",oft-tags="SafetyUpRustCore,SafetyE2eWire"]
+[.specitem,oft-sid="req~ssr-e2e-refusal-answered~3",oft-title="A refused request is answered, final or advisory",oft-needs="impl,utest",oft-tags="SafetyUpRustCore,SafetyE2eWire"]
 --
 *The wire classes each refused request.*
 For each request that it refuses, the E2E wire, as the receiver at a server, *MUST* state the first of these that applies:
 
 * that the request is corrupt: its length, CRC, reserved bytes or method fields fail, so it has nothing trustworthy to echo;
 * that its data ID was not declared;
+* that its data ID was declared and differs from the request's expected data ID, an identity mismatch (<<req-ssr-e2e-data-id,One data ID per sender and route>>);
 * for every other refusal, its kind (stale, repeat, out of window, below the floor, contended, retired or older) and its class, final or advisory.
 
 So a request that is corrupt is classed corrupt whatever data ID it names (<<req-ssr-e2e-detects,The E2E wire detects each fault>>), and gets no `+InvalidArgument+` answer.
@@ -634,10 +954,12 @@ For a refusal that has a kind and a class, the E2E wire *MUST* encode the refusa
 
 * the message result 2, refused and final, or 3, refused and advisory;
 * the status `+Aborted+`;
-* the refusal's kind, in the first reserved byte.
+* the refusal's kind, in the refusal-kind byte (offset 32).
+
+On a route that selects the native protection composition, the refusal answer is a Control (<<req-ssr-e2e-rpc-echo,An E2E response answers exactly its call>>, "Shapes of a protected native response"): its outer extent is H, the header alone, and it carries no value.
 
 *The element answers.*
-At a server, the element *MUST* give every request that the E2E wire refuses exactly one answer, except a corrupt one, to which it *MUST* give none:
+At a server, the element *MUST* give every request that the E2E wire refuses exactly one answer, except a corrupt one and one refused as an identity mismatch, to which it *MUST* give none:
 
 * to a request whose data ID was not declared, `+InvalidArgument+`, sent as xref:../../up-l2/api.adoc#req-ssr-peer-rpc-undecodable-answered[An undecodable request is answered] states;
 * to every other refused request, the wire's refusal answer, in every state of strict mode.
@@ -647,7 +969,7 @@ The element *MUST* send the class that the wire gave, and *MUST NOT* change it.
 The element *MUST* try a refusal answer once, whatever the response route's overflow policy, and *MUST* drop and count an answer that the route cannot take.
 
 *Counting at the server.*
-At a server, the element *MUST* count each request that the E2E wire refuses, under the refusal's name: corrupt, undeclared data ID, or its kind.
+At a server, the element *MUST* count each request that the E2E wire refuses, under the refusal's name: corrupt, undeclared data ID, identity mismatch, or its kind.
 That count is the refusal's one count in the E2E counter (<<req-ssr-e2e-refusal-counted,End-to-end refusals are named, and counted once>>), and no second count of the request.
 The count of an unsent wire refusal answer is stated under "Sending a refusal answer"; the count of an unsent `+InvalidArgument+` answer is stated in xref:../../up-l2/api.adoc#req-ssr-peer-rpc-undecodable-answered[An undecodable request is answered].
 
@@ -661,7 +983,7 @@ On a route that selects the E2E wire, the element *MUST* provide room in a clien
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-refusal-answered~2+`
+ID:: `+req~ssr-e2e-refusal-answered~3+`
 ASIL:: B
 Allocated to:: the E2E wire, for classing each refused request and for encoding the refusal answer; the element, for answering, sending and counting at a server, for applying an answer at a client, and for the client's response queue
 Verification:: test, heap-window
@@ -670,13 +992,15 @@ Verification:: test, heap-window
 ** Each listed final case classed final, and a refusal of each kind outside those cases classed advisory.
 ** The element sending the wire's class unchanged.
 ** A corrupt request left unanswered, also where it is the only copy and where it names an undeclared data ID.
+** A request refused as an identity mismatch: left unanswered, and counted once in the E2E counter under that name.
+** On a route that selects the native protection composition, a final and an advisory refusal answer, each a Control of extent H, with the result, `+Aborted+` and the kind inside the method header and its CRC.
 ** An undeclared data ID answered `+InvalidArgument+`, and counted.
 ** A request classed final: answered by the wire's final refusal answer, its call then completed at once as rejected with `+Aborted+`, naming the kind.
 ** An advisory answer given back, the call staying open.
 ** A call that got two advisory answers of different kinds, and no response that completes it: still pending at its TTL, ending then and naming the kind of the last advisory answer that it got.
 ** A duplicated request that arrives before the real response: answered advisory, and its call completed by the real response.
 ** A refusal answer that the route cannot take, tried once, dropped and counted, whatever the route's overflow policy.
-** The server's counts: each request that the E2E wire refuses, corrupt and undeclared data ID included, counted once in the E2E counter under the refusal's name, and not a second time.
+** The server's counts: each request that the E2E wire refuses, corrupt, undeclared data ID and identity mismatch included, counted once in the E2E counter under the refusal's name, and not a second time.
 ** Where the strict older-incarnation refusal applies, a client locked out by a false declaration told on every call, and counted at the server.
 ** A client's response queue on a route that selects the E2E wire holding one more frame per call in flight.
 
@@ -685,10 +1009,14 @@ A final refusal is safe only when this server instance cannot also deliver the r
 Otherwise an advisory answer preserves the possibility of its real response.
 The wire holds the history that proves non-delivery, so the wire classes the answer and the element sends what the wire classed.
 
+_No answer to an identity mismatch._
+An answer's address would come from the request's metadata while its tag would echo the other sender's data ID, so the client that the answer reached would refuse it as misaddressed, and the metadata attests no address for the other sender.
+The refusal is counted at the server under its name, so it is not silent; the sentence of <<req-ssr-e2e-resync,A restart resynchronizes, stale frames are refused, and no arrival order locks a sender out>> that a lockout is never silent concerns a false declaration of increasing starts, and requires no answer to every invalid identity.
+
 [[req-ssr-e2e-figures]]
 == The E2E wire's figures cover the stretch from encode to decode
 
-[.specitem,oft-sid="req~ssr-e2e-figures~3",oft-title="The E2E wire's figures cover the stretch from encode to decode",oft-needs="impl,utest",oft-tags="SafetyE2eWire"]
+[.specitem,oft-sid="req~ssr-e2e-figures~4",oft-title="The E2E wire's figures cover the stretch from encode to decode",oft-needs="impl,utest",oft-tags="SafetyE2eWire"]
 --
 *The figures.*
 The E2E wire *MUST* keep, for each declared sender and in its own fixed storage, figures that the application reads without taking the slot's lock, one atomic each, each saturating at 2^32^ − 1: lost, late and pending frames, gaps, restarts, resyncs, and refusals by kind.
@@ -719,10 +1047,11 @@ The E2E wire *MUST* keep, for each declared sender and in its own fixed storage,
 * The figures do not count the lost tail of an incarnation, or frames sent before the receiver started.
 * A frame that the receiving route drops or expires after decode is counted by that route and *MUST NOT* be counted in the figures.
 * A frame counted lost that then arrives, more than 63 counters late, *MUST* also be counted as refused.
+* A frame refused as an identity mismatch *MUST NOT* change the figures of any sender: its attribution to either sender is what the frame failed to establish.
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-figures~3+`
+ID:: `+req~ssr-e2e-figures~4+`
 ASIL:: B
 Allocated to:: the E2E wire
 Verification:: test, heap-window
@@ -747,6 +1076,7 @@ Verification:: test, heap-window
 ** Each figure saturating.
 ** A frame that the receiving route's drop-oldest policy evicts after decode, counted by that route under its cause and not in the figures.
 ** A frame that the receiving route expires after decode, counted by that route under its cause and not in the figures.
+** A frame refused as an identity mismatch: the figures of the sender that its metadata names and of the sender whose data ID it carries both unchanged.
 
 *Rationale.*
 A frame missing from a sender's counters is a certain loss only once the window has passed it or the reference has changed, and its gap stays pending until then.
@@ -762,27 +1092,34 @@ NOTE: Which figures an application reads to react within the fault tolerant time
 [[req-ssr-e2e-survives-hops]]
 == Protection survives every allowed hop
 
-[.specitem,oft-sid="req~ssr-e2e-survives-hops~2",oft-title="Protection survives every allowed hop",oft-needs="impl,utest",oft-tags="SafetyStreamer,SafetyE2eWire"]
+[.specitem,oft-sid="req~ssr-e2e-survives-hops~3",oft-title="Protection survives every allowed hop",oft-needs="impl,utest",oft-tags="SafetyStreamer,SafetyE2eWire"]
 --
 *Carriage.*
 The Streamer *MUST* ensure that a frame protected by the E2E wire passes that wire's check at the receiving endpoint after any allowed Streamer hop, also between legs whose envelopes differ or whose bindings adapt different middleware.
 It does so by carrying the frame's payload bytes and its payload encoding identifier unchanged (xref:../../up-l2/streamer.adoc#req-ssr-streamer-byte-identity[Carriage keeps the bytes]).
+Carriage is not narrowed: the Streamer keeps every payload byte unchanged, whether the CRC covers it or not, and a byte's exclusion from the CRC gives no permission to rewrite it.
 
 *Detection.*
-Between them, the Streamer and the E2E wire *MUST* ensure that a byte of such a frame that is corrupted between hops is detected at the receiving endpoint.
+Between them, the Streamer and the E2E wire *MUST* ensure that a byte of such a frame that is corrupted between hops is detected at the receiving endpoint; under the native protection composition, that promise covers the bytes that the clause "Detection under the native protection composition" names.
 
 * The E2E wire *MUST* refuse the frame as corrupt there, as <<req-ssr-e2e-detects,The E2E wire detects each fault>> states.
 * The Streamer *MUST NOT* alter, replace or recompute any byte that the E2E wire's CRC covers, so that the corruption reaches that check.
 The Streamer runs no end-to-end check of its own.
+
+*Detection under the native protection composition.*
+For a frame of the native protection composition (<<req-ssr-e2e-wraps-any-wire,The E2E wire wraps any wire and leaves its bytes alone>>, "The native protection composition"), the promise covers every byte of the frame but those that the CRC excludes: a corruption of such a byte between hops is detected at the receiving endpoint, within the residual-error analysis of the selected profile.
+A change confined to the bytes that the CRC excludes, the value's padding and the gap, changes no value, because those bytes carry no meaning, and no verdict, and it is outside that promise.
+For a serialized inner wire every payload byte is covered, and the promise is unchanged.
 --
 
 [horizontal]
-ID:: `+req~ssr-e2e-survives-hops~2+`
+ID:: `+req~ssr-e2e-survives-hops~3+`
 ASIL:: B
 Allocated to:: the Streamer; the E2E wire, for its check at the receiving endpoint
-Verification:: test (frames carried through a test double of the Streamer's forwarding, between legs whose envelopes differ, and between legs whose bindings adapt different middleware, each passing its check at the receiving endpoint; the same through the ASIL Streamer, after each allowed hop), fault-injection (a byte corrupted between hops, detected at the receiving endpoint, the frame refused as corrupt)
+Verification:: test (frames carried through a test double of the Streamer's forwarding, between legs whose envelopes differ, and between legs whose bindings adapt different middleware, each passing its check at the receiving endpoint; the same through the ASIL Streamer, after each allowed hop), fault-injection (a byte corrupted between hops, detected at the receiving endpoint, the frame refused as corrupt; under the native protection composition, a bit of a covered field flipped between hops, refused as corrupt at the endpoint, and a bit of padding or of the gap only flipped, which gives the same value and the same verdict, the carrier having forwarded the bytes unchanged)
 
 *Rationale.*
 A carrier forwards a frame's identifiers and payload bytes unchanged (xref:../../up-l2/streamer.adoc#req-ssr-streamer-byte-identity[Carriage keeps the bytes]).
 So a check over those bytes at the receiving endpoint covers every hop before it.
 The Streamer holds no part of the protection, so it can neither restore it nor vouch for it, and detection is the receiving wire's.
+Under the native protection composition, padding and the gap carry no meaning, so a change confined to them changes no value; leaving them out of the CRC narrows what detection promises, and carriage still keeps them unchanged.

@@ -31,7 +31,7 @@ This page holds:
 
 Each item's statement says whom it binds (xref:../../contract-generations.adoc#req-ssr-requirements-bind[A requirement binds the actors to which it gives a duty]).
 
-* A binding carries a native route as it carries any other (xref:../bindings.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]).
+* A binding carries a native route as it carries any other (xref:../bindings/storage.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]).
 It does not know the type.
 * The choice of a wire and of a transport: xref:../payload-paths.adoc#independent[a wire and a transport are chosen apart].
 * A wire from elsewhere that hands out views of shared memory is not the native wire, and it is no part of the element (xref:README.adoc#req-ssr-wire-scope[What a wire is, and the wire contract], "A separate element").
@@ -40,7 +40,7 @@ What its integrator owes for its `+unsafe+` code: xref:../../safety/elements/up-
 == Words
 
 * A *native type* is a type that <<req-ssr-native-type,A native payload type holds its whole value in one fixed layout>> admits.
-* A *native route*: xref:README.adoc#req-ssr-wire-scope[What a wire is, and the wire contract], "Native and serialized routes".
+* A *native route*: xref:../../basics/resources.adoc#req-ssr-mode-two-types[Two modes, as two types], "Shared transport, binding, wire and route vocabulary" (specialized for wires in xref:README.adoc#req-ssr-wire-scope[What a wire is, and the wire contract]).
 * A *layout identity*: <<req-ssr-native-agreement,A native type is read only under its exactly agreed layout>>, "Layout identity".
 * A *native agreement*, or *agreement* on this page: <<req-ssr-native-agreement,A native type is read only under its exactly agreed layout>>, "Agreed by the deployment".
 * The *Rust-only native domain* is defined in <<req-ssr-native-agreement,A native type is read only under its exactly agreed layout>>, "Only between binaries that use the element".
@@ -49,7 +49,7 @@ What its integrator owes for its `+unsafe+` code: xref:../../safety/elements/up-
 [[req-ssr-native-type]]
 == A native payload type holds its whole value in one fixed layout
 
-[.specitem,oft-sid="req~ssr-native-type~3",oft-title="A native payload type holds its whole value in one fixed layout",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-native-type~4",oft-title="A native payload type holds its whole value in one fixed layout",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
 --
 The element answers for each duty of this item, apart from the derive's refusal in "Decided from the declaration".
 
@@ -75,7 +75,8 @@ A number that names something, such as an index or an identifier, is carried as 
 *Size zero, and unions.*
 The element *MAY* admit as native a type of size zero, and a union where this item admits each of its fields.
 The permission obliges no implementation and no derive to admit every such type, and the element *MUST* state truthfully which of them it admits.
-The frames of a type of size zero are present payloads of length zero (xref:../payload-paths.adoc#req-ssr-wire-encoding-checked[A wire is given only a payload of its own encoding]), and storage lent for one is lent as storage of zero bytes is (xref:../bindings.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held], "An empty payload").
+On a native route that does not select the native protection composition, the frames of a type of size zero are present payloads of length zero (xref:../payload-paths.adoc#req-ssr-wire-encoding-checked[A wire is given only a payload of its own encoding]), and storage lent for one is lent as storage of zero bytes is (xref:../bindings/storage.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held], "An empty payload").
+On a route that selects that composition, a value of size zero is a present value inside an outer extent E, which is never zero (xref:e2e.adoc#req-ssr-e2e-wraps-any-wire[The E2E wire wraps any wire and leaves its bytes alone], "The native protection composition").
 Both are native only inside the Rust-only native domain (<<req-ssr-native-agreement,A native type is read only under its exactly agreed layout>>, "Only between binaries that use the element").
 
 *Padding.*
@@ -97,10 +98,11 @@ The element *MUST* treat a type as native only where one of these made it so:
 *Size.*
 The encoded size of a native type is the type's size in memory, and its alignment is the type's alignment.
 Wherever the element declares or reports a size or an alignment for a native type, it *MUST* give those values, and the size as exact.
+Under the native protection composition, they are the size N and the alignment A of the inner value, and the frame's outer extent is the route's (xref:e2e.adoc#req-ssr-e2e-wraps-any-wire[The E2E wire wraps any wire and leaves its bytes alone], "The native protection composition").
 --
 
 [horizontal]
-ID:: `+req~ssr-native-type~3+`
+ID:: `+req~ssr-native-type~4+`
 ASIL:: B
 Allocated to:: the element; the derive, for refusing at build time a type that breaks this item
 Verification:: compile-fail, test, review, gate
@@ -109,7 +111,8 @@ Verification:: compile-fail, test, review, gate
 * *test* or *compile-fail*: a type of size zero and a union that the element states that it does not admit: neither is treated as native, refused at setup (test) or at build time (compile-fail).
 * *test*
 ** A type that the derive accepts: its size, its alignment and the place of each field, compared with its layout as built and with what the element declares and reports for it.
-** A type of size zero and a union that the element states that it admits: each is native, and a frame of the first is a present payload of length zero.
+** A type of size zero and a union that the element states that it admits: each is native, and a frame of the first is a present payload of length zero on a route that does not select the native protection composition, and a present value of size zero inside an outer extent E on one that does.
+** Under the native protection composition, the size and the alignment that the element declares and reports for the inner type: N and A, and not the outer extent.
 ** Two frames of a type with padding, each built as bytes, that differ only in their padding bytes: every comparison and every view that the element makes gives the same result for both, and no case requires padding bytes to be zero, to be equal or to be read.
 ** A value sent on a native route: the frame's payload is the value's bytes, with no address of a value, of a buffer or of a shared-memory segment in their place.
 * *review*: each `+unsafe+` declaration of a native type, against the obligations of this item; and the element's statement of the types of size zero and the unions that it admits, against what its derive accepts.
@@ -140,6 +143,9 @@ Inside the Rust-only native domain, a writer and a reader lay out and read a val
 Another language can lay out such a type, or read it, differently, so they stay inside that domain.
 Padding can hold any bytes, so nothing reads a meaning into it.
 
+_The size under the native protection composition._
+The composition adds a header and an alignment gap around the value, so the route's extent grows while the type's size and alignment stay as the type declares them.
+
 _The two ways._
 A wire is written in safe code, and the element's memory safety does not depend on it (xref:README.adoc#req-ssr-unsafe-wire-untrusted[No wire can break the element's memory safety]).
 The derive checks a type, and a reviewer checks an inventoried `+unsafe+` declaration.
@@ -148,7 +154,7 @@ A wire's description of a type is neither a derive nor a reviewed declaration, s
 [[req-ssr-native-agreement]]
 == A native type is read only under its exactly agreed layout
 
-[.specitem,oft-sid="req~ssr-native-agreement~3",oft-title="A native type is read only under its exactly agreed layout",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-native-agreement~4",oft-title="A native type is read only under its exactly agreed layout",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
 --
 *Layout identity.*
 The _layout identity_ of a native type is everything that decides how its bytes are read:
@@ -169,12 +175,14 @@ A binary outside that domain is reached through a serialized wire (xref:serializ
 
 *Agreed by the deployment.*
 A _native agreement_ is the deployment data that names, for each native route, the route's type with its layout identity, the ABI for which it states that layout, and the payload encoding identifier that the frames of the route carry.
-The integrator supplies it, and chooses that identifier as the registry's rules for originating one allow (xref:../../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-deployment-data[Deployment data is in range, verified and protected]; xref:README.adoc#encoding-identifier[the encoding identifier is the registry's]).
+On a route that selects the native protection composition, that identifier is the composition's own, and the inner value has no second identifier (xref:e2e.adoc#req-ssr-e2e-wraps-any-wire[The E2E wire wraps any wire and leaves its bytes alone], "The native protection composition").
+The integrator supplies it (xref:../../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-deployment-data[Deployment data is in range, verified and protected]).
+On a route that does not select the native protection composition, the integrator chooses the identifier as the registry's rules for originating one allow (xref:README.adoc#encoding-identifier[the encoding identifier is the registry's]); on a route that selects it, the agreement names the composition's identifier, which the E2E wire states.
 
 * The element *MUST* prepare a native route only for a type that the agreement names for that route, with its layout identity.
 * The element *MUST* make each check of this item itself: what an agreement declares stands in for no check of a layout or of an identity.
 * The element *MUST* send each frame of a native route with the payload encoding identifier that the agreement names for the route (xref:../payload-paths.adoc#req-ssr-wire-encoding-checked[A wire is given only a payload of its own encoding], "On sending").
-* The agreement is part of a native route's configuration, which is fixed at setup: that nothing changes it in runtime mode is stated in xref:../../basics/resources.adoc#req-ssr-mode-no-setup-at-runtime[Setup is impossible in runtime mode].
+* Applying xref:../../basics/resources.adoc#req-ssr-mode-no-setup-at-runtime[Setup is impossible in runtime mode], the element *MUST* fix each native route's native agreement at setup and *MUST NOT* allow any runtime operation to change or replace that agreement in runtime mode.
 
 *At setup.*
 The element *MUST* refuse a native route at setup, naming the route and the type, where:
@@ -185,9 +193,12 @@ The element *MUST* refuse a native route at setup, naming the route and the type
 
 *Before a view.*
 The element *MUST* give a reader a view of a frame only where it has established, before any reader can see the frame, that the frame comes from a writer whose layout identity for the route is the reader's, and whose ABI is the reader's (xref:../integrity.adoc#req-ssr-integrity-checked-at-admission[In-place frames are checked once, at admission]).
+A view can follow every frame of a native route except a frame that the shape selector of the native protection composition puts on its header-only branch, which carries no value and of which no view exists (xref:e2e.adoc#req-ssr-e2e-wraps-any-wire[The E2E wire wraps any wire and leaves its bytes alone], "The native protection composition").
 
-* Where that is not established for a frame, the element *MUST* refuse the frame and count it.
+* Where that is not established for a frame of which a view can follow, the element *MUST* refuse the frame and count it.
 * Where the element cannot establish it for a route at all, the element *MUST* refuse the route at setup, by name.
+
+The check of a frame on the header-only branch is the one that xref:../integrity.adoc#req-ssr-integrity-checked-at-admission[In-place frames are checked once, at admission] states in "On a route that selects the native protection composition", and it makes no comparison of the writer's layout identity or ABI; the agreement of the route at setup, and each check of a frame of which a view can follow, stay as this item states them.
 
 *A complete comparison.*
 A comparison establishes it only where it tells every two different layout identities apart.
@@ -195,14 +206,14 @@ A comparison establishes it only where it tells every two different layout ident
 * To establish it, the element *MUST* compare the complete layout identities, or a value computed from each for which the element states, with its argument, that two different layout identities do not share it.
 * A value that is too short for such an argument establishes nothing.
 The element *MAY* use one to select which agreed layout a frame is compared with.
-It *MUST* still refuse a frame for which the complete comparison fails, or was not made.
+It *MUST* still refuse a frame of which a view can follow and for which the complete comparison fails, or was not made.
 * An equal size and an equal alignment establish nothing.
 * An equal payload encoding identifier and an equal ABI fingerprint establish nothing about a layout.
 
 *Three identities.*
 The payload encoding identifier, the layout identity and the ABI fingerprint say three different things:
 
-* the identifier says that the payload is a native representation under this deployment's agreement;
+* the identifier says that the payload is a native representation under this deployment's agreement, and, where it is the native protection composition's, that the composition protects it;
 * the layout identity says which type, with which complete layout;
 * the fingerprint says for which ABI.
 
@@ -218,17 +229,18 @@ This item leaves to the implementation which table, digest or algorithm is used,
 --
 
 [horizontal]
-ID:: `+req~ssr-native-agreement~3+`
+ID:: `+req~ssr-native-agreement~4+`
 ASIL:: B
 Allocated to:: the element
 Verification:: test, fault-injection, review
 * *test*
 ** At setup: a type that the deployment has not agreed; a type whose layout as built differs from the agreed one in each part in turn, which are its name, its size, its alignment, and one field's place, size and scalar type; and an agreement for another ABI. Each is refused by name.
-** A writer whose layout identity differs from the reader's in each of those parts in turn: no frame of it reaches a reader, and each is refused and counted, or the writer's side is refused.
+** A writer whose layout identity differs from the reader's in each of those parts in turn: no frame of it of which a view can follow reaches a reader, and each such frame is refused and counted, or the writer's side is refused; on a response route that selects the native protection composition, a refusal answer of such a writer, which the shape selector puts on the header-only branch: not refused under this item, and no view formed.
 ** Two layouts of equal size and equal alignment and different fields: a frame of the one never reaches a reader of the other.
 ** Where the element uses a short value to select a layout: two different layouts that are built to share that value, with the frame still refused.
 ** A frame with the route's layout identity and another payload encoding identifier: refused (xref:../payload-paths.adoc#req-ssr-wire-encoding-checked[A wire is given only a payload of its own encoding]).
 ** A frame sent on a native route carries the payload encoding identifier that the agreement names for the route.
+** On a route that selects the native protection composition: each frame sent with the composition's identifier, which the agreement names for the route, and its layout identity and ABI compared as on any native route.
 * *fault-injection*: a peer that is built for another layout of a type, on real processes.
 * *review*: the comparison and its argument: that it covers every part of a layout identity, that it is made before a view for every writer whose frames a reader can get, and, where a computed value is compared, why two different layout identities do not share it.
 
@@ -248,6 +260,7 @@ It cannot stand in for the comparison, however rarely two layouts share it.
 _Three identities._
 A deployment can carry many native types under one private-use identifier, one type can exist with two layouts, and one layout can be built for two ABIs.
 Each of the three values tells one of these apart, and none tells another's.
+On a protected route the identifier is the composition's, because the frames that it names carry the composition's header around the value; the layout identity and the fingerprint still say which type and which ABI.
 
 _The mechanism._
 This item requires the outcome, and <<guidance>> describes one way to reach it.
@@ -255,13 +268,14 @@ This item requires the outcome, and <<guidance>> describes one way to reach it.
 [[req-ssr-native-in-place]]
 == A native payload is written and read where it is carried, or its route is refused
 
-[.specitem,oft-sid="req~ssr-native-in-place~2",oft-title="A native payload is written and read where it is carried, or its route is refused",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
+[.specitem,oft-sid="req~ssr-native-in-place~3",oft-title="A native payload is written and read where it is carried, or its route is refused",oft-needs="impl,utest",oft-tags="SafetyUpRustCore"]
 --
 *Sending.*
 On a native route the element *MUST* have the sender initialize the value once, directly in the storage that carries it (xref:../payload-paths.adoc#req-ssr-payload-written-once[A payload is written once, into the storage that carries it]), and *MUST* ensure that:
 
 * nothing is read from a loan before it is written, and a loan is sent only once the whole value has been written into it;
-* sending consumes the loan, and ends the sender's access to the storage (xref:../bindings.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]);
+* each byte of each extent of the sample that the binding gives it to write is initialized before the binding performs an operation that needs it (xref:../bindings/storage.adoc#req-ssr-binding-initialized-extent[A sample's bytes are initialized before a path needs them, each by the part that owns it]): the value's fields by its one in-place write, the bytes that a wire writes by that wire, and every other byte, the value's padding among them, by code that the element controls;
+* sending consumes the loan, and ends the sender's access to the storage (xref:../bindings/storage.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]);
 * a loan whose lease is dropped unsent is given back, exactly once (xref:../runtime.adoc#req-ssr-release-lease-drop[A lease gives back its slot and nothing else]);
 * no pending operation holds a loan (xref:../../up-l2/execution.adoc#req-ssr-async-seam[The asynchronous interface has a written, executor-independent contract]).
 
@@ -270,13 +284,13 @@ The element *MUST* give a receiver a checked, typed view of the storage in which
 
 * the view does not live longer than the lease of its frame;
 * nothing can be written through it;
-* when that lease is dropped, the frame is given back, exactly once (what the binding's return of it may do: xref:../bindings.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]).
+* when that lease is dropped, the frame is given back, exactly once (what the binding's return of it may do: xref:../bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]).
 
 *A forgotten lease.*
 Safe code can forget the lease of a loan or of a frame, and then no transition ends it.
 The element *MUST* keep the loan or the frame charged to its route for the life of the process.
 The element *MUST NOT* return its storage, hand it out or deliver it again, or give it a second owner.
-What the binding owes for the storage that it lends is stated apart, in xref:../bindings.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held], and neither duty rests on the other.
+What the binding owes for the storage that it lends is stated apart, in xref:../bindings/storage.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held], and neither duty rests on the other.
 The element *MUST* meet each rule of this item without relying on a destructor to run.
 
 *The only copies.*
@@ -293,7 +307,7 @@ How such a route is refused at setup, with the route and the missing capability 
 On every path of a native route, success, refusal, cancellation, a peer's failure and a frame's return among them, heap use, panics, work and waits are governed by:
 
 * xref:../payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path];
-* xref:../bindings.adoc#req-ssr-binding-no-heap[Binding code allocates nothing in runtime mode on a native path];
+* xref:../bindings/lifecycle.adoc#req-ssr-binding-no-heap[Binding code allocates nothing in runtime mode on a native path];
 * xref:../../basics/error_model.adoc#req-ssr-refuse-before-heap[Refuse before touching the heap];
 * xref:../../basics/error_model.adoc#req-ssr-refuse-no-panic[No panic on runtime paths];
 * xref:../runtime.adoc#req-ssr-bound-work[Work per call is bounded by setup data];
@@ -302,19 +316,20 @@ On every path of a native route, success, refusal, cancellation, a peer's failur
 --
 
 [horizontal]
-ID:: `+req~ssr-native-in-place~2+`
+ID:: `+req~ssr-native-in-place~3+`
 ASIL:: B
 Allocated to:: the element
 Verification:: test, compile-fail, miri, review
 * *test*
 ** A native route on a lending test double and on each real lending binding: the value is read at the address at which it arrived.
 ** A loan that was not written whole, which cannot be sent, and a write after a send, which does not compile.
+** A native type with padding, on a lending test double whose publish path requires each byte of the payload's extent initialized: sent only once its padding has been initialized by code that the element controls, after the value's one in-place write, with no write after the send.
 ** A loan whose lease is dropped unsent, and a frame whose lease is dropped: each goes back once, counted by the test double.
 ** A loan and a frame whose leases safe code forgot: each is still charged at the end of the run, and its storage is never returned, and never lent or delivered again.
 ** A native route on a binding that cannot serve it: not admitted, and refused at setup, with no serialized or copied route in its place.
 * *compile-fail*: a write through a view, and a view used after the lease of its frame is dropped.
 * *miri*: the view, on a lending test double, with a forgotten lease.
-* *review*: no path from a native route into an encoder, a decoder or a staging buffer, and no property of this item that holds only if a destructor runs.
+* *review*: no path from a native route into an encoder, a decoder or a staging buffer, and no property of this item that holds only if a destructor runs; and, at source level, the code that initializes each byte of an extent that the element is given, other than the value's fields.
 
 *Rationale.*
 A native route exists so that a value crosses between processes with no allocation, no code that could fail on its contents, and no copy other than one that setup chose and reported.
@@ -323,6 +338,11 @@ A deployment that chooses one relies on exactly that.
 _Written where it is carried._
 A value that was built elsewhere and then copied into the loan would still arrive.
 The copy would cost time in proportion to the payload, and a place to build the value first.
+
+_Each byte of its extents._
+A typed write of a value can leave its padding uninitialized, and a binding cannot tell padding from a field.
+So the element initializes each byte of the extents that it is given, and the binding the rest (xref:../bindings/storage.adoc#req-ssr-binding-initialized-extent[A sample's bytes are initialized before a path needs them, each by the part that owns it]).
+Padding still carries no meaning (<<req-ssr-native-type,A native payload type holds its whole value in one fixed layout>>, "Padding").
 
 _A forgotten lease._
 Forgetting a lease is safe code, and it runs no destructor (source: the standard library documentation, Rust 1.98.1, `+std::mem::forget+`, its description and its section "Safety": https://doc.rust-lang.org/1.98.1/std/mem/fn.forget.html#safety[`+std::mem::forget+`]).
@@ -353,13 +373,13 @@ Each row names the rules that govern a step.
 | <<req-ssr-native-agreement,A native type is read only under its exactly agreed layout>>; xref:../../safety/elements/up-rust/assumptions-of-use.adoc#aou-seooc-deployment-data[Deployment data is in range, verified and protected]
 
 | The route is prepared
-| <<req-ssr-native-agreement,A native type is read only under its exactly agreed layout>>; xref:../peers.adoc#req-ssr-native-abi-agreed[A native representation never crosses an ABI]; xref:../../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default], "Refusal at the transition"; xref:../runtime.adoc#req-ssr-heap-slot-types[A decoded value is destroyed once, as its route's class admits], "Native routes"; xref:../bindings.adoc#req-ssr-binding-qos-capability[A binding honors or refuses each declared setting]; xref:../payload-paths.adoc#req-ssr-payload-route-form[A route's form is fixed at setup, by what the route declares and never by a name]
+| <<req-ssr-native-agreement,A native type is read only under its exactly agreed layout>>; xref:../peers.adoc#req-ssr-native-abi-agreed[A native representation never crosses an ABI]; xref:../../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default], "Refusal at the transition"; xref:../runtime.adoc#req-ssr-heap-slot-types[A decoded value is destroyed once, as its route's class admits], "Native routes"; xref:../bindings/interface.adoc#req-ssr-binding-qos-capability[A binding honors or refuses each declared setting]; xref:../payload-paths.adoc#req-ssr-payload-route-form[A route's form is fixed at setup, by what the route declares and never by a name]
 
 | The levels are compared
-| xref:../integrity.adoc#req-ssr-integrity-declared[Each transport declares one integrity level]; xref:../integrity.adoc#req-ssr-integrity-zero-copy[Zero-copy only from a writer at or above the reader]; xref:../bindings.adoc#req-ssr-binding-integrity-level[A lending binding records and reports the writer's level]; xref:../bindings.adoc#req-ssr-binding-shared-state[A lending binding says which way its ports write shared state]
+| xref:../integrity.adoc#req-ssr-integrity-declared[Each transport declares one integrity level]; xref:../integrity.adoc#req-ssr-integrity-zero-copy[Zero-copy only from a writer at or above the reader]; xref:../bindings/storage.adoc#req-ssr-binding-integrity-level[A lending binding records and reports the writer's level]; xref:../bindings/storage.adoc#req-ssr-binding-shared-state[A lending binding says which way its ports write shared state]
 
 | A value is sent
-| <<req-ssr-native-in-place,A native payload is written and read where it is carried, or its route is refused>>; xref:../payload-paths.adoc#req-ssr-payload-written-once[A payload is written once, into the storage that carries it]; xref:../bindings.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]; xref:../runtime.adoc#req-ssr-release-lease-drop[A lease gives back its slot and nothing else]; xref:../../up-l2/execution.adoc#req-ssr-async-seam[The asynchronous interface has a written, executor-independent contract]
+| <<req-ssr-native-in-place,A native payload is written and read where it is carried, or its route is refused>>; xref:../payload-paths.adoc#req-ssr-payload-written-once[A payload is written once, into the storage that carries it]; xref:../bindings/storage.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]; xref:../bindings/storage.adoc#req-ssr-binding-initialized-extent[A sample's bytes are initialized before a path needs them, each by the part that owns it]; xref:../runtime.adoc#req-ssr-release-lease-drop[A lease gives back its slot and nothing else]; xref:../../up-l2/execution.adoc#req-ssr-async-seam[The asynchronous interface has a written, executor-independent contract]
 
 | A frame arrives
 | xref:../payload-paths.adoc#req-ssr-wire-encoding-checked[A wire is given only a payload of its own encoding]; <<req-ssr-native-agreement,A native type is read only under its exactly agreed layout>>; xref:../integrity.adoc#req-ssr-integrity-checked-at-admission[In-place frames are checked once, at admission]
@@ -368,13 +388,13 @@ Each row names the rules that govern a step.
 | <<req-ssr-native-in-place,A native payload is written and read where it is carried, or its route is refused>>; xref:../integrity.adoc#req-ssr-integrity-zero-copy[Zero-copy only from a writer at or above the reader]
 
 | The frame is returned
-| xref:../bindings.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]; xref:../runtime.adoc#req-ssr-release-lease-drop[A lease gives back its slot and nothing else]; xref:../bindings.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]
+| xref:../bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do]; xref:../runtime.adoc#req-ssr-release-lease-drop[A lease gives back its slot and nothing else]; xref:../bindings/storage.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]
 
 | On every path
-| xref:../payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path]; xref:../bindings.adoc#req-ssr-binding-no-heap[Binding code allocates nothing in runtime mode on a native path]; xref:../../basics/error_model.adoc#req-ssr-refuse-before-heap[Refuse before touching the heap]; xref:../../basics/error_model.adoc#req-ssr-refuse-no-panic[No panic on runtime paths]; xref:../runtime.adoc#req-ssr-bound-work[Work per call is bounded by setup data]; xref:../runtime.adoc#req-ssr-bound-wait[Every bounded wait has a logical deadline]; xref:../peers.adoc#req-ssr-peer-failure-normal[Peer failure is normal input]
+| xref:../payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path]; xref:../bindings/lifecycle.adoc#req-ssr-binding-no-heap[Binding code allocates nothing in runtime mode on a native path]; xref:../../basics/error_model.adoc#req-ssr-refuse-before-heap[Refuse before touching the heap]; xref:../../basics/error_model.adoc#req-ssr-refuse-no-panic[No panic on runtime paths]; xref:../runtime.adoc#req-ssr-bound-work[Work per call is bounded by setup data]; xref:../runtime.adoc#req-ssr-bound-wait[Every bounded wait has a logical deadline]; xref:../peers.adoc#req-ssr-peer-failure-normal[Peer failure is normal input]
 
 | The route is reported
-| xref:../bindings.adoc#req-ssr-error-route-report[Each route reports what it got]; xref:../integrity.adoc#req-ssr-integrity-zero-copy[Zero-copy only from a writer at or above the reader]
+| xref:../route-observation.adoc#req-ssr-error-route-report[Each route reports what it got]; xref:../integrity.adoc#req-ssr-integrity-zero-copy[Zero-copy only from a writer at or above the reader]
 |===
 
 [[failures]]
@@ -398,7 +418,11 @@ Each row names the rules that govern a step.
 
 | A binding that cannot lend or hand over storage of the type's size and alignment
 | Route preparation
-| xref:../bindings.adoc#req-ssr-binding-qos-capability[A binding honors or refuses each declared setting]; xref:../payload-paths.adoc#req-ssr-payload-route-form[A route's form is fixed at setup, by what the route declares and never by a name]; <<req-ssr-native-in-place,A native payload is written and read where it is carried, or its route is refused>>
+| xref:../bindings/interface.adoc#req-ssr-binding-qos-capability[A binding honors or refuses each declared setting]; xref:../payload-paths.adoc#req-ssr-payload-route-form[A route's form is fixed at setup, by what the route declares and never by a name]; <<req-ssr-native-in-place,A native payload is written and read where it is carried, or its route is refused>>
+
+| A type for which the element cannot initialize each byte of the extents that a binding gives it, or a path for which a binding cannot initialize its complement
+| Setup, or route preparation
+| xref:../bindings/storage.adoc#req-ssr-binding-initialized-extent[A sample's bytes are initialized before a path needs them, each by the part that owns it]
 
 | A wire or an allocation provider that declares allocation in a direction that the route uses, or a binding that declares allocation in its own code in such a direction
 | The transition
@@ -412,7 +436,7 @@ Each row names the rules that govern a step.
 | Runtime
 | xref:../../basics/error_model.adoc#req-ssr-refuse-before-heap[Refuse before touching the heap]
 
-| A frame whose writer's layout identity is not established to be the reader's, a layout of the same size and the same alignment included
+| A frame of which a view can follow, whose writer's layout identity is not established to be the reader's, a layout of the same size and the same alignment included
 | Admission
 | <<req-ssr-native-agreement,A native type is read only under its exactly agreed layout>>; xref:../integrity.adoc#req-ssr-integrity-checked-at-admission[In-place frames are checked once, at admission]
 
@@ -422,7 +446,7 @@ Each row names the rules that govern a step.
 
 | A peer that dies while a view of its frame is held
 | Runtime
-| xref:../bindings.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]; xref:../peers.adoc#req-ssr-peer-failure-normal[Peer failure is normal input]
+| xref:../bindings/storage.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]; xref:../peers.adoc#req-ssr-peer-failure-normal[Peer failure is normal input]
 
 | A faulty peer that writes wrong contents with the right shape
 | Not detected by the wire
@@ -451,7 +475,7 @@ The table says what establishes each one.
 | xref:../peers.adoc#req-ssr-native-abi-agreed[A native representation never crosses an ABI]
 
 | Lent storage is exclusive, disjoint, stable, and of the declared size and alignment, for as long as it is held
-| xref:../bindings.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]; xref:../../languages/rust.adoc#req-ssr-unsafe-binding-untrusted[No binding written in safe code can break the element's memory safety]
+| xref:../bindings/storage.adoc#req-ssr-binding-lent-storage[Lent storage is exclusive, disjoint and stable for as long as it is held]; xref:../../languages/rust.adoc#req-ssr-unsafe-binding-untrusted[No binding written in safe code can break the element's memory safety]
 
 | The bytes of a frame are a value of the type
 | xref:../integrity.adoc#req-ssr-integrity-any-bits[In-place types accept every bit pattern]; xref:../integrity.adoc#req-ssr-integrity-checked-at-admission[In-place frames are checked once, at admission]; xref:../integrity.adoc#req-ssr-integrity-zero-copy[Zero-copy only from a writer at or above the reader]

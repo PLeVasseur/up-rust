@@ -53,7 +53,7 @@ Each obligation is stated once in a single canonical item, and views, profiles a
 | xref:../basics/resources.adoc[Resources, startup memory and heap classes], xref:../basics/configurations.adoc[configurations and deployment-data validation], xref:../basics/error_model.adoc[error model and runtime refusal], xref:../basics/uuid.adoc[message identifiers (UUID)], and xref:../basics/platform.adoc[platform contracts and atomics]
 
 | xref:../up-l1/README.adoc[`up-l1/`]
-| xref:../up-l1/runtime.adoc[Transport runtime, mode transitions, bounds, QoS and cleanup], xref:../up-l1/payload-paths.adoc[payload paths], xref:../up-l1/bindings.adoc[binding contract, observations, deadlines, TTL and waivers], xref:../up-l1/peers.adoc[peers and faulty-peer model], xref:../up-l1/integrity.adoc[integrity levels and copy routes], xref:../up-l1/README.adoc#transport-deployment-prerequisites[transport deployment prerequisites], middleware bindings (xref:../up-l1/iceoryx2.adoc[iceoryx2], xref:../up-l1/iceoryx2-frame.adoc[iceoryx2 frame], xref:../up-l1/lola.adoc[LoLa], xref:../up-l1/lola-envelope.adoc[LoLa envelope]), and xref:../up-l1/wires/README.adoc[wires] (xref:../up-l1/wires/native.adoc[native], xref:../up-l1/wires/serialized.adoc[serialized], xref:../up-l1/wires/xcdrv2.adoc[XCDR2], xref:../up-l1/wires/e2e.adoc[E2E protection])
+| xref:../up-l1/runtime.adoc[Transport runtime, mode transitions, bounds, QoS and cleanup], xref:../up-l1/payload-paths.adoc[payload paths], shared binding and observation chapters (xref:../up-l1/bindings/interface.adoc[interface], xref:../up-l1/bindings/lifecycle.adoc[lifecycle and waivers], xref:../up-l1/bindings/storage.adoc[storage and metadata admission], xref:../up-l1/route-observation.adoc[route observation, deadlines and TTL]), xref:../up-l1/peers.adoc[peers and faulty-peer model], xref:../up-l1/integrity.adoc[integrity levels and copy routes], xref:../up-l1/README.adoc#transport-deployment-prerequisites[transport deployment prerequisites], middleware bindings (xref:../up-l1/bindings/iceoryx2.adoc[iceoryx2], xref:../up-l1/bindings/iceoryx2.adoc#iceoryx2-sample-layout[iceoryx2 frame], xref:../up-l1/bindings/lola.adoc[LoLa], xref:../up-l1/bindings/lola.adoc#lola-sample-layout[LoLa envelope]), and xref:../up-l1/wires/README.adoc[wires] (xref:../up-l1/wires/native.adoc[native], xref:../up-l1/wires/serialized.adoc[serialized], xref:../up-l1/wires/xcdrv2.adoc[XCDR2], xref:../up-l1/wires/e2e.adoc[E2E protection], xref:../up-l1/wires/e2e-profile-v1.adoc[E2E protection profile records 1])
 
 | xref:../up-l2/README.adoc[`up-l2/`]
 | xref:../up-l2/api.adoc[Communication Layer APIs and RPC interaction rules], xref:../up-l2/execution.adoc[execution and asynchronous seam], xref:../up-l2/streamer.adoc[bounded-runtime Streamer] and xref:../up-l2/dispatchers/README.adoc[dispatchers]
@@ -209,8 +209,8 @@ NOTE: This non-normative map indexes fault-model, violation-class, integrity, en
   xref:../up-l1/runtime.adoc#req-ssr-mode-no-shutdown[No shutdown in runtime mode],
   xref:../basics/error_model.adoc#req-ssr-refuse-no-panic[No panic on runtime paths],
   xref:../languages/rust.adoc#req-ssr-unsafe-sound[Safe code cannot cause undefined behaviour],
-  xref:../up-l1/bindings.adoc#req-ssr-binding-no-panic[No panic on any peer input],
+  xref:../up-l1/bindings/interface.adoc#req-ssr-binding-no-panic[No panic on any peer input],
   xref:../up-l1/wires/README.adoc#req-ssr-wire-no-panic[Encoding and decoding never panic],
-  xref:../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-panic-paths[iceoryx2's allowed panic paths are named, bounded and disclosed],
-  xref:../up-l1/lola.adoc#req-ssr-binding-lola-foreign-boundary[Nothing unwinds across the LoLa binding's boundary, and a termination path is a panic path] and
+  xref:../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-panic-paths[iceoryx2's allowed panic paths are named, bounded and disclosed],
+  xref:../up-l1/bindings/lola.adoc#req-ssr-binding-lola-foreign-boundary[Nothing unwinds across the LoLa binding's boundary, and a termination path is a panic path] and
   xref:../up-l2/streamer.adoc#req-ssr-streamer-containment[A fault stays on its route].

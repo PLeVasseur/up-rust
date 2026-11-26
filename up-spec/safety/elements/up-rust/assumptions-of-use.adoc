@@ -113,10 +113,10 @@ Tags are trace metadata, and decide no actor, scope or status (<<aou-seooc-assum
 ** <<aou-seooc-peer-access,Only authorized processes reach the transport>>
 ** <<aou-seooc-integrity-levels,Each transport's integrity level is assigned correctly>>
 ** <<aou-seooc-qualified-bindings-and-wires,Bindings and wires pass their contracts>>
-* *One transport, iceoryx2. Stated on this page (binding profile: xref:../../../up-l1/iceoryx2.adoc[the iceoryx2 transport]).*
+* *One transport, iceoryx2. Stated on this page (binding profile: xref:../../../up-l1/bindings/iceoryx2.adoc[the iceoryx2 transport]).*
 ** <<aou-seooc-iceoryx2-level-separation,On iceoryx2, each integrity level has its own processes, domain and OS user>>
 ** <<aou-seooc-iceoryx2-limits,A deployment on iceoryx2 accepts that binding's limits, and no known failure as one>>
-* *One transport, LoLa. Stated on this page (binding profile: xref:../../../up-l1/lola.adoc[the LoLa binding]).*
+* *One transport, LoLa. Stated on this page (binding profile: xref:../../../up-l1/bindings/lola.adoc[the LoLa binding]).*
 ** <<aou-seooc-lola-assumptions-kept,A deployment on LoLa keeps the assumptions of LoLa that the binding names for the integrator>>
 * *RPC and message identity. Stated on this page (message IDs: xref:../../../basics/uuid.adoc[UUID]; RPC interaction: xref:../../../up-l2/api.adoc[Communication Layer APIs]).*
 ** <<aou-seooc-ids-never-repeat,Message IDs that never repeat across restarts come from a configuration that provides them>>
@@ -169,7 +169,7 @@ The integrator *SHALL NOT* let a partial or producer-only watchdog reset revoke,
 What the compliance report shows of the restart path, declared or not, is stated in xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run].
 
 *Scoped replacement.*
-For the integrator that claims the element's safety-assurance scope, this revision replaces the process- and partition-only restart wording of revision 6 of this item, extending supervisor restart, crash-abort policy, fresh-initialization and whole-domain recovery duties to bare-metal firmware instances and whole reset domains and forbidding partial or producer-only watchdog resets from revoking or recycling backing still owned by unquiesced cores, peers or DMA participants, while preserving all other restart, startup-timeout, reaction-time and strict-state duties of revision 6 of this item.
+For the integrator claiming the element's safety-assurance scope, revision 7 of this item replaces revision 6 of this item across processes, partitions and bare-metal firmware-instance whole reset domains.
 --
 
 *Violation:*
@@ -294,7 +294,7 @@ It covers the element's detection bound for the route, the delay of the applicat
 
 The integrator *SHALL* allow for the following:
 
-* *TTL resolution.* When an expired frame is refused at the latest, how early a frame whose message ID records the last good time can be refused, and that a message whose TTL is zero never expires, is stated in xref:../../../up-l1/bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed] and xref:../../../basics/uuid.adoc#req-ssr-ids-unique[Message IDs are unique].
+* *TTL resolution.* When an expired frame is refused at the latest, how early a frame whose message ID records the last good time can be refused, and that a message whose TTL is zero never expires, is stated in xref:../../../up-l1/route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed] and xref:../../../basics/uuid.adoc#req-ssr-ids-unique[Message IDs are unique].
 * *When an RPC failure is seen.* When the element sets a call's outcome for a failure that it can report is stated in xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-ends[RPC calls always end], xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-no-server[A call with no server fails at once], xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-undecodable-answered[An undecodable request is answered], xref:../../../up-l2/streamer.adoc#req-ssr-streamer-rpc-error-response[An RPC request that cannot be dispatched is answered, best effort] and, on a route with the E2E wire, xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-rpc-echo[An E2E response answers exactly its call].
 When the application observes that outcome is a timing claim of its configuration.
 * *Refused RPC copies on the E2E wire.* Which answer a request that the E2E wire refuses gets, and which request gets none, is stated in xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-refusal-answered[A refused request is answered, final or advisory] and xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-undecodable-answered[An undecodable request is answered].
@@ -308,8 +308,8 @@ What setup admits and refuses for a route without a deadline is stated in xref:.
 * *Priority inversion through middleware locks.* A binding's middleware can hold a lock for up to a wait's bound.
 It can also take the lock when a frame is dropped, and no bound on acquiring the lock there is stated.
 The binding's qualification record states both (xref:../../assurance.adoc#req-ssr-binding-readme[A binding's qualification record states its limits and its failures]).
-What a frame drop does where returning its frame needs the lock is stated in xref:../../../up-l1/bindings.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do] and xref:../../../up-l1/runtime.adoc#req-ssr-release-lease-drop[A lease gives back its slot and nothing else].
-A drop that itself waits for the lock is a failure of its binding against xref:../../../up-l1/bindings.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do], never a limit that a budget accepts.
+What a frame drop does where returning its frame needs the lock is stated in xref:../../../up-l1/bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do] and xref:../../../up-l1/runtime.adoc#req-ssr-release-lease-drop[A lease gives back its slot and nothing else].
+A drop that itself waits for the lock is a failure of its binding against xref:../../../up-l1/bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do], never a limit that a budget accepts.
 * *Watchdog and reuse.* Where a configuration keeps the narrowed generations of the narrowed 32-bit-word representation, whose windows the example after xref:../../../basics/platform.adoc#req-ssr-atomic-windows[Every narrowed value states its window] lists, the integrator *SHALL* provide a watchdog that supervises every thread that calls the element, and detects one that makes no progress inside the element for longer than its period `+T_wd+`.
 The integrator *SHALL* keep `+T_wd+` times the highest reuse rate of any one call slot below 2^28^, and of any one peer-table entry below 2^22^.
 * *The watchdog's reaction and coverage.* The integrator *SHALL* have the watchdog's reaction restart the process, or on an MCU the partition or OS application partition, that holds the element's memory, before the stalled thread can act inside the element again.
@@ -319,7 +319,7 @@ A configuration whose package documents full-width values in their place needs n
 When such a frame is delivered is stated in xref:../../../up-l1/runtime.adoc#req-ssr-bound-work[Work per call is bounded by setup data].
 * *Retry loops.* What a lock-free retry in the element depends on is stated in xref:../../../up-l1/runtime.adoc#req-ssr-bound-work[Work per call is bounded by setup data].
 Its worst-case execution time under the configuration's interrupt load and contention belongs to the configuration's timing analysis.
-* *Deadline detection.* What a route's deadline D, its binding's declared arrival latency L and the bound J are, how soon a missed deadline is counted and visible where a configuration establishes J, and that no finite detection bound is established where no configuration establishes J, is stated in xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored]; what a binding declares and reports of arrivals is stated in xref:../../../up-l1/bindings.adoc#req-ssr-binding-arrival-reports[A binding reports each arrival within the latency that it declares, and each event as what it is].
+* *Deadline detection.* What a route's deadline D, its binding's declared arrival latency L and the bound J are, how soon a missed deadline is counted and visible where a configuration establishes J, and that no finite detection bound is established where no configuration establishes J, is stated in xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored]; what a binding declares and reports of arrivals is stated in xref:../../../up-l1/bindings/interface.adoc#req-ssr-binding-arrival-reports[A binding reports each arrival within the latency that it declares, and each event as what it is].
 The integrator *SHALL* budget for L and for J separately, and *SHALL* include in the route's reaction budget the delay of the application's later read, which lies outside J.
 * *The monitor's wait bound.* Where a route's monitor uses the one-word tick representation, the integrator *SHALL* keep each wait of a thread inside the element, between reading the clock and storing an arrival or a check, below 2^28^ ticks of the shortest-scaled monitored route: under the watchdog above, `+T_wd+` below 0.27 s when a route uses the shortest admitted threshold (1.024 µs), and below 2.3 minutes at 1 ms. A full-width monitor has no such bound (xref:../../../basics/platform.adoc#req-ssr-atomic-windows[Every narrowed value states its window]).
 
@@ -330,16 +330,16 @@ In the Report, Enforce and Locked states, the integrator *SHALL* declare a deadl
 For a detector route of the E2E wire, which xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup] defines, the deadline that the integrator declares in every state is stated in <<aou-seooc-e2e-protection,The integrator decides which routes need end-to-end protection>>.
 What setup admits and refuses for a route with neither, for a route with both, and for a detector route of the E2E wire without a deadline, in each strict state, is stated in xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup].
 
-What setup admits and refuses for timing, and what the compliance report lists of it, is stated in xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup], xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored], xref:../../../up-l1/runtime.adoc#req-ssr-qos-no-downgrade[QoS is honored or refused, never weakened] and xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run].
+What setup admits and refuses for timing, and what the compliance report lists of it, is stated in xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup], xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored], xref:../../../up-l1/runtime.adoc#req-ssr-qos-no-downgrade[QoS is honored or refused, never weakened] and xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run].
 
 *Scoped replacement.*
-For the integrator that claims the element's safety-assurance scope, this revision replaces the element-supplier-only timing-analysis attribution of revision 9 of this item so that a supported configuration's timing analysis is provided by the supported composition package's releaser (the element's supplier for an element-supported configuration package, or the explicit extension composer for an explicit extension package), while preserving all interval allocation, reaction-budget, deadline, monitor and watchdog duties of revision 9 of this item unchanged.
+For the integrator claiming the element's safety-assurance scope, revision 10 of this item replaces revision 9 of this item.
 --
 
 *Violation:*
 
-* A route that declares a deadline *counts* each miss (xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored]).
-* An expired frame is *counted* and not processed (xref:../../../up-l1/bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed]), and a failed call ends with an error (xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-ends[RPC calls always end]).
+* A route that declares a deadline *counts* each miss (xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored]).
+* An expired frame is *counted* and not processed (xref:../../../up-l1/route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed]), and a failed call ends with an error (xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-ends[RPC calls always end]).
 * Silence or delay on a route with no deadline, including `+event_only()+`, supplies no deadline-based detection.
 * Slow execution and priority inversion are *undetectable* by the route's deadline monitor unless they produce a qualifying gap in the route's aggregate arrivals, which shows as a counted miss.
 * Continued arrivals from another peer can conceal an individual peer's starvation (<<aou-seooc-peer-rates,Peer rates on shared routes are the integrator's>>).
@@ -348,7 +348,7 @@ For the integrator that claims the element's safety-assurance scope, this revisi
 * A route that requires a finite detection bound its configuration does not establish is *refused at setup* (xref:../../../up-l1/runtime.adoc#req-ssr-qos-no-downgrade[QoS is honored or refused, never weakened]).
 * An ASIL receive route other than a detector route of the E2E wire that declares neither a deadline nor `+event_only()+`, and an RPC client's response route that selects the E2E wire and declares neither, at any integrity level, are *refused at setup* in the Enforce and Locked states, and reported as a forbidden finding in the Report state (xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup]).
 * A detector route of the E2E wire that declares `+event_only()+` or no deadline, and a route that declares both a deadline and `+event_only()+`, are *refused at setup* in every state (xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup]).
-* A route that declares a deadline and a reaction budget, where its detection bound exceeds that budget or no finite detection bound is established for it, and a declared servicing period longer than its transport's servicing bound, are *refused at setup* in the Enforce and Locked states, and reported as a forbidden finding in the Report state (xref:../../../up-l1/runtime.adoc#req-ssr-qos-no-downgrade[QoS is honored or refused, never weakened]; xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored]).
+* A route that declares a deadline and a reaction budget, where its detection bound exceeds that budget or no finite detection bound is established for it, and a declared servicing period longer than its transport's servicing bound, are *refused at setup* in the Enforce and Locked states, and reported as a forbidden finding in the Report state (xref:../../../up-l1/runtime.adoc#req-ssr-qos-no-downgrade[QoS is honored or refused, never weakened]; xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored]).
 
 [horizontal]
 ID:: `+aou~seooc-timing-budgets~10+`
@@ -381,7 +381,7 @@ What setup refuses where none is supplied is stated in xref:../../../up-l1/runti
 *Violation:*
 
 * A wall clock that cannot be read at the transition, and a time provider that fails its setup check, are *refused at setup* (xref:../../../up-l1/runtime.adoc#req-ssr-mode-entry-clock[The wall clock is read before runtime mode]).
-* A wall clock that cannot be read in runtime mode is *counted*: a frame whose TTL is greater than 0 is refused (xref:../../../up-l1/bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed]).
+* A wall clock that cannot be read in runtime mode is *counted*: a frame whose TTL is greater than 0 is refused (xref:../../../up-l1/route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed]).
 * A wall clock that reads but is wrong makes frames whose TTL is greater than 0 expire early or late.
 The element sees it only where xref:../../../up-l1/runtime.adoc#req-ssr-mode-entry-clock[The wall clock is read before runtime mode] has setup fail a provider known to supply uptime or a fixed value as wall time, and where xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run] warns of a wall clock that reads earlier than the element's release date; otherwise it is *undetectable* by the element.
 * A monotonic read that fails, or that reads earlier than one already held, is treated as failed: a bounded operation that depends on it ends as expired and is *counted* (xref:../../../basics/platform.adoc#req-ssr-platform-contract[Every platform backend of the element keeps the platform's rules]); a monotonic clock that reads but runs at the wrong rate is *undetectable* by the element.
@@ -406,29 +406,33 @@ So its failure is handled, fail-closed.
 [[aou-seooc-waiver-approval]]
 == Waivers are approved with an interference argument
 
-[.specitem,oft-sid="aou~seooc-waiver-approval~5",oft-title="Waivers are approved with an interference argument",oft-needs="uman",oft-tags="SafetyManual,SafetyGateUpRust"]
+[.specitem,oft-sid="aou~seooc-waiver-approval~6",oft-title="Waivers are approved with an interference argument",oft-needs="uman",oft-tags="SafetyManual,SafetyGateUpRust"]
 --
-For each permit a binding ships, the integrator *SHALL* have the deployment's owner review the allocation it covers, file a waiver record approved by someone other than its author, and argue how interference from that allocation is excluded: by partition, by qualification, or by analysis.
-What a binding declares as a permit, and what the element requires of a transport whose binding declares one, is stated in xref:../../../up-l1/bindings.adoc#req-ssr-binding-no-heap[Binding code allocates nothing in runtime mode on a native path] and xref:../../../up-l1/bindings.adoc#req-ssr-waiver-required[Middleware heap needs a named waiver].
+For each permit a binding ships, the integrator *SHALL* have the deployment's owner review the full permit—its covered operations, triggers, allocation domains, finite simultaneously-live resource envelope, five-part exhaustion, wait and progress policy, termination or reset domain, execution phases of possible termination, scoped claims and process-wide consequences—file a waiver record approved by someone other than its author, and argue how interference from that allocation and its disclosed exhaustion outcome is excluded: by partition, by qualification, or by analysis.
+Where allocator exhaustion under the permit may terminate a process or partition, the integrator *SHALL* include every actual co-resident termination source and required survival claim in deployment data and cover every co-resident route and domain in the review and interference argument; a waiver cannot promise that another route survives termination of the same process, process partitioning or restart is not evidence of surviving that process's termination, and restart or safe-state claims are separately defined rather than relabeled as survival.
+What a binding declares as a permit, and what the element requires of a transport whose binding declares one, is stated in xref:../../../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default], xref:../../../up-l1/bindings/lifecycle.adoc#req-ssr-binding-no-heap[Binding code allocates nothing in runtime mode on a native path] and xref:../../../basics/resources.adoc#req-ssr-waiver-required[Middleware heap needs a named waiver].
 
-* *Review again.* The integrator *SHALL* have the waiver reviewed again when the middleware version or the deployment changes.
-* *Heap sizing.* The integrator *SHALL* size the heap that the permit draws on for the bound that the permit states.
-Which permit a binding ships, and what a failed allocation under it does, is stated with that binding (xref:../../../up-l1/README.adoc#one-binding[what is specific to one binding]).
-* *What a waiver is not.* The integrator *SHALL NOT* file a waiver for a known anomaly or a known failure of a binding or of its middleware, or for anything else outside what a permit names (xref:../../../up-l1/bindings.adoc#req-ssr-waiver-scope[A waiver covers middleware and nothing else]).
+* *Review again.* The integrator *SHALL* have the waiver reviewed again when the middleware version, build, patch or deployment changes.
+* *Heap sizing and limits.* The integrator *SHALL* size the heap that the permit draws on for the bounded envelope that the permit states; sizing does not by itself establish host memory availability, freedom from fragmentation, recovery or timing bounds.
+Which permit a binding ships, and what a failed allocation under it does, is stated with that binding (xref:../../../up-l1/bindings/README.adoc#one-binding[what is specific to one binding]).
+* *What a waiver is not.* The integrator *SHALL NOT* file a waiver for a known anomaly or a non-allocator known failure of a binding or of its middleware, or for anything else outside what a permit names (xref:../../../up-l1/bindings/lifecycle.adoc#req-ssr-waiver-scope[A waiver covers middleware and nothing else]).
 * *Strict states.* In the Report, Enforce and Locked states, the integrator *SHALL* name, in each waiver record, its interference argument's kind and a reference.
 What the element reports of each active waiver, what the Report state records and what the Enforce and Locked states refuse of a record without them, is stated in xref:../../assurance.adoc#req-ssr-waiver-record[Waivers are recorded and can be found].
+
+*Scoped replacement.*
+For the integrator claiming the element's safety-assurance scope, revision 6 of this item replaces revision 5 of this item.
 --
 
 *Violation:*
 
-* A missing waiver is *refused at setup*, naming the permit (xref:../../../up-l1/bindings.adoc#req-ssr-waiver-required[Middleware heap needs a named waiver]), and a record that names its author as approver is refused at the transition (xref:../../assurance.adoc#req-ssr-waiver-record[Waivers are recorded and can be found]).
+* A missing waiver is *refused at setup*, naming the permit (xref:../../../basics/resources.adoc#req-ssr-waiver-required[Middleware heap needs a named waiver]), and a record that names its author as approver is refused at the transition (xref:../../assurance.adoc#req-ssr-waiver-record[Waivers are recorded and can be found]).
 * A waiver without its argument's kind and reference is *refused at setup* in the Enforce and Locked states, and recorded as a finding in the Report state (xref:../../assurance.adoc#req-ssr-waiver-record[Waivers are recorded and can be found]).
 * Whether the approver reviewed it, and whether the interference argument holds, is *undetectable* by the element.
 * A heap too small for the permit's bound is *undetectable* by the element until an allocation under the permit fails.
 What that failure then does is stated with the binding that ships the permit.
 
 [horizontal]
-ID:: `+aou~seooc-waiver-approval~5+`
+ID:: `+aou~seooc-waiver-approval~6+`
 ASIL:: B
 ISO 26262:: 6-7.4.7, 8-12, 9-7 (part-clause numbers only)
 
@@ -445,24 +449,24 @@ Which permit a binding ships, and what a failed allocation under it does, are th
 [[aou-seooc-resource-guarantees]]
 == A resource guarantee the item relies on is required by name
 
-[.specitem,oft-sid="aou~seooc-resource-guarantees~3",oft-title="A resource guarantee the item relies on is required by name",oft-needs="uman",oft-tags="SafetyManual,SafetyGateUpRust"]
+[.specitem,oft-sid="aou~seooc-resource-guarantees~4",oft-title="A resource guarantee the item relies on is required by name",oft-needs="uman",oft-tags="SafetyManual,SafetyGateUpRust"]
 --
-*Owning wires and serialized ending paths.*
-Where a serialized route declares its allocation (xref:../../../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default]) together with a non-native, non-shared ending path on which to end owned values (xref:../../../up-l1/runtime.adoc#req-ssr-heap-slot-types[A decoded value is destroyed once, as its route's class admits]), and uses no assured helper or adapter admission that brings claim dependencies, ordinary serialized ownership—including a disclosed waiting route-specific cleanup path—needs no unrequested stronger resource guarantee (xref:../../../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused]).
-That declaration admits allocation on that route only: what holds on a native route is stated in xref:../../../up-l1/payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path].
+*Ordinary serialized and permitted-middleware native routes.*
+Where a serialized route declares its allocation (xref:../../../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default]) together with a non-native, non-shared ending path on which to end owned values (xref:../../../up-l1/runtime.adoc#req-ssr-heap-slot-types[A decoded value is destroyed once, as its route's class admits]), or where an ordinary native route uses a complete declared middleware permit and matching waiver without a conflicting required claim or assured helper dependency, neither route needs an unrequested stronger resource guarantee (xref:../../../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused]; xref:../../../up-l1/payload-paths.adoc#req-ssr-heap-none[No heap in runtime mode on a native path]).
 
-*Requiring a guarantee.*
-Where the item, in ISO 26262's sense, relies on panic-free cleanup, non-waiting acquisition, non-waiting release or recoverable exhaustion on a route, the integrator *SHALL* require that guarantee in the route's declaration, and *SHALL* use a supported configuration whose package establishes it with evidence bound across every covered transitive operation for the exact message type, wires, directions, binding, allocation provider—any admitted serialized owned-value runtime adapter included—setup-created values, reached dependencies, build and covered execution contexts (xref:../../../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused]; what a memory provider and an allocation provider are, is stated in xref:../../../basics/resources.adoc#req-sdk-owned-frame-provider-selection[The selected memory provider is the only one used, and selecting it claims nothing]).
+*Requiring a guarantee and guarantee scopes.*
+Where the item, in ISO 26262's sense, relies on panic-free cleanup, non-waiting acquisition, non-waiting release, recoverable exhaustion or a separately named composition survival or recovery claim, the integrator *SHALL* declare that guarantee or claim with its complete explicit scope—identifying covered operations and their transitive closure, execution contexts and phases, termination or reset domain, and promised failure causes (whether helper-local, route-scoped or process-wide; missing or ambiguous required scope is refused)—and *SHALL* use a supported configuration whose package establishes it with evidence bound across every covered transitive operation for the exact message type, wires, directions, binding, allocation provider—any admitted serialized owned-value runtime adapter included—setup-created values, reached dependencies, build and covered execution contexts (xref:../../../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused]; what a memory provider and an allocation provider are, is stated in xref:../../../basics/resources.adoc#req-sdk-owned-frame-provider-selection[The selected memory provider is the only one used, and selecting it claims nothing]).
+The integrator *SHALL* include all actual co-resident termination sources (with their termination domain, execution phases and causes) and all required composition survival or recovery claims in deployment data, and *SHALL* validate the termination-domain and interference argument so that deterministic joint pre-entry comparison and newcomer checks see the complete composition (xref:../../../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused], "Guarantee scopes and composition conflicts"); process partitioning or restart is not evidence of surviving the same process's termination, and restart or safe-state claims remain separately defined rather than relabeled as survival.
 
 *Assured helper admissions.*
-Where an ASIL-path configuration selects an assured startup-provisioning helper or an assured serialized owned-value runtime adapter (xref:../../profiles/up-rust-asil-b.adoc#req-ssr-element-configurations[The ASIL path and supported configurations]), the integrator *SHALL* validate that recoverable exhaustion and panic-free cleanup are named explicitly as claim dependencies in the composition assurance contract and in each affected transport, route and supported composition package (for an assured startup-provisioning helper, every transport and route backed by that helper's startup regions, native-only transports included) and established by bound evidence across every covered transitive operation—startup-backing acquisition, failure-disposition cleanup, runtime acquisition, resize and owned-value cleanup, setup-created values and all reached dependencies included—without inferring either guarantee from an ASIL label or accepting a fallible wrapper over an allocator whose stated contract may abort (xref:../../../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused]).
+Where an ASIL-path configuration selects an assured startup-provisioning helper or an assured serialized owned-value runtime adapter (xref:../../profiles/up-rust-asil-b.adoc#req-ssr-element-configurations[The ASIL path and supported configurations]), the integrator *SHALL* validate that recoverable exhaustion and panic-free cleanup are named explicitly as claim dependencies in the composition assurance contract and in each affected transport, route and supported composition package (for an assured startup-provisioning helper, its helper-local startup-backing acquisition, failure-disposition cleanup and reached dependencies across every transport and route backed by its startup regions, native-only transports included, without imposing an unrelated runtime middleware recovery obligation solely from shared startup backing) and established by bound evidence across every covered transitive operation—without inferring either guarantee from an ASIL label or accepting a fallible wrapper over an allocator whose stated contract may abort (xref:../../../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused]).
 Non-waiting acquisition, non-waiting release and a finite timing bound remain separately requested guarantees: an assured helper admission neither imposes nor establishes any of them by default, and the integrator *SHALL* require and validate them separately where the item relies on them.
 
 *A guarantee that is not required.*
 What a route that does not require a guarantee is promised, and what its report shows of that guarantee, is stated in xref:../../../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused].
 
 *Scoped replacement.*
-For the integrator that claims the element's safety-assurance scope, this revision replaces revision 2 of this item, qualifying ordinary serialized ownership with the mandatory non-native, non-shared ending path requirement, integrating assured-helper claim-dependency validation (explicit naming and transitive evidence for recoverable exhaustion and panic-free cleanup on assured startup-provisioning helper and serialized owned-value runtime adapter admissions, native-only transports backed by an assured startup-provisioning helper included), and expanding evidence scope to admitted serialized owned-value runtime adapters, directions, setup-created values, reached dependencies, build and covered execution contexts while leaving ordinary serialized routes free of unrequested stronger guarantees.
+For the integrator claiming the element's safety-assurance scope, revision 4 of this item replaces revision 3 of this item.
 --
 
 *Violation:*
@@ -473,7 +477,7 @@ That is *undetectable* by the element, whose report shows the guarantee as not r
 * Reliance on an ASIL label or on a fallible wrapper over an aborting allocator without covered transitive evidence for an unrequested deployment property is *undetectable* beyond the setup checks named above, and is *refused at setup* where the helper or composition contract declares that gap.
 
 [horizontal]
-ID:: `+aou~seooc-resource-guarantees~3+`
+ID:: `+aou~seooc-resource-guarantees~4+`
 ASIL:: B
 
 *Rationale.*
@@ -482,7 +486,7 @@ Ordinary serialized ownership remains admissible with a declared non-native, non
 [[aou-seooc-e2e-protection]]
 == The integrator decides which routes need end-to-end protection
 
-[.specitem,oft-sid="aou~seooc-e2e-protection~9",oft-title="The integrator decides which routes need end-to-end protection",oft-needs="uman",oft-tags="SafetyManual,SafetyGateUpRust"]
+[.specitem,oft-sid="aou~seooc-e2e-protection~10",oft-title="The integrator decides which routes need end-to-end protection",oft-needs="uman",oft-tags="SafetyManual,SafetyGateUpRust"]
 --
 The integrator *SHALL* decide which routes carry data that needs end-to-end protection, and *SHALL* supply protection on each of them and justify it for the item, in ISO 26262's sense.
 
@@ -490,7 +494,7 @@ The integrator *SHALL* decide which routes carry data that needs end-to-end prot
 * *Above ASIL B.* The decomposition and interference duties of <<aou-seooc-capability-ceiling,Data above ASIL B relies on measures outside the element>> cover data above ASIL B that relies on such protection.
 * *Other duties stay.* Selecting end-to-end protection for a route releases the element, a binding, a wire and the Streamer from no requirement that binds them on that route, and the integrator from no other assumption of use.
 A rule is replaced for such a route only where an item says so as an explicit replacement (xref:../../../contract-generations.adoc#req-ssr-contract-transition[What a part declares and claims, and when a replacement takes effect]).
-The RPC correlation, TTL, ownership, and refusal and error handling that hold on every route, protected or not, are stated in xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-correlation[A response reaches only its own call], xref:../../../up-l1/bindings.adoc#req-ssr-qos-ttl[Expired messages are not processed], xref:../../../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused], xref:../../../basics/error_model.adoc#req-ssr-refuse-before-heap[Refuse before touching the heap] and xref:../../../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once].
+The RPC correlation, TTL, ownership, and refusal and error handling that hold on every route, protected or not, are stated in xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-correlation[A response reaches only its own call], xref:../../../up-l1/route-observation.adoc#req-ssr-qos-ttl[Expired messages are not processed], xref:../../../basics/resources.adoc#req-ssr-heap-guarantees[A stronger resource guarantee is required by name, and admitted or refused], xref:../../../basics/error_model.adoc#req-ssr-refuse-before-heap[Refuse before touching the heap] and xref:../../../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once].
 Message IDs are not authentication (<<aou-seooc-peer-access,Only authorized processes reach the transport>>).
 * *What the element requires.* Whether the element requires end-to-end protection on a route is stated in xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-not-required[The element requires end-to-end protection on no route, outside strict mode's black-channel rule].
 * *Strict states.* In the Report, Enforce and Locked states, for each ASIL route over a transport that the integrator classifies as a black channel, the integrator *SHALL* name its own protection in the route's declaration, or select the E2E wire for the route.
@@ -501,11 +505,13 @@ They bind no route that does not select that wire.
 Where the E2E wire is selected for a route, the integrator *SHALL*:
 
 * declare each route's senders in deployment data (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-data-id[One data ID per sender and route]), naming no wildcard, and making each receiver's declared senders equal to its route's declared peers; keep the senders' data IDs distinct wherever a misaddressed frame can travel; and set `+resync_frames+` where the default does not fit;
+* declare each sending and receiving role's route locality context explicitly (either a valid authority name or explicit `none`; missing is not `none`), with equal canonical values on every sender relation admitting an empty derivation authority, and, on a route whose sender and receiver lie in different locality contexts, give the inputs of the derivation explicit authority names (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-data-id[One data ID per sender and route], "One canonical form"); for each receiving role that admits empty-authority derivation, supply the complete applicable per-sender declarations required by that item's "Complete declarations at a receiver", bound to the sending roles and tuples actually deployed; verify that each supplied sending declaration describes the setup actually applied at that sending role, and keep those declarations truthful and current;
+* before changing a sending role's applied context, derivation inputs or deployed sender relation on which a complete receiving-declaration check relied, take each affected receiving role out of service, update its required declarations to describe the changed setup and have its setup checks completed before enabling it again; a locally successful comparison does not verify the truth of a remote declaration or monitor a remote change;
 * declare a sender's starts increasing only where every start of that sender has a greater start value than every earlier start's: a wall clock kept across restarts and boots, with restarts more than a millisecond apart, or a counter it keeps across restarts and boots and supplies at construction. Otherwise, it leaves the declaration at its default;
 * run one live sender per data ID at a time; build each E2E value from its own role's addressing; put at most one E2E wire on a route; and write no wire of its own that shares one E2E value between roles;
-* declare a positive deadline on each detector route of the E2E wire, which xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup] defines, within the item's fault tolerant time interval (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-detects[The E2E wire detects each fault]; xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored]); a route that only sends needs no deadline under this entry;
+* declare a positive deadline on each detector route of the E2E wire, which xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup] defines, within the item's fault tolerant time interval (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-detects[The E2E wire detects each fault]; xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored]); a route that only sends needs no deadline under this entry;
 * use one sending thread per publish and request route, and one decoding thread per E2E route, at a time: the consuming thread on a pull binding, or one delivery thread on a push binding, as the binding's qualification record states (xref:../../assurance.adoc#req-ssr-binding-readme[A binding's qualification record states its limits and its failures]);
-* accept what the wire leaves unprotected: the message header (source, sink, type, ID, TTL, priority and token), and faults that no end-to-end check can see, such as a sender that puts wrong data under a correct check.
+* accept what the wire leaves unprotected: of the message header, the source is compared with the protected data ID (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-data-id[One data ID per sender and route], "The expected data ID"), and every other field, the sink, type, ID, TTL, priority and token, stays unprotected; a CRC is no authentication, so a sender that can write a consistent header and consistent metadata is not detected; and faults that no end-to-end check can see, such as a sender that puts wrong data under a correct check.
 What a client accepts on an RPC route, what it does with the Streamer's best-effort error response, which carries no end-to-end protection, and what then completes or ends its call, is stated in xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-rpc-echo[An E2E response answers exactly its call], xref:../../../up-l2/streamer.adoc#req-ssr-streamer-rpc-error-response[An RPC request that cannot be dispatched is answered, best effort] and xref:../../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it];
 * accept the residuals:
 ** two equal incarnations across a restart, at about 2^-32^ per restart, the chance that 32 bits of initialization entropy repeat where that entropy meets its stated contract (xref:../../../basics/platform.adoc#req-ssr-platform-entropy[Initialization entropy comes from a declared source]);
@@ -519,6 +525,7 @@ What a client accepts on an RPC route, what it does with the Streamer's best-eff
 ** on a route with the strict older-incarnation refusal, a client locked out by a false declaration of increasing starts (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-resync[A restart resynchronizes, stale frames are refused, and no arrival order locks a sender out]; xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-refusal-answered[A refused request is answered, final or advisory]);
 ** a request duplicated more than once, whose extra answers can overflow the client's response queue (xref:../../../up-l1/runtime.adoc#req-ssr-qos-overflow[Overflow acts as declared]; xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-refusal-answered[A refused request is answered, final or advisory]; xref:../../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it]);
 ** where a client declares several servers for one method, an answer from another declared server to a misaddressed copy (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-rpc-echo[An E2E response answers exactly its call]).
+** on a route that selects the native protection composition, a change confined to the bytes that its CRC excludes, the value's padding and the alignment gap, which changes no value and no verdict and is outside its promise of detection (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-survives-hops[Protection survives every allowed hop]).
 
 In the Report, Enforce and Locked states, the integrator *SHALL* declare the clients of each ASIL RPC route that selects the E2E wire increasing, from a counter kept across restarts and boots, never from the wall clock; it *SHALL* make that counter durable before use and keep it per sender construction, never per boot; and after replacing a client ECU it *SHALL* restart that client's servers.
 What setup refuses on a route that selects the E2E wire, in each strict state, is stated in xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup] and xref:strict-mode.adoc#req-ssr-strict-rules[The rules that strict mode checks].
@@ -540,14 +547,16 @@ _A route that selects the E2E wire._
 * Each frame that the wire refuses is *counted* once, and named, as xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-refusal-counted[End-to-end refusals are named, and counted once] states (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-detects[The E2E wire detects each fault]; xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-resync[A restart resynchronizes, stale frames are refused, and no arrival order locks a sender out]), and lost frames, gaps, restarts and resyncs are *counted* per sender in the wire's storage (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-figures[The E2E wire's figures cover the stretch from encode to decode]).
 * A response that a client refuses is *counted*.
 Which responses a client refuses, what a refused response does to its call, and what ends a call that receives no accepted response, is stated in xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-rpc-echo[An E2E response answers exactly its call] and xref:../../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it].
-* A request that the E2E wire refuses is *counted* once at the server, under the refusal's name: corrupt, undeclared data ID or its kind; which answer it gets, and which request gets none, is stated in xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-refusal-answered[A refused request is answered, final or advisory] and xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-undecodable-answered[An undecodable request is answered].
-* Delay and silence on a detector route of the E2E wire are *counted* by its deadline monitor, which setup requires (xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup]; xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored]); on an RPC client's response route, a call that receives no accepted response ends at its TTL (xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-ends[RPC calls always end]).
+* A request that the E2E wire refuses is *counted* once at the server, under the refusal's name: corrupt, undeclared data ID, identity mismatch or its kind; which answer it gets, and which request gets none, is stated in xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-refusal-answered[A refused request is answered, final or advisory] and xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-undecodable-answered[An undecodable request is answered].
+* An E2E value that is not built from its own role's addressing is *refused at setup* where the element derives the role's data ID and finds a numeric difference (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-data-id[One data ID per sender and route], "The sending side, at setup"). A different original tuple with the same numeric ID is not detected by that comparison. At the receiver, source admission and each E2E check still apply: an undeclared numeric ID is refused as undeclared, and a declared ID different from the expected ID is refused as an identity mismatch, in the stated order. Each actual refusal is *counted*, and a request refused as an identity mismatch gets no answer. If colliding IDs and admitted metadata make these comparisons equal, those checks do not detect the wrong original tuple.
+* A receiving role that admits empty-authority derivation and lacks any applicable required sender or receiver declaration, or whose applicable supplied declarations are invalid, ambiguous or disagree, is *refused at setup*, by name and naming the affected declared sender, even when the derived IDs collide. At runtime, after binding envelope, metadata and existing peer admission (and, for a Response, after a successful current-tenure call tie) and before TTL, payload checks and substituting a locality context into any received empty derivation input (an empty source or an empty Request or Notification fixed sink), an uncompleted source UUri that matches no declared sender relation whose required complete-declaration agreement passed is refused and *counted* once under the undeclared-source cause without expected-ID derivation, E2E payload check, E2E receiving-state or figure change or a wire answer — while a tied Response records that refusal as its call's last refusal and keeps the call open for another copy, with an accepted advisory answer retaining its priority at call TTL (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-data-id[One data ID per sender and route], "Pre-substitution declared-sender membership"; xref:../../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it]; xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-undecodable-answered[An undecodable request is answered]). A different actual sender emitting the same declared raw empty-source UUri under a false or stale locally consistent remote declaration remains observationally indistinguishable to these local checks, and a collision can let its frame pass numeric checks; an undeclared colliding identity on an explicit-only path (no substitution) that passes earlier admission likewise remains outside numeric data-ID discrimination. No unconditional refusal of those frames is claimed. Local configured-authority checks and all actual admission, corruption, identity and state checks still apply.
+* Delay and silence on a detector route of the E2E wire are *counted* by its deadline monitor, which setup requires (xref:../../../up-l1/runtime.adoc#req-ssr-qos-declared[QoS is declared per route at setup]; xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored]); on an RPC client's response route, a call that receives no accepted response ends at its TTL (xref:../../../up-l2/api.adoc#req-ssr-peer-rpc-ends[RPC calls always end]).
 * A second decoding thread, or a second sending thread, breaks the one-thread duty above.
 Where two decodes of one slot overlap, the frame that finds its slot held is refused and *counted* as contended, and concurrent decoders cannot corrupt the slot's state (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-receiver-state[E2E receiving state is one fixed slot per declared data ID]).
 Where two encodes of one value overlap, the encode that finds the other in progress is refused by name, before the counter moves (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-sender-state[E2E sending state is one counter per E2E value]).
 Where the two threads' decodes or encodes do not overlap, the second thread is *undetectable* by the wire: frames can then reach the receiver out of their sending order, and are judged by their counters (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-detects[The E2E wire detects each fault]).
 On a client, what ends a call that receives no accepted response is stated in xref:../../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it].
-* A second live sender under one data ID, or a colliding ID, can take the receiving slot: its frames are delivered as the declared sender's, which is *undetectable* by the wire, and the declared sender's frames are refused as stale, *counted* (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-resync[A restart resynchronizes, stale frames are refused, and no arrival order locks a sender out]).
+* A second live sender under one data ID, or a colliding ID, can take the receiving slot where the frame passes the other checks: its frames can then be delivered as the declared sender's, which is *undetectable* by the wire's data-ID comparison, and the declared sender's frames can be refused as stale, *counted* (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-resync[A restart resynchronizes, stale frames are refused, and no arrival order locks a sender out]). This includes a wrong locality hidden by false or stale but locally consistent declarations when its different canonical tuple produces the same ID. At a response client there is no receiving slot; a colliding identity can likewise pass the data-ID checks, while the call's other correlation and E2E conditions still apply.
 * A false declaration of increasing starts lets a dead incarnation's late frames retire a live incarnation that is the reference when the first of them arrives.
 Those late frames are then delivered as new data, which is *undetectable* by the wire; subsequent frames of the live incarnation are judged under xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-resync[A restart resynchronizes, stale frames are refused, and no arrival order locks a sender out], and each refusal is *counted*.
 * On a route without the strict older-incarnation refusal (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-resync[A restart resynchronizes, stale frames are refused, and no arrival order locks a sender out]), a live incarnation that is not the reference at that frame is not locked out: it costs `+resync_frames+` refused frames, *counted*.
@@ -559,7 +568,7 @@ The refusals that follow it are *counted* (xref:../../../up-l1/wires/e2e.adoc#re
 An ASIL RPC route that selects the E2E wire and whose clients are not declared increasing from a counter is *refused at setup* in the Enforce and Locked states, and reported as a finding in the Report state (xref:strict-mode.adoc#req-ssr-strict-rules[The rules that strict mode checks]).
 
 [horizontal]
-ID:: `+aou~seooc-e2e-protection~9+`
+ID:: `+aou~seooc-e2e-protection~10+`
 ASIL:: B
 ISO 26262:: 6-Annex D.2.4, 6-Annex E.3.2 (part-clause numbers only)
 
@@ -593,7 +602,7 @@ An integrity level or a strict state is not such a requirement.
 What the Enforce and Locked states check for every configuration, with or without an assurance package, and what the compliance report lists of the coherence and stack-sizing duties, is stated in xref:strict-mode.adoc#req-ssr-strict-rules[The rules that strict mode checks] and xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run].
 
 *Scoped replacement.*
-For the integrator that claims the element's safety-assurance scope, this revision replaces the element-supplier-only target-verification attribution and process-only residency wording of revision 6 of this item so that target verification and condition evidence in a supported configuration package are supplied by the package's releaser (the element's supplier for an element-supported configuration package, or the explicit extension composer for an explicit extension package) and startup-memory residency spans the whole lifetime of the process, partition or firmware instance, while preserving all profile, atomic, multi-core, ABI, interrupt-mask, custom-platform, stack and required-assurance-scope duties of revision 6 of this item unchanged.
+For the integrator claiming the element's safety-assurance scope, revision 7 of this item replaces revision 6 of this item.
 --
 
 *Violation:*
@@ -692,7 +701,7 @@ What the declared-graph check takes as its inputs and observes, what its observa
 What the Enforce and Locked states refuse of a process that runs an ASIL binary built with unwinding, and what the compliance report lists of the build, is stated in xref:strict-mode.adoc#req-ssr-strict-rules[The rules that strict mode checks] and xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run].
 
 *Scoped replacement.*
-For the integrator that claims the element's safety-assurance scope, this revision replaces revision 8 of this item for ASIL binaries and configurations on the ASIL path, requiring complete-image and claimed-graph accounting for exact selected startup-provisioning helpers and serialized owned-value runtime adapters, their generated code, transitive dependencies and retained state, distinguishing Cargo's ASIL build profile, strict-mode states, complete-image classification, selected assurance scope and actual qualification, limiting certified operating systems and dependencies to their exact covered scope, and confirming that reusable supplier or composition-package evidence assists validation without discharging any applicable assumption of use, while preserving all complete-image, member-information, toolchain, ASIL-profile (`+panic = "abort"+`, `+overflow-checks = true+`) and test-hook duties of revision 8 of this item.
+For the integrator claiming the element's safety-assurance scope, revision 9 of this item replaces revision 8 of this item for ASIL binaries and configurations on the ASIL path.
 --
 
 *Violation:*
@@ -730,7 +739,7 @@ Reusable supplier or composition-package evidence can establish component and bu
 [[aou-seooc-deployment-data]]
 == Deployment data is in range, verified and protected
 
-[.specitem,oft-sid="aou~seooc-deployment-data~9",oft-title="Deployment data is in range, verified and protected",oft-needs="uman",oft-tags="SafetyManual,SafetyGateUpRust"]
+[.specitem,oft-sid="aou~seooc-deployment-data~10",oft-title="Deployment data is in range, verified and protected",oft-needs="uman",oft-tags="SafetyManual,SafetyGateUpRust"]
 --
 The integrator *SHALL* produce the deployment data within the admissible ranges that the element and the Streamer publish (xref:../../../basics/configurations.adoc#req-ssr-config-validated[Deployment data is validated in full]; xref:../../../up-l2/streamer.adoc#req-ssr-streamer-config-validated[The Streamer validates its deployment data in full]), and verify it for the item, in ISO 26262's sense.
 The data covers:
@@ -739,11 +748,11 @@ The data covers:
 * each transport's integrity level (xref:../../../up-l1/integrity.adoc#req-ssr-integrity-declared[Each transport declares one integrity level]);
 * RPC client lists and expected peers;
 * capacities;
-* what the assumption of one binding adds to the deployment data for its transport (xref:../../../up-l1/README.adoc#one-binding[what is specific to one binding]);
-* for each route that uses the E2E wire, its senders (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-data-id[One data ID per sender and route]), its `+resync_frames+`, and, for each sender, its start value's source and whether its starts are declared increasing;
+* what the assumption of one binding adds to the deployment data for its transport (xref:../../../up-l1/bindings/README.adoc#one-binding[what is specific to one binding]);
+* for each route that uses the E2E wire, its senders (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-data-id[One data ID per sender and route]), its `+resync_frames+`, its locality context (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-data-id[One data ID per sender and route], "One canonical form"), the complete applicable per-sender locality declarations bound to deployed sending roles and derivation tuples for receiving relations admitting empty authority (the same item's "Complete declarations at a receiver"), and, for each sender, its start value's source and whether its starts are declared increasing;
 * the selection of compiled-in waivers;
 * for each route whose wire states the XCDR2 little-endian appendable profile, the writer types that each receiving end admits besides its reader type (xref:../../../up-l1/wires/xcdrv2.adoc#req-ssr-xcdr2-evolution[A type grows only by fields added at its end, and a receiving end reads only the types that it admits]);
-* the agreement of native types, for each native route, with the payload encoding identifier that the registry's rules for originating one allow (xref:../../../up-l1/wires/native.adoc#req-ssr-native-agreement[A native type is read only under its exactly agreed layout]);
+* the agreement of native types, for each native route, with its payload encoding identifier: on a route that does not select the native protection composition, one that the registry's rules for originating one allow, and on a route that selects it, the composition's identifier, which the E2E wire states (xref:../../../up-l1/wires/native.adoc#req-ssr-native-agreement[A native type is read only under its exactly agreed layout]);
 * for the Streamer:
 ** the encoding filter of a route that has one (xref:../../../up-l2/streamer.adoc#req-ssr-streamer-qos-per-leg[Both legs are checked, at setup and per frame]);
 ** its workers' number, priority and affinity, and the routes assigned to each (xref:../../../up-l2/streamer.adoc#req-ssr-streamer-workers[Workers are fixed at initialization]);
@@ -769,10 +778,11 @@ What the compliance report lists of what was declared in the data, and of what w
 * Data that is out of range, unknown, missing where required or inconsistent is *refused at setup*, naming the field (xref:../../../basics/configurations.adoc#req-ssr-config-validated[Deployment data is validated in full]; xref:../../../up-l2/streamer.adoc#req-ssr-streamer-config-validated[The Streamer validates its deployment data in full]).
 * Streamer deployment data that comes without a matching integrity code is *refused at setup* in every state, naming the missing code or the mismatch, before any part of it is applied (xref:../../../up-l2/streamer.adoc#req-ssr-streamer-config-integrity[The deployment data is checked before it is applied]).
 * Data that is valid but wrong for the item, such as a route to the wrong peer delivered with a matching code, is *undetectable* by the element and by the Streamer.
+For an E2E receiving role, complete and locally consistent sender locality declarations do not establish that a remote role applied them; their truth and currency, and the response to a changed deployed relationship, remain the integrator's duties under <<aou-seooc-e2e-protection,The integrator decides which routes need end-to-end protection>>.
 * A native route agreed with a binary that does not use the element is *refused at setup* where the element cannot establish that binary's layout identity (xref:../../../up-l1/wires/native.adoc#req-ssr-native-agreement[A native type is read only under its exactly agreed layout]); where that binary presents the agreed layout identity and an equal ABI fingerprint, it is *undetectable* by the element.
 
 [horizontal]
-ID:: `+aou~seooc-deployment-data~9+`
+ID:: `+aou~seooc-deployment-data~10+`
 ASIL:: B
 ISO 26262:: 6-Annex C, 6-C.4.6, 6-Table C.1 (part-clause numbers only)
 
@@ -841,7 +851,7 @@ Under <<aou-seooc-assumptions-bind,An assumption of use binds the integrator who
 What the element and the Streamer check of each region, and how they place from it, own it and seal it, is stated in xref:../../../basics/resources.adoc#req-ssr-memory-static[ASIL-path storage is static or caller-provided] and xref:../../../basics/resources.adoc#req-ssr-memory-sealed[Startup memory is sealed].
 
 *Replacement.*
-For the integrator that claims the element's safety-assurance scope, this revision replaces revision 1 of this item for configurations on the ASIL path with or without an explicitly selected startup-provisioning helper, including bare-metal firmware-instance reset domains and multi-core or DMA deployments, preserving the integrator's caller-storage duties on the minimal no-helper path while extending integrator validation to helper-supplied startup backing, its retained state, dependencies, release code and reset-domain lifetime.
+For the integrator claiming the element's safety-assurance scope, revision 2 of this item replaces revision 1 of this item for configurations on the ASIL path with or without an explicitly selected startup-provisioning helper.
 --
 
 *Violation:*
@@ -866,29 +876,29 @@ Supplier evidence can establish a component's mechanisms and internal dependency
 --
 The application *SHALL* handle every error the element returns, and read the counters it relies on, within its own fault reaction time.
 
-* *What the element reports.* What the element reports of the refusals and losses it can see, and what it declares of a loss it cannot see, is stated in xref:../../../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once], xref:../../../basics/error_model.adoc#req-ssr-refuse-before-heap[Refuse before touching the heap] and xref:../../../up-l1/runtime.adoc#req-ssr-mode-init-failure[Initialization failure].
+* *What the element reports.* What the element reports of the refusals and losses it can see, and what it declares of a loss it cannot see, is stated in xref:../../../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once], xref:../../../basics/error_model.adoc#req-ssr-refuse-before-heap[Refuse before touching the heap] and xref:../../../up-l1/runtime.adoc#req-ssr-mode-init-failure[Initialization failure].
 For losses the element cannot see, and for silence, the application *SHALL* use available deadline and end-to-end observations only within their declared detection limits; neither promises to detect every hidden loss.
 * *Shared routes, and routes without a deadline.* Another peer can keep a shared route's aggregate deadline refreshed while one peer is starved, so required peer-specific progress detection follows <<aou-seooc-peer-rates,Peer rates on shared routes are the integrator's>>. A route without a deadline, including an explicit `+event_only()+` route, supplies no deadline-based silence or delay detection.
 * *The item's reaction.* The element does not decide the reaction of the item, in ISO 26262's sense.
-The delay of the application's read of a route's report is part of the route's reaction budget and outside the element's detection bound, as <<aou-seooc-timing-budgets,Timing claims rest on a supported configuration, and the item's budgets are the integrator's>> ("Deadline detection") and xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored] state.
+The delay of the application's read of a route's report is part of the route's reaction budget and outside the element's detection bound, as <<aou-seooc-timing-budgets,Timing claims rest on a supported configuration, and the item's budgets are the integrator's>> ("Deadline detection") and xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored] state.
 * *Lost frames on an E2E route.* To react within the item's fault tolerant time interval to frames lost on a route that selects the E2E wire, the application *SHALL* read lost plus pending, or the gap count, of the E2E wire's figures, and not lost alone, which lags a revealed loss by up to 63 frames (xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-figures[The E2E wire's figures cover the stretch from encode to decode]).
 * *Reading counters.* The application *SHALL* take differences of the flow counters (`+carried+`, `+busy+`, `+parked+`) between reads fewer than 2^32^ increments apart.
 It *SHALL* read a fault counter at 2^32^ − 1 as saturated: at least that many.
 What a read reports of a saturated counter is stated in xref:../../../basics/platform.adoc#req-ssr-atomic-windows[Every narrowed value states its window].
 * *Keeping up.* A route's deadline measures arrivals at its queue, not the application's reads. An application that needs to know whether it keeps up *SHALL* read the observable discard counters and account for the route's disclosed unobservable-loss limits; zero counts alone do not establish that no frame was lost.
 * *Bad data.* The application *SHALL* act on the refusal counters that report bad data.
-Which counters report it is stated in xref:../../../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once], and on an E2E route in xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-figures[The E2E wire's figures cover the stretch from encode to decode].
+Which counters report it is stated in xref:../../../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once], and on an E2E route in xref:../../../up-l1/wires/e2e.adoc#req-ssr-e2e-figures[The E2E wire's figures cover the stretch from encode to decode].
 * *One-word tick monitors.* Where a route's monitor uses the one-word tick representation, the application *SHALL* service that route at least once per 2^29^ of its monitor's ticks, 2^18^ of its thresholds; a thread blocked in the transport's `+wait+` meets this.
-What `+wait+` services, and what a full-width monitor needs, is stated in xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored].
+What `+wait+` services, and what a full-width monitor needs, is stated in xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored].
 * *Strict states.* What the compliance report lists of each route's counters is stated in xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run].
 --
 
 *Violation:*
 
-* Every refusal and loss the element can see is reported, as an error or a *count* (xref:../../../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]; xref:../../../basics/error_model.adoc#req-ssr-refuse-before-heap[Refuse before touching the heap]).
-* Losses it cannot see are disclosed, not counted (xref:../../../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]).
+* Every refusal and loss the element can see is reported, as an error or a *count* (xref:../../../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]; xref:../../../basics/error_model.adoc#req-ssr-refuse-before-heap[Refuse before touching the heap]).
+* Losses it cannot see are disclosed, not counted (xref:../../../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]).
 * An application that ignores either is *undetectable* by the element.
-* On a one-word tick monitor, a route not serviced for 2^29^ of its ticks can leave a silence uncounted, and arrivals unrecorded for up to 2^30^ ticks after it: *undetectable* by the element (xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored]).
+* On a one-word tick monitor, a route not serviced for 2^29^ of its ticks can leave a silence uncounted, and arrivals unrecorded for up to 2^30^ ticks after it: *undetectable* by the element (xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored]).
 Without servicing, that is 0.54 s at the shortest admitted threshold (1.024 µs), 4.3 s at 10 µs, 34 s at 100 µs, 4.6 minutes at 1 ms, 73 minutes at 10 ms and 9.8 hours at 100 ms.
 
 [horizontal]
@@ -928,7 +938,7 @@ In the Report, Enforce and Locked states, the integrator *SHALL* name the custom
 What the Enforce and Locked states refuse without it, and what the compliance report lists of the entropy duty and the platform contract test, is stated in xref:strict-mode.adoc#req-ssr-strict-rules[The rules that strict mode checks] and xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run].
 
 *Scoped replacement.*
-For the integrator that claims the element's safety-assurance scope, this revision replaces the element-supplier-only platform-backend attribution of revision 6 of this item so that a supported configuration's platform backend is provided by the supported composition package's releaser (the element's supplier for an element-supported configuration package, or the explicit extension composer for an explicit extension package), while preserving all custom-platform backend, contract-test, declaration, qualification and strict-state duties of revision 6 of this item unchanged.
+For the integrator claiming the element's safety-assurance scope, revision 7 of this item replaces revision 6 of this item.
 --
 
 *Violation:*
@@ -958,14 +968,14 @@ So an application team does not have to invent a synchronization backend or an O
 On routes that several peers share, the integrator *SHALL* bound each peer's message rate, by deployment and scheduling, or accept that one faulty peer can fill a route's depth and so starve the others there.
 A peer's rate on a route is the number of frames that it sends on that route in a stated interval; a bound on it names both.
 
-* *What the element does.* What the element applies, counts and discloses on such a route is stated in xref:../../../up-l1/runtime.adoc#req-ssr-qos-overflow[Overflow acts as declared] and xref:../../../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once].
+* *What the element does.* What the element applies, counts and discloses on such a route is stated in xref:../../../up-l1/runtime.adoc#req-ssr-qos-overflow[Overflow acts as declared] and xref:../../../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once].
 * *Peer-specific progress.* Where the safety reaction of the item, in ISO 26262's sense, requires detecting a particular peer's lack of progress, the integrator *SHALL* supply peer-specific progress expectations and application checks, or deployment and scheduling measures that meet that requirement; an aggregate route deadline does not supply that detection.
 * *Strict states.* What the compliance report lists of each shared route, and its warning of an ASIL route with several declared senders and no declared per-peer rate, is stated in xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run].
 --
 
 *Violation:*
 
-* Observable discards are *counted*; losses that the element cannot see are disclosed, not counted (xref:../../../up-l1/runtime.adoc#req-ssr-qos-overflow[Overflow acts as declared]; xref:../../../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]).
+* Observable discards are *counted*; losses that the element cannot see are disclosed, not counted (xref:../../../up-l1/runtime.adoc#req-ssr-qos-overflow[Overflow acts as declared]; xref:../../../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]).
 * Starvation of one peer while another keeps the route arriving is *undetectable* by the aggregate route deadline, even when a deadline is declared.
 * General drop counts may reveal congestion but do not identify, or guarantee detection of, the starved peer.
 
@@ -1063,7 +1073,7 @@ The integrator *SHALL* have each process declare the level that it was built to,
 *Violation:*
 
 * A route on which a reader would see shared memory written below the reader's level, or at an unknown level, is *refused at setup* by name, unless it takes the copy route (xref:../../../up-l1/integrity.adoc#req-ssr-integrity-declared[Each transport declares one integrity level]; xref:../../../up-l1/integrity.adoc#req-ssr-integrity-zero-copy[Zero-copy only from a writer at or above the reader]).
-* On a lending binding, a publisher whose level is below the level that its service records is *refused at setup*, at the publisher's own setup (xref:../../../up-l1/bindings.adoc#req-ssr-binding-integrity-level[A lending binding records and reports the writer's level]).
+* On a lending binding, a publisher whose level is below the level that its service records is *refused at setup*, at the publisher's own setup (xref:../../../up-l1/bindings/storage.adoc#req-ssr-binding-integrity-level[A lending binding records and reports the writer's level]).
 * On a binding whose ports write shared state both ways, a port whose level differs from the service's recorded level is *refused at setup* (xref:../../../up-l1/integrity.adoc#req-ssr-integrity-zero-copy[Zero-copy only from a writer at or above the reader]).
 * On a handoff binding the check does not apply, because the reader gets a private copy.
 * A process that declares a level it was not built to is *undetectable* by the element.
@@ -1086,8 +1096,8 @@ The integrator *SHALL NOT* take evidence of one state for another, such as compi
 For each combination of a wire, a binding, an allocation provider, an admitted startup-provisioning helper and any admitted serialized owned-value runtime adapter acting within its wire or allocation-provider role that it uses on the ASIL path, the integrator *SHALL* use assembled evidence of that combination, at its exact target, versions, configuration and covered execution contexts, and *SHALL NOT* take a wire's, provider's, helper's or adapter's results on one binding or composition for its results on another.
 
 * *Pull routes with a deadline.* For a pull route that declares a deadline, the integrator *SHALL* use only a binding whose deadline checks of the QoS contract suite pass for each use that the deployment makes of the route: on a subscriber, and on a carrier ingress.
-What such a binding reports and declares is stated in xref:../../../up-l1/bindings.adoc#req-ssr-binding-arrival-reports[A binding reports each arrival within the latency that it declares, and each event as what it is], and what the element records, monitors and counts in xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored] and xref:../../../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once].
-* *Response routes.* What a binding delivers on a response route that it serves by push is stated in xref:../../../up-l1/bindings.adoc#req-ssr-binding-response-delivery[A binding delivers one response route from one thread at a time], and the element's checks of an arriving response, on a push route and on a pull route, in xref:../../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it].
+What such a binding reports and declares is stated in xref:../../../up-l1/bindings/interface.adoc#req-ssr-binding-arrival-reports[A binding reports each arrival within the latency that it declares, and each event as what it is], and what the element records, monitors and counts in xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored] and xref:../../../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once].
+* *Response routes.* What a binding delivers on a response route that it serves by push is stated in xref:../../../up-l1/bindings/interface.adoc#req-ssr-binding-response-delivery[A binding delivers one response route from one thread at a time], and the element's checks of an arriving response, on a push route and on a pull route, in xref:../../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it].
 * *Cores without coherent atomics.* What the integrator uses for a route between cores whose atomics are not shown to be coherent with each other is stated in <<aou-seooc-target-environment,The target environment is verified>> ("Several cores").
 
 *Composition-package accountability and assembled evidence.*
@@ -1120,7 +1130,7 @@ Reusable supplier and composition-package evidence assists the integrator's vali
 Under <<aou-seooc-assumptions-bind,An assumption of use binds the integrator who claims the scope, and replaces no requirement>>, the integrator *SHALL* still determine applicability and validate every applicable assumption of use for the item before relying on the safety-assurance scope.
 
 *Scoped replacement.*
-For the integrator that claims the element's safety-assurance scope, this revision replaces revision 9 of this item for bindings, wires, allocation providers, admitted startup-provisioning helpers, admitted serialized owned-value runtime adapters and composed configurations on the ASIL path, incorporating composition-package releaser compatibility and assembled supplier evidence, qualified-list and combination-evidence coverage of admitted startup-provisioning helpers alongside validation of admitted serialized owned-value runtime adapters within their wire or allocation-provider role (with reached dependencies, assured claim dependencies for recoverable exhaustion and panic-free cleanup, and covered execution contexts), the rule that a bundle of individually reviewed parts is not by itself proof of their combination, exact-scope limits of certified operating systems and dependencies, source-level `+unsafe+` obligations remaining with the actual code owner (with tests and Miri not substituting for them), and non-discharge of applicable assumptions of use by reusable supplier or package evidence, while preserving all contract-suite, pull-deadline, response-route, cross-core, limits/deviations/known-failures, external `+unsafe+` and qualified-list duties of revision 9 of this item.
+For the integrator claiming the element's safety-assurance scope, revision 10 of this item replaces revision 9 of this item for bindings, wires, allocation providers, admitted startup-provisioning helpers, admitted serialized owned-value runtime adapters and composed configurations on the ASIL path.
 --
 
 *Violation:*
@@ -1178,51 +1188,59 @@ So on iceoryx2 the levels are kept apart by what the OS enforces.
 [[aou-seooc-iceoryx2-limits]]
 == A deployment on iceoryx2 accepts that binding's limits, and no known failure as one
 
-[.specitem,oft-sid="aou~seooc-iceoryx2-limits~4",oft-title="A deployment on iceoryx2 accepts that binding's limits, and no known failure as one",oft-needs="uman",oft-tags="SafetyManual"]
+[.specitem,oft-sid="aou~seooc-iceoryx2-limits~5",oft-title="A deployment on iceoryx2 accepts that binding's limits, and no known failure as one",oft-needs="uman",oft-tags="SafetyManual"]
 --
-*The target.*
-The integrator *SHALL NOT* use the iceoryx2 binding on a 32-bit target: the binding's profile is claimed for none (xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-profile[The iceoryx2 binding follows one profile, stated for one release of iceoryx2]).
+*The target and exact profile build.*
+The integrator *SHALL NOT* use the iceoryx2 binding on a 32-bit target, and *SHALL* deploy only builds whose exact uniform 0.9.3 upstream-base, patch, configuration and compatible sender/receiver identity satisfy xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-profile[The iceoryx2 binding follows one profile, stated for one release of iceoryx2] across all communicating peers on each service, including peer incarnations and publishers that join or appear after route setup (compatible communicating endpoints need not be identical builds, and neither a 0.9.3 version string alone nor a middleware permit admits stock 0.9.3).
 
 *Static data segments.*
-On each service that the iceoryx2 binding uses for a route, the integrator *SHALL* deploy only programs that create every publisher with a static data segment, and *SHALL* declare that in the service's deployment data (xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-static-segments[On iceoryx2, every publisher has a static data segment]).
+On each service that the iceoryx2 binding uses for a route, the integrator *SHALL* deploy only programs that create every publisher with a static data segment, and *SHALL* declare that in the service's deployment data (xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-static-segments[On iceoryx2, every publisher has a static data segment]).
 
-*The permit.*
-The permit that the iceoryx2 binding declares for allocation inside iceoryx2 on a peer's join or restart (xref:../../../up-l1/bindings.adoc#req-ssr-binding-no-heap[Binding code allocates nothing in runtime mode on a native path], "Middleware") needs the waiver, and the heap for its bound, that <<aou-seooc-waiver-approval,Waivers are approved with an interference argument>> states.
+*The permit and resource policy.*
+The permit that the iceoryx2 binding declares for bounded connection-bookkeeping and local-view lifecycle allocation inside iceoryx2 on a peer's join or restart (xref:../../../basics/resources.adoc#req-ssr-heap-declared[The heap class is declared, with no default]; xref:../../../up-l1/bindings/lifecycle.adoc#req-ssr-binding-no-heap[Binding code allocates nothing in runtime mode on a native path], "Middleware") needs the matching compiled-in waiver, bounded sizing and process-wide interference review that <<aou-seooc-waiver-approval,Waivers are approved with an interference argument>> states.
+Disclosed process termination caused exclusively by allocator exhaustion at those exact declared permitted operations is classified as resource policy—subject to <<aou-seooc-resource-guarantees,A resource guarantee the item relies on is required by name>>—and remains distinct from the non-allocator known failures below.
 
 *Limits and deviations.*
 The integrator accepts the limits and the deviations of the iceoryx2 binding, and takes no known failure of it for either, as <<aou-seooc-qualified-bindings-and-wires,Bindings and wires pass their contracts>> states for every binding under "Limits, deviations and known failures".
-The binding's one accepted panic path is a deviation only as xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-panic-paths[iceoryx2's allowed panic paths are named, bounded and disclosed] states it.
+The binding's one accepted panic path is a deviation only as xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-panic-paths[iceoryx2's allowed panic paths are named, bounded and disclosed] states it.
 
-*What setup refuses, and what a route reports.*
+*What setup refuses, what retirement requires, and what a route reports.*
 The service depths are part of the deployment data that <<aou-seooc-deployment-data,Deployment data is in range, verified and protected>> covers.
-What the binding refuses at setup for a service's depth, for the expired-connection buffer and for a route's data ID is stated in xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-depth-from-deployment[iceoryx2's service depth comes from deployment data], xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-expired-buffer[On iceoryx2, a receive route's retained budget fits twice in the expired-connection buffer] and xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-event-ids[iceoryx2's event IDs come from the event service's static config].
-What the binding reports of a route's arrivals, and what it counts of a failed notification call, is stated in xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-arrival-reports[iceoryx2's arrivals are reported from its receive thread, and a failed notification is counted].
-What a route reports while one of its data connections has failed is stated, for the receive side, in xref:../../../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once], "Pull bindings", and for the sending side in xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-degradation-handler[On iceoryx2, each port has a degradation handler], which states what the binding reports on both sides.
+What the binding refuses at setup for a service's depth, for the finite connection-retirement and independent-return mandatory outcomes (receiver-wide aggregate `H`, `E >= 2H`, unique incarnation membership, exact absolute sweep indexing, preflight and reclaim-complete-before-construct scheduling or explicitly bounded overlap, completion-queue capacity `Kc >= N` across compatible sender and receiver premises, preserved borrowed backing, single-counted dropped-connection reporting, separate `H`/`n`/`S` ledgers, whole-owner custody, actual-completion charging, temporal per-queue sole production, independent same-port and post-producer-release return progress, finite setup-bounded execution and manager destruction resources) and for a route's data ID is stated in xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-depth-from-deployment[iceoryx2's service depth comes from deployment data], xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-expired-buffer[On iceoryx2, aggregate receive budget, connection retirement and independent sample return stay finitely bounded] and xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-event-ids[iceoryx2's event IDs come from the event service's static config].
+The integrator *SHALL* deploy an exact build matching xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-profile[The iceoryx2 binding follows one profile, stated for one release of iceoryx2] with complete build and design evidence establishing every mandatory outcome of xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-expired-buffer[On iceoryx2, aggregate receive budget, connection retirement and independent sample return stay finitely bounded] and xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-frame-lifetime[On iceoryx2, a loan exposes only its metadata and its payload, and a receive view lives within its sample]—through either the selected concrete per-cell/temporal-producer realization or an equally evidenced admissible alternative, with compatible (not necessarily identical) peer builds across all communicating peers on the service, including peer incarnations and publishers that join or appear after route setup—rather than relying on `E >= 2H` sizing alone, a middleware permit, stock 0.9.3 by version label alone, a raw offset, a reused key, a last-owner `+Arc+`, a sole per-port return worker or an isolated `+Sample::drop+` replacement.
+What the binding reports of a route's arrivals (or declares unavailable when no finite arrival latency `L` is established), and what it counts of a failed notification call, is stated in xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-arrival-reports[iceoryx2's arrivals are reported from its receive thread, and a failed notification is counted].
+What a route reports while one of its data connections has failed is stated, for the receive side, in xref:../../../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once], "Pull bindings", and for the sending side in xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-degradation-handler[On iceoryx2, each port has a degradation handler], which states what the binding reports on both sides.
 What the application does with a route's reports is stated in <<aou-seooc-application-reacts,The application reacts to what the element reports>>.
 
 *No known failure taken for a limit or a deviation.*
-The known failures of the iceoryx2 binding, listed apart from its limits and its deviations, are:
+The known failures of the iceoryx2 binding, listed apart from its limits, its deviations and its narrow declared allocator-exhaustion resource policy, are:
 
-* a frame drop that waits for iceoryx2's port mutex, which xref:../../../up-l1/bindings.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do] forbids;
-* each middleware panic path that xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-panic-paths[iceoryx2's allowed panic paths are named, bounded and disclosed] names as a known failure, and every other one that it neither accepts nor excludes by a setup check, which xref:../../../up-l1/bindings.adoc#req-ssr-binding-no-panic[No panic on any peer input] forbids;
+* stock inline frame return that waits for iceoryx2's port mutex violates xref:../../../up-l1/bindings/lifecycle.adoc#req-ssr-binding-frame-drop[What a received frame's destructor may do], and moving that stock return unchanged to a worker (or using a sole per-port return worker that stalls unrelated same-port endpoints) does not establish xref:../../../up-l1/bindings/lifecycle.adoc#req-ssr-binding-bounded[A binding bounds its own work and its waits] or pending-release isolation (xref:../../../up-l1/runtime.adoc#req-ssr-release-lease-drop[A lease gives back its slot and nothing else]) and remains an affecting known failure; stock iceoryx2 0.9.3 does not provide the port-mutex-free independent-return behavior required by xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-expired-buffer[On iceoryx2, aggregate receive budget, connection retirement and independent sample return stay finitely bounded], which requires exact build and design evidence establishing every mandatory outcome through either the selected concrete per-cell independent-context and temporal per-endpoint producer realization or an equally evidenced admissible alternative (never satisfied by a raw offset, reused key, last-owner `+Arc+`, continuation theft, isolated `+Sample::drop+` replacement or generic equivalence claim);
+* unaddressed retirement identity, duplicate-membership, nonzero-index-sweep, dropped-connection-reporting, completion-capacity (`Kc >= N`) and actual-return-completion defects under xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-expired-buffer[On iceoryx2, aggregate receive budget, connection retirement and independent sample return stay finitely bounded] and xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-frame-lifetime[On iceoryx2, a loan exposes only its metadata and its payload, and a receive view lives within its sample];
+* each non-allocator middleware panic or failure path that xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-panic-paths[iceoryx2's allowed panic paths are named, bounded and disclosed] names as a known failure, and every other one that it neither accepts, excludes by a setup check nor classifies under a valid middleware allocator-exhaustion policy, which xref:../../../up-l1/bindings/interface.adoc#req-ssr-binding-no-panic[No panic on any peer input] forbids;
 * each further one that the binding's qualification record states (xref:../../assurance.adoc#req-ssr-binding-readme[A binding's qualification record states its limits and its failures]).
 
 *Strict mode.*
 What strict mode refuses for a known failure, route by route, is stated in xref:strict-mode.adoc#req-ssr-strict-ack-revision[An acknowledgement names a deviation by ID and revision].
+Strict mode's Off and Report states do not make a build with an affecting known failure conform.
+
+*Scoped replacement.*
+For the integrator claiming the element's safety-assurance scope, revision 5 of this item replaces revision 4 of this item.
 --
 
 *Violation:*
 
-* A service whose depth differs from the deployment's, a receive route whose retained budget does not fit twice in the expired-connection buffer, and a route whose lifecycle events share its data ID or whose data ID is above the service's range are *refused at setup*.
-* On a 32-bit target, a service that keeps history is *refused at setup* (xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-panic-paths[iceoryx2's allowed panic paths are named, bounded and disclosed]); no requirement has the element or the binding check the target otherwise.
+* A service whose depth differs from the deployment's, a receive route whose subscriber receiver fails the `E >= 2H` setup minimum or fails checked-arithmetic, setup-resource or independent-execution setup admission, a deadline on a route with unavailable arrival capability, and a route whose lifecycle events share its data ID or whose data ID is above the service's range are *refused at setup*.
+* Satisfying `E >= 2H` alone—or supplying only a middleware permit, a raw offset, a reused numeric key, a last-owner `+Arc+`, continuation theft, an isolated `+Sample::drop+` replacement, a sole per-port return worker or a generic equivalence assertion—does not establish retirement identity, sweep, reporting or independent-return correctness; where an affecting known failure (such as an unverified retirement path or stock port-mutex return path) is recorded in the binding's qualification record or deployment information, strict mode's Enforce and Locked states *refuse* each affected route *at setup* (while Off and Report states do not make a build with an affecting known failure conform). No requirement specifies an automatic build-identity, evidence or peer-compatibility mismatch detector; absent an optional mechanism that detects it, missing build or compatibility evidence or an incompatible or stock peer build—including a same-version peer joining after setup—is *undetectable* by the element and the binding until a fault occurs.
+* On a 32-bit target, a service that keeps history is *refused at setup* (xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-panic-paths[iceoryx2's allowed panic paths are named, bounded and disclosed]); no requirement has the element or the binding check the target otherwise.
 * A program on such a service that adds a publisher with a data segment that is not static after the route's setup is *undetectable* by the element and the binding; one present at setup is *refused at setup*.
-* A route on a service whose deployment data does not declare that every program on the service creates its publishers with a static data segment is *refused at setup* by the iceoryx2 binding, naming the service (xref:../../../up-l1/iceoryx2.adoc#req-ssr-binding-iceoryx2-static-segments[On iceoryx2, every publisher has a static data segment]).
+* A route on a service whose deployment data does not declare that every program on the service creates its publishers with a static data segment is *refused at setup* by the iceoryx2 binding, naming the service (xref:../../../up-l1/bindings/iceoryx2.adoc#req-ssr-binding-iceoryx2-static-segments[On iceoryx2, every publisher has a static data segment]).
 * A deviation accepted here is not a waiver.
 * A heap too small for the bound of the binding's permit for allocation on a peer change can end the process during such a change, which is *undetectable* until then (<<aou-seooc-waiver-approval,Waivers are approved with an interference argument>>).
 * In strict mode's Enforce state, and in its Locked state, each route that a known failure affects is *refused at setup* (xref:strict-mode.adoc#req-ssr-strict-ack-revision[An acknowledgement names a deviation by ID and revision]).
 
 [horizontal]
-ID:: `+aou~seooc-iceoryx2-limits~4+`
+ID:: `+aou~seooc-iceoryx2-limits~5+`
 ASIL:: B
 
 *Rationale.*
@@ -1233,13 +1251,13 @@ An accepted deviation has a bounded justification, whereas a known failure remai
 
 [.specitem,oft-sid="aou~seooc-lola-assumptions-kept~1",oft-title="A deployment on LoLa keeps the assumptions of LoLa that the binding names for the integrator",oft-needs="uman",oft-tags="SafetyManual"]
 --
-For a deployment that uses LoLa, the integrator *SHALL* keep each assumption of use of LoLa, and each part of one, that the LoLa binding's README states the integrator keeps, by the means that the README states for it (xref:../../../up-l1/lola.adoc#req-ssr-binding-lola-assumptions[The LoLa binding keeps each of LoLa's assumptions of use, or names who does]).
+For a deployment that uses LoLa, the integrator *SHALL* keep each assumption of use of LoLa, and each part of one, that the LoLa binding's README states the integrator keeps, by the means that the README states for it (xref:../../../up-l1/bindings/lola.adoc#req-ssr-binding-lola-assumptions[The LoLa binding keeps each of LoLa's assumptions of use, or names who does]).
 
 *LoLa's configuration.*
 The integrator *SHALL* keep the configuration that LoLa itself reads, the sizes of its storage for a route among it, as <<aou-seooc-deployment-data,Deployment data is in range, verified and protected>> states for deployment data.
 
 *Assurance of LoLa.*
-LoLa's own documents provide no safety qualification of its elements (xref:../../../up-l1/lola.adoc#lola[LoLa]).
+LoLa's own documents provide no safety qualification of its elements (xref:../../../up-l1/bindings/lola.adoc#lola[LoLa]).
 The integrator *SHALL* establish each assurance claim that it makes over LoLa itself.
 
 *Exits.*
@@ -1248,7 +1266,7 @@ In a process that uses the LoLa binding, the integrator *SHALL* ensure that no e
 
 *Violation:*
 
-* LoLa storage for a route that holds less than the route declares is *refused at setup* by the LoLa binding, which names the route, the count and the values that it found (xref:../../../up-l1/lola.adoc#req-ssr-binding-lola-capacity[On LoLa, a route's counts are declared and its storage is established at setup]).
+* LoLa storage for a route that holds less than the route declares is *refused at setup* by the LoLa binding, which names the route, the count and the values that it found (xref:../../../up-l1/bindings/lola.adoc#req-ssr-binding-lola-capacity[On LoLa, a route's counts are declared and its storage is established at setup]).
 * A breach of any other part of this assumption is *undetectable* by the element and by the LoLa binding.
 
 [horizontal]
@@ -1261,7 +1279,7 @@ The binding keeps those that its own code can keep, and the others are condition
 An assumption, or a part of one, that the binding names for the integrator has a keeper only where an assumption of use binds the integrator to keep it.
 
 _Exits._
-The binding keeps valid what LoLa's threads can reach through an exit, but no binding keeps memory valid through undefined behaviour, and two exits that run at the same time without synchronization are undefined behaviour (xref:../../../up-l1/lola.adoc#req-ssr-binding-lola-callbacks[What the LoLa binding gives LoLa stays valid for as long as LoLa can use it], its rationale "Exit").
+The binding keeps valid what LoLa's threads can reach through an exit, but no binding keeps memory valid through undefined behaviour, and two exits that run at the same time without synchronization are undefined behaviour (xref:../../../up-l1/bindings/lola.adoc#req-ssr-binding-lola-callbacks[What the LoLa binding gives LoLa stays valid for as long as LoLa can use it], its rationale "Exit").
 Which code of a process can call an exit, and how many copies of the Rust runtime a process holds, are decided where the process is built and integrated, which the binding's code cannot establish.
 
 [[aou-seooc-ids-never-repeat]]
@@ -1292,7 +1310,7 @@ Only a construction that persists across restarts, used under its stated conditi
 == Where transport assumption clauses are stated
 
 The clauses in this table name a rule that a requirement or another assumption states.
-The contracts that a binding and a wire pass: xref:../../../up-l1/bindings.adoc#req-ssr-binding-scope[What a binding is, and the binding contract] and xref:../../../up-l1/wires/README.adoc#req-ssr-wire-scope[What a wire is, and the wire contract].
+The contracts that a binding and a wire pass: xref:../../../up-l1/bindings/interface.adoc#req-ssr-binding-scope[What a binding is, and the binding contract] and xref:../../../up-l1/wires/README.adoc#req-ssr-wire-scope[What a wire is, and the wire contract].
 
 [cols="3,4",options="header"]
 |===
@@ -1305,11 +1323,11 @@ The contracts that a binding and a wire pass: xref:../../../up-l1/bindings.adoc#
 | <<aou-seooc-peer-access,Only authorized processes reach the transport>>, "Strict mode" | xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run]
 | <<aou-seooc-integrity-levels,Each transport's integrity level is assigned correctly>>, the element's use of the level | xref:../../../up-l1/integrity.adoc#req-ssr-integrity-declared[Each transport declares one integrity level]
 | <<aou-seooc-integrity-levels,Each transport's integrity level is assigned correctly>>, "Above ASIL B" | <<aou-seooc-capability-ceiling,Data above ASIL B relies on measures outside the element>>
-| <<aou-seooc-qualified-bindings-and-wires,Bindings and wires pass their contracts>>, "Pull routes with a deadline" | xref:../../../up-l1/bindings.adoc#req-ssr-binding-arrival-reports[A binding reports each arrival within the latency that it declares, and each event as what it is]; xref:../../../up-l1/bindings.adoc#req-ssr-qos-deadline[Deadlines are monitored]; xref:../../../up-l1/bindings.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]
-| <<aou-seooc-qualified-bindings-and-wires,Bindings and wires pass their contracts>>, "Response routes" | xref:../../../up-l1/bindings.adoc#req-ssr-binding-response-delivery[A binding delivers one response route from one thread at a time]; xref:../../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it]
+| <<aou-seooc-qualified-bindings-and-wires,Bindings and wires pass their contracts>>, "Pull routes with a deadline" | xref:../../../up-l1/bindings/interface.adoc#req-ssr-binding-arrival-reports[A binding reports each arrival within the latency that it declares, and each event as what it is]; xref:../../../up-l1/route-observation.adoc#req-ssr-qos-deadline[Deadlines are monitored]; xref:../../../up-l1/route-observation.adoc#req-ssr-error-no-silent-loss[No silent loss, and each loss counted once]
+| <<aou-seooc-qualified-bindings-and-wires,Bindings and wires pass their contracts>>, "Response routes" | xref:../../../up-l1/bindings/interface.adoc#req-ssr-binding-response-delivery[A binding delivers one response route from one thread at a time]; xref:../../../up-l2/api.adoc#req-ssr-rpc-check-at-arrival[A response completes its call only once its wire accepts it]
 | <<aou-seooc-qualified-bindings-and-wires,Bindings and wires pass their contracts>>, "Cores without coherent atomics" | <<aou-seooc-target-environment,The target environment is verified>>
 | <<aou-seooc-qualified-bindings-and-wires,Bindings and wires pass their contracts>>, "Limits, deviations and known failures" | xref:../../assurance.adoc#req-ssr-binding-readme[A binding's qualification record states its limits and its failures]
 | <<aou-seooc-qualified-bindings-and-wires,Bindings and wires pass their contracts>>, "`+unsafe+` code outside the element" | xref:../../assurance.adoc#req-ssr-unsafe-inventory[Every `unsafe` is inventoried and justified]; xref:../../assurance.adoc#req-ssr-binding-unsafe-inventory[A binding inventories its own `unsafe`]
 | <<aou-seooc-qualified-bindings-and-wires,Bindings and wires pass their contracts>>, "The qualified list" | xref:strict-mode.adoc#req-ssr-strict-rules[The rules that strict mode checks]; xref:strict-mode.adoc#req-ssr-strict-ack-revision[An acknowledgement names a deviation by ID and revision]; xref:strict-mode.adoc#req-ssr-strict-report[Strict mode reports on every run]
-| Each assumption's sentence on what one binding adds | The page of that binding (xref:../../../up-l1/README.adoc#one-binding[what is specific to one binding])
+| Each assumption's sentence on what one binding adds | The page of that binding (xref:../../../up-l1/bindings/README.adoc#one-binding[what is specific to one binding])
 |===
