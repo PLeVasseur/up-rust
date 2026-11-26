@@ -711,6 +711,17 @@ def undefined_symbols(linker_output: str, macho: bool) -> set[str]:
     return {c_name(name, macho) for name in names}
 
 
+# Allocator, unwinder and panic-runtime symbols, by C name. A no-heap image references none.
+HEAP_SYMBOL = re.compile(r"__rust_alloc\w*|__rust_dealloc\w*|__rust_realloc\w*|malloc|calloc|realloc|free|_Unwind_\w+|__rust_panic\w*")
+
+
+def heap_symbols(nm_output: str, macho: bool) -> list[str]:
+    """The `nm -u` names that are HEAP_SYMBOL names: each whole name, as its C name
+    (Mach-O spells `malloc` as `_malloc`; ELF may add a version, `malloc@GLIBC_2.17`)."""
+    names = [line.split()[-1].split("@", 1)[0] for line in nm_output.splitlines() if line.strip()]
+    return [name for name in (c_name(name, macho) for name in names) if HEAP_SYMBOL.fullmatch(name)]
+
+
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
     print("+", " ".join(cmd), flush=True)
     global COMMAND_INDEX
@@ -928,7 +939,7 @@ class Gates:
             self.ok(f"panic-link[{fixture}]", "no panic path survived link-time optimization (overflow checks on)")
             nm = run(["nm", "-u", str(out / "libpanic_free.so")])
             print(nm.stdout, flush=True)
-            bad = re.findall(r"\b(__rust_alloc\w*|__rust_dealloc\w*|__rust_realloc\w*|malloc|calloc|realloc|free|_Unwind_\w+|__rust_panic\w*)\b", nm.stdout)
+            bad = heap_symbols(nm.stdout, platform.system() == "Darwin")
             if nm.returncode != 0 or bad:
                 self.fail(f"no-heap-symbols[{fixture}]", f"linked image references: {bad}\n{nm.stderr}")
             else:
