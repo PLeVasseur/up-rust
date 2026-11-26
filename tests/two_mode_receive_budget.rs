@@ -79,7 +79,11 @@ impl Script {
                         Step::Layout => {
                             self.layouts.fetch_add(1, Ordering::SeqCst);
                         }
-                        _ => {
+                        Step::Malformed
+                        | Step::Frame(..)
+                        | Step::Empty
+                        | Step::NativeError
+                        | Step::BorrowCapacity => {
                             self.malformed.fetch_add(1, Ordering::SeqCst);
                         }
                     }

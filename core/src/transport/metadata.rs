@@ -1218,6 +1218,7 @@ mod scoped_exclusion_tests {
 }
 
 #[cfg(all(test, up_rust_native32_model = "host", target_has_atomic = "64"))]
+#[allow(clippy::expect_used)]
 mod generator_atomic_tests {
     extern crate std;
 

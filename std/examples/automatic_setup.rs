@@ -20,6 +20,10 @@ use up_rust_core::transport::{
 use up_rust_std::TransportSetupExt;
 
 /// The binding value supplies transport-specific configuration once.
+#[allow(
+    clippy::result_large_err,
+    reason = "Setup-only; returns the core's StartupError, which keeps its diagnosis inline"
+)]
 pub fn lending<S>(binding: S) -> Result<TransportSetup, StartupError>
 where
     S: BindingSetup,
@@ -29,6 +33,10 @@ where
 }
 
 /// Handoff bindings use the same SDK setup type and route builders.
+#[allow(
+    clippy::result_large_err,
+    reason = "Setup-only; returns the core's StartupError, which keeps its diagnosis inline"
+)]
 pub fn handoff<S>(binding: S) -> Result<TransportSetup, StartupError>
 where
     S: BindingSetup,

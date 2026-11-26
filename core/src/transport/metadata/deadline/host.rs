@@ -18,6 +18,10 @@ impl CoherentDeadline {
         })
     }
     #[cfg(test)]
+    #[allow(
+        clippy::expect_used,
+        reason = "Test-only constructor; a test on a host CPU without the admitted profile must fail"
+    )]
     pub(crate) fn new(config: MonitorConfig, origin_ns: u64) -> Self {
         Self::try_new(config, origin_ns).expect("test requires admitted host CPU")
     }
@@ -71,6 +75,7 @@ impl CoherentDeadline {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod successor_controls {
     use super::*;
     // [utest->req~ssr-qos-deadline~3] [utest->req~ssr-atomic-width~1]

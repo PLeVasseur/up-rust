@@ -785,6 +785,10 @@ fn reporting(bus: LendingBus, peer: u64) -> TransportSetup {
 /// any binding call, and the nested delivery runs nothing twice. The response
 /// the report delivered is then the call's own to take.
 #[test]
+#[allow(
+    clippy::drop_non_drop,
+    reason = "Reply borrows its call; the explicit drop ends that borrow before the call is dropped"
+)]
 fn reports_from_inside_native_work_run_no_caller_code_until_the_explicit_delivery() {
     for point in [
         (Point::Receive, Op::Pump),

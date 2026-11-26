@@ -379,6 +379,7 @@ impl HostDeadline {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod scheduling_progress_controls {
     use super::*;
     extern crate std;

@@ -1494,6 +1494,10 @@ async fn common_publisher_keeps_exact_core_send_error() {
 }
 
 #[test]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "A UInt32Value encoding is at most 6 bytes, so the slice fits the 6-byte buffer"
+)]
 fn common_reading_wire_matches_pinned_protobuf_boundaries() {
     use protobuf::{well_known_types::wrappers::UInt32Value, Message};
     use std::mem::MaybeUninit;
@@ -1850,6 +1854,10 @@ impl CpReportText {
             len: 0,
         }
     }
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "len never exceeds bytes.len(): write_str advances it only through a checked get_mut"
+    )]
     fn text(&self) -> &str {
         std::str::from_utf8(&self.bytes[..self.len]).unwrap()
     }

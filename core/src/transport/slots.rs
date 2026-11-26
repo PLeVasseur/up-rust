@@ -1273,10 +1273,8 @@ mod gcr_commit_unwind_regressions {
         assert_eq!(queue.root.load(Ordering::SeqCst), next);
         // SAFETY: next is the root returned by this queue's committed hook and
         // lies in controls. No other thread operates on this local queue.
-        assert_ne!(
-            unsafe { queue.control(next) }.phase.load(Ordering::SeqCst),
-            CONTROL_FREE
-        );
+        let control = unsafe { queue.control(next) };
+        assert_ne!(control.phase.load(Ordering::SeqCst), CONTROL_FREE);
         assert_eq!(queue.review_snapshot(), (next, 1, Some(bi)));
         // SAFETY: `ReadyQueue::pop`'s test-only unwind postcondition applies:
         // the hook recorded ai's winning removal and immediately panicked, with

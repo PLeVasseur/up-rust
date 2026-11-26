@@ -753,6 +753,10 @@ impl Wire<OwnsHeap> for RecordedOwnsHeapWire {
 /// it never establishes a requested guarantee, which is refused by name
 /// before any value is taken, while ordinary use of the same wire is admitted.
 #[test]
+#[allow(
+    clippy::err_expect,
+    reason = "expect_err would change the failure message: it adds the Ok value's Debug output"
+)]
 fn a_declared_owning_wire_is_admitted_and_its_declaration_establishes_nothing() {
     use up_rust_core::transport::{GuaranteeState, ValueGuarantee};
     let bus = LendingBus::new();
@@ -872,6 +876,10 @@ impl Wire<OwningMessage> for OwningWire {
     }
 
     // Replacement: each assignment drops, and so frees, the previous field.
+    #[allow(
+        clippy::replace_box,
+        reason = "The old box is freed and a new one allocated on purpose: that heap lifecycle is under test"
+    )]
     fn decode(
         &self,
         _encoding: PayloadEncoding,
@@ -893,7 +901,9 @@ impl Wire<OwningMessage> for OwningWire {
             drops: self.drops,
         });
         into.items = items
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect();
         Ok(())
@@ -1002,6 +1012,10 @@ fn ordinary_owning_messages_allocate_replace_and_free_through_the_common_api() {
 /// call ends; cancelling a call before reading destroys at most its own slot
 /// value, once; a required guarantee is refused by name before any value.
 #[test]
+#[allow(
+    clippy::err_expect,
+    reason = "expect_err would change the failure message: it adds the Ok value's Debug output"
+)]
 fn ordinary_owning_rpc_values_are_admitted_and_ended_once() {
     use up_rust_core::transport::{GuaranteeState, ValueGuarantee};
     static DROPS: AtomicU32 = AtomicU32::new(0);

@@ -1010,8 +1010,8 @@ impl StartupMemory {
     /// # Errors
     /// Returns an error when the memory is sealed or cannot hold `count` bytes.
     /// # Safety-usable invariant
-    /// Exactly slice::<u8>(count)'s exclusive static one-allocation storage;
-    /// elements are valid MaybeUninit<u8>, not necessarily initialized u8.
+    /// Exactly `slice::<u8>(count)`'s exclusive static one-allocation storage;
+    /// elements are valid `MaybeUninit<u8>`, not necessarily initialized u8.
     pub fn bytes(&self, count: usize) -> Result<&'static mut [MaybeUninit<u8>], StartupError> {
         self.slice::<u8>(count)
     }

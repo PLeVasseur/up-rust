@@ -481,7 +481,12 @@ impl PreparedTransportCore for PoolCore {
         let slot = self.inner.pool.loan().map_err(|error| match error {
             // Only proven exhaustion is reported as PoolExhausted.
             PoolError::Exhausted => LoanError::PoolExhausted,
-            _ => LoanError::BindingFailed,
+            PoolError::InvalidCapacity
+            | PoolError::Allocation
+            | PoolError::InvalidLayout
+            | PoolError::ReferenceLimit => LoanError::BindingFailed,
+            #[cfg(test)]
+            PoolError::Header(_) => LoanError::BindingFailed,
         })?;
         debug_assert_eq!(slot.capacity(), self.inner.config.slot_bytes);
         Ok(PoolTx {

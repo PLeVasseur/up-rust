@@ -249,6 +249,10 @@ fn policy_refused_rpc_response_after_committed_request_cannot_start() {
     refuses_retry_and_start(setup, counts);
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "Test helper; returns the core's StartupError, which keeps its diagnosis inline"
+)]
 fn build_rpc(
     setup: &TransportSetup,
     server: bool,

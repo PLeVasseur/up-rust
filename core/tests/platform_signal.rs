@@ -361,6 +361,10 @@ fn the_heap_window_sees_a_box() {
 /// pthread object, so a window over it must report the allocation.
 #[cfg(target_os = "macos")]
 #[test]
+#[expect(
+    clippy::mut_mutex_lock,
+    reason = "The lock itself is under test: the first lock boxes the pthread mutex"
+)]
 fn the_heap_window_sees_a_lazy_pthread_mutex() {
     let mutex = Box::leak(Box::new(std::sync::Mutex::new(0_u32)));
     let (_, counts) = support::count_heap(|| {

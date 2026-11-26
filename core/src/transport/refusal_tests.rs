@@ -89,7 +89,7 @@ fn first4a1_snapshot_report_dispatch_and_refcell_faults_remain_latched() {
                 (
                     *inner.tx.slice().first().unwrap(),
                     *inner.rx.slice().first().unwrap(),
-                    inner.views.slice().first().unwrap().clone(),
+                    *inner.views.slice().first().unwrap(),
                 )
             };
             let source = TestUri(1).get_resource_uri(0x8002);

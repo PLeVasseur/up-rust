@@ -338,6 +338,10 @@ fn declaring_split(
 /// requirement, which covers the decoded values only; the route's report shows
 /// the binding contradicting the whole-route release guarantee.
 #[test]
+#[allow(
+    clippy::err_expect,
+    reason = "expect_err would change the failure message: it adds the Ok value's Debug output"
+)]
 fn a_native_route_refuses_a_waiting_release_that_a_serialized_route_reports() {
     let bus = LendingBus::new();
     let native = declaring(bus, 1, Some(&INLINE_WAITING));
@@ -1011,6 +1015,10 @@ fn a_hook_that_panics_in_delivery_leaves_the_other_requests_recorded() {
 /// route is refused by name before anything is taken. The builder comes back,
 /// the refusal records that nothing was taken, and the setup stays usable.
 #[test]
+#[allow(
+    clippy::err_expect,
+    reason = "expect_err would change the failure message: it adds the Ok value's Debug output"
+)]
 fn rpc_routes_refuse_a_whole_route_requirement_before_taking_anything() {
     let bus = LendingBus::new();
     let setup = TransportSetup::lending_in(&memory(), bus.participant(1)).expect("setup");

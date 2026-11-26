@@ -93,7 +93,12 @@ impl HandoffRuntime for SwitchRunning {
                     peer_removed: true,
                     calls_failed,
                 } => calls_failed,
-                other => panic!("unexpected test loss outcome: {other:?}"),
+                other @ PeerLossOutcome::UnknownRoute
+                | other @ PeerLossOutcome::Unidentified
+                | other @ PeerLossOutcome::Unsupported
+                | other @ PeerLossOutcome::Applied { .. } => {
+                    panic!("unexpected test loss outcome: {other:?}")
+                }
             };
             self.failed_by_old_loss.store(failed, Ordering::SeqCst);
             self.shared.port().peer_restarted(self.shared.route(0), NEW);

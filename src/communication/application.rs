@@ -10,6 +10,10 @@
 //!
 //! Start with `examples/hello_publisher.rs` and the
 //! [application guide](crate::guide::applications).
+//!
+//! [`PublisherDeployment`]: crate::communication::application::PublisherDeployment
+//! [`PublisherSetup`]: crate::communication::application::PublisherSetup
+//! [`LegacyPublisher`]: crate::communication::application::LegacyPublisher
 #![cfg_attr(
     feature = "up-l2-zero-copy",
     doc = "\nSee [`native`](crate::communication::application::native) for that contract."

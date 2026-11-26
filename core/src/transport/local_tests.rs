@@ -148,6 +148,10 @@ fn setup_cancel_consumes_binding_once_without_activation() {
     assert_eq!(activated.get(), 0);
 }
 #[test]
+#[expect(
+    clippy::drop_non_drop,
+    reason = "Dropping the handle is the step under test; by design it has no destructor"
+)]
 fn activation_retains_runtime_after_handle_drop() {
     let cancelled = Rc::new(Cell::new(0));
     let activated = Rc::new(Cell::new(0));

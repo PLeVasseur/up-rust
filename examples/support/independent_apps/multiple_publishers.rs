@@ -16,6 +16,10 @@ pub struct MultiplePublishersSetup {
     pressure: PublisherSetup<Reading>,
 }
 impl MultiplePublishers {
+    #[allow(
+        clippy::result_large_err,
+        reason = "Setup-only; returns the core's StartupError, which keeps its diagnosis inline"
+    )]
     pub fn prepare(
         local: &PublisherDeployment<'_, Format>,
     ) -> Result<MultiplePublishersSetup, StartupError> {
@@ -43,6 +47,10 @@ impl MultiplePublishers {
     }
 }
 impl MultiplePublishersSetup {
+    #[allow(
+        clippy::result_large_err,
+        reason = "Setup-only; returns the core's StartupError, which keeps its diagnosis inline"
+    )]
     pub fn activate(self, runtime: &TransportRuntime) -> Result<MultiplePublishers, StartupError> {
         Ok(MultiplePublishers {
             temperature: self.temperature.activate(runtime)?,
