@@ -845,11 +845,17 @@ fn l6_two_consumers_cannot_exceed_max_held() {
     }
 
     impl LendingRuntime for GatedRunning {
-    // Explicit single-attempt adapter, justified by this retained implementation.
-    fn receive_bounded(&self, route: up_rust::two_mode::BindingRoute, budget: &up_rust::two_mode::ReceiveBudget) -> Option<Self::Rx> {
-        if !budget.try_take() { return None; }
-        self.receive(route)
-    }
+        // Explicit single-attempt adapter, justified by this retained implementation.
+        fn receive_bounded(
+            &self,
+            route: up_rust::two_mode::BindingRoute,
+            budget: &up_rust::two_mode::ReceiveBudget,
+        ) -> Option<Self::Rx> {
+            if !budget.try_take() {
+                return None;
+            }
+            self.receive(route)
+        }
 
         type Tx<'a> = NoTx;
         type Rx = HeapFrame;

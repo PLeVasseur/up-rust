@@ -8,11 +8,13 @@
 use core::{fmt, time::Duration};
 use up_rust_core::communication::{two_mode, LocalUriProvider};
 use up_rust_core::transport::{
-    Envelope, Qos, RouteCounters, RouteId, SendError, SendReport, StartupError,
-    TransportRuntime, TransportSetup,
+    Envelope, Qos, RouteCounters, RouteId, SendError, SendReport, StartupError, TransportRuntime,
+    TransportSetup,
 };
 use up_rust_core::uattributes::{PayloadEncoding, UPriority};
-use up_rust_core::wire::{EncodedSize, PayloadWriter, Ready, StartupSlot, Wire, WireError, WireInfo};
+use up_rust_core::wire::{
+    EncodedSize, PayloadWriter, Ready, StartupSlot, Wire, WireError, WireInfo,
+};
 
 /// Runtime failure shared by host and embedded publishers. Contains no heap data.
 /// A refusal is not a promise that no peer observed a send; retry policy belongs
@@ -44,7 +46,9 @@ impl fmt::Display for PublishError {
 }
 impl core::error::Error for PublishError {}
 impl From<SendError> for PublishError {
-    fn from(error: SendError) -> Self { Self::Send(error) }
+    fn from(error: SendError) -> Self {
+        Self::Send(error)
+    }
 }
 
 /// Reservations and behavior fixed during initialization, on every target.
@@ -68,8 +72,15 @@ pub struct PublisherOptions {
 }
 impl Default for PublisherOptions {
     fn default() -> Self {
-        Self { slots: 4, max_payload: None, priority: None, ttl: None,
-               envelope: None, qos: Qos::DEFAULT, require_lending: false }
+        Self {
+            slots: 4,
+            max_payload: None,
+            priority: None,
+            ttl: None,
+            envelope: None,
+            qos: Qos::DEFAULT,
+            require_lending: false,
+        }
     }
 }
 
@@ -95,49 +106,78 @@ impl<'a, M> PublisherDeployment<'a, M> {
     /// Bind actual initialization state and address to a meaningful schema profile.
     /// This does not enter runtime or copy/own the transport, address or payload.
     pub fn new(setup: &'a TransportSetup, address: &'a dyn LocalUriProvider, mapping: M) -> Self {
-        Self { setup, address, mapping }
+        Self {
+            setup,
+            address,
+            mapping,
+        }
     }
 
     /// Reserves an encoded role through the actual core admission path.
     /// The returned setup has no publish method. A runtime has no setup method.
     /// Errors are the original core `StartupError`, without heap conversion.
     pub fn publisher<T: 'static>(
-        &self, resource: u16, options: PublisherOptions,
+        &self,
+        resource: u16,
+        options: PublisherOptions,
     ) -> Result<PublisherSetup<T>, StartupError>
-    where M: PublisherMapping<T> {
+    where
+        M: PublisherMapping<T>,
+    {
         let wire = SelectedWire(self.mapping.publisher_wire()?);
         let mut builder = two_mode::Publisher::<T>::on(self.setup, self.address, resource)
-            .wire(wire).slots(options.slots).qos(options.qos);
-        if let Some(max) = options.max_payload { builder = builder.max_payload(max); }
-        if let Some(priority) = options.priority { builder = builder.priority(priority); }
-        if let Some(ttl) = options.ttl { builder = builder.ttl(ttl); }
-        if let Some(envelope) = options.envelope { builder = builder.envelope(envelope); }
-        if options.require_lending { builder = builder.require_lending(); }
-        Ok(PublisherSetup { inner: builder.build()? })
+            .wire(wire)
+            .slots(options.slots)
+            .qos(options.qos);
+        if let Some(max) = options.max_payload {
+            builder = builder.max_payload(max);
+        }
+        if let Some(priority) = options.priority {
+            builder = builder.priority(priority);
+        }
+        if let Some(ttl) = options.ttl {
+            builder = builder.ttl(ttl);
+        }
+        if let Some(envelope) = options.envelope {
+            builder = builder.envelope(envelope);
+        }
+        if options.require_lending {
+            builder = builder.require_lending();
+        }
+        Ok(PublisherSetup {
+            inner: builder.build()?,
+        })
     }
 }
 impl<M> fmt::Debug for PublisherDeployment<'_, M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PublisherDeployment").finish_non_exhaustive()
+        f.debug_struct("PublisherDeployment")
+            .finish_non_exhaustive()
     }
 }
 
 /// Prepared route with no traffic capability. Activation consumes this value.
-pub struct PublisherSetup<T: 'static> { inner: two_mode::PublisherSetup<T> }
+pub struct PublisherSetup<T: 'static> {
+    inner: two_mode::PublisherSetup<T>,
+}
 impl<T: 'static> PublisherSetup<T> {
     /// Checks the exact transport identity in core; no heap allocation or free.
     /// # Safety-usable invariant
     /// Success contains only the core handle returned by its checked activation.
     /// No lifetime extension, new ownership or raw callback is introduced here.
     pub fn activate(self, runtime: &TransportRuntime) -> Result<Publisher<T>, StartupError> {
-        Ok(Publisher { inner: self.inner.activate(runtime)? })
+        Ok(Publisher {
+            inner: self.inner.activate(runtime)?,
+        })
     }
 }
 
 /// The common SDK-owned stored role: the domain type is its only type argument.
 /// Dropping it does not free startup storage. It adds no `Send`/`Sync` assertions;
 /// all auto traits follow the contained core handle.
-pub struct Publisher<T: 'static> { inner: two_mode::Publisher<T> }
+pub struct Publisher<T: 'static> {
+    inner: two_mode::Publisher<T>,
+}
 impl<T: 'static> Publisher<T> {
     /// Encode once into core-reserved transport storage and send once.
     ///
@@ -161,7 +201,11 @@ impl<T: 'static> Publisher<T> {
     /// A later refusal can carry its original cause plus a prior delivery report.
     pub async fn publish(&self, value: &T) -> Result<(), PublishError> {
         let report = self.inner.publish(value)?;
-        if report.dropped_full == 0 { Ok(()) } else { Err(PublishError::Dropped(report)) }
+        if report.dropped_full == 0 {
+            Ok(())
+        } else {
+            Err(PublishError::Dropped(report))
+        }
     }
 
     /// The same single-send operation, exposing counts and their completeness.
@@ -171,9 +215,13 @@ impl<T: 'static> Publisher<T> {
     }
 
     /// Snapshot of the underlying admitted route's counters.
-    pub fn counters(&self) -> RouteCounters { self.inner.counters() }
+    pub fn counters(&self) -> RouteCounters {
+        self.inner.counters()
+    }
     /// Route identity for the transport runtime's diagnostics.
-    pub fn route_id(&self) -> RouteId { self.inner.route_id() }
+    pub fn route_id(&self) -> RouteId {
+        self.inner.route_id()
+    }
 }
 impl<T: 'static> fmt::Debug for Publisher<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -190,13 +238,24 @@ impl<T: 'static> fmt::Debug for PublisherSetup<T> {
 // it stores no value, owner, destructor, borrowed frame, or allocator.
 struct SelectedWire<T: 'static>(&'static dyn Wire<T>);
 impl<T: 'static> Wire<T> for SelectedWire<T> {
-    fn describe(&self) -> WireInfo { self.0.describe() }
-    fn encoded_size(&self, value: &T) -> EncodedSize { self.0.encoded_size(value) }
+    fn describe(&self) -> WireInfo {
+        self.0.describe()
+    }
+    fn encoded_size(&self, value: &T) -> EncodedSize {
+        self.0.encoded_size(value)
+    }
     fn encode(&self, value: &T, out: &mut PayloadWriter<'_>) -> Result<(), WireError> {
         self.0.encode(value, out)
     }
-    fn init_slot<'s>(&self, slot: StartupSlot<'s, T>) -> Ready<'s, T> { self.0.init_slot(slot) }
-    fn decode(&self, encoding: PayloadEncoding, bytes: &[u8], into: &mut T) -> Result<(), WireError> {
+    fn init_slot<'s>(&self, slot: StartupSlot<'s, T>) -> Ready<'s, T> {
+        self.0.init_slot(slot)
+    }
+    fn decode(
+        &self,
+        encoding: PayloadEncoding,
+        bytes: &[u8],
+        into: &mut T,
+    ) -> Result<(), WireError> {
         self.0.decode(encoding, bytes, into)
     }
 }

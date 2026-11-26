@@ -3,18 +3,18 @@
 //! Device and asynchronous-entry obligations are supplied by the owned image,
 //! not by arbitrary safe Platform callers. See the startup crate's image contract.
 
-use core::cell::UnsafeCell;
-use super::{Monotonic, Platform, PlatformInit, PlatformError, PlatformOp, WaitResult};
 use super::atomic::AtomicU32;
 use super::exclusion::Exclusion;
-pub(crate) mod service;
-mod wait;
+use super::{Monotonic, Platform, PlatformError, PlatformInit, PlatformOp, WaitResult};
+use core::cell::UnsafeCell;
 #[cfg(up_rust_native32_model = "cortex-m7-an500")]
 #[path = "mcu/m7.rs"]
 mod device;
 #[cfg(up_rust_native32_model = "riscv32-sifive-e")]
 #[path = "mcu/rv32.rs"]
 mod device;
+pub(crate) mod service;
+mod wait;
 
 /// Initialization inputs from the selected bootloader/provisioning environment.
 /// Neither an elapsed timer nor a compile pass supplies entropy or Unix time.
@@ -58,7 +58,12 @@ pub(super) struct Masked<T> {
     data: UnsafeCell<T>,
 }
 impl<T> Masked<T> {
-    const fn new(value: T) -> Self { Self { gate: Exclusion::new(), data: UnsafeCell::new(value) } }
+    const fn new(value: T) -> Self {
+        Self {
+            gate: Exclusion::new(),
+            data: UnsafeCell::new(value),
+        }
+    }
     /// # Safety
     /// The caller supplies crate-controlled, callback-free code that cannot
     /// reenter this cell, expose an alias, unwind across a foreign boundary, or
@@ -86,7 +91,11 @@ struct BootState {
     stack_bytes: usize,
 }
 static BOOT: Masked<BootState> = Masked::new(BootState {
-    resources: None, entropy_used: 0, start_ns: 0, max_ns: 0, stack_bytes: 0,
+    resources: None,
+    entropy_used: 0,
+    start_ns: 0,
+    max_ns: 0,
+    stack_bytes: 0,
 });
 
 /// SDK startup entry; ordinary applications use the owned BSP's safe entry macro.
@@ -107,16 +116,22 @@ pub unsafe fn initialize(resources: &'static BootResources, stack_bytes: usize) 
     // SAFETY: local closure touches only BOOT and fixed device registers, invokes
     // no callback and returns copied bool. Caller supplies exclusive startup and
     // device ownership. The mask remains held during all initial device writes.
-    unsafe { BOOT.with(|state| {
-        if state.resources.is_some() || stack_bytes == 0 { return false; }
-        if !device::initialize() { return false; }
-        let now = device::now_ns();
-        state.start_ns = now;
-        state.max_ns = now;
-        state.stack_bytes = stack_bytes;
-        state.resources = Some(resources);
-        true
-    }) }
+    unsafe {
+        BOOT.with(|state| {
+            if state.resources.is_some() || stack_bytes == 0 {
+                return false;
+            }
+            if !device::initialize() {
+                return false;
+            }
+            let now = device::now_ns();
+            state.start_ns = now;
+            state.max_ns = now;
+            state.stack_bytes = stack_bytes;
+            state.resources = Some(resources);
+            true
+        })
+    }
 }
 
 fn ready() -> bool {
@@ -132,19 +147,25 @@ impl Platform for Native {
     fn now(&self) -> Monotonic {
         // SAFETY: device read is fixed MMIO and invokes no Rust callback; no
         // mutable reference escapes. The state max latches saturation/rollback.
-        Monotonic(unsafe { BOOT.with(|s| {
-            if s.resources.is_none() { return 0; }
-            s.max_ns = s.max_ns.max(device::now_ns());
-            s.max_ns
-        }) })
+        Monotonic(unsafe {
+            BOOT.with(|s| {
+                if s.resources.is_none() {
+                    return 0;
+                }
+                s.max_ns = s.max_ns.max(device::now_ns());
+                s.max_ns
+            })
+        })
     }
     fn unix_time_ms(&self) -> Option<u64> {
         let now = self.now().0;
         // SAFETY: copied boot fields, checked arithmetic, no reentry/callback.
-        unsafe { BOOT.with(|s| {
-            let base = s.resources?.unix_time_ms?;
-            base.checked_add(now.saturating_sub(s.start_ns) / 1_000_000)
-        }) }
+        unsafe {
+            BOOT.with(|s| {
+                let base = s.resources?.unix_time_ms?;
+                base.checked_add(now.saturating_sub(s.start_ns) / 1_000_000)
+            })
+        }
     }
     /// Thread-mode wait. It runs no hook (R4-01): its caller is an SDK wait
     /// that may itself be native work, so a hook delivered here would run
@@ -165,29 +186,45 @@ impl Platform for Native {
     }
 }
 impl PlatformInit for Native {
-    fn runtime(&'static self) -> &'static dyn Platform { RUNTIME }
+    fn runtime(&'static self) -> &'static dyn Platform {
+        RUNTIME
+    }
     fn entropy(&self, out: &mut [u8]) -> Result<(), PlatformError> {
-        let error = PlatformError { op: PlatformOp::Entropy, code: 0 };
+        let error = PlatformError {
+            op: PlatformOp::Entropy,
+            code: 0,
+        };
         // SAFETY: bounded slice copying and checked cursor arithmetic only;
         // caller's exclusive slice cannot alias this private BOOT storage.
         // No reference to the private state or seed cursor escapes the interval.
-        unsafe { BOOT.with(|s| {
-            let bytes = s.resources.ok_or(error)?.entropy;
-            let end = s.entropy_used.checked_add(out.len()).ok_or(error)?;
-            let source = bytes.get(s.entropy_used..end).ok_or(error)?;
-            out.copy_from_slice(source);
-            s.entropy_used = end;
-            Ok(())
-        }) }
+        unsafe {
+            BOOT.with(|s| {
+                let bytes = s.resources.ok_or(error)?.entropy;
+                let end = s.entropy_used.checked_add(out.len()).ok_or(error)?;
+                let source = bytes.get(s.entropy_used..end).ok_or(error)?;
+                out.copy_from_slice(source);
+                s.entropy_used = end;
+                Ok(())
+            })
+        }
     }
     /// Resident-RAM images require no OS prefault operation. The trait's caller
     /// extent/provenance contract is retained; this backend dereferences nothing.
     unsafe fn prefault(&self, _: *mut u8, _: usize) -> Result<(), PlatformError> {
-        if ready() { Ok(()) } else { Err(PlatformError { op: PlatformOp::Prefault, code: 0 }) }
+        if ready() {
+            Ok(())
+        } else {
+            Err(PlatformError {
+                op: PlatformOp::Prefault,
+                code: 0,
+            })
+        }
     }
-    fn prepare_deadline_service(&'static self, memory: &crate::memory::StartupMemory,
-        request: crate::transport::DeadlineServiceRequest)
-        -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError>
+    fn prepare_deadline_service(
+        &'static self,
+        memory: &crate::memory::StartupMemory,
+        request: crate::transport::DeadlineServiceRequest,
+    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError>
     {
         crate::transport::PreparedDeadlineService::prepare_native(memory, self, request)
     }
@@ -231,7 +268,9 @@ pub unsafe extern "C" fn software_interrupt() {
 /// have to honor by entering the owned thread-mode delivery trampoline on the
 /// interrupted thread stack; this revision always returns false.
 #[doc(hidden)]
-pub unsafe fn delivery_begin() -> bool { service::begin_delivery() }
+pub unsafe fn delivery_begin() -> bool {
+    service::begin_delivery()
+}
 
 /// Owned thread-mode delivery trampoline body. Delivers nothing (R4-01): the
 /// trampoline is never entered while [`delivery_begin`] grants no token, and if
@@ -250,7 +289,9 @@ pub unsafe fn delivery_run() {}
 /// RV32 with MIE clear). False releases the token, and the caller must restore
 /// the interrupted context.
 #[doc(hidden)]
-pub unsafe fn delivery_continue() -> bool { service::continue_delivery() }
+pub unsafe fn delivery_continue() -> bool {
+    service::continue_delivery()
+}
 
 /// Recompute the shared alarm after all state borrows and callbacks have ended.
 /// No callback occurs during final inspection/programming. A kick racing a cycle
@@ -261,7 +302,11 @@ fn rearm() {
     let now = Native.now().0;
     let (service_due, requested) = service::next();
     let due = service_due.min(wait::next(now));
-    if requested || due <= now { device::pend(); }
+    if requested || due <= now {
+        device::pend();
+    }
     device::arm(due);
-    if due != u64::MAX && due <= Native.now().0 { device::pend(); }
+    if due != u64::MAX && due <= Native.now().0 {
+        device::pend();
+    }
 }

@@ -24,7 +24,11 @@
 //! explicit delivery operation (R4-01); and the reports read without heap use.
 
 // Auto-discovered: gated on the features `two_mode_release_order` requires.
-#![cfg(all(feature = "test-util", feature = "zero-copy-transport", feature = "native-identity"))]
+#![cfg(all(
+    feature = "test-util",
+    feature = "zero-copy-transport",
+    feature = "native-identity"
+))]
 #![allow(clippy::indexing_slicing, clippy::wildcard_enum_match_arm)]
 
 use std::cell::{Cell, RefCell};
@@ -41,8 +45,8 @@ use up_rust::test_util::TestClock;
 use up_rust::transport::wake::{RouteWake, WakeEvent};
 use up_rust::transport::{
     BindingResources, Contributor, ContributorState, Failure, FrameRelease, GuaranteeBasis,
-    GuaranteeState, InputDisposition, PolicyFact, ResourcePolicy, SetupUsability,
-    ValueGuarantee, ValueGuarantees, Waiting,
+    GuaranteeState, InputDisposition, PolicyFact, ResourcePolicy, SetupUsability, ValueGuarantee,
+    ValueGuarantees, Waiting,
 };
 use up_rust::two_mode::*;
 use up_rust::{
@@ -250,7 +254,11 @@ impl BindingSetup for Declaring {
         if route.native {
             NATIVE_ROUTES.with(|routes| routes.borrow_mut().push(prepared.route.0));
         }
-        let declared = if route.native { self.native } else { self.resources };
+        let declared = if route.native {
+            self.native
+        } else {
+            self.resources
+        };
         Ok(match declared {
             Some(resources) => prepared.with_resources(resources),
             None => prepared,
@@ -383,7 +391,9 @@ fn a_native_route_refuses_a_waiting_release_that_a_serialized_route_reports() {
     assert_eq!(runtime.routes().len(), 1);
     let report = &runtime.routes()[0];
     assert_eq!(report.binding_resources, Some(&INLINE_WAITING));
-    assert!(report.allocation.admitted(ValueGuarantee::NonWaitingRelease));
+    assert!(report
+        .allocation
+        .admitted(ValueGuarantee::NonWaitingRelease));
     let release = report.route_guarantee(ValueGuarantee::NonWaitingRelease);
     assert_eq!(
         release.state,
@@ -453,7 +463,11 @@ fn the_pump_never_serves_a_serialized_response_route_beside_a_native_response_ro
         (Beside::NativeClient, None, 0),
         (Beside::NativeClient, Some(&INLINE_MAY_PANIC), 0),
         (Beside::NativeClient, Some(&INLINE_NEVER), 0),
-        (Beside::NativeClient, Some(&RELEASE_NEVER_ACQUISITION_WAITS), 0),
+        (
+            Beside::NativeClient,
+            Some(&RELEASE_NEVER_ACQUISITION_WAITS),
+            0,
+        ),
     ] {
         reset_probes();
         forget_native_routes();
@@ -500,10 +514,14 @@ fn the_pump_never_serves_a_serialized_response_route_beside_a_native_response_ro
             native_client.map(|native| native.activate(&a_runtime).expect("activate"));
         let client = client.activate(&a_runtime).expect("activate");
         let server = server.activate(&b_runtime).expect("activate");
-        if resources.is_some_and(|declared| std::ptr::eq(declared, &RELEASE_NEVER_ACQUISITION_WAITS)) {
+        if resources
+            .is_some_and(|declared| std::ptr::eq(declared, &RELEASE_NEVER_ACQUISITION_WAITS))
+        {
             assert!(
                 a_runtime.routes().iter().any(|report| {
-                    report.route_guarantee(ValueGuarantee::NonWaitingAcquisition).state
+                    report
+                        .route_guarantee(ValueGuarantee::NonWaitingAcquisition)
+                        .state
                         == GuaranteeState::Contradicted("the test binding's acquisition lock")
                 }),
                 "{case}: the serialized routes report the binding's waiting acquisition"
@@ -549,7 +567,11 @@ fn the_pump_never_serves_a_serialized_response_route_beside_a_native_response_ro
                 a_runtime.deliver_deferred_wakes() >= 2,
                 "{case}: the explicit delivery consumes the recorded readiness"
             );
-            assert_eq!(hooks(), 2, "{case}: each call's hook ran once, in the delivery");
+            assert_eq!(
+                hooks(),
+                2,
+                "{case}: each call's hook ran once, in the delivery"
+            );
         } else {
             assert_eq!(hooks(), 2, "{case}: each completion's hook ran once");
             assert!(receives() >= 2, "{case}: both frames were received");
@@ -563,7 +585,11 @@ fn the_pump_never_serves_a_serialized_response_route_beside_a_native_response_ro
                 Some(receives()),
                 "{case}: the first hook ran after the pass's last binding receive"
             );
-            assert_eq!(a_runtime.deliver_deferred_wakes(), 0, "{case}: delivered once");
+            assert_eq!(
+                a_runtime.deliver_deferred_wakes(),
+                0,
+                "{case}: delivered once"
+            );
         }
         for (call, id) in calls.iter_mut().zip([1_u32, 2]) {
             let reply = call
@@ -612,11 +638,19 @@ fn service_delivers_an_expiry_hook_once_after_its_pass() {
     call.__wake()
         .expect("the call's waker cell")
         .install_hook(hook);
-    assert_eq!(runtime.deliver_deferred_wakes(), 0, "nothing is recorded yet");
+    assert_eq!(
+        runtime.deliver_deferred_wakes(),
+        0,
+        "nothing is recorded yet"
+    );
     clock.advance_ns(10_000_000);
     let _ = runtime.service();
     assert_eq!(hooks(), 1, "the expiry's hook ran once, after the pass");
-    assert_eq!(runtime.deliver_deferred_wakes(), 0, "and is not delivered again");
+    assert_eq!(
+        runtime.deliver_deferred_wakes(),
+        0,
+        "and is not delivered again"
+    );
     assert!(matches!(call.try_response(), Err(CallError::TimedOut)));
 }
 
@@ -940,9 +974,16 @@ fn a_hook_that_panics_in_delivery_leaves_the_other_requests_recorded() {
     });
     clock.advance_ns(10_000_000);
     let _ = runtime.service();
-    assert_eq!(hooks(), 0, "the pass recorded both requests and ran neither");
+    assert_eq!(
+        hooks(),
+        0,
+        "the pass recorded both requests and ran neither"
+    );
     let unwound = catch_unwind(AssertUnwindSafe(|| runtime.deliver_deferred_wakes()));
-    assert!(unwound.is_err(), "the first delivered hook panicked out of the delivery");
+    assert!(
+        unwound.is_err(),
+        "the first delivered hook panicked out of the delivery"
+    );
     assert_eq!(hooks(), 0);
     assert_eq!(
         runtime.deliver_deferred_wakes(),
@@ -950,12 +991,20 @@ fn a_hook_that_panics_in_delivery_leaves_the_other_requests_recorded() {
         "the other call's request stayed recorded for the next delivery"
     );
     assert_eq!(hooks(), 1);
-    assert_eq!(runtime.deliver_deferred_wakes(), 0, "each request was consumed once");
+    assert_eq!(
+        runtime.deliver_deferred_wakes(),
+        0,
+        "each request was consumed once"
+    );
     for call in &mut calls {
         assert!(matches!(call.try_response(), Err(CallError::TimedOut)));
     }
     let _ = runtime.service();
-    assert_eq!(hooks(), 1, "the SDK goes on after a hook's panic; nothing new was recorded");
+    assert_eq!(
+        hooks(),
+        1,
+        "the SDK goes on after a hook's panic; nothing new was recorded"
+    );
 }
 
 /// PAIR-02 and PAIR-05 through the facade: a whole-route requirement on an RPC
@@ -1002,7 +1051,9 @@ fn rpc_routes_refuse_a_whole_route_requirement_before_taking_anything() {
             ..
         })
     ));
-    let record = setup.last_refusal().expect("the by-value form records its refusal");
+    let record = setup
+        .last_refusal()
+        .expect("the by-value form records its refusal");
     assert_eq!(record.input, InputDisposition::Destroyed);
     assert!(!record.binding_prepared && !record.values_destroyed);
     assert_eq!(record.setup, SetupUsability::Usable);
@@ -1050,7 +1101,9 @@ fn carrier_forms_refuse_a_route_requirement_and_report_their_contributors() {
         .carrier_ingress_requiring(&route, ValueGuarantees::NONE)
         .expect("an empty set is carrier_ingress");
     let _egress = setup.carrier_egress(&route).expect("egress");
-    let runtime = setup.enter_runtime().expect("the refusals prepared nothing");
+    let runtime = setup
+        .enter_runtime()
+        .expect("the refusals prepared nothing");
     assert_eq!(runtime.routes().len(), 2);
     for report in runtime.routes() {
         for guarantee in GUARANTEES {
@@ -1076,7 +1129,9 @@ fn carrier_forms_refuse_a_route_requirement_and_report_their_contributors() {
         let blocking = release.blocking.expect("not established");
         assert_eq!(blocking.contributor, Contributor::Binding);
         assert!(
-            blocking.missing.is_some_and(|missing| missing.contains("frame-release")),
+            blocking
+                .missing
+                .is_some_and(|missing| missing.contains("frame-release")),
             "{blocking:?}"
         );
         let exhaustion = report.route_guarantee(ValueGuarantee::RecoverableAllocation);

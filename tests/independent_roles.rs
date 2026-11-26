@@ -120,10 +120,12 @@ async fn multiple_publishers_and_direct_l1_without_receivers() {
     use up_rust::two_mode::{ClassicUri, TransportSetup, TransportSetupExt};
     let medium = InMemoryBus::new(8, 512);
     let transport = TransportSetup::handoff(medium.participant(1)).unwrap();
-    let address = StaticUriProvider::for_entity("independent", UEntityId::first_instance(1), 1).unwrap();
+    let address =
+        StaticUriProvider::for_entity("independent", UEntityId::first_instance(1), 1).unwrap();
     let core_address = ClassicUri(&address);
     let prepared = {
-        let deployment = PublisherDeployment::new(&transport, &core_address, schema::Format::Protobuf);
+        let deployment =
+            PublisherDeployment::new(&transport, &core_address, schema::Format::Protobuf);
         apps::MultiplePublishers::prepare(&deployment).unwrap()
     };
     let runtime = transport.enter_runtime().unwrap();

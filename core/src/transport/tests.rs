@@ -22,8 +22,8 @@
     clippy::indexing_slicing
 )]
 
-use core::mem::MaybeUninit;
 use crate::platform::atomic::AtomicU32;
+use core::mem::MaybeUninit;
 
 use crate::communication::LocalUriProvider;
 use crate::frame::header::{header_fields_len, write_field_block_uninit, TxHeaderParts};
@@ -223,20 +223,30 @@ impl BindingSetup for NullHandoff {
 
 impl HandoffRuntime for NullHandoff {
     fn receive_bounded(
-        &self, route: crate::transport::BindingRoute, budget: &crate::transport::ReceiveBudget,
+        &self,
+        route: crate::transport::BindingRoute,
+        budget: &crate::transport::ReceiveBudget,
         sink: &mut dyn FnMut(crate::transport::InboundFrame<'_>) -> crate::transport::Flow,
     ) -> usize {
         // Explicitly selected sink-visible adapter; no hidden filtering loop.
-        if !budget.try_take() { return 0; }
+        if !budget.try_take() {
+            return 0;
+        }
         self.receive(route, &mut |frame| {
             let flow = sink(frame);
             if matches!(flow, crate::transport::Flow::Stop) || !budget.try_take() {
                 crate::transport::Flow::Stop
-            } else { crate::transport::Flow::Continue }
+            } else {
+                crate::transport::Flow::Continue
+            }
         })
     }
 
-    fn send(&self, _: BindingRoute, _: OutgoingFrame<'_>) -> Result<crate::transport::SendReport, crate::transport::HandoffFailure> {
+    fn send(
+        &self,
+        _: BindingRoute,
+        _: OutgoingFrame<'_>,
+    ) -> Result<crate::transport::SendReport, crate::transport::HandoffFailure> {
         Ok(crate::transport::SendReport::exact(0, 0))
     }
 }
@@ -301,8 +311,14 @@ impl BindingSetup for PushLending {
 
 impl LendingRuntime for PushLending {
     // Explicit single-attempt adapter, justified by this retained implementation.
-    fn receive_bounded(&self, route: crate::transport::BindingRoute, budget: &crate::transport::ReceiveBudget) -> Option<Self::Rx> {
-        if !budget.try_take() { return None; }
+    fn receive_bounded(
+        &self,
+        route: crate::transport::BindingRoute,
+        budget: &crate::transport::ReceiveBudget,
+    ) -> Option<Self::Rx> {
+        if !budget.try_take() {
+            return None;
+        }
         self.receive(route)
     }
 

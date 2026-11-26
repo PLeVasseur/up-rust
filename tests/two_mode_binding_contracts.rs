@@ -500,13 +500,19 @@ impl BindingSetup for LazyBinding {
 
 impl HandoffRuntime for LazyRunning {
     fn receive_bounded(
-        &self, route: up_rust::two_mode::BindingRoute, budget: &up_rust::two_mode::ReceiveBudget,
+        &self,
+        route: up_rust::two_mode::BindingRoute,
+        budget: &up_rust::two_mode::ReceiveBudget,
         sink: &mut dyn FnMut(up_rust::two_mode::InboundFrame<'_>) -> up_rust::two_mode::Flow,
     ) -> usize {
         self.inner.receive_bounded(route, budget, sink)
     }
 
-    fn send(&self, route: BindingRoute, frame: OutgoingFrame<'_>) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
+    fn send(
+        &self,
+        route: BindingRoute,
+        frame: OutgoingFrame<'_>,
+    ) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
         self.log.lock().unwrap().push(1);
         self.inner.send(route, frame)
     }

@@ -600,7 +600,10 @@ fn assert_admitted_serialized_route(runtime: &TransportRuntime, kind: &str, name
     assert_eq!(routes.len(), 1, "{routes:?}");
     let report = &routes[0];
     assert!(!report.native_payload, "{report:?}");
-    assert!(matches!(report.heap, RuntimeHeap::None), "fixture middleware is heap-free: {report:?}");
+    assert!(
+        matches!(report.heap, RuntimeHeap::None),
+        "fixture middleware is heap-free: {report:?}"
+    );
     let route = report.route.to_string();
     assert!(route.contains(kind) && route.contains(name), "{route}");
 }
@@ -621,9 +624,15 @@ fn a_wire_that_allocates_is_admitted_on_a_serialized_route_naming_the_route() {
     // The composed report names the wire's encode-direction class separately
     // from the binding's middleware class.
     let allocation = runtime.routes()[0].allocation;
-    assert_eq!(allocation.direction, up_rust_core::transport::WireDirection::Encode);
+    assert_eq!(
+        allocation.direction,
+        up_rust_core::transport::WireDirection::Encode
+    );
     assert!(allocation.wire_allocates(), "{allocation:?}");
-    assert_eq!(allocation.values, up_rust_core::transport::DecodedValues::NotOwned);
+    assert_eq!(
+        allocation.values,
+        up_rust_core::transport::DecodedValues::NotOwned
+    );
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -676,7 +685,10 @@ fn a_drop_bearing_type_with_a_heap_free_declaration_is_admitted_as_declared() {
     assert!(needs_drop::<OwnsHeap>());
     let bus = LendingBus::new();
     let a = lending(bus, 1);
-    let _sub = Subscriber::<OwnsHeap>::on(&a, topic()).wire(OwnsHeapWire).build().unwrap();
+    let _sub = Subscriber::<OwnsHeap>::on(&a, topic())
+        .wire(OwnsHeapWire)
+        .build()
+        .unwrap();
     let runtime = a.enter_runtime().unwrap();
     assert_admitted_serialized_route(&runtime, "Receive", "Publish");
     let allocation = runtime.routes()[0].allocation;
@@ -684,7 +696,10 @@ fn a_drop_bearing_type_with_a_heap_free_declaration_is_admitted_as_declared() {
     assert_eq!(allocation.wires[0].heap, RuntimeHeap::None);
     assert_eq!(allocation.wires[0].declaration, None);
     assert_eq!(allocation.provider, ProviderPolicy::Unmodeled);
-    assert_eq!(allocation.guarantee(ValueGuarantee::NoPanicDestruction), GuaranteeState::Unestablished);
+    assert_eq!(
+        allocation.guarantee(ValueGuarantee::NoPanicDestruction),
+        GuaranteeState::Unestablished
+    );
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -723,12 +738,14 @@ impl Wire<OwnsHeap> for RecordedOwnsHeapWire {
     }
 
     fn cleanup_declaration(&self) -> Option<up_rust_core::wire::CleanupDeclaration> {
-        Some(up_rust_core::wire::CleanupDeclaration::for_type::<OwnsHeap>(
-            RECORDED_OWNS_HEAP_ID,
-            "process global allocator",
-            up_rust_core::wire::ReleaseWait::CannotWait,
-            "contract-test fixture declaration; not evidence",
-        ))
+        Some(
+            up_rust_core::wire::CleanupDeclaration::for_type::<OwnsHeap>(
+                RECORDED_OWNS_HEAP_ID,
+                "process global allocator",
+                up_rust_core::wire::ReleaseWait::CannotWait,
+                "contract-test fixture declaration; not evidence",
+            ),
+        )
     }
 }
 
@@ -747,14 +764,24 @@ fn a_declared_owning_wire_is_admitted_and_its_declaration_establishes_nothing() 
     let runtime = a.enter_runtime().unwrap();
     assert_admitted_serialized_route(&runtime, "Receive", "Publish");
     let allocation = runtime.routes()[0].allocation;
-    assert_eq!(allocation.direction, up_rust_core::transport::WireDirection::Decode);
+    assert_eq!(
+        allocation.direction,
+        up_rust_core::transport::WireDirection::Decode
+    );
     assert_eq!(allocation.wires.len(), 1, "{allocation:?}");
-    assert_eq!(allocation.wires[0].heap, RuntimeHeap::Allocates("String payload"));
+    assert_eq!(
+        allocation.wires[0].heap,
+        RuntimeHeap::Allocates("String payload")
+    );
     assert_eq!(allocation.wires[0].wire, "recorded-owns-heap");
     assert!(allocation.wires[0]
         .declaration
-        .is_some_and(|declaration| declaration.covers::<OwnsHeap>() && declaration.wire == RECORDED_OWNS_HEAP_ID));
-    assert_eq!(allocation.guarantee(ValueGuarantee::NoPanicDestruction), GuaranteeState::Declared);
+        .is_some_and(|declaration| declaration.covers::<OwnsHeap>()
+            && declaration.wire == RECORDED_OWNS_HEAP_ID));
+    assert_eq!(
+        allocation.guarantee(ValueGuarantee::NoPanicDestruction),
+        GuaranteeState::Declared
+    );
     let b = lending(bus, 2);
     let refused = Subscriber::<OwnsHeap>::on(&b, topic())
         .wire(RecordedOwnsHeapWire)
@@ -762,14 +789,17 @@ fn a_declared_owning_wire_is_admitted_and_its_declaration_establishes_nothing() 
         .build()
         .err()
         .expect("a declaration cannot establish a required guarantee");
-    assert!(matches!(
-        refused,
-        StartupError::ValueGuaranteeRefused {
-            guarantee: ValueGuarantee::NoPanicDestruction,
-            state: GuaranteeState::Declared,
-            ..
-        }
-    ), "{refused}");
+    assert!(
+        matches!(
+            refused,
+            StartupError::ValueGuaranteeRefused {
+                guarantee: ValueGuarantee::NoPanicDestruction,
+                state: GuaranteeState::Declared,
+                ..
+            }
+        ),
+        "{refused}"
+    );
 }
 
 /// A nested owned value whose destruction is counted per wire instance.
@@ -804,7 +834,10 @@ impl OwningWire {
         OwningMessage {
             text: text.to_owned(),
             items: items.to_vec(),
-            nested: Box::new(OwnedNested { label: label.to_owned(), drops: self.drops }),
+            nested: Box::new(OwnedNested {
+                label: label.to_owned(),
+                drops: self.drops,
+            }),
         }
     }
 }
@@ -855,7 +888,10 @@ impl Wire<OwningMessage> for OwningWire {
         let text = std::str::from_utf8(text).map_err(|_| WireError::Malformed("text"))?;
         let label = std::str::from_utf8(label).map_err(|_| WireError::Malformed("label"))?;
         into.text = text.to_owned();
-        into.nested = Box::new(OwnedNested { label: label.to_owned(), drops: self.drops });
+        into.nested = Box::new(OwnedNested {
+            label: label.to_owned(),
+            drops: self.drops,
+        });
         into.items = items
             .chunks_exact(4)
             .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
@@ -882,7 +918,11 @@ fn ordinary_owning_messages_allocate_replace_and_free_through_the_common_api() {
         .unwrap();
     let subscriber = Subscriber::<OwningMessage>::on(&b, topic())
         .wire(wire)
-        .qos(Qos::DEFAULT.with_depth(1).with_overflow(Overflow::DropOldest))
+        .qos(
+            Qos::DEFAULT
+                .with_depth(1)
+                .with_overflow(Overflow::DropOldest),
+        )
         .max_held(2)
         .build()
         .unwrap();
@@ -891,33 +931,70 @@ fn ordinary_owning_messages_allocate_replace_and_free_through_the_common_api() {
     assert_eq!(allocation.values, DecodedValues::WithDropGlue);
     assert_eq!(allocation.requested, ValueGuarantees::NONE);
     assert_eq!(allocation.wires[0].declaration, None);
-    assert_eq!(allocation.guarantee(ValueGuarantee::NonWaitingRelease), GuaranteeState::Unestablished);
+    assert_eq!(
+        allocation.guarantee(ValueGuarantee::NonWaitingRelease),
+        GuaranteeState::Unestablished
+    );
     let publisher = publisher.activate(&tx).unwrap();
     let subscriber = subscriber.activate(&rx).unwrap();
 
     let start = DROPS.load(Ordering::SeqCst);
-    publisher.publish(&wire.message("first", &[1, 2, 3], "one")).unwrap();
+    publisher
+        .publish(&wire.message("first", &[1, 2, 3], "one"))
+        .unwrap();
     let held = subscriber.try_recv().unwrap().unwrap();
-    assert_eq!((held.text.as_str(), held.items.as_slice(), held.nested.label.as_str()), ("first", &[1, 2, 3][..], "one"));
+    assert_eq!(
+        (
+            held.text.as_str(),
+            held.items.as_slice(),
+            held.nested.label.as_str()
+        ),
+        ("first", &[1, 2, 3][..], "one")
+    );
     let decoded = DROPS.load(Ordering::SeqCst);
-    assert!(decoded > start, "decoding replaced, and freed, the initial nested value");
+    assert!(
+        decoded > start,
+        "decoding replaced, and freed, the initial nested value"
+    );
 
     // Depth 1, DropOldest: the second frame is evicted by the third, and only
     // its own value is destroyed, once.
-    publisher.publish(&wire.message("second", &[4], "two")).unwrap();
-    publisher.publish(&wire.message("third", &[5, 6], "three")).unwrap();
+    publisher
+        .publish(&wire.message("second", &[4], "two"))
+        .unwrap();
+    publisher
+        .publish(&wire.message("third", &[5, 6], "three"))
+        .unwrap();
     let next = subscriber.try_recv().unwrap().unwrap();
-    assert_eq!((next.text.as_str(), next.items.as_slice(), next.nested.label.as_str()), ("third", &[5, 6][..], "three"));
-    assert_eq!(held.text, "first", "a held value stays valid while later traffic flows");
+    assert_eq!(
+        (
+            next.text.as_str(),
+            next.items.as_slice(),
+            next.nested.label.as_str()
+        ),
+        ("third", &[5, 6][..], "three")
+    );
+    assert_eq!(
+        held.text, "first",
+        "a held value stays valid while later traffic flows"
+    );
     assert!(subscriber.counters().dropped_oldest >= 1 || subscriber.counters().dropped_newest >= 1);
 
     let before_release = DROPS.load(Ordering::SeqCst);
     drop(held);
-    assert_eq!(DROPS.load(Ordering::SeqCst), before_release + 1, "a lease drop destroys its value once");
+    assert_eq!(
+        DROPS.load(Ordering::SeqCst),
+        before_release + 1,
+        "a lease drop destroys its value once"
+    );
     drop(next);
     assert_eq!(DROPS.load(Ordering::SeqCst), before_release + 2);
     assert!(subscriber.try_recv().unwrap().is_none());
-    assert_eq!(DROPS.load(Ordering::SeqCst), before_release + 2, "no value is destroyed twice");
+    assert_eq!(
+        DROPS.load(Ordering::SeqCst),
+        before_release + 2,
+        "no value is destroyed twice"
+    );
 }
 
 /// PS-01 for RPC: owning requests and responses are admitted for ordinary
@@ -932,16 +1009,23 @@ fn ordinary_owning_rpc_values_are_admitted_and_ended_once() {
     let bus = InMemoryBus::new(8, 4096);
     let (a, b) = (handoff(bus, 1), handoff(bus, 2));
     let method = entity("door", 2).get_resource_uri(METHOD);
-    let refused = RpcClient::<OwningMessage, OwningMessage>::on(&a, &entity("door", 1), method.clone())
-        .wire(wire)
-        .require_value_guarantee(ValueGuarantee::NonWaitingRelease)
-        .build()
-        .err()
-        .expect("no mechanism establishes non-waiting release for owning values");
-    assert!(matches!(
-        refused,
-        StartupError::ValueGuaranteeRefused { state: GuaranteeState::Unestablished, .. }
-    ), "{refused}");
+    let refused =
+        RpcClient::<OwningMessage, OwningMessage>::on(&a, &entity("door", 1), method.clone())
+            .wire(wire)
+            .require_value_guarantee(ValueGuarantee::NonWaitingRelease)
+            .build()
+            .err()
+            .expect("no mechanism establishes non-waiting release for owning values");
+    assert!(
+        matches!(
+            refused,
+            StartupError::ValueGuaranteeRefused {
+                state: GuaranteeState::Unestablished,
+                ..
+            }
+        ),
+        "{refused}"
+    );
     let a = handoff(bus, 3);
     let client = RpcClient::<OwningMessage, OwningMessage>::on(&a, &entity("door", 1), method)
         .wire(wire)
@@ -959,21 +1043,41 @@ fn ordinary_owning_rpc_values_are_admitted_and_ended_once() {
 
     let mut call = client.invoke(&wire.message("ask", &[7], "q")).unwrap();
     let request = server.try_recv().unwrap().expect("a request");
-    assert_eq!((request.text.as_str(), request.items.as_slice()), ("ask", &[7][..]));
-    request.respond(&wire.message("answer", &[8, 9], "r")).unwrap();
+    assert_eq!(
+        (request.text.as_str(), request.items.as_slice()),
+        ("ask", &[7][..])
+    );
+    request
+        .respond(&wire.message("answer", &[8, 9], "r"))
+        .unwrap();
     {
         let reply = call.try_response().unwrap().expect("a reply");
-        assert_eq!((reply.text.as_str(), reply.nested.label.as_str()), ("answer", "r"));
+        assert_eq!(
+            (reply.text.as_str(), reply.nested.label.as_str()),
+            ("answer", "r")
+        );
     }
     let before_end = DROPS.load(Ordering::SeqCst);
     drop(call);
-    assert_eq!(DROPS.load(Ordering::SeqCst), before_end + 1, "the completed call ends its response once");
+    assert_eq!(
+        DROPS.load(Ordering::SeqCst),
+        before_end + 1,
+        "the completed call ends its response once"
+    );
 
-    let cancelled = client.invoke(&wire.message("ask again", &[], "q2")).unwrap();
+    let cancelled = client
+        .invoke(&wire.message("ask again", &[], "q2"))
+        .unwrap();
     let before_cancel = DROPS.load(Ordering::SeqCst);
     drop(cancelled);
-    assert!(DROPS.load(Ordering::SeqCst) <= before_cancel + 1, "cancellation ends at most its own value");
-    let late = server.try_recv().unwrap().expect("the cancelled request still arrives");
+    assert!(
+        DROPS.load(Ordering::SeqCst) <= before_cancel + 1,
+        "cancellation ends at most its own value"
+    );
+    let late = server
+        .try_recv()
+        .unwrap()
+        .expect("the cancelled request still arrives");
     assert_eq!(late.text, "ask again");
 }
 
@@ -1002,15 +1106,26 @@ fn an_expired_owning_rpc_call_ends_its_value_once() {
     let client = client.activate(&client_rt).unwrap();
     let server = server.activate(&server_rt).unwrap();
     let mut call = client.invoke(&wire.message("ask", &[1], "q")).unwrap();
-    let held = server.try_recv().unwrap().expect("a request the server never answers");
+    let held = server
+        .try_recv()
+        .unwrap()
+        .expect("a request the server never answers");
     clock.advance_ns(200_000_000);
     let before_service = DROPS.load(Ordering::SeqCst);
     client_rt.service();
-    assert_eq!(DROPS.load(Ordering::SeqCst), before_service, "marking expiry destroys nothing");
+    assert_eq!(
+        DROPS.load(Ordering::SeqCst),
+        before_service,
+        "marking expiry destroys nothing"
+    );
     assert!(matches!(call.try_response(), Err(CallError::TimedOut)));
     let before_end = DROPS.load(Ordering::SeqCst);
     drop(call);
-    assert_eq!(DROPS.load(Ordering::SeqCst), before_end + 1, "the expired call ends its value once");
+    assert_eq!(
+        DROPS.load(Ordering::SeqCst),
+        before_end + 1,
+        "the expired call ends its value once"
+    );
     drop(held);
 }
 
@@ -1273,7 +1388,10 @@ fn primary_wire_counts_toward_route_wire_capacity() {
     for _ in 0..7 {
         at_limit = at_limit.also_wire(LittleDoorWire);
     }
-    assert!(matches!(at_limit.build(), Err(StartupError::DuplicateWireType { .. })));
+    assert!(matches!(
+        at_limit.build(),
+        Err(StartupError::DuplicateWireType { .. })
+    ));
 
     let mut beyond_limit = Subscriber::<DoorState>::on(&setup, topic()).wire(DoorWire);
     for _ in 0..8 {
@@ -1281,7 +1399,9 @@ fn primary_wire_counts_toward_route_wire_capacity() {
     }
     assert!(matches!(
         beyond_limit.build(),
-        Err(StartupError::InvalidConfig("more than 8 wires on one route"))
+        Err(StartupError::InvalidConfig(
+            "more than 8 wires on one route"
+        ))
     ));
 }
 
@@ -1637,20 +1757,30 @@ impl BindingSetup for ReentrantBinding {
 
 impl HandoffRuntime for ReentrantRunning {
     fn receive_bounded(
-        &self, route: up_rust::two_mode::BindingRoute, budget: &up_rust::two_mode::ReceiveBudget,
+        &self,
+        route: up_rust::two_mode::BindingRoute,
+        budget: &up_rust::two_mode::ReceiveBudget,
         sink: &mut dyn FnMut(up_rust::two_mode::InboundFrame<'_>) -> up_rust::two_mode::Flow,
     ) -> usize {
         // Explicitly selected sink-visible adapter; no hidden filtering loop.
-        if !budget.try_take() { return 0; }
+        if !budget.try_take() {
+            return 0;
+        }
         self.receive(route, &mut |frame| {
             let flow = sink(frame);
             if matches!(flow, up_rust::two_mode::Flow::Stop) || !budget.try_take() {
                 up_rust::two_mode::Flow::Stop
-            } else { up_rust::two_mode::Flow::Continue }
+            } else {
+                up_rust::two_mode::Flow::Continue
+            }
         })
     }
 
-    fn send(&self, _route: BindingRoute, _frame: OutgoingFrame<'_>) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
+    fn send(
+        &self,
+        _route: BindingRoute,
+        _frame: OutgoingFrame<'_>,
+    ) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
         // A second send while the first still holds the route's only slot.
         if let Some(publisher) = self.state.publisher.get() {
             let _ = self.state.outcome.set(publisher.publish(&door(2, 0)));
@@ -2115,13 +2245,16 @@ fn a_deadline_route_without_timing_configuration_is_refused_before_runtime() {
     let _publisher = publisher_on(&a);
     let _subscriber = subscriber_on(&b, Qos::DEFAULT.with_deadline(Duration::from_millis(10)));
     let refused = b.enter_runtime().unwrap_err();
-    assert!(matches!(
-        refused,
-        StartupError::DeadlineTiming {
-            gap: up_rust_core::transport::TimingGap::ConfigurationMissing,
-            cleanup_code: None
-        }
-    ), "{refused:?}");
+    assert!(
+        matches!(
+            refused,
+            StartupError::DeadlineTiming {
+                gap: up_rust_core::transport::TimingGap::ConfigurationMissing,
+                cleanup_code: None
+            }
+        ),
+        "{refused:?}"
+    );
     // The same platform admits the undeadlined publisher side.
     assert!(a.enter_runtime().is_ok());
 }
@@ -2341,7 +2474,10 @@ fn g2_observed_restart_keeps_unbound_calls_pending_and_stale_responses_are_refus
     );
     assert!(outstanding.try_response().unwrap().is_none());
     clock.advance_ns(31_000_000_000);
-    assert!(matches!(outstanding.try_response(), Err(CallError::TimedOut)));
+    assert!(matches!(
+        outstanding.try_response(),
+        Err(CallError::TimedOut)
+    ));
     drop(outstanding);
 
     // A response still in transit from the earlier incarnation completes nothing.
@@ -2514,20 +2650,30 @@ impl BindingSetup for EarlyDeliver {
 
 impl HandoffRuntime for EarlyRunning {
     fn receive_bounded(
-        &self, route: up_rust::two_mode::BindingRoute, budget: &up_rust::two_mode::ReceiveBudget,
+        &self,
+        route: up_rust::two_mode::BindingRoute,
+        budget: &up_rust::two_mode::ReceiveBudget,
         sink: &mut dyn FnMut(up_rust::two_mode::InboundFrame<'_>) -> up_rust::two_mode::Flow,
     ) -> usize {
         // Explicitly selected sink-visible adapter; no hidden filtering loop.
-        if !budget.try_take() { return 0; }
+        if !budget.try_take() {
+            return 0;
+        }
         self.receive(route, &mut |frame| {
             let flow = sink(frame);
             if matches!(flow, up_rust::two_mode::Flow::Stop) || !budget.try_take() {
                 up_rust::two_mode::Flow::Stop
-            } else { up_rust::two_mode::Flow::Continue }
+            } else {
+                up_rust::two_mode::Flow::Continue
+            }
         })
     }
 
-    fn send(&self, _route: BindingRoute, _frame: OutgoingFrame<'_>) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
+    fn send(
+        &self,
+        _route: BindingRoute,
+        _frame: OutgoingFrame<'_>,
+    ) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
         Ok(up_rust_core::transport::SendReport::unknown())
     }
 }
@@ -3011,7 +3157,9 @@ fn drop_oldest_under_concurrent_delivery_keeps_counts_and_slots() {
     let counters = subscriber.counters();
     let total = u64::from(THREADS) * u64::from(PER_THREAD);
     assert_eq!(
-        u64::from(counters.carried) + u64::from(counters.refused_contention) + u64::from(counters.slots_exhausted),
+        u64::from(counters.carried)
+            + u64::from(counters.refused_contention)
+            + u64::from(counters.slots_exhausted),
         total,
         "every delivery was either accepted or refused: {counters:?}"
     );
@@ -3775,8 +3923,14 @@ impl BindingSetup for CellBinding {
 
 impl LendingRuntime for CellRunning {
     // Explicit single-attempt adapter, justified by this retained implementation.
-    fn receive_bounded(&self, route: up_rust::two_mode::BindingRoute, budget: &up_rust::two_mode::ReceiveBudget) -> Option<Self::Rx> {
-        if !budget.try_take() { return None; }
+    fn receive_bounded(
+        &self,
+        route: up_rust::two_mode::BindingRoute,
+        budget: &up_rust::two_mode::ReceiveBudget,
+    ) -> Option<Self::Rx> {
+        if !budget.try_take() {
+            return None;
+        }
         self.receive(route)
     }
 

@@ -25,11 +25,11 @@
 //! supplies one that leaks a fresh boxed slice per request (R15), so a `std` path
 //! needs no size up front and a 48 MB route just works.
 
+use crate::platform::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use core::cell::UnsafeCell;
 use core::fmt;
 use core::mem::{align_of, size_of, MaybeUninit};
 use core::ptr;
-use crate::platform::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 /// A refusal in initialization mode. Every variant is a small `Copy` value,
 /// so a refusal cannot allocate (R3).
@@ -68,7 +68,9 @@ impl fmt::Display for StartupError {
                 f,
                 "startup memory exhausted: requested {requested} bytes, {remaining} bytes remain"
             ),
-            Self::InvalidAlignment { alignment } => write!(f, "invalid startup alignment: {alignment}"),
+            Self::InvalidAlignment { alignment } => {
+                write!(f, "invalid startup alignment: {alignment}")
+            }
             Self::RegionAlreadyClaimed => f.write_str("startup region is already claimed"),
             Self::RegionSealed => f.write_str("startup memory is sealed"),
             Self::TableFull => f.write_str("fixed-capacity table is full"),
@@ -124,7 +126,12 @@ impl<T> fmt::Debug for Refused<T> {
 
 impl<T> fmt::Display for Refused<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}; the {} value was returned untouched", self.error, core::any::type_name::<T>())
+        write!(
+            f,
+            "{}; the {} value was returned untouched",
+            self.error,
+            core::any::type_name::<T>()
+        )
     }
 }
 
@@ -192,16 +199,19 @@ pub trait RegionSource: Sync {
 /// nothing is ever released, so storage is retained for the process. A
 /// disclosure of this crate's own source, not evidence for any configuration.
 pub static FIXED_MEMORY_POLICY: crate::transport::ResourcePolicy =
-    crate::transport::ResourcePolicy::undeclared("up-rust-core fixed startup memory", "not applicable")
-        .with_requests(crate::transport::RequestLimits::layout_only())
-        .with_exhaustion(crate::transport::Exhaustion::Refused)
-        .with_acquisition(crate::transport::Waiting::Never)
-        .with_release(crate::transport::ReleaseWaiting::Never)
-        .with_failure(crate::transport::Failure::Never)
-        .with_contexts(crate::transport::Contexts::SetupOnly)
-        .with_retention(crate::transport::Retention::RetainedForever)
-        .with_resizing(crate::transport::Resizing::NotSupported)
-        .with_record("core/src/memory.rs: StartupMemory::reserve and RegionHeader::bump");
+    crate::transport::ResourcePolicy::undeclared(
+        "up-rust-core fixed startup memory",
+        "not applicable",
+    )
+    .with_requests(crate::transport::RequestLimits::layout_only())
+    .with_exhaustion(crate::transport::Exhaustion::Refused)
+    .with_acquisition(crate::transport::Waiting::Never)
+    .with_release(crate::transport::ReleaseWaiting::Never)
+    .with_failure(crate::transport::Failure::Never)
+    .with_contexts(crate::transport::Contexts::SetupOnly)
+    .with_retention(crate::transport::Retention::RetainedForever)
+    .with_resizing(crate::transport::Resizing::NotSupported)
+    .with_record("core/src/memory.rs: StartupMemory::reserve and RegionHeader::bump");
 
 /// The policy reported for a custom [`RegionSource`] that declares none.
 static UNDECLARED_SOURCE_POLICY: crate::transport::ResourcePolicy =
@@ -466,7 +476,9 @@ mod fresh {
             // bytes and distinct headers; a source that reenters this memory
             // can obtain only issued ranges, sole live capabilities it may
             // move back here as a region.
-            Ok(Self { header: RegionHeader::place(bytes)? })
+            Ok(Self {
+                header: RegionHeader::place(bytes)?,
+            })
         }
 
         /// Publishes this region after the last region reachable from `start`,
@@ -864,7 +876,9 @@ impl StartupMemory {
     /// Ok returns the sole live capability to a permanent, aligned slot for one
     /// `T`; no other live capability covers its nonzero extent. It holds no
     /// initialized `T`. Writing a value there never drops a previous one.
-    pub(crate) fn reserve_slot<T: 'static>(&self) -> Result<&'static mut MaybeUninit<T>, StartupError> {
+    pub(crate) fn reserve_slot<T: 'static>(
+        &self,
+    ) -> Result<&'static mut MaybeUninit<T>, StartupError> {
         let ptr = self.reserve(size_of::<T>(), align_of::<T>())?;
         #[cfg(test)]
         placement_trace::record::<T>("place", 1, ptr);
@@ -928,10 +942,14 @@ impl StartupMemory {
     /// unwind: the fixed-source path uses checked arithmetic and atomics only
     /// before its already-proved pointer operations. A custom RegionSource can
     /// execute user code; this no-unwind guarantee does not extend to that path.
-    pub fn aligned_bytes(&self, count: usize, alignment: usize)
-        -> Result<&'static mut [MaybeUninit<u8>], StartupError>
-    {
-        if !alignment.is_power_of_two() { return Err(StartupError::InvalidAlignment { alignment }); }
+    pub fn aligned_bytes(
+        &self,
+        count: usize,
+        alignment: usize,
+    ) -> Result<&'static mut [MaybeUninit<u8>], StartupError> {
+        if !alignment.is_power_of_two() {
+            return Err(StartupError::InvalidAlignment { alignment });
+        }
         let pointer = self.reserve(count, alignment)?;
         #[cfg(test)]
         placement_trace::record_bytes(count, alignment, pointer);
@@ -1078,7 +1096,9 @@ impl StartupMemory {
             let end = if ptr::eq(next, first) {
                 chain_end
             } else {
-                ptr::from_ref(region).addr().wrapping_add(size_of::<RegionHeader>())
+                ptr::from_ref(region)
+                    .addr()
+                    .wrapping_add(size_of::<RegionHeader>())
             };
             accounting.regions = accounting.regions.saturating_add(1);
             accounting.capacity = accounting.capacity.saturating_add(region.capacity);
@@ -1152,9 +1172,15 @@ impl<T: 'static> FixedVec<T> {
     /// never read or dropped again, and `self.len` becomes old len plus
     /// `source.len()`. `Err` returns `source` unchanged and leaves `self` unchanged.
     pub(crate) fn append_moved(&mut self, source: FixedVec<T>) -> Result<(), FixedVec<T>> {
-        let Some(end) = self.len.checked_add(source.len) else { return Err(source) };
-        let Some(tail) = self.slots.get_mut(self.len..end) else { return Err(source) };
-        let Some(initialized) = source.slots.get(..source.len) else { return Err(source) };
+        let Some(end) = self.len.checked_add(source.len) else {
+            return Err(source);
+        };
+        let Some(tail) = self.slots.get_mut(self.len..end) else {
+            return Err(source);
+        };
+        let Some(initialized) = source.slots.get(..source.len) else {
+            return Err(source);
+        };
         // SAFETY:
         // Operation: `ptr::copy_nonoverlapping::<MaybeUninit<T>>(src, dst, n)`
         // with src = initialized.as_ptr(), dst = tail.as_mut_ptr(), n = tail.len().
@@ -1293,7 +1319,9 @@ mod append_moved_tests {
         static REGION: StartupRegion<4096> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
         let mut source = memory.fixed_vec::<[u64; 3]>(3).unwrap();
-        for k in 0..3_u64 { source.push([k, k + 1, k + 2]).unwrap(); }
+        for k in 0..3_u64 {
+            source.push([k, k + 1, k + 2]).unwrap();
+        }
         let mut small = memory.fixed_vec::<[u64; 3]>(2).unwrap();
         // Refusal returns the unchanged source and leaves the destination empty.
         let source = small.append_moved(source).unwrap_err();
@@ -1301,19 +1329,23 @@ mod append_moved_tests {
         let mut dest = memory.fixed_vec::<[u64; 3]>(5).unwrap();
         dest.push([9, 9, 9]).unwrap();
         dest.append_moved(source).unwrap();
-        assert_eq!(dest.as_slice(), &[[9, 9, 9], [0, 1, 2], [1, 2, 3], [2, 3, 4]]);
+        assert_eq!(
+            dest.as_slice(),
+            &[[9, 9, 9], [0, 1, 2], [1, 2, 3], [2, 3, 4]]
+        );
         // Zero-length and zero-size edge domains.
         let empty = memory.fixed_vec::<[u64; 3]>(0).unwrap();
         dest.append_moved(empty).unwrap();
         assert_eq!(dest.len(), 4);
         let mut units = memory.fixed_vec::<()>(4).unwrap();
         let mut more = memory.fixed_vec::<()>(3).unwrap();
-        for _ in 0..3 { more.push(()).unwrap(); }
+        for _ in 0..3 {
+            more.push(()).unwrap();
+        }
         units.append_moved(more).unwrap();
         assert_eq!(units.len(), 3);
     }
 }
-
 
 #[cfg(test)]
 mod placement_disposition_tests {
@@ -1342,9 +1374,16 @@ mod placement_disposition_tests {
         static REGION: StartupRegion<256> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
         let refused = memory
-            .try_place(Counted { drops: &DROPS, tag: 7, _bulk: [0; 512] })
+            .try_place(Counted {
+                drops: &DROPS,
+                tag: 7,
+                _bulk: [0; 512],
+            })
             .unwrap_err();
-        assert!(matches!(refused.error(), StartupError::MemoryExhausted { .. }), "{refused:?}");
+        assert!(
+            matches!(refused.error(), StartupError::MemoryExhausted { .. }),
+            "{refused:?}"
+        );
         assert_eq!(DROPS.load(SeqCst), 0, "the refusal destroyed nothing");
         let value = refused.into_value();
         assert_eq!(value.tag, 7);
@@ -1361,7 +1400,11 @@ mod placement_disposition_tests {
         let (setup, _claim) = memory.share_for_setup().unwrap();
         let _ = memory.seal();
         let (error, value) = setup
-            .try_place(Counted { drops: &DROPS, tag: 9, _bulk: [0; 512] })
+            .try_place(Counted {
+                drops: &DROPS,
+                tag: 9,
+                _bulk: [0; 512],
+            })
             .unwrap_err()
             .into_parts();
         assert_eq!(error, StartupError::RegionSealed);
@@ -1378,7 +1421,11 @@ mod placement_disposition_tests {
         let placed = {
             let memory = REGION.claim().unwrap();
             memory
-                .try_place(Counted { drops: &DROPS, tag: 3, _bulk: [1; 512] })
+                .try_place(Counted {
+                    drops: &DROPS,
+                    tag: 3,
+                    _bulk: [1; 512],
+                })
                 .unwrap()
         };
         assert_eq!(placed.tag, 3);
@@ -1443,7 +1490,11 @@ mod placement_disposition_tests {
         let accounting = memory.accounting();
         assert_eq!(RACE_CALLS.load(SeqCst), 3);
         assert_eq!(accounting.regions, 3, "{accounting:?}");
-        assert_eq!(accounting.capacity, 512 + 2048 + 1024, "the race loser is usable capacity");
+        assert_eq!(
+            accounting.capacity,
+            512 + 2048 + 1024,
+            "the race loser is usable capacity"
+        );
         // The loser's capacity is used before the source is asked again.
         let _ = memory.bytes(900).unwrap();
         assert_eq!(RACE_CALLS.load(SeqCst), 3);
@@ -1467,13 +1518,19 @@ mod placement_disposition_tests {
     #[test]
     fn a_short_region_is_linked_and_its_request_refused_without_looping() {
         let memory = StartupMemory::from_source(&SHORT, 256).unwrap();
-        assert!(matches!(memory.bytes(2000), Err(StartupError::MemoryExhausted { .. })));
-        assert_eq!(SHORT_CALLS.load(SeqCst), 2, "one request asked the source once");
+        assert!(matches!(
+            memory.bytes(2000),
+            Err(StartupError::MemoryExhausted { .. })
+        ));
+        assert_eq!(
+            SHORT_CALLS.load(SeqCst),
+            2,
+            "one request asked the source once"
+        );
         let accounting = memory.accounting();
         assert_eq!((accounting.regions, accounting.capacity), (2, 512 + 128));
     }
 }
-
 
 /// Test-only placement trace for the ARENA-001 exact planner. When a test
 /// starts it on its own thread, every successful typed placement, slice or
@@ -1517,12 +1574,25 @@ pub(crate) mod placement_trace {
     }
 
     pub(super) fn record<T>(kind: &'static str, count: usize, at: *mut MaybeUninit<u8>) {
-        push(Entry { kind, type_name: core::any::type_name::<T>(), elem_size: size_of::<T>(),
-            align: align_of::<T>(), count, addr: at as usize });
+        push(Entry {
+            kind,
+            type_name: core::any::type_name::<T>(),
+            elem_size: size_of::<T>(),
+            align: align_of::<T>(),
+            count,
+            addr: at as usize,
+        });
     }
 
     pub(super) fn record_bytes(count: usize, align: usize, at: *mut MaybeUninit<u8>) {
-        push(Entry { kind: "bytes", type_name: "u8", elem_size: 1, align, count, addr: at as usize });
+        push(Entry {
+            kind: "bytes",
+            type_name: "u8",
+            elem_size: 1,
+            align,
+            count,
+            addr: at as usize,
+        });
     }
 
     /// Absolute address of a region's first byte (the bump allocator's base).
@@ -1569,8 +1639,14 @@ mod accounting_coherence_tests {
                 let mut last = MemoryAccounting::default();
                 while !done.load(SeqCst) {
                     let now = memory.accounting();
-                    assert!(now.overhead <= now.used && now.used <= now.capacity, "{now:?}");
-                    assert!(now.regions >= last.regions && now.capacity >= last.capacity, "{now:?} {last:?}");
+                    assert!(
+                        now.overhead <= now.used && now.used <= now.capacity,
+                        "{now:?}"
+                    );
+                    assert!(
+                        now.regions >= last.regions && now.capacity >= last.capacity,
+                        "{now:?} {last:?}"
+                    );
                     last = now;
                     std::thread::yield_now();
                 }
@@ -1581,9 +1657,18 @@ mod accounting_coherence_tests {
             done.store(true, SeqCst);
         });
         let end = memory.accounting();
-        assert_eq!(end.regions, REGIONS, "every obtained region is linked and counted");
-        assert!(end.overhead <= end.used && end.used <= end.capacity, "{end:?}");
+        assert_eq!(
+            end.regions, REGIONS,
+            "every obtained region is linked and counted"
+        );
+        assert!(
+            end.overhead <= end.used && end.used <= end.capacity,
+            "{end:?}"
+        );
         let report = memory.seal();
-        assert_eq!((report.used, report.capacity, report.regions), (end.used, end.capacity, end.regions));
+        assert_eq!(
+            (report.used, report.capacity, report.regions),
+            (end.used, end.capacity, end.regions)
+        );
     }
 }

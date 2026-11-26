@@ -79,10 +79,13 @@ fn full_record_does_not_alias_after_the_predecessor_word_period() {
     assert!(!monitor.check_and_publish((1_u64 << 32) + 2048, &legacy));
     assert_eq!(monitor.report().missed_gaps, 1);
     // No schedule consumer is allowed to infer a qualified service delay here.
-    assert_eq!(monitor.count_schedule(0, 1_u64 << 32), CountSchedule::Events {
-        first_eligible_ns: None,
-        maintenance_ns: 1_u128 << 28,
-    });
+    assert_eq!(
+        monitor.count_schedule(0, 1_u64 << 32),
+        CountSchedule::Events {
+            first_eligible_ns: None,
+            maintenance_ns: 1_u128 << 28,
+        }
+    );
 }
 
 // [utest->req~ssr-qos-deadline~3] [utest->req~ssr-atomic-width~1]
@@ -126,8 +129,12 @@ fn concurrent_reports_never_pair_a_new_origin_with_an_old_count() {
                 } else {
                     observations_valid &= report.origin_ns == (sequence - 1) * 2048;
                 }
-                if report.missing_sample { observations_valid &= report.missed_gaps > seed; }
-                if sequence > 1 { observations_valid &= report.missing_sample; }
+                if report.missing_sample {
+                    observations_valid &= report.missed_gaps > seed;
+                }
+                if sequence > 1 {
+                    observations_valid &= report.missing_sample;
+                }
                 observations_valid &= !report.count_exhausted;
             }
             complete.wait();
@@ -141,7 +148,10 @@ fn concurrent_reports_never_pair_a_new_origin_with_an_old_count() {
     // Assert only after every finite rendezvous and scoped join. An oracle
     // failure cannot strand the workers. The external test timeout still bounds
     // an unrelated product panic/no-progress defect inside a worker.
-    assert!(observations_valid, "incoherent report or duplicate/missing credit");
+    assert!(
+        observations_valid,
+        "incoherent report or duplicate/missing credit"
+    );
     assert_eq!(monitor.report().missed_gaps, seed + 16);
 }
 
@@ -187,9 +197,11 @@ fn carries_preserve_full_count_and_independent_health() {
 // [utest->req~ssr-qos-deadline~3]
 #[test]
 fn quantization_preserves_forward_samples_and_strict_cutoff() {
-    for (deadline, latency, quantum, cutoff) in
-        [(1024, 0, 1, 1024), (3000, 1000, 2, 2000), (4094, 1, 2, 2048)]
-    {
+    for (deadline, latency, quantum, cutoff) in [
+        (1024, 0, 1, 1024),
+        (3000, 1000, 2, 2000),
+        (4094, 1, 2, 2048),
+    ] {
         let config = MonitorConfig::new(deadline, latency).unwrap();
         assert_eq!(config.report().quantum_ns, quantum);
         assert_eq!(u64::from(config.cutoff_ticks()), cutoff);
@@ -220,10 +232,22 @@ fn scheduling_widens_endpoints_and_caps_before_narrowing() {
     assert!(matches!(plan, CountSchedule::Events {
         first_eligible_ns: Some(first), maintenance_ns
     } if first > u128::from(u64::MAX) && maintenance_ns > u128::from(u64::MAX)));
-    assert_eq!(plan.wait_request(u64::MAX - 1, u64::MAX), WaitRequest::Until(u64::MAX));
-    assert_eq!(plan.wait_request(u64::MAX, u64::MAX), WaitRequest::ServiceNow);
-    assert_eq!(near_end.count_schedule(u64::MAX, u64::MAX - 1), CountSchedule::Recheck);
-    assert_eq!(near_end.count_schedule(0, u64::MAX - 1), CountSchedule::Recheck);
+    assert_eq!(
+        plan.wait_request(u64::MAX - 1, u64::MAX),
+        WaitRequest::Until(u64::MAX)
+    );
+    assert_eq!(
+        plan.wait_request(u64::MAX, u64::MAX),
+        WaitRequest::ServiceNow
+    );
+    assert_eq!(
+        near_end.count_schedule(u64::MAX, u64::MAX - 1),
+        CountSchedule::Recheck
+    );
+    assert_eq!(
+        near_end.count_schedule(0, u64::MAX - 1),
+        CountSchedule::Recheck
+    );
     let start = monitor(0);
     let plan = start.count_schedule(0, 0);
     assert_eq!(plan.wait_request(0, 5000), WaitRequest::Until(1025));
@@ -238,15 +262,19 @@ mod route_controls;
 #[test]
 fn actual_deadline_slot_keeps_one_publication_and_exposes_joint_report() {
     use crate::memory::StartupRegion;
-    use crate::transport::deadline_timing::{ArmedDeadline, DeadlineSlot, DeadlineTimingReport, TimingGap};
+    use crate::transport::deadline_timing::{
+        ArmedDeadline, DeadlineSlot, DeadlineTimingReport, TimingGap,
+    };
     static REGION: StartupRegion<4096> = StartupRegion::new();
     let memory = REGION.claim().unwrap();
     let slot = DeadlineSlot::new();
     assert_eq!(slot.report(), None);
-    let first = memory.place(ArmedDeadline {
-        monitor: monitor(0),
-        report: DeadlineTimingReport::pending(Some(core::time::Duration::from_nanos(1024))),
-    }).unwrap();
+    let first = memory
+        .place(ArmedDeadline {
+            monitor: monitor(0),
+            report: DeadlineTimingReport::pending(Some(core::time::Duration::from_nanos(1024))),
+        })
+        .unwrap();
     slot.publish(first).unwrap();
     let legacy = Counter::<true>::default();
     slot.arrival(2048, &legacy);
@@ -254,10 +282,12 @@ fn actual_deadline_slot_keeps_one_publication_and_exposes_joint_report() {
     let report = slot.report().unwrap();
     assert_eq!((report.origin_ns, report.missed_gaps), (2048, 1));
     assert!(report.missing_sample && !report.count_exhausted);
-    let replacement = memory.place(ArmedDeadline {
-        monitor: monitor(9000),
-        report: DeadlineTimingReport::pending(None),
-    }).unwrap();
+    let replacement = memory
+        .place(ArmedDeadline {
+            monitor: monitor(9000),
+            report: DeadlineTimingReport::pending(None),
+        })
+        .unwrap();
     assert_eq!(slot.publish(replacement), Err(TimingGap::AlreadyArmed));
     assert_eq!(slot.report(), Some(report));
 }

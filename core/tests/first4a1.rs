@@ -2,9 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Targeted 4A1 behavior. No native or whole-delivery claim.
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-pub use up_rust_core::{
-    communication, frame, memory, transport, uattributes, uri, uuid, wire,
-};
+pub use up_rust_core::{communication, frame, memory, transport, uattributes, uri, uuid, wire};
 // Host integration fixture for the shared test doubles' private atomic import.
 // Keep the production module private; this is the same public AtomicU32 type.
 pub mod platform {
@@ -178,7 +176,9 @@ static WAKES: AtomicU32 = AtomicU32::new(0);
 // They hold this lock for their whole body; assertions are unchanged.
 static WAKES_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn wakes_serial() -> std::sync::MutexGuard<'static, ()> {
-    WAKES_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    WAKES_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 fn register(cell: &RouteWake, value: usize) {
     cell.install_hook(hook);
@@ -274,38 +274,74 @@ fn first4a1_receive_seam_poll_and_cancel() {
 // [utest->req~ssr-strict-init-only~1] method: requirements-based test
 #[test]
 fn first4a1_deviation_declaration_survives_route_admission() {
-    use transport::{BindingSetup, BindingRefusal, BindingRoute, PreparedRoute, RouteDeclaration, RouteKind, RuntimePort, Capabilities, QosSupport, Deviation, DeviationKind};
-    static RECORD: Deviation = Deviation { id: "TEST-ONLY-1", revision: 2,
-        kind: DeviationKind::Accepted, title: "test descriptor", can_interfere: false };
+    use transport::{
+        BindingRefusal, BindingRoute, BindingSetup, Capabilities, Deviation, DeviationKind,
+        PreparedRoute, QosSupport, RouteDeclaration, RouteKind, RuntimePort,
+    };
+    static RECORD: Deviation = Deviation {
+        id: "TEST-ONLY-1",
+        revision: 2,
+        kind: DeviationKind::Accepted,
+        title: "test descriptor",
+        can_interfere: false,
+    };
     static RECORDS: &[&Deviation] = &[&RECORD];
     struct Declares;
     impl BindingSetup for Declares {
         type Running = NullHandoff;
-        fn name(&self) -> &'static str { "null-handoff" }
-        fn capabilities(&self) -> Capabilities { NullHandoff.capabilities().with_version("test-1") }
-        fn qos_support(&self, kind: RouteKind) -> QosSupport { NullHandoff.qos_support(kind) }
-        fn prepare_route(&mut self, _: &RouteDeclaration<'_>) -> Result<PreparedRoute, BindingRefusal> {
-            const PREPARED: PreparedRoute = PreparedRoute::new(BindingRoute(0), wire::RuntimeHeap::None)
-                .with_deviations(RECORDS);
+        fn name(&self) -> &'static str {
+            "null-handoff"
+        }
+        fn capabilities(&self) -> Capabilities {
+            NullHandoff.capabilities().with_version("test-1")
+        }
+        fn qos_support(&self, kind: RouteKind) -> QosSupport {
+            NullHandoff.qos_support(kind)
+        }
+        fn prepare_route(
+            &mut self,
+            _: &RouteDeclaration<'_>,
+        ) -> Result<PreparedRoute, BindingRefusal> {
+            const PREPARED: PreparedRoute =
+                PreparedRoute::new(BindingRoute(0), wire::RuntimeHeap::None)
+                    .with_deviations(RECORDS);
             Ok(PREPARED)
         }
-        fn into_running(self, _: RuntimePort) -> Result<NullHandoff, BindingRefusal> { Ok(NullHandoff) }
+        fn into_running(self, _: RuntimePort) -> Result<NullHandoff, BindingRefusal> {
+            Ok(NullHandoff)
+        }
     }
     struct Inspect;
     impl SetupCheck for Inspect {
-        fn is_enforcing(&self) -> bool { true }
-        fn route(&self, transport: &TransportView<'_>, route: &RouteView) -> Result<(), StartupError> {
+        fn is_enforcing(&self) -> bool {
+            true
+        }
+        fn route(
+            &self,
+            transport: &TransportView<'_>,
+            route: &RouteView,
+        ) -> Result<(), StartupError> {
             assert_eq!(transport.binding_version, Some("test-1"));
             assert_eq!(route.report.deviations, RECORDS);
             Ok(())
         }
-        fn transport(&self, _: &TransportView<'_>) -> Result<(), StartupError> { Ok(()) }
+        fn transport(&self, _: &TransportView<'_>) -> Result<(), StartupError> {
+            Ok(())
+        }
     }
     let memory = StartupMemory::new(Box::leak(Box::new_uninit_slice(256 * 1024))).unwrap();
-    let setup = TransportSetup::handoff_on(&memory, &CLOCK, Declares).unwrap().strict(&Inspect);
-    Publisher::<u32>::on(&setup, &TestUri(1), 0x8001).wire(TestWire { fail_encode:false }).build().unwrap();
-    let runtime=assert_no_heap("deviation transition",||setup.enter_runtime().unwrap());
-    assert_eq!(runtime.routes().first().map(|route| route.deviations), Some(RECORDS));
+    let setup = TransportSetup::handoff_on(&memory, &CLOCK, Declares)
+        .unwrap()
+        .strict(&Inspect);
+    Publisher::<u32>::on(&setup, &TestUri(1), 0x8001)
+        .wire(TestWire { fail_encode: false })
+        .build()
+        .unwrap();
+    let runtime = assert_no_heap("deviation transition", || setup.enter_runtime().unwrap());
+    assert_eq!(
+        runtime.routes().first().map(|route| route.deviations),
+        Some(RECORDS)
+    );
 }
 
 // V7 normative naming; protocol naming is not a gated safety requirement.

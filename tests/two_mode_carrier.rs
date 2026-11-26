@@ -451,8 +451,14 @@ fn a_carrier_dispatches_ingress_bytes_straight_to_the_egress() {
     // decodes a value, and the direction is stated, not inferred.
     for runtime in [&in_rt, &out_rt] {
         let allocation = runtime.routes()[0].allocation;
-        assert_eq!(allocation.direction, up_rust_core::transport::WireDirection::Forward);
-        assert_eq!(allocation.values, up_rust_core::transport::DecodedValues::NotOwned);
+        assert_eq!(
+            allocation.direction,
+            up_rust_core::transport::WireDirection::Forward
+        );
+        assert_eq!(
+            allocation.values,
+            up_rust_core::transport::DecodedValues::NotOwned
+        );
     }
 
     let frame = scripted_door_frame(&uri, 9);
@@ -2240,7 +2246,9 @@ fn concurrent_pushes_keep_counts_and_slots() {
     let total = u64::from(rounds) * 2;
     let handed = handed_total.into_inner() + drained;
     assert_eq!(
-        u64::from(counters.carried) + u64::from(counters.dropped_oldest) + u64::from(counters.refused_contention),
+        u64::from(counters.carried)
+            + u64::from(counters.dropped_oldest)
+            + u64::from(counters.refused_contention),
         total,
         "every push is carried or counted: {counters:?}"
     );

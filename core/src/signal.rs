@@ -90,10 +90,14 @@ impl Signal {
     /// caller-budget paths. None means pending, not permission to sleep without
     /// wait_on's registration/compare handshake. No waiter counter is changed.
     pub(crate) fn inspect(&self, token: WaitToken) -> Option<SignalWait> {
-        if token.signal != self.address() { return Some(SignalWait::WrongSignal); }
+        if token.signal != self.address() {
+            return Some(SignalWait::WrongSignal);
+        }
         if self.epoch.load(Ordering::Acquire) != token.epoch {
             Some(SignalWait::Notified)
-        } else { None }
+        } else {
+            None
+        }
     }
 
     /// Blocks until the epoch moves past `token` or `deadline` passes.
@@ -139,9 +143,13 @@ impl Signal {
 
     /// Stable word identity for a worker whose enclosing Signal is permanent.
     /// No new lifetime is manufactured: the returned borrow follows `self`.
-    #[cfg(any(up_rust_native32_model = "cortex-m7-an500",
-        up_rust_native32_model = "riscv32-sifive-e"))]
-    pub(crate) fn service_word(&self) -> &AtomicU32 { &self.epoch }
+    #[cfg(any(
+        up_rust_native32_model = "cortex-m7-an500",
+        up_rust_native32_model = "riscv32-sifive-e"
+    ))]
+    pub(crate) fn service_word(&self) -> &AtomicU32 {
+        &self.epoch
+    }
 
     /// Bumps the epoch and wakes every waiter, making no wake call when there is
     /// none. No heap on any path.

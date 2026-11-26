@@ -417,9 +417,9 @@ impl StartupError {
             Self::DeadlineTiming { .. } => UCode::FailedPrecondition,
             Self::DeadlineWorker { .. } => UCode::Internal,
             Self::Memory(_) => UCode::ResourceExhausted,
-            Self::WrongTransport | Self::Strict { .. } | Self::ExecutionContextsUnavailable { .. } => {
-                UCode::FailedPrecondition
-            }
+            Self::WrongTransport
+            | Self::Strict { .. }
+            | Self::ExecutionContextsUnavailable { .. } => UCode::FailedPrecondition,
             Self::Binding { .. } => UCode::Internal,
             Self::RouteNeedsHeapAtRuntime { .. }
             | Self::ValueGuaranteeRefused { .. }
@@ -613,13 +613,28 @@ impl From<UFrameHeaderError> for ReceiveError {
 }
 
 impl From<super::PoolError> for ReceiveError {
-    fn from(error: super::PoolError) -> Self { match error { super::PoolError::Full => Self::SlotsExhausted, super::PoolError::PoolRetired => Self::PoolRetired } }
+    fn from(error: super::PoolError) -> Self {
+        match error {
+            super::PoolError::Full => Self::SlotsExhausted,
+            super::PoolError::PoolRetired => Self::PoolRetired,
+        }
+    }
 }
 impl From<super::PoolError> for super::SendError {
-    fn from(error: super::PoolError) -> Self { match error { super::PoolError::Full => Self::SlotsExhausted, super::PoolError::PoolRetired => Self::PoolRetired } }
+    fn from(error: super::PoolError) -> Self {
+        match error {
+            super::PoolError::Full => Self::SlotsExhausted,
+            super::PoolError::PoolRetired => Self::PoolRetired,
+        }
+    }
 }
 impl From<super::PoolError> for CallError {
-    fn from(error: super::PoolError) -> Self { match error { super::PoolError::Full => Self::SlotsExhausted, super::PoolError::PoolRetired => Self::PoolRetired } }
+    fn from(error: super::PoolError) -> Self {
+        match error {
+            super::PoolError::Full => Self::SlotsExhausted,
+            super::PoolError::PoolRetired => Self::PoolRetired,
+        }
+    }
 }
 
 /// What happened to an input a refused setup attempt was given
@@ -774,7 +789,12 @@ impl<V, E: fmt::Debug> fmt::Debug for SetupRefused<V, E> {
 
 impl<V, E: fmt::Display> fmt::Display for SetupRefused<V, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}; the {} was returned untouched", self.error, core::any::type_name::<V>())
+        write!(
+            f,
+            "{}; the {} was returned untouched",
+            self.error,
+            core::any::type_name::<V>()
+        )
     }
 }
 
@@ -809,7 +829,11 @@ pub struct BuildRefused<B> {
 
 impl<B> BuildRefused<B> {
     pub(crate) const fn returned(error: StartupError, builder: B) -> Self {
-        Self { error, builder: Some(builder), disposition: SetupDisposition::RETURNED }
+        Self {
+            error,
+            builder: Some(builder),
+            disposition: SetupDisposition::RETURNED,
+        }
     }
 
     /// Whether the builder, wire included, comes back with this refusal.
@@ -871,13 +895,21 @@ const RETAINED: SetupDisposition = SetupDisposition {
 impl<B> From<StartupError> for BuildRefused<B> {
     /// A refusal after the wire was placed: no builder comes back.
     fn from(error: StartupError) -> Self {
-        Self { error, builder: None, disposition: RETAINED }
+        Self {
+            error,
+            builder: None,
+            disposition: RETAINED,
+        }
     }
 }
 
 impl<B> From<crate::memory::StartupError> for BuildRefused<B> {
     fn from(error: crate::memory::StartupError) -> Self {
-        Self { error: StartupError::Memory(error), builder: None, disposition: RETAINED }
+        Self {
+            error: StartupError::Memory(error),
+            builder: None,
+            disposition: RETAINED,
+        }
     }
 }
 
@@ -894,7 +926,11 @@ impl<B> fmt::Debug for BuildRefused<B> {
 impl<B> fmt::Display for BuildRefused<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.builder.is_some() {
-            write!(f, "{}; the builder and its wire were returned untouched", self.error)
+            write!(
+                f,
+                "{}; the builder and its wire were returned untouched",
+                self.error
+            )
         } else {
             write!(f, "{}; the placed wire stays in startup memory", self.error)
         }

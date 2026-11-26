@@ -27,9 +27,9 @@
 #![allow(clippy::result_large_err)]
 
 // Only the test modules use this, through `use super::*` (retirement_integration_tests calls its methods).
+use crate::platform::context::{self, NativeScope};
 #[cfg(test)]
 use crate::transport::inbound::InboundDispatch;
-use crate::platform::context::{self, NativeScope};
 use core::any::TypeId;
 use core::fmt;
 use core::marker::PhantomData;
@@ -45,17 +45,17 @@ use crate::transport::binding::{RouteKind, StaticHeader};
 use crate::transport::envelope::AdmittedWire;
 use crate::transport::inbound::{ttl_millis, PeerTable, RxCommon, RxKind, TypedInbound, TypedWire};
 use crate::transport::mode::{
-    carries_native_payload, deadline_after, route_kind, route_name, Attempt, EncodedFrame,
-    Family, InPlaceFrame, MessageFields, TransportShared, TxRoute, ValueFrame,
+    carries_native_payload, deadline_after, route_kind, route_name, Attempt, EncodedFrame, Family,
+    InPlaceFrame, MessageFields, TransportShared, TxRoute, ValueFrame,
 };
 use crate::transport::qos::check_qos;
 use crate::transport::report::{route_guarantee_refusal, RouteId};
 use crate::transport::rpc::{Call, CallTable, ClientResponses};
 use crate::transport::{
-    CallError, Envelope, PayloadBytes, PreparedRoute, Qos, ReceiveError, Received, ReplyToken,
-    RouteCounters, RouteDeclaration, RouteDirection, RouteName, SendError, SendReport,
-    BuildRefused, SetupRefused, StartupError, TransportRuntime, TransportSetup, TransportSource,
-    ValueGuarantee, ValueGuarantees,
+    BuildRefused, CallError, Envelope, PayloadBytes, PreparedRoute, Qos, ReceiveError, Received,
+    ReplyToken, RouteCounters, RouteDeclaration, RouteDirection, RouteName, SendError, SendReport,
+    SetupRefused, StartupError, TransportRuntime, TransportSetup, TransportSource, ValueGuarantee,
+    ValueGuarantees,
 };
 use crate::uattributes::{PayloadEncoding, UMessageType, UPriority};
 use crate::ucode::UCode;
@@ -275,7 +275,10 @@ fn into_destroyed<B>(attempt: &Attempt<'_>, refused: BuildRefused<B>) -> Startup
     // Drops a returned builder and its wire: the destruction this record
     // reports as completed.
     let error = refused.into_error();
-    attempt.publish(crate::transport::SetupDisposition { setup: attempt.setup().usability(), ..facts });
+    attempt.publish(crate::transport::SetupDisposition {
+        setup: attempt.setup().usability(),
+        ..facts
+    });
     error
 }
 
@@ -425,7 +428,10 @@ struct LazyWireSet<T: 'static> {
 
 impl<T: 'static> LazyWireSet<T> {
     const fn new() -> Self {
-        Self { set: None, error: None }
+        Self {
+            set: None,
+            error: None,
+        }
     }
 
     /// Places the wire set if it is not placed yet. A refusal changes nothing.
@@ -452,12 +458,16 @@ impl<T: 'static> LazyWireSet<T> {
 
     /// The extra wires already placed, with their descriptors, in set order.
     fn placed_entries(&self) -> impl Iterator<Item = (&WireInfo, Option<&dyn Wire<T>>)> {
-        self.set.as_deref().into_iter().flat_map(|set| set.entries())
+        self.set
+            .as_deref()
+            .into_iter()
+            .flat_map(|set| set.entries())
     }
 
     /// The deferred refusal, if any.
     fn deferred_error(&self) -> Option<&'static str> {
-        self.error.or_else(|| self.set.as_deref().and_then(|set| set.error))
+        self.error
+            .or_else(|| self.set.as_deref().and_then(|set| set.error))
     }
 
     fn record_error(&mut self, reason: &'static str) {
@@ -533,9 +543,14 @@ impl<T: 'static> WireSet<T> {
     /// Each descriptor with its typed wire, in set order; `None` for a native
     /// entry, which has no wire to decode with.
     fn entries(&self) -> impl Iterator<Item = (&WireInfo, Option<&dyn Wire<T>>)> {
-        self.infos.iter().zip(&self.typed).take(self.count).filter_map(|(info, typed)| {
-            info.as_ref().map(|info| (info, typed.map(|(_, wire)| wire as &dyn Wire<T>)))
-        })
+        self.infos
+            .iter()
+            .zip(&self.typed)
+            .take(self.count)
+            .filter_map(|(info, typed)| {
+                info.as_ref()
+                    .map(|info| (info, typed.map(|(_, wire)| wire as &dyn Wire<T>)))
+            })
     }
 
     /// Each wire's descriptor with its declared encode policy, in wire order.
@@ -544,14 +559,18 @@ impl<T: 'static> WireSet<T> {
     fn infos_with_encode_policy(
         &self,
     ) -> impl Iterator<Item = (&WireInfo, Option<&'static crate::transport::ResourcePolicy>)> {
-        self.infos.iter().zip(&self.typed).take(self.count).filter_map(|(info, typed)| {
-            info.as_ref().map(|info| {
-                let policy = typed.and_then(|(_, wire)| {
-                    wire.resource_policy(crate::transport::WireDirection::Encode)
-                });
-                (info, policy)
+        self.infos
+            .iter()
+            .zip(&self.typed)
+            .take(self.count)
+            .filter_map(|(info, typed)| {
+                info.as_ref().map(|info| {
+                    let policy = typed.and_then(|(_, wire)| {
+                        wire.resource_policy(crate::transport::WireDirection::Encode)
+                    });
+                    (info, policy)
+                })
             })
-        })
     }
 
     fn typed_slice(&self, memory: &StartupMemory) -> Result<&'static [TypedWire<T>], StartupError> {
@@ -569,11 +588,7 @@ impl<T: 'static> WireSet<T> {
     }
 
     fn first_wire(&self) -> Option<&'static dyn Wire<T>> {
-        self.typed
-            .first()
-            .copied()
-            .flatten()
-            .map(|(_, wire)| wire)
+        self.typed.first().copied().flatten().map(|(_, wire)| wire)
     }
 
     /// Two wires of one Rust type would make `publish_using::<W>` ambiguous.
@@ -727,7 +742,11 @@ struct TxPlan<'a> {
 }
 
 /// One wire's encode class, name and declared encode policy, in wire order.
-type WireEntry = (RuntimeHeap, &'static str, Option<&'static crate::transport::ResourcePolicy>);
+type WireEntry = (
+    RuntimeHeap,
+    &'static str,
+    Option<&'static crate::transport::ResourcePolicy>,
+);
 
 fn build_tx(
     plan: TxPlan<'_>,
@@ -760,43 +779,47 @@ fn build_tx(
         native,
     )?;
     let id = setup.next_route_id()?;
-    let prepared = setup.prepare_route(&RouteDeclaration {
+    let prepared = setup.prepare_route(
+        &RouteDeclaration {
             lifetime_policy: setup.shared().lifetime_policy(),
-        direction: RouteDirection::Send,
-        kind: Some(kind),
-        source: &source,
-        sink: sink.as_ref(),
-        inbound: None,
-        envelope: admission.envelope,
-        encodings: admission.encodings.as_slice(),
-        families: admission.families.as_slice(),
-        max_metadata_len: admission.head,
-        max_payload_len: admission.max_payload,
-        payload_alignment: admission.alignment,
-        slots: options.slots,
-        qos: options.qos,
-        native,
-        max_peers: 0,
-    }, carries_native_payload(native, admission.admitted))?;
+            direction: RouteDirection::Send,
+            kind: Some(kind),
+            source: &source,
+            sink: sink.as_ref(),
+            inbound: None,
+            envelope: admission.envelope,
+            encodings: admission.encodings.as_slice(),
+            families: admission.families.as_slice(),
+            max_metadata_len: admission.head,
+            max_payload_len: admission.max_payload,
+            payload_alignment: admission.alignment,
+            slots: options.slots,
+            qos: options.qos,
+            native,
+            max_peers: 0,
+        },
+        carries_native_payload(native, admission.admitted),
+    )?;
     let (value_slots, scratch) = if lending {
         (None, None)
     } else {
         let slot_len = admission.head.saturating_add(admission.max_payload);
         (
-            Some(crate::transport::slots::SlotPool::new_in(
-                memory,
-                options.slots,
-                slot_len,
-            )?.with_policy(setup.shared().lifetime_policy())),
-            Some(crate::transport::slots::SlotPool::new_in(
-                memory,
-                options.slots.max(1),
-                admission.head,
-            )?.with_policy(setup.shared().lifetime_policy())),
+            Some(
+                crate::transport::slots::SlotPool::new_in(memory, options.slots, slot_len)?
+                    .with_policy(setup.shared().lifetime_policy()),
+            ),
+            Some(
+                crate::transport::slots::SlotPool::new_in(
+                    memory,
+                    options.slots.max(1),
+                    admission.head,
+                )?
+                .with_policy(setup.shared().lifetime_policy()),
+            ),
         )
     };
-    let mut wire_heaps: FixedVec<crate::transport::WireHeap> =
-        memory.fixed_vec(wire_heap.len())?;
+    let mut wire_heaps: FixedVec<crate::transport::WireHeap> = memory.fixed_vec(wire_heap.len())?;
     for &(heap, name, policy) in wire_heap {
         wire_heaps.push(crate::transport::WireHeap::new(heap, name).with_policy(policy))?;
     }
@@ -1460,9 +1483,8 @@ where
     // refused before it (the initializer's refusal) leaves it unrun. So every Ok
     // certifies the storage of the invocation that returned it, and
     // refusal/unwind never reports successful initialization.
-    let frame = unsafe {
-        InPlaceFrame::from_checked_fill(parts, admitted, payload_len, &mut checked_fill)
-    };
+    let frame =
+        unsafe { InPlaceFrame::from_checked_fill(parts, admitted, payload_len, &mut checked_fill) };
     route.binding.send_in_place(route, frame)
 }
 
@@ -1863,7 +1885,12 @@ where
     // A route-scope requirement is decided before anything else, running no
     // caller code: this revision cannot establish one (PAIR-02).
     let refusal = route_guarantee_refusal(options.route_guarantees, || {
-        route_name(RouteDirection::Receive, Some(kind), &parts.source_filter, parts.sink_filter.as_ref())
+        route_name(
+            RouteDirection::Receive,
+            Some(kind),
+            &parts.source_filter,
+            parts.sink_filter.as_ref(),
+        )
     });
     if let Some(error) = refusal {
         return Err(BuildRefused::returned(error, parts));
@@ -1886,21 +1913,36 @@ where
         let encoded = primary.is_some();
         let native_payload = !encoded
             || info.identity.native_type_token.is_some()
-            || parts.set.placed_entries().any(|(extra, _)| extra.identity.native_type_token.is_some());
+            || parts
+                .set
+                .placed_entries()
+                .any(|(extra, _)| extra.identity.native_type_token.is_some());
         crate::transport::decoded::decide_values::<T>(
             memory,
             core::iter::once((&info, primary)).chain(parts.set.placed_entries()),
             encoded,
             native_payload,
             options.value_guarantees,
-            || route_name(RouteDirection::Receive, Some(kind), &parts.source_filter, parts.sink_filter.as_ref()),
+            || {
+                route_name(
+                    RouteDirection::Receive,
+                    Some(kind),
+                    &parts.source_filter,
+                    parts.sink_filter.as_ref(),
+                )
+            },
         )
     };
     let decision = match decision {
         Ok(decision) => decision,
         Err(error) => return Err(BuildRefused::returned(error, parts)),
     };
-    let ReceiveParts { source_filter, sink_filter, wire, set: lazy } = parts;
+    let ReceiveParts {
+        source_filter,
+        sink_filter,
+        wire,
+        set: lazy,
+    } = parts;
     // The last refusal that can return the wire: after this the wire stays in
     // startup memory and is never dropped.
     let placed_kind = match RoleWire::__place(wire, memory) {
@@ -1909,7 +1951,12 @@ where
             let (error, wire) = refused.into_parts();
             return Err(BuildRefused::returned(
                 StartupError::Memory(error),
-                ReceiveParts { source_filter, sink_filter, wire, set: lazy },
+                ReceiveParts {
+                    source_filter,
+                    sink_filter,
+                    wire,
+                    set: lazy,
+                },
             ));
         }
     };
@@ -1932,9 +1979,9 @@ where
         }
         RoleWireKind::InPlace => {
             if set.count > 0 {
-                return Err(map_config(
-                    "a native route carries one wire; drop the also_wire",
-                ).into());
+                return Err(
+                    map_config("a native route carries one wire; drop the also_wire").into(),
+                );
             }
             native = Some(native_identity(&info));
             set.prepend_primary(info, None);
@@ -1951,7 +1998,8 @@ where
                 &source_filter,
                 sink_filter.as_ref(),
             ),
-        }.into());
+        }
+        .into());
     }
     place_receive(
         setup,
@@ -2004,7 +2052,15 @@ where
     // the strict view check in a sibling frame, and installation from this small
     // frame. Same order, refusals and seed cleanup as the former single body.
     let (placed, wires) = prepare_receive::<T, M>(
-        setup, source_filter, sink_filter, set, &options, kind, native, clients, decision,
+        setup,
+        source_filter,
+        sink_filter,
+        set,
+        &options,
+        kind,
+        native,
+        clients,
+        decision,
     )?;
     check_placed_receive(setup, &placed, wires, &options, clients)?;
     placed.install(setup)
@@ -2046,7 +2102,13 @@ fn prepare_receive<T, M>(
     native: Option<WirePayloadIdentity>,
     clients: &'static [UUri],
     decision: crate::transport::decoded::ValueDecision<T>,
-) -> Result<(crate::transport::inbound::PreparedInbound<T, M>, &'static [WireInfo]), StartupError>
+) -> Result<
+    (
+        crate::transport::inbound::PreparedInbound<T, M>,
+        &'static [WireInfo],
+    ),
+    StartupError,
+>
 where
     T: Send + Sync + 'static,
     M: WireMode,
@@ -2074,26 +2136,29 @@ where
     }
     let id = setup.next_route_id()?;
     let inbound = setup.next_inbound()?;
-    let prepared: PreparedRoute = setup.prepare_route(&RouteDeclaration {
+    let prepared: PreparedRoute = setup.prepare_route(
+        &RouteDeclaration {
             lifetime_policy: setup.shared().lifetime_policy(),
-        direction: RouteDirection::Receive,
-        kind: Some(kind),
-        source: &source_filter,
-        sink: sink_filter.as_ref(),
-        inbound: Some(inbound),
-        envelope: admission.envelope,
-        encodings: admission.encodings.as_slice(),
-        families: admission.families.as_slice(),
-        max_metadata_len: admission.head,
-        max_payload_len: admission.max_payload,
-        payload_alignment: admission.alignment,
-        slots: usize::from(options.qos.depth)
-            .saturating_add(options.max_held)
-            .saturating_add(1),
-        qos: options.qos,
-        native: is_native,
-        max_peers: options.max_peers,
-    }, carries_native_payload(is_native, admission.admitted))?;
+            direction: RouteDirection::Receive,
+            kind: Some(kind),
+            source: &source_filter,
+            sink: sink_filter.as_ref(),
+            inbound: Some(inbound),
+            envelope: admission.envelope,
+            encodings: admission.encodings.as_slice(),
+            families: admission.families.as_slice(),
+            max_metadata_len: admission.head,
+            max_payload_len: admission.max_payload,
+            payload_alignment: admission.alignment,
+            slots: usize::from(options.qos.depth)
+                .saturating_add(options.max_held)
+                .saturating_add(1),
+            qos: options.qos,
+            native: is_native,
+            max_peers: options.max_peers,
+        },
+        carries_native_payload(is_native, admission.admitted),
+    )?;
     let peers = PeerTable::new_in(memory, options.max_peers)?;
     let limits = HeaderLimits {
         max_token_len: options.max_token,
@@ -2115,7 +2180,8 @@ where
         prepared.heap,
         prepared.deviations,
         setup.shared(),
-    ).with_binding_resources(prepared.resources);
+    )
+    .with_binding_resources(prepared.resources);
     let lending = setup.family() == Family::Lending;
     let frame_len = if lending {
         0
@@ -2579,7 +2645,8 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
     {
         let setup = self.setup;
         let attempt = setup.begin_attempt();
-        self.try_build_attempt().map_err(|refused| into_destroyed(&attempt, refused))
+        self.try_build_attempt()
+            .map_err(|refused| into_destroyed(&attempt, refused))
     }
 
     /// As [`Self::build`], but a refusal before the wire is placed returns
@@ -2596,10 +2663,13 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
     {
         let setup = self.setup;
         let attempt = setup.begin_attempt();
-        self.try_build_attempt().map_err(|refused| observed(&attempt, refused))
+        self.try_build_attempt()
+            .map_err(|refused| observed(&attempt, refused))
     }
 
-    fn try_build_attempt<M: WireMode>(self) -> Result<RpcServerSetup<Req, Resp, M>, BuildRefused<Self>>
+    fn try_build_attempt<M: WireMode>(
+        self,
+    ) -> Result<RpcServerSetup<Req, Resp, M>, BuildRefused<Self>>
     where
         W: RpcRoleWire<Req, Resp, M>,
         Req: Send + Sync,
@@ -2607,7 +2677,12 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
     {
         // A route-scope requirement is decided first, running no caller code.
         let refusal = route_guarantee_refusal(self.options.route_guarantees, || {
-            route_name(RouteDirection::Receive, Some(UMessageType::Request), &UUri::any(), Some(&self.method))
+            route_name(
+                RouteDirection::Receive,
+                Some(UMessageType::Request),
+                &UUri::any(),
+                Some(&self.method),
+            )
         });
         if let Some(error) = refusal {
             return Err(BuildRefused::returned(error, self));
@@ -2630,7 +2705,10 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
                 &UUri::any(),
                 Some(&self.method),
             );
-            return Err(BuildRefused::returned(StartupError::ClientsRequired { route }, self));
+            return Err(BuildRefused::returned(
+                StartupError::ClientsRequired { route },
+                self,
+            ));
         }
         let (req_info, resp_info) = match <W as RpcRoleWire<Req, Resp, M>>::__describe(&self.wire) {
             Ok(infos) => infos,
@@ -2639,7 +2717,8 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
         // The request values' admission, decided before the wire is taken
         // (PAIR-05); a refusal returns this builder and the setup stays usable.
         let decision = {
-            let request_wire = <W as RpcRoleWire<Req, Resp, M>>::__as_wires(&self.wire).map(|(request, _)| request);
+            let request_wire = <W as RpcRoleWire<Req, Resp, M>>::__as_wires(&self.wire)
+                .map(|(request, _)| request);
             let encoded = request_wire.is_some();
             crate::transport::decoded::decide_values::<Req>(
                 self.setup.memory(),
@@ -2647,7 +2726,14 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
                 encoded,
                 !encoded || req_info.identity.native_type_token.is_some(),
                 self.options.value_guarantees,
-                || route_name(RouteDirection::Receive, Some(UMessageType::Request), &UUri::any(), Some(&self.method)),
+                || {
+                    route_name(
+                        RouteDirection::Receive,
+                        Some(UMessageType::Request),
+                        &UUri::any(),
+                        Some(&self.method),
+                    )
+                },
             )
         };
         let decision = match decision {
@@ -2685,44 +2771,46 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
             Ok(placed_kind) => placed_kind,
             Err(refused) => {
                 let (error, wire) = refused.into_parts();
-                return Err(BuildRefused::returned(StartupError::Memory(error), Self {
-                    setup,
-                    method,
-                    wire,
-                    clients,
-                    options: requested_options,
-                    response_options,
-                    _message,
-                }));
+                return Err(BuildRefused::returned(
+                    StartupError::Memory(error),
+                    Self {
+                        setup,
+                        method,
+                        wire,
+                        clients,
+                        options: requested_options,
+                        response_options,
+                        _message,
+                    },
+                ));
             }
         };
-        let (native_request, resp_typed) =
-            match placed_kind {
-                RpcWireKind::Encoded {
-                    type_id,
-                    request,
-                    response,
-                } => {
-                    set.push(
-                        req_info,
-                        Some(TypedWire {
-                            type_id,
-                            wire: request,
-                            info: req_info,
-                        }),
-                    );
-                    let typed = TypedWire {
+        let (native_request, resp_typed) = match placed_kind {
+            RpcWireKind::Encoded {
+                type_id,
+                request,
+                response,
+            } => {
+                set.push(
+                    req_info,
+                    Some(TypedWire {
                         type_id,
-                        wire: response,
-                        info: resp_info,
-                    };
-                    (None, Some(typed))
-                }
-                RpcWireKind::InPlace => {
-                    set.push(req_info, None);
-                    (Some(native_identity(&req_info)), None)
-                }
-            };
+                        wire: request,
+                        info: req_info,
+                    }),
+                );
+                let typed = TypedWire {
+                    type_id,
+                    wire: response,
+                    info: resp_info,
+                };
+                (None, Some(typed))
+            }
+            RpcWireKind::InPlace => {
+                set.push(req_info, None);
+                (Some(native_identity(&req_info)), None)
+            }
+        };
         let native = native_request.is_some();
         let client_list: &'static [UUri] = {
             let mut list: FixedVec<UUri> = memory.fixed_vec(clients.len())?;
@@ -2763,7 +2851,9 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
                 resp_info.encode_heap(),
                 resp_info.name,
                 resp_typed.as_ref().and_then(|typed| {
-                    typed.wire.resource_policy(crate::transport::WireDirection::Encode)
+                    typed
+                        .wire
+                        .resource_policy(crate::transport::WireDirection::Encode)
                 }),
             )];
             build_tx(
@@ -3074,7 +3164,8 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
     {
         let setup = self.setup;
         let attempt = setup.begin_attempt();
-        self.try_build_attempt().map_err(|refused| into_destroyed(&attempt, refused))
+        self.try_build_attempt()
+            .map_err(|refused| into_destroyed(&attempt, refused))
     }
 
     /// As [`Self::build`], but a refusal before the wire is placed returns
@@ -3091,10 +3182,13 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
     {
         let setup = self.setup;
         let attempt = setup.begin_attempt();
-        self.try_build_attempt().map_err(|refused| observed(&attempt, refused))
+        self.try_build_attempt()
+            .map_err(|refused| observed(&attempt, refused))
     }
 
-    fn try_build_attempt<M: WireMode>(self) -> Result<RpcClientSetup<Req, Resp, M>, BuildRefused<Self>>
+    fn try_build_attempt<M: WireMode>(
+        self,
+    ) -> Result<RpcClientSetup<Req, Resp, M>, BuildRefused<Self>>
     where
         W: RpcRoleWire<Req, Resp, M>,
         Req: Send + Sync,
@@ -3102,7 +3196,12 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
     {
         // A route-scope requirement is decided first, running no caller code.
         let refusal = route_guarantee_refusal(self.options.route_guarantees, || {
-            route_name(RouteDirection::Send, Some(UMessageType::Request), &self.client, Some(&self.method))
+            route_name(
+                RouteDirection::Send,
+                Some(UMessageType::Request),
+                &self.client,
+                Some(&self.method),
+            )
         });
         if let Some(error) = refusal {
             return Err(BuildRefused::returned(error, self));
@@ -3114,7 +3213,8 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
         // The response values' admission, decided before the wire is taken
         // (PAIR-05); a refusal returns this builder and the setup stays usable.
         let decision = {
-            let response_wire = <W as RpcRoleWire<Req, Resp, M>>::__as_wires(&self.wire).map(|(_, response)| response);
+            let response_wire = <W as RpcRoleWire<Req, Resp, M>>::__as_wires(&self.wire)
+                .map(|(_, response)| response);
             let encoded = response_wire.is_some();
             crate::transport::decoded::decide_values::<Resp>(
                 self.setup.memory(),
@@ -3122,7 +3222,14 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
                 encoded,
                 resp_info.identity.native_type_token.is_some(),
                 self.options.value_guarantees,
-                || route_name(RouteDirection::Receive, Some(UMessageType::Response), &self.method, Some(&self.client)),
+                || {
+                    route_name(
+                        RouteDirection::Receive,
+                        Some(UMessageType::Response),
+                        &self.method,
+                        Some(&self.client),
+                    )
+                },
             )
         };
         let decision = match decision {
@@ -3148,44 +3255,46 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
             Ok(placed_kind) => placed_kind,
             Err(refused) => {
                 let (error, wire) = refused.into_parts();
-                return Err(BuildRefused::returned(StartupError::Memory(error), Self {
-                    setup,
-                    client,
-                    method,
-                    wire,
-                    options: requested_options,
-                    max_in_flight,
-                    max_response,
-                    ttl,
-                    _message,
-                }));
+                return Err(BuildRefused::returned(
+                    StartupError::Memory(error),
+                    Self {
+                        setup,
+                        client,
+                        method,
+                        wire,
+                        options: requested_options,
+                        max_in_flight,
+                        max_response,
+                        ttl,
+                        _message,
+                    },
+                ));
             }
         };
-        let (native, wires, typed, init_wire) =
-            match placed_kind {
-                RpcWireKind::Encoded {
+        let (native, wires, typed, init_wire) = match placed_kind {
+            RpcWireKind::Encoded {
+                type_id,
+                request,
+                response,
+            } => {
+                let mut requests: FixedVec<TypedWire<Req>> = memory.fixed_vec(1)?;
+                requests.push(TypedWire {
                     type_id,
-                    request,
-                    response,
-                } => {
-                    let mut requests: FixedVec<TypedWire<Req>> = memory.fixed_vec(1)?;
-                    requests.push(TypedWire {
-                        type_id,
-                        wire: request,
-                        info: req_info,
-                    })?;
-                    let mut responses: FixedVec<TypedWire<Resp>> = memory.fixed_vec(1)?;
-                    responses.push(TypedWire {
-                        type_id,
-                        wire: response,
-                        info: resp_info,
-                    })?;
-                    let requests: &'static [TypedWire<Req>] = requests.into_static_slice();
-                    let responses: &'static [TypedWire<Resp>] = responses.into_static_slice();
-                    (false, requests, responses, Some(response))
-                }
-                RpcWireKind::InPlace => (true, &[][..], &[][..], None),
-            };
+                    wire: request,
+                    info: req_info,
+                })?;
+                let mut responses: FixedVec<TypedWire<Resp>> = memory.fixed_vec(1)?;
+                responses.push(TypedWire {
+                    type_id,
+                    wire: response,
+                    info: resp_info,
+                })?;
+                let requests: &'static [TypedWire<Req>] = requests.into_static_slice();
+                let responses: &'static [TypedWire<Resp>] = responses.into_static_slice();
+                (false, requests, responses, Some(response))
+            }
+            RpcWireKind::InPlace => (true, &[][..], &[][..], None),
+        };
         if options.priority.is_none() {
             options.priority = Some(UPriority::CS4);
         }
@@ -3196,7 +3305,9 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
                 req_info.encode_heap(),
                 req_info.name,
                 wires.first().and_then(|typed| {
-                    typed.wire.resource_policy(crate::transport::WireDirection::Encode)
+                    typed
+                        .wire
+                        .resource_policy(crate::transport::WireDirection::Encode)
                 }),
             )];
             build_tx(
@@ -3244,24 +3355,27 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
         )?;
         let id = setup.next_route_id()?;
         let inbound = setup.next_inbound()?;
-        let prepared = setup.prepare_route(&RouteDeclaration {
-            lifetime_policy: setup.shared().lifetime_policy(),
-            direction: RouteDirection::Receive,
-            kind: Some(UMessageType::Response),
-            source: &method,
-            sink: Some(&client),
-            inbound: Some(inbound),
-            envelope: admission.envelope,
-            encodings: admission.encodings.as_slice(),
-            families: admission.families.as_slice(),
-            max_metadata_len: admission.head,
-            max_payload_len: admission.max_payload,
-            payload_alignment: admission.alignment,
-            slots: max_in_flight,
-            qos: response_options.qos,
-            native,
-            max_peers: response_options.max_peers,
-        }, carries_native_payload(native, admission.admitted))?;
+        let prepared = setup.prepare_route(
+            &RouteDeclaration {
+                lifetime_policy: setup.shared().lifetime_policy(),
+                direction: RouteDirection::Receive,
+                kind: Some(UMessageType::Response),
+                source: &method,
+                sink: Some(&client),
+                inbound: Some(inbound),
+                envelope: admission.envelope,
+                encodings: admission.encodings.as_slice(),
+                families: admission.families.as_slice(),
+                max_metadata_len: admission.head,
+                max_payload_len: admission.max_payload,
+                payload_alignment: admission.alignment,
+                slots: max_in_flight,
+                qos: response_options.qos,
+                native,
+                max_peers: response_options.max_peers,
+            },
+            carries_native_payload(native, admission.admitted),
+        )?;
         let peers = PeerTable::new_in(memory, response_options.max_peers)?;
         let name_ref: &'static RouteName = memory.place(name)?;
         let lending = setup.family() == Family::Lending;
@@ -3292,7 +3406,8 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
             prepared.heap,
             prepared.deviations,
             setup.shared(),
-        ).with_binding_resources(prepared.resources);
+        )
+        .with_binding_resources(prepared.resources);
         let prepared_responses = prepared_table.with_responses(memory, common)?;
         setup.check_route(crate::transport::RouteView {
             report: prepared_responses.report(),
@@ -3399,8 +3514,7 @@ impl<Req: 'static, Resp: Send + Sync + 'static, M: WireMode> RpcClient<Req, Resp
         // loss/restart cannot terminate it; response correlation and TTL still can.
         let peer = crate::transport::binding::PeerRef::UNKNOWN;
         let table = self.responses.table;
-        let index = table
-            .reserve(id, deadline, peer)?;
+        let index = table.reserve(id, deadline, peer)?;
         // SAFETY: table.reserve just transferred the sole in-range live index
         // obligation. This same RpcClient owns its initialized response/shared
         // context; no other owner adopted or returned the index. Call consumes it.
@@ -3524,23 +3638,34 @@ mod whitebox {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 pub(crate) mod retirement_integration_tests {
     extern crate std;
-    use std::{alloc::{GlobalAlloc, Layout, System}, cell::Cell, thread_local};
-    use crate::transport::{Frame, LoanedPayload, PayloadLoanProvenance, BindingSetup, PeerRef};
-    use crate::transport::pool::{IndexPool, IndexPoolSetup, IndexSlot, IndexLease};
-    use crate::platform::atomic::{AtomicU32, Ordering::SeqCst};
     use super::*;
     use crate::memory::StartupRegion;
-    use crate::transport::tests::{NullHandoff, PushLending, TestUri, TestWire, CLOCK, whole_frame, StaticFrame};
+    use crate::platform::atomic::{AtomicU32, Ordering::SeqCst};
+    use crate::transport::pool::{IndexLease, IndexPool, IndexPoolSetup, IndexSlot};
+    use crate::transport::tests::{
+        whole_frame, NullHandoff, PushLending, StaticFrame, TestUri, TestWire, CLOCK,
+    };
+    use crate::transport::{BindingSetup, Frame, LoanedPayload, PayloadLoanProvenance, PeerRef};
     use crate::transport::{LifetimePolicy, LifetimeState, PoolError, ReceiveError, RetainedFrame};
+    use std::{
+        alloc::{GlobalAlloc, Layout, System},
+        cell::Cell,
+        thread_local,
+    };
     // [utest->req~ssr-runtime-no-heap~1]
     // [utest->req~ssr-release-lease-drop~2]
     #[test]
     fn retirement_integration_send_preserves_input_and_diagnostics() {
         static REGION: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
-        let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).unwrap()
-            .with_lifetime_policy(LifetimePolicy::new(2).unwrap()).unwrap();
-        let role = Publisher::<u32>::on(&setup, &TestUri(1), 0x8001_u16).wire(TestWire { fail_encode: false }).build().unwrap();
+        let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff)
+            .unwrap()
+            .with_lifetime_policy(LifetimePolicy::new(2).unwrap())
+            .unwrap();
+        let role = Publisher::<u32>::on(&setup, &TestUri(1), 0x8001_u16)
+            .wire(TestWire { fail_encode: false })
+            .build()
+            .unwrap();
         let id = role.route.id;
         setup.__seed_pool_free_for_test(0, u64::MAX - 5).unwrap();
         let runtime = setup.enter_runtime().unwrap();
@@ -3548,7 +3673,10 @@ pub(crate) mod retirement_integration_tests {
         let input = 123_u32;
         assert_eq!(runtime.pool_lifetime(id), Some(LifetimeState::Healthy));
         assert!(role.publish(&input).is_ok());
-        assert_eq!(runtime.pool_lifetime(id), Some(LifetimeState::LifetimeMarginLow));
+        assert_eq!(
+            runtime.pool_lifetime(id),
+            Some(LifetimeState::LifetimeMarginLow)
+        );
         assert!(role.publish(&input).is_ok());
         assert_eq!(runtime.pool_lifetime(id), Some(LifetimeState::Retired));
         assert_eq!(role.publish(&input), Err(SendError::PoolRetired));
@@ -3564,15 +3692,29 @@ pub(crate) mod retirement_integration_tests {
         let a = whole_frame(&memory, &topic, &17_u32.to_le_bytes());
         let b = whole_frame(&memory, &topic, &29_u32.to_le_bytes());
         let setup = TransportSetup::lending_on(&memory, &CLOCK, PushLending).unwrap();
-        let role = Subscriber::<u32>::on(&setup, topic).wire(TestWire { fail_encode: false }).max_held(2).build().unwrap();
+        let role = Subscriber::<u32>::on(&setup, topic)
+            .wire(TestWire { fail_encode: false })
+            .max_held(2)
+            .build()
+            .unwrap();
         setup.__seed_pool_free_for_test(0, u64::MAX - 3).unwrap();
         let route = role.route;
         let id = route.common.id;
         let runtime = setup.enter_runtime().unwrap();
         let role = role.activate(&runtime).unwrap();
-        route.deliver_retained(RetainedFrame::new(StaticFrame { bytes: a, peer: PeerRef::UNKNOWN })).unwrap();
+        route
+            .deliver_retained(RetainedFrame::new(StaticFrame {
+                bytes: a,
+                peer: PeerRef::UNKNOWN,
+            }))
+            .unwrap();
         let first = role.try_recv().unwrap().unwrap();
-        route.deliver_retained(RetainedFrame::new(StaticFrame { bytes: b, peer: PeerRef::UNKNOWN })).unwrap();
+        route
+            .deliver_retained(RetainedFrame::new(StaticFrame {
+                bytes: b,
+                peer: PeerRef::UNKNOWN,
+            }))
+            .unwrap();
         let held = role.try_recv().unwrap().unwrap();
         drop(first); // terminal hot slot closes, second decoded owner remains held
         assert_eq!(runtime.pool_lifetime(id), Some(LifetimeState::Retired));
@@ -3586,224 +3728,268 @@ pub(crate) mod retirement_integration_tests {
     fn retirement_integration_full_does_not_latch_terminal() {
         static REGION: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
-        let pool = memory.place(crate::transport::slots::SlotPool::new_in(&memory, 65, 8).unwrap()).unwrap();
-        let mut leases = [const { None };65];
-        for (i, slot) in leases.iter_mut().enumerate() { let mut lease = pool.acquire().unwrap(); lease.bytes_mut()[0] = i as u8; *slot = Some(lease); }
+        let pool = memory
+            .place(crate::transport::slots::SlotPool::new_in(&memory, 65, 8).unwrap())
+            .unwrap();
+        let mut leases = [const { None }; 65];
+        for (i, slot) in leases.iter_mut().enumerate() {
+            let mut lease = pool.acquire().unwrap();
+            lease.bytes_mut()[0] = i as u8;
+            *slot = Some(lease);
+        }
         assert!(matches!(pool.acquire(), Err(PoolError::Full)));
         drop(leases[32].take());
-        let mut next = pool.acquire().unwrap(); assert_eq!(next.index(), 32); next.bytes_mut().fill(7);
+        let mut next = pool.acquire().unwrap();
+        assert_eq!(next.index(), 32);
+        next.bytes_mut().fill(7);
         assert_eq!(leases[31].as_ref().unwrap().bytes()[0], 31);
         assert_eq!(leases[33].as_ref().unwrap().bytes()[0], 33);
     }
-struct CountHeap;
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct HeapCounts {
-    active: bool,
-    allocs: usize,
-    frees: usize,
-    saturated: bool,
-}
-impl HeapCounts {
-    /// # Safety-usable invariant
-    /// Performs only bounded scalar operations, with no panic, allocation,
-    /// destructor, callback or allocator reentry. Counters never wrap; losing
-    /// exactness latches saturated. Inactive measurements remain unchanged.
-    fn record(&mut self, allocs: usize, frees: usize) {
-        if self.active {
-            self.saturated |= self.allocs.checked_add(allocs).is_none()
-                || self.frees.checked_add(frees).is_none();
-            self.allocs = self.allocs.saturating_add(allocs);
-            self.frees = self.frees.saturating_add(frees);
+    struct CountHeap;
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct HeapCounts {
+        active: bool,
+        allocs: usize,
+        frees: usize,
+        saturated: bool,
+    }
+    impl HeapCounts {
+        /// # Safety-usable invariant
+        /// Performs only bounded scalar operations, with no panic, allocation,
+        /// destructor, callback or allocator reentry. Counters never wrap; losing
+        /// exactness latches saturated. Inactive measurements remain unchanged.
+        fn record(&mut self, allocs: usize, frees: usize) {
+            if self.active {
+                self.saturated |= self.allocs.checked_add(allocs).is_none()
+                    || self.frees.checked_add(frees).is_none();
+                self.allocs = self.allocs.saturating_add(allocs);
+                self.frees = self.frees.saturating_add(frees);
+            }
+        }
+        fn is_quiet(self, unavailable: bool) -> bool {
+            !unavailable && !self.saturated && self.allocs == 0 && self.frees == 0
         }
     }
-    fn is_quiet(self, unavailable: bool) -> bool {
-        !unavailable && !self.saturated && self.allocs == 0 && self.frees == 0
+    thread_local! {
+        static HEAP_COUNTS: Cell<HeapCounts> = const { Cell::new(HeapCounts {
+            active: false, allocs: 0, frees: 0, saturated: false,
+        }) };
     }
-}
-thread_local! {
-    static HEAP_COUNTS: Cell<HeapCounts> = const { Cell::new(HeapCounts {
-        active: false, allocs: 0, frees: 0, saturated: false,
-    }) };
-}
-// A failed TLS access may conceal an active window. Conservatively poison all
-// later observations; never clear this process-wide latch to manufacture a pass.
-static HEAP_UNAVAILABLE: crate::platform::atomic::AtomicBool = crate::platform::atomic::AtomicBool::new(false);
+    // A failed TLS access may conceal an active window. Conservatively poison all
+    // later observations; never clear this process-wide latch to manufacture a pass.
+    static HEAP_UNAVAILABLE: crate::platform::atomic::AtomicBool =
+        crate::platform::atomic::AtomicBool::new(false);
 
-/// # Safety-usable invariant
-/// Cannot unwind or invoke caller code: try_with uses a const no-drop Cell
-/// initializer, the local closure uses Copy Cell operations and HeapCounts::record,
-/// and an unavailable key only performs a valid Relaxed AtomicBool store.
-/// No allocation, pointer access or allocator recursion is introduced here.
-fn count_heap(allocs: usize, frees: usize) {
-    if HEAP_COUNTS.try_with(|cell| {
-        let mut counts = cell.get();
-        counts.record(allocs, frees);
-        cell.set(counts);
-    }).is_err() {
-        HEAP_UNAVAILABLE.store(true, crate::platform::atomic::Ordering::Relaxed);
-    }
-}
-
-// SAFETY: GlobalAlloc requires matching layouts/ownership and no unwinding.
-// Every allocation operation forwards its original arguments directly to System,
-// so blocks retain System identity and its success/failure ownership semantics.
-// count_heap's safety-usable invariant establishes nonpanicking instrumentation;
-// System implements GlobalAlloc's no-unwind contract. No hook calls user code.
-// The inherited alloc_zeroed uses this alloc plus the trait's zeroing default.
-// Measurements are host observations, never a premise that an allocation occurs.
-unsafe impl GlobalAlloc for CountHeap {
-    /// # Safety
-    /// The caller must satisfy [`GlobalAlloc::alloc`]. Success returns a new
-    /// System-backed block; null transfers no ownership.
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count_heap(1, 0);
-        // SAFETY: GlobalAlloc::alloc's caller supplies a nonzero valid Layout.
-        // The unchanged size/alignment reach System; its result transfers the
-        // block to the caller or returns null without creating an owner.
-        unsafe { System.alloc(layout) }
-    }
-    /// # Safety
-    /// The caller must satisfy [`GlobalAlloc::dealloc`]. This consumes the
-    /// allocation with its exact layout; no owner remains.
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        count_heap(0, 1);
-        // SAFETY: GlobalAlloc::dealloc's caller supplies a currently allocated
-        // block from this allocator and its exact allocation Layout. All blocks
-        // originate from System; the hook neither accesses nor changes them.
-        // Forwarding consumes that allocation once, with no later pointer use.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    /// # Safety
-    /// The caller must satisfy [`GlobalAlloc::realloc`]. Nonnull success transfers
-    /// the old allocation and returns its replacement; null preserves the old one.
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count_heap(1, 1); // operation attempts, even when realloc returns null
-        // SAFETY: GlobalAlloc::realloc's caller supplies a live block and exact
-        // old Layout, nonzero new_size and the required isize-bounded rounded
-        // size. These unchanged arguments satisfy System's identical contract.
-        // Nonnull success consumes the old allocation; null leaves it owned by
-        // the caller. No pointer arithmetic, reference or extra owner is made.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-#[global_allocator] static HEAP: CountHeap = CountHeap;
-struct HeapWindow;
-impl Drop for HeapWindow {
-    fn drop(&mut self) {
-        if HEAP_COUNTS.try_with(|cell| {
-            let mut counts = cell.get();
-            counts.active = false;
-            cell.set(counts);
-        }).is_err() {
+    /// # Safety-usable invariant
+    /// Cannot unwind or invoke caller code: try_with uses a const no-drop Cell
+    /// initializer, the local closure uses Copy Cell operations and HeapCounts::record,
+    /// and an unavailable key only performs a valid Relaxed AtomicBool store.
+    /// No allocation, pointer access or allocator recursion is introduced here.
+    fn count_heap(allocs: usize, frees: usize) {
+        if HEAP_COUNTS
+            .try_with(|cell| {
+                let mut counts = cell.get();
+                counts.record(allocs, frees);
+                cell.set(counts);
+            })
+            .is_err()
+        {
             HEAP_UNAVAILABLE.store(true, crate::platform::atomic::Ordering::Relaxed);
         }
     }
-}
-fn measure_heap(f: impl FnOnce()) -> HeapCounts {
-    HEAP_COUNTS.with(|cell| {
-        assert!(!cell.get().active, "heap measurement windows must not nest");
-        cell.set(HeapCounts { active: true, ..HeapCounts::default() });
-    });
-    let guard = HeapWindow;
-    f();
-    drop(guard); // also disables measurement if f unwinds
-    HEAP_COUNTS.with(Cell::get)
-}
 
-// Test-only entrypoints for the actual SDK pthread fixture. Reuse the existing
-// allocator/TLS counter, so measurement follows the worker instead of the test
-// thread. This sees Rust GlobalAlloc operations, not foreign libc allocations.
-pub(crate) fn prime_native_worker_heap() -> bool {
-    let (counts, valid) = measure_native_worker_heap(|| {
-        let value = std::boxed::Box::new([0_u8; 128]);
-        core::hint::black_box(value.as_ptr());
-        drop(value);
-    });
-    valid && counts == [1, 1]
-}
-
-pub(crate) fn measure_native_worker_heap(f: impl FnOnce()) -> ([usize; 2], bool) {
-    let entered = HEAP_COUNTS.try_with(|cell| {
-        if cell.get().active { return false; }
-        cell.set(HeapCounts { active: true, ..HeapCounts::default() });
-        true
-    }).unwrap_or(false);
-    let guard = entered.then(|| HeapWindow);
-    f();
-    drop(guard);
-    HEAP_COUNTS.try_with(|cell| {
-        let counts = cell.get();
-        let valid = entered && !counts.saturated
-            && !HEAP_UNAVAILABLE.load(crate::platform::atomic::Ordering::Relaxed);
-        ([counts.allocs, counts.frees], valid)
-    }).unwrap_or(([0, 0], false))
-}
-
-pub(crate) fn native_worker_heap_window_active() -> bool {
-    HEAP_COUNTS.try_with(|cell| cell.get().active).unwrap_or(false)
-}
-fn heap_window(f: impl FnOnce()) {
-    let counts = measure_heap(f);
-    let unavailable = HEAP_UNAVAILABLE.load(crate::platform::atomic::Ordering::Relaxed);
-    // Diagnostics and assertion failure occur after the window, never inside
-    // a GlobalAlloc callback. Unknown/saturated measurements cannot pass.
-    assert!(counts.is_quiet(unavailable), "heap activity or invalid measurement: {counts:?}, unavailable={unavailable}");
-}
-
-// [utest->req~ssr-runtime-no-heap~1] Instrumentation control, host observations only.
-#[test]
-fn heap_counter_overflow_and_unavailable_cannot_pass() {
-    let mut counts = HeapCounts { active: true, allocs: usize::MAX, frees: usize::MAX, saturated: false };
-    counts.record(1, 1);
-    assert_eq!((counts.allocs, counts.frees), (usize::MAX, usize::MAX));
-    assert!(counts.saturated);
-    assert!(!counts.is_quiet(false));
-    assert!(!HeapCounts::default().is_quiet(true));
-    assert!(HeapCounts::default().is_quiet(false));
-    let mut inactive = HeapCounts::default();
-    inactive.record(usize::MAX, usize::MAX);
-    assert_eq!(inactive, HeapCounts::default());
-}
-
-// [utest->req~ssr-runtime-no-heap~1] A fixture unwind must not contaminate later windows.
-#[test]
-fn heap_window_disables_on_unwind() {
-    let result = std::panic::catch_unwind(|| measure_heap(|| { let observed = core::hint::black_box(false); assert!(observed, "fixture unwind"); }));
-    assert!(result.is_err());
-    assert!(!HEAP_COUNTS.with(Cell::get).active);
-    heap_window(|| {});
-}
-
-// [utest->req~ssr-runtime-no-heap~1] Exact forwarding/control observation, not a universal allocation claim.
-#[test]
-fn heap_forwarding_observes_all_three_operations() {
-    use crate::test_support::FixtureResult as _;
-    let layout = Layout::from_size_align(8, 8).require_fixture();
-    let grown = Layout::from_size_align(16, 8).require_fixture();
-    let counts = measure_heap(|| {
-        // SAFETY: layout is a valid nonzero Layout; this acquires a System-backed
-        // block or null. No reference is created before checking success.
-        let original = unsafe { HEAP.alloc(layout) };
-        assert!(!original.is_null(), "fixture allocation failed");
-        // SAFETY: original is the live uniquely owned allocation just returned
-        // by HEAP with exact layout; 16 is nonzero and fits the rounded bound.
-        let resized = unsafe { HEAP.realloc(original, layout, 16) };
-        if resized.is_null() {
-            // SAFETY: failed realloc retains original and its unchanged layout;
-            // this is its sole deallocation and no borrow or later access exists.
-            unsafe { HEAP.dealloc(original, layout) };
-        } else {
-            // SAFETY: successful realloc transfers ownership to resized with
-            // size 16 and original alignment 8. grown is that exact layout;
-            // original is no longer used and this consumes the sole owner.
-            unsafe { HEAP.dealloc(resized, grown) };
+    // SAFETY: GlobalAlloc requires matching layouts/ownership and no unwinding.
+    // Every allocation operation forwards its original arguments directly to System,
+    // so blocks retain System identity and its success/failure ownership semantics.
+    // count_heap's safety-usable invariant establishes nonpanicking instrumentation;
+    // System implements GlobalAlloc's no-unwind contract. No hook calls user code.
+    // The inherited alloc_zeroed uses this alloc plus the trait's zeroing default.
+    // Measurements are host observations, never a premise that an allocation occurs.
+    unsafe impl GlobalAlloc for CountHeap {
+        /// # Safety
+        /// The caller must satisfy [`GlobalAlloc::alloc`]. Success returns a new
+        /// System-backed block; null transfers no ownership.
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count_heap(1, 0);
+            // SAFETY: GlobalAlloc::alloc's caller supplies a nonzero valid Layout.
+            // The unchanged size/alignment reach System; its result transfers the
+            // block to the caller or returns null without creating an owner.
+            unsafe { System.alloc(layout) }
         }
-        assert!(!resized.is_null(), "fixture reallocation failed");
-    });
-    assert_eq!((counts.allocs, counts.frees), (2, 2));
-    assert!(!counts.saturated);
-    assert!(!HEAP_UNAVAILABLE.load(crate::platform::atomic::Ordering::Relaxed));
-}
+        /// # Safety
+        /// The caller must satisfy [`GlobalAlloc::dealloc`]. This consumes the
+        /// allocation with its exact layout; no owner remains.
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            count_heap(0, 1);
+            // SAFETY: GlobalAlloc::dealloc's caller supplies a currently allocated
+            // block from this allocator and its exact allocation Layout. All blocks
+            // originate from System; the hook neither accesses nor changes them.
+            // Forwarding consumes that allocation once, with no later pointer use.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+        /// # Safety
+        /// The caller must satisfy [`GlobalAlloc::realloc`]. Nonnull success transfers
+        /// the old allocation and returns its replacement; null preserves the old one.
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            count_heap(1, 1); // operation attempts, even when realloc returns null
+                              // SAFETY: GlobalAlloc::realloc's caller supplies a live block and exact
+                              // old Layout, nonzero new_size and the required isize-bounded rounded
+                              // size. These unchanged arguments satisfy System's identical contract.
+                              // Nonnull success consumes the old allocation; null leaves it owned by
+                              // the caller. No pointer arithmetic, reference or extra owner is made.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+    #[global_allocator]
+    static HEAP: CountHeap = CountHeap;
+    struct HeapWindow;
+    impl Drop for HeapWindow {
+        fn drop(&mut self) {
+            if HEAP_COUNTS
+                .try_with(|cell| {
+                    let mut counts = cell.get();
+                    counts.active = false;
+                    cell.set(counts);
+                })
+                .is_err()
+            {
+                HEAP_UNAVAILABLE.store(true, crate::platform::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+    fn measure_heap(f: impl FnOnce()) -> HeapCounts {
+        HEAP_COUNTS.with(|cell| {
+            assert!(!cell.get().active, "heap measurement windows must not nest");
+            cell.set(HeapCounts {
+                active: true,
+                ..HeapCounts::default()
+            });
+        });
+        let guard = HeapWindow;
+        f();
+        drop(guard); // also disables measurement if f unwinds
+        HEAP_COUNTS.with(Cell::get)
+    }
+
+    // Test-only entrypoints for the actual SDK pthread fixture. Reuse the existing
+    // allocator/TLS counter, so measurement follows the worker instead of the test
+    // thread. This sees Rust GlobalAlloc operations, not foreign libc allocations.
+    pub(crate) fn prime_native_worker_heap() -> bool {
+        let (counts, valid) = measure_native_worker_heap(|| {
+            let value = std::boxed::Box::new([0_u8; 128]);
+            core::hint::black_box(value.as_ptr());
+            drop(value);
+        });
+        valid && counts == [1, 1]
+    }
+
+    pub(crate) fn measure_native_worker_heap(f: impl FnOnce()) -> ([usize; 2], bool) {
+        let entered = HEAP_COUNTS
+            .try_with(|cell| {
+                if cell.get().active {
+                    return false;
+                }
+                cell.set(HeapCounts {
+                    active: true,
+                    ..HeapCounts::default()
+                });
+                true
+            })
+            .unwrap_or(false);
+        let guard = entered.then(|| HeapWindow);
+        f();
+        drop(guard);
+        HEAP_COUNTS
+            .try_with(|cell| {
+                let counts = cell.get();
+                let valid = entered
+                    && !counts.saturated
+                    && !HEAP_UNAVAILABLE.load(crate::platform::atomic::Ordering::Relaxed);
+                ([counts.allocs, counts.frees], valid)
+            })
+            .unwrap_or(([0, 0], false))
+    }
+
+    pub(crate) fn native_worker_heap_window_active() -> bool {
+        HEAP_COUNTS
+            .try_with(|cell| cell.get().active)
+            .unwrap_or(false)
+    }
+    fn heap_window(f: impl FnOnce()) {
+        let counts = measure_heap(f);
+        let unavailable = HEAP_UNAVAILABLE.load(crate::platform::atomic::Ordering::Relaxed);
+        // Diagnostics and assertion failure occur after the window, never inside
+        // a GlobalAlloc callback. Unknown/saturated measurements cannot pass.
+        assert!(
+            counts.is_quiet(unavailable),
+            "heap activity or invalid measurement: {counts:?}, unavailable={unavailable}"
+        );
+    }
+
+    // [utest->req~ssr-runtime-no-heap~1] Instrumentation control, host observations only.
+    #[test]
+    fn heap_counter_overflow_and_unavailable_cannot_pass() {
+        let mut counts = HeapCounts {
+            active: true,
+            allocs: usize::MAX,
+            frees: usize::MAX,
+            saturated: false,
+        };
+        counts.record(1, 1);
+        assert_eq!((counts.allocs, counts.frees), (usize::MAX, usize::MAX));
+        assert!(counts.saturated);
+        assert!(!counts.is_quiet(false));
+        assert!(!HeapCounts::default().is_quiet(true));
+        assert!(HeapCounts::default().is_quiet(false));
+        let mut inactive = HeapCounts::default();
+        inactive.record(usize::MAX, usize::MAX);
+        assert_eq!(inactive, HeapCounts::default());
+    }
+
+    // [utest->req~ssr-runtime-no-heap~1] A fixture unwind must not contaminate later windows.
+    #[test]
+    fn heap_window_disables_on_unwind() {
+        let result = std::panic::catch_unwind(|| {
+            measure_heap(|| {
+                let observed = core::hint::black_box(false);
+                assert!(observed, "fixture unwind");
+            })
+        });
+        assert!(result.is_err());
+        assert!(!HEAP_COUNTS.with(Cell::get).active);
+        heap_window(|| {});
+    }
+
+    // [utest->req~ssr-runtime-no-heap~1] Exact forwarding/control observation, not a universal allocation claim.
+    #[test]
+    fn heap_forwarding_observes_all_three_operations() {
+        use crate::test_support::FixtureResult as _;
+        let layout = Layout::from_size_align(8, 8).require_fixture();
+        let grown = Layout::from_size_align(16, 8).require_fixture();
+        let counts = measure_heap(|| {
+            // SAFETY: layout is a valid nonzero Layout; this acquires a System-backed
+            // block or null. No reference is created before checking success.
+            let original = unsafe { HEAP.alloc(layout) };
+            assert!(!original.is_null(), "fixture allocation failed");
+            // SAFETY: original is the live uniquely owned allocation just returned
+            // by HEAP with exact layout; 16 is nonzero and fits the rounded bound.
+            let resized = unsafe { HEAP.realloc(original, layout, 16) };
+            if resized.is_null() {
+                // SAFETY: failed realloc retains original and its unchanged layout;
+                // this is its sole deallocation and no borrow or later access exists.
+                unsafe { HEAP.dealloc(original, layout) };
+            } else {
+                // SAFETY: successful realloc transfers ownership to resized with
+                // size 16 and original alignment 8. grown is that exact layout;
+                // original is no longer used and this consumes the sole owner.
+                unsafe { HEAP.dealloc(resized, grown) };
+            }
+            assert!(!resized.is_null(), "fixture reallocation failed");
+        });
+        assert_eq!((counts.allocs, counts.frees), (2, 2));
+        assert!(!counts.saturated);
+        assert!(!HEAP_UNAVAILABLE.load(crate::platform::atomic::Ordering::Relaxed));
+    }
 
     // This is an SDK-owned retained frame, not an iceoryx2 Sample. Genuine
     // native destructor evidence is a separate binding qualification obligation.
@@ -3812,170 +3998,389 @@ fn heap_forwarding_observes_all_three_operations() {
     // SAFETY: transparent u32, every bit valid, no padding/pointers/drop glue.
     unsafe impl crate::payload::stable::StablePayloadField for Scalar {
         const FIELD_BITS_ALWAYS_VALID: bool = true;
-        const DESCRIPTOR: &'static crate::payload::stable::StableDescriptor = &crate::payload::stable::StableDescriptor {
-            name: "test.retirement.Scalar", revision: 0, size: 4, alignment: 4, fields: &[],
-        };
-        fn validate_field_bytes(bytes: &[u8]) -> bool { bytes.len() == 4 }
+        const DESCRIPTOR: &'static crate::payload::stable::StableDescriptor =
+            &crate::payload::stable::StableDescriptor {
+                name: "test.retirement.Scalar",
+                revision: 0,
+                size: 4,
+                alignment: 4,
+                fields: &[],
+            };
+        fn validate_field_bytes(bytes: &[u8]) -> bool {
+            bytes.len() == 4
+        }
     }
     // SAFETY: exact layout and bit validator above.
-    unsafe impl StablePayload for Scalar { const TYPE_NAME: &'static str = "test.retirement.Scalar"; }
+    unsafe impl StablePayload for Scalar {
+        const TYPE_NAME: &'static str = "test.retirement.Scalar";
+    }
 
-    fn native_header(memory: &crate::memory::StartupMemory, topic: &UUri)
-        -> (&'static crate::payload::agreement::NativeAgreement, &'static [u8])
-    {
+    fn native_header(
+        memory: &crate::memory::StartupMemory,
+        topic: &UUri,
+    ) -> (
+        &'static crate::payload::agreement::NativeAgreement,
+        &'static [u8],
+    ) {
+        use crate::frame::header::{header_len, write_header_uninit, TxHeaderParts};
         use crate::payload::agreement::*;
-        use crate::frame::header::{TxHeaderParts, header_len, write_header_uninit};
-        let mut agreement = NativeAgreement {domain:"test", version:1, encoding:crate::transport::tests::ENCODING,
-            target_triple:"test-host", pointer_width:usize::BITS as u8, little_endian:cfg!(target_endian="little"), entries:&[]};
+        let mut agreement = NativeAgreement {
+            domain: "test",
+            version: 1,
+            encoding: crate::transport::tests::ENCODING,
+            target_triple: "test-host",
+            pointer_width: usize::BITS as u8,
+            little_endian: cfg!(target_endian = "little"),
+            entries: &[],
+        };
         let digest = descriptor_digest::<Scalar>(&agreement);
-        let entries = memory.place([NativeAgreementEntry {type_name:Scalar::TYPE_NAME, revision:0, digest}]).unwrap();
+        let entries = memory
+            .place([NativeAgreementEntry {
+                type_name: Scalar::TYPE_NAME,
+                revision: 0,
+                digest,
+            }])
+            .unwrap();
         agreement.entries = entries;
         let agreement = memory.place(agreement).unwrap();
         let identity = agreement.resolve::<Scalar>().unwrap();
-        let id=UUID::try_from_wire_pair((crate::transport::tests::WALL_MS<<16)|0x7000,0x8000_0000_0000_0001).unwrap();
-        let parts=TxHeaderParts {kind:UMessageType::Publish,priority:None,id:&id,reqid:None,ttl:None,comm_status:None,
-            permission_level:None,source:topic,sink:None,token:None,traceparent:None,payload_encoding:Some(identity.encoding),native_type_token:identity.native_type_token};
-        let mut prefix=[MaybeUninit::uninit();256];
-        let len=crate::wire::render_selected_prefix(crate::wire::STABLE_CONTAINER_WIRE_ID,crate::wire::STABLE_CONTAINER_PAYLOAD_FAMILY_ID,&mut prefix).unwrap();
+        let id = UUID::try_from_wire_pair(
+            (crate::transport::tests::WALL_MS << 16) | 0x7000,
+            0x8000_0000_0000_0001,
+        )
+        .unwrap();
+        let parts = TxHeaderParts {
+            kind: UMessageType::Publish,
+            priority: None,
+            id: &id,
+            reqid: None,
+            ttl: None,
+            comm_status: None,
+            permission_level: None,
+            source: topic,
+            sink: None,
+            token: None,
+            traceparent: None,
+            payload_encoding: Some(identity.encoding),
+            native_type_token: identity.native_type_token,
+        };
+        let mut prefix = [MaybeUninit::uninit(); 256];
+        let len = crate::wire::render_selected_prefix(
+            crate::wire::STABLE_CONTAINER_WIRE_ID,
+            crate::wire::STABLE_CONTAINER_PAYLOAD_FAMILY_ID,
+            &mut prefix,
+        )
+        .unwrap();
         // SAFETY: render_selected_prefix initialized exactly len bytes.
-        let prefix=unsafe {core::slice::from_raw_parts(prefix.as_ptr().cast::<u8>(),len)};
-        let bytes=memory.bytes(header_len(prefix,&parts).unwrap()).unwrap();
-        write_header_uninit(prefix,&parts,bytes).unwrap();
+        let prefix = unsafe { core::slice::from_raw_parts(prefix.as_ptr().cast::<u8>(), len) };
+        let bytes = memory.bytes(header_len(prefix, &parts).unwrap()).unwrap();
+        write_header_uninit(prefix, &parts, bytes).unwrap();
         // SAFETY: writer initialized this exact extent in process-lifetime memory.
-        let bytes=unsafe {core::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(),bytes.len())};
-        (agreement,bytes)
+        let bytes =
+            unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(), bytes.len()) };
+        (agreement, bytes)
     }
-    struct NativePush { fault: bool }
+    struct NativePush {
+        fault: bool,
+    }
     impl BindingSetup for NativePush {
-        type Running=Self;
-        fn name(&self)->&'static str {"retirement-native-facade"}
-        fn capabilities(&self)->crate::transport::Capabilities {
-            crate::transport::Capabilities::new(Envelope::UFrameFields,&[Envelope::UFrameFields],1<<20)
-                .with_per_message_encoding(true).with_truncate_payload(true)
+        type Running = Self;
+        fn name(&self) -> &'static str {
+            "retirement-native-facade"
         }
-        fn qos_support(&self,k:RouteKind)->crate::transport::QosSupport {BindingSetup::qos_support(&PushLending,k)}
-        fn prepare_route(&mut self,r:&RouteDeclaration<'_>)->Result<crate::transport::PreparedRoute,crate::transport::BindingRefusal> {
-            BindingSetup::prepare_route(&mut PushLending,r)
+        fn capabilities(&self) -> crate::transport::Capabilities {
+            crate::transport::Capabilities::new(
+                Envelope::UFrameFields,
+                &[Envelope::UFrameFields],
+                1 << 20,
+            )
+            .with_per_message_encoding(true)
+            .with_truncate_payload(true)
         }
-        fn into_running(self,_:crate::transport::RuntimePort)->Result<Self,crate::transport::BindingRefusal> {Ok(self)}
+        fn qos_support(&self, k: RouteKind) -> crate::transport::QosSupport {
+            BindingSetup::qos_support(&PushLending, k)
+        }
+        fn prepare_route(
+            &mut self,
+            r: &RouteDeclaration<'_>,
+        ) -> Result<crate::transport::PreparedRoute, crate::transport::BindingRefusal> {
+            BindingSetup::prepare_route(&mut PushLending, r)
+        }
+        fn into_running(
+            self,
+            _: crate::transport::RuntimePort,
+        ) -> Result<Self, crate::transport::BindingRefusal> {
+            Ok(self)
+        }
     }
     impl crate::transport::LendingRuntime for NativePush {
-        type Tx<'a>=crate::transport::tests::NoLoan;
-        type Rx=StaticFrame;
-        fn loan(&self,_:crate::transport::BindingRoute,_:crate::transport::TxFrameLayout)->Result<Self::Tx<'_>,crate::transport::LoanError> {Err(crate::transport::LoanError::PoolRetired)}
-        fn publish(&self,_:crate::transport::BindingRoute,_:crate::transport::InitializedTx<Self::Tx<'_>>)->Result<SendReport,SendError> {Err(SendError::PoolRetired)}
-        fn receive(&self,_:crate::transport::BindingRoute)->Option<Self::Rx> {None}
-        fn receive_bounded(&self,_:crate::transport::BindingRoute,b:&crate::transport::ReceiveBudget)->Option<Self::Rx> {let _=b.try_take();None}
-        fn receive_fault(&self,_:crate::transport::BindingRoute)->Option<ReceiveError> {self.fault.then_some(ReceiveError::PoolRetired)}
-        fn pool_lifetime(&self,_:crate::transport::BindingRoute)->LifetimeState {if self.fault {LifetimeState::Retired} else {LifetimeState::Healthy}}
+        type Tx<'a> = crate::transport::tests::NoLoan;
+        type Rx = StaticFrame;
+        fn loan(
+            &self,
+            _: crate::transport::BindingRoute,
+            _: crate::transport::TxFrameLayout,
+        ) -> Result<Self::Tx<'_>, crate::transport::LoanError> {
+            Err(crate::transport::LoanError::PoolRetired)
+        }
+        fn publish(
+            &self,
+            _: crate::transport::BindingRoute,
+            _: crate::transport::InitializedTx<Self::Tx<'_>>,
+        ) -> Result<SendReport, SendError> {
+            Err(SendError::PoolRetired)
+        }
+        fn receive(&self, _: crate::transport::BindingRoute) -> Option<Self::Rx> {
+            None
+        }
+        fn receive_bounded(
+            &self,
+            _: crate::transport::BindingRoute,
+            b: &crate::transport::ReceiveBudget,
+        ) -> Option<Self::Rx> {
+            let _ = b.try_take();
+            None
+        }
+        fn receive_fault(&self, _: crate::transport::BindingRoute) -> Option<ReceiveError> {
+            self.fault.then_some(ReceiveError::PoolRetired)
+        }
+        fn pool_lifetime(&self, _: crate::transport::BindingRoute) -> LifetimeState {
+            if self.fault {
+                LifetimeState::Retired
+            } else {
+                LifetimeState::Healthy
+            }
+        }
     }
-    struct Tail { pool:&'static IndexPool<'static>, drops:&'static AtomicU32 }
-    impl Drop for Tail { fn drop(&mut self) {
-        // Every pool slot is still owned in this probe. Returning credit from
-        // the outer destructor (before fields) would make this assertion fail.
-        assert!(matches!(self.pool.try_acquire(),Err(PoolError::Full)|Err(PoolError::PoolRetired)));
-        self.drops.fetch_add(1,SeqCst);
-    }}
+    struct Tail {
+        pool: &'static IndexPool<'static>,
+        drops: &'static AtomicU32,
+    }
+    impl Drop for Tail {
+        fn drop(&mut self) {
+            // Every pool slot is still owned in this probe. Returning credit from
+            // the outer destructor (before fields) would make this assertion fail.
+            assert!(matches!(
+                self.pool.try_acquire(),
+                Err(PoolError::Full) | Err(PoolError::PoolRetired)
+            ));
+            self.drops.fetch_add(1, SeqCst);
+        }
+    }
     struct NativeOwner {
-        metadata:&'static [u8], value:Scalar, not_sync:Cell<u32>,
-        _tail:Tail,
+        metadata: &'static [u8],
+        value: Scalar,
+        not_sync: Cell<u32>,
+        _tail: Tail,
         // Rust drops fields in declaration order. This original credit must be
         // last, after the complete outer destructor and nontrivial tail field.
-        credit:IndexLease<'static,'static>,
+        credit: IndexLease<'static, 'static>,
     }
     impl Frame for NativeOwner {
-        fn encoded_metadata(&self)->&[u8] {self.not_sync.set(self.not_sync.get()+1);self.metadata}
-        fn payload(&self)->Option<LoanedPayload<'_>> {
-            // SAFETY: Scalar is fully initialized plain data, borrowed with self.
-            let bytes=unsafe {core::slice::from_raw_parts(core::ptr::from_ref(&self.value).cast::<u8>(),4)};
-            Some(LoanedPayload::new(bytes,PayloadLoanProvenance::OpaqueTransportLoan))
+        fn encoded_metadata(&self) -> &[u8] {
+            self.not_sync.set(self.not_sync.get() + 1);
+            self.metadata
         }
-        fn peer(&self)->PeerRef {PeerRef::UNKNOWN}
+        fn payload(&self) -> Option<LoanedPayload<'_>> {
+            // SAFETY: Scalar is fully initialized plain data, borrowed with self.
+            let bytes = unsafe {
+                core::slice::from_raw_parts(core::ptr::from_ref(&self.value).cast::<u8>(), 4)
+            };
+            Some(LoanedPayload::new(
+                bytes,
+                PayloadLoanProvenance::OpaqueTransportLoan,
+            ))
+        }
+        fn peer(&self) -> PeerRef {
+            PeerRef::UNKNOWN
+        }
     }
-    impl Drop for NativeOwner {fn drop(&mut self) {assert!(self.not_sync.get()>0);let _=self.credit.index();}}
+    impl Drop for NativeOwner {
+        fn drop(&mut self) {
+            assert!(self.not_sync.get() > 0);
+            let _ = self.credit.index();
+        }
+    }
 
     #[test]
     fn retirement_integration_native_owner_and_field_drop_across_closure() {
-        static REGION:StartupRegion<{1<<18}>=StartupRegion::new();
-        static DROPS:AtomicU32=AtomicU32::new(0);
-        let memory=REGION.claim().unwrap();let topic=TestUri(1).get_resource_uri(0x8001);
-        let (agreement,metadata)=native_header(&memory,&topic);
-        let cells=memory.place([IndexSlot::new()]).unwrap();
-        let native=memory.place(IndexPoolSetup::new(cells).unwrap().enter_runtime()).unwrap();
-        let cells2=memory.place([IndexSlot::new()]).unwrap();
-        let native2=memory.place(IndexPoolSetup::new(cells2).unwrap().enter_runtime()).unwrap();
-        let setup=TransportSetup::lending_on(&memory,&CLOCK,NativePush {fault:false}).unwrap();
-        let role=Subscriber::<Scalar>::on(&setup,topic).wire(crate::wire::NativeWire::new(agreement)).max_held(2).build().unwrap();
-        setup.__seed_pool_free_for_test(0,u64::MAX-3).unwrap();
-        let route=role.route;let runtime=setup.enter_runtime().unwrap();let role=role.activate(&runtime).unwrap();
+        static REGION: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
+        static DROPS: AtomicU32 = AtomicU32::new(0);
+        let memory = REGION.claim().unwrap();
+        let topic = TestUri(1).get_resource_uri(0x8001);
+        let (agreement, metadata) = native_header(&memory, &topic);
+        let cells = memory.place([IndexSlot::new()]).unwrap();
+        let native = memory
+            .place(IndexPoolSetup::new(cells).unwrap().enter_runtime())
+            .unwrap();
+        let cells2 = memory.place([IndexSlot::new()]).unwrap();
+        let native2 = memory
+            .place(IndexPoolSetup::new(cells2).unwrap().enter_runtime())
+            .unwrap();
+        let setup =
+            TransportSetup::lending_on(&memory, &CLOCK, NativePush { fault: false }).unwrap();
+        let role = Subscriber::<Scalar>::on(&setup, topic)
+            .wire(crate::wire::NativeWire::new(agreement))
+            .max_held(2)
+            .build()
+            .unwrap();
+        setup.__seed_pool_free_for_test(0, u64::MAX - 3).unwrap();
+        let route = role.route;
+        let runtime = setup.enter_runtime().unwrap();
+        let role = role.activate(&runtime).unwrap();
         heap_window(|| {
-            let owner=NativeOwner {metadata,value:Scalar(73),not_sync:Cell::new(0),_tail:Tail {pool:native,drops:&DROPS},credit:native.try_acquire().unwrap()};
+            let owner = NativeOwner {
+                metadata,
+                value: Scalar(73),
+                not_sync: Cell::new(0),
+                _tail: Tail {
+                    pool: native,
+                    drops: &DROPS,
+                },
+                credit: native.try_acquire().unwrap(),
+            };
             route.deliver_retained(RetainedFrame::new(owner)).unwrap();
-            let first=role.try_recv().unwrap().unwrap();
-            let owner2=NativeOwner {metadata,value:Scalar(91),not_sync:Cell::new(0),_tail:Tail {pool:native2,drops:&DROPS},credit:native2.try_acquire().unwrap()};
+            let first = role.try_recv().unwrap().unwrap();
+            let owner2 = NativeOwner {
+                metadata,
+                value: Scalar(91),
+                not_sync: Cell::new(0),
+                _tail: Tail {
+                    pool: native2,
+                    drops: &DROPS,
+                },
+                credit: native2.try_acquire().unwrap(),
+            };
             route.deliver_retained(RetainedFrame::new(owner2)).unwrap();
-            let held=role.try_recv().unwrap().unwrap();
-            assert_eq!(first.payload().unwrap().0,73);
-            assert_eq!(DROPS.load(SeqCst),0);
+            let held = role.try_recv().unwrap().unwrap();
+            assert_eq!(first.payload().unwrap().0, 73);
+            assert_eq!(DROPS.load(SeqCst), 0);
             drop(first); // outer + tail + native credit, then SDK slot closes
-            assert_eq!(DROPS.load(SeqCst),1);
-            assert_eq!(runtime.pool_lifetime(role.route_id()),Some(LifetimeState::Retired));
-            assert_eq!(held.payload().unwrap().0,91);
-            assert!(matches!(native2.try_acquire(),Err(PoolError::Full)));
-            let successor=native.try_acquire().unwrap();assert_eq!(successor.index(),0);drop(successor);
-            drop(held);assert_eq!(DROPS.load(SeqCst),2);drop(native2.try_acquire().unwrap());
+            assert_eq!(DROPS.load(SeqCst), 1);
+            assert_eq!(
+                runtime.pool_lifetime(role.route_id()),
+                Some(LifetimeState::Retired)
+            );
+            assert_eq!(held.payload().unwrap().0, 91);
+            assert!(matches!(native2.try_acquire(), Err(PoolError::Full)));
+            let successor = native.try_acquire().unwrap();
+            assert_eq!(successor.index(), 0);
+            drop(successor);
+            drop(held);
+            assert_eq!(DROPS.load(SeqCst), 2);
+            drop(native2.try_acquire().unwrap());
         });
     }
     #[test]
     fn retirement_integration_binding_fault_is_not_empty() {
-        static REGION:StartupRegion<{1<<18}>=StartupRegion::new();
-        let memory=REGION.claim().unwrap();let topic=TestUri(1).get_resource_uri(0x8001);
-        let (agreement,_)=native_header(&memory,&topic);
-        let setup=TransportSetup::lending_on(&memory,&CLOCK,NativePush {fault:true}).unwrap();
-        let role=Subscriber::<Scalar>::on(&setup,topic).wire(crate::wire::NativeWire::new(agreement)).build().unwrap();
-        let runtime=setup.enter_runtime().unwrap();let role=role.activate(&runtime).unwrap();
+        static REGION: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
+        let memory = REGION.claim().unwrap();
+        let topic = TestUri(1).get_resource_uri(0x8001);
+        let (agreement, _) = native_header(&memory, &topic);
+        let setup =
+            TransportSetup::lending_on(&memory, &CLOCK, NativePush { fault: true }).unwrap();
+        let role = Subscriber::<Scalar>::on(&setup, topic)
+            .wire(crate::wire::NativeWire::new(agreement))
+            .build()
+            .unwrap();
+        let runtime = setup.enter_runtime().unwrap();
+        let role = role.activate(&runtime).unwrap();
         heap_window(|| {
-            assert!(matches!(role.try_recv(),Err(ReceiveError::PoolRetired)));
-            assert_eq!(runtime.receive_fault(role.route_id()),Some(ReceiveError::PoolRetired));
-            assert_eq!(runtime.pool_lifetime(role.route_id()),Some(LifetimeState::Retired));
-            assert_eq!(runtime.counters(role.route_id()).slots_exhausted,0);
+            assert!(matches!(role.try_recv(), Err(ReceiveError::PoolRetired)));
+            assert_eq!(
+                runtime.receive_fault(role.route_id()),
+                Some(ReceiveError::PoolRetired)
+            );
+            assert_eq!(
+                runtime.pool_lifetime(role.route_id()),
+                Some(LifetimeState::Retired)
+            );
+            assert_eq!(runtime.counters(role.route_id()).slots_exhausted, 0);
         });
     }
     #[test]
     fn retirement_integration_hot_slot_concurrent_warning_is_sticky() {
-        let mut cells=[IndexSlot::new()];
-        let mut setup=IndexPoolSetup::new(&mut cells).unwrap().with_lifetime_policy(LifetimePolicy::new(16).unwrap());
-        setup.__seed_free_for_test(0,u64::MAX-129).unwrap();let pool=setup.enter_runtime();
-        let observed=AtomicU32::new(0);
+        let mut cells = [IndexSlot::new()];
+        let mut setup = IndexPoolSetup::new(&mut cells)
+            .unwrap()
+            .with_lifetime_policy(LifetimePolicy::new(16).unwrap());
+        setup.__seed_free_for_test(0, u64::MAX - 129).unwrap();
+        let pool = setup.enter_runtime();
+        let observed = AtomicU32::new(0);
         std::thread::scope(|s| {
-            for _ in 0..2 {let p=&pool;let o=&observed;s.spawn(move|| heap_window(|| {
-                loop {match p.try_acquire() {
-                    Ok(v)=>{if p.lifetime()==LifetimeState::LifetimeMarginLow {o.fetch_add(1,SeqCst);}drop(v);},
-                    Err(PoolError::Full)=>{}, Err(PoolError::PoolRetired)=>break,
-                }}
-            }));}
+            for _ in 0..2 {
+                let p = &pool;
+                let o = &observed;
+                s.spawn(move || {
+                    heap_window(|| loop {
+                        match p.try_acquire() {
+                            Ok(v) => {
+                                if p.lifetime() == LifetimeState::LifetimeMarginLow {
+                                    o.fetch_add(1, SeqCst);
+                                }
+                                drop(v);
+                            }
+                            Err(PoolError::Full) => {}
+                            Err(PoolError::PoolRetired) => break,
+                        }
+                    })
+                });
+            }
         });
-        assert!(observed.load(SeqCst)>0);assert_eq!(pool.lifetime(),LifetimeState::Retired);
-        assert!(matches!(pool.try_acquire(),Err(PoolError::PoolRetired)));
+        assert!(observed.load(SeqCst) > 0);
+        assert_eq!(pool.lifetime(), LifetimeState::Retired);
+        assert!(matches!(pool.try_acquire(), Err(PoolError::PoolRetired)));
     }
     #[test]
     fn retirement_integration_pull_reservation_is_returned_on_closure_race() {
-        static REGIONS:[StartupRegion<{1<<19}>;2]=[const {StartupRegion::new()};2];
-        for (region,lending) in REGIONS.iter().zip([false,true]) {
-            let memory=region.claim().unwrap();let topic=TestUri(1).get_resource_uri(0x8001);
-            let bytes=whole_frame(&memory,&topic,&11_u32.to_le_bytes());
-            let setup=if lending {TransportSetup::lending_on(&memory,&CLOCK,PushLending).unwrap()}
-                else {TransportSetup::handoff_on(&memory,&CLOCK,NullHandoff).unwrap()};
-            let role=Subscriber::<u32>::on(&setup,topic.clone()).wire(TestWire {fail_encode:false})
-                .qos(Qos::DEFAULT.with_depth(1).with_overflow(crate::transport::Overflow::DropNewest)).build().unwrap();
-            setup.__seed_pool_free_for_test(0,u64::MAX-3).unwrap();
-            let route=role.route;let runtime=setup.enter_runtime().unwrap();let role=role.activate(&runtime).unwrap();
-            route.deliver_retained(RetainedFrame::new(StaticFrame {bytes,peer:PeerRef::UNKNOWN})).unwrap();
-            let held=role.try_recv().unwrap().unwrap();assert!(route.begin_pull());
-            assert_eq!(route.__queued_for_test(),1);drop(held);
-            let error=if lending {route.deliver_retained_pulled(RetainedFrame::new(StaticFrame {bytes,peer:PeerRef::UNKNOWN}))}
-                else {route.deliver_pulled(crate::transport::InboundFrame {metadata:&[],payload:PayloadBytes::one(bytes),peer:PeerRef::UNKNOWN,reply:ReplyToken::default()})};
-            assert_eq!(error,Err(ReceiveError::PoolRetired));assert_eq!(route.__queued_for_test(),0);
+        static REGIONS: [StartupRegion<{ 1 << 19 }>; 2] = [const { StartupRegion::new() }; 2];
+        for (region, lending) in REGIONS.iter().zip([false, true]) {
+            let memory = region.claim().unwrap();
+            let topic = TestUri(1).get_resource_uri(0x8001);
+            let bytes = whole_frame(&memory, &topic, &11_u32.to_le_bytes());
+            let setup = if lending {
+                TransportSetup::lending_on(&memory, &CLOCK, PushLending).unwrap()
+            } else {
+                TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).unwrap()
+            };
+            let role = Subscriber::<u32>::on(&setup, topic.clone())
+                .wire(TestWire { fail_encode: false })
+                .qos(
+                    Qos::DEFAULT
+                        .with_depth(1)
+                        .with_overflow(crate::transport::Overflow::DropNewest),
+                )
+                .build()
+                .unwrap();
+            setup.__seed_pool_free_for_test(0, u64::MAX - 3).unwrap();
+            let route = role.route;
+            let runtime = setup.enter_runtime().unwrap();
+            let role = role.activate(&runtime).unwrap();
+            route
+                .deliver_retained(RetainedFrame::new(StaticFrame {
+                    bytes,
+                    peer: PeerRef::UNKNOWN,
+                }))
+                .unwrap();
+            let held = role.try_recv().unwrap().unwrap();
+            assert!(route.begin_pull());
+            assert_eq!(route.__queued_for_test(), 1);
+            drop(held);
+            let error = if lending {
+                route.deliver_retained_pulled(RetainedFrame::new(StaticFrame {
+                    bytes,
+                    peer: PeerRef::UNKNOWN,
+                }))
+            } else {
+                route.deliver_pulled(crate::transport::InboundFrame {
+                    metadata: &[],
+                    payload: PayloadBytes::one(bytes),
+                    peer: PeerRef::UNKNOWN,
+                    reply: ReplyToken::default(),
+                })
+            };
+            assert_eq!(error, Err(ReceiveError::PoolRetired));
+            assert_eq!(route.__queued_for_test(), 0);
         }
     }
     include!("sdk_owned_queue_cases.rs");

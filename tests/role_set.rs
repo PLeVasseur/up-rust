@@ -27,8 +27,8 @@ use tokio::sync::{mpsc, Notify};
 use up_rust::{
     communication::{
         application::{
-            acquire, Deployment, OperationOptions, LegacyPublisher, Receiver, RoleSetError, RoleSlot,
-            RpcClient, RpcServer, SerializedCleanup, SerializedError, Subscription,
+            acquire, Deployment, LegacyPublisher, OperationOptions, Receiver, RoleSetError,
+            RoleSlot, RpcClient, RpcServer, SerializedCleanup, SerializedError, Subscription,
         },
         SubscriptionStatus,
     },

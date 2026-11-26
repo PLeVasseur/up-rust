@@ -12,9 +12,9 @@ compile_error!("native AtomicU32 CAS and RMW are required");
 #[cfg(not(any(target_pointer_width = "32", target_pointer_width = "64")))]
 compile_error!("this candidate's addressable-slice sum proof covers 32/64-bit pointers");
 
+use crate::platform::atomic::{AtomicU32, Ordering::SeqCst};
 #[cfg(test)]
 use crate::test_support::FixtureResult as _;
-use crate::platform::atomic::{AtomicU32, Ordering::SeqCst};
 
 const LOW_BITS: u32 = 30;
 const MID_BITS: u32 = 31;
@@ -37,7 +37,11 @@ pub struct IndexSlot {
 impl IndexSlot {
     /// Empty control storage, initialized exclusively before runtime.
     pub const fn new() -> Self {
-        Self { top: AtomicU32::new(0), middle: AtomicU32::new(0), low: AtomicU32::new(0) }
+        Self {
+            top: AtomicU32::new(0),
+            middle: AtomicU32::new(0),
+            low: AtomicU32::new(0),
+        }
     }
 
     // Explicit digit operations avoid emitted overflow-panic edges. The
@@ -87,7 +91,10 @@ impl IndexSlot {
     }
 }
 
-struct Observation { value: u64, raw: u32 }
+struct Observation {
+    value: u64,
+    raw: u32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Distinguishes temporary exact exhaustion from permanent incarnation closure.
@@ -102,17 +109,32 @@ pub enum PoolError {
 pub struct CapacityError;
 
 /// Exclusive initialization of a fixed, nonempty index pool.
-pub struct IndexPoolSetup<'storage> { cells: &'storage [IndexSlot], policy: LifetimePolicy }
+pub struct IndexPoolSetup<'storage> {
+    cells: &'storage [IndexSlot],
+    policy: LifetimePolicy,
+}
 impl<'storage> IndexPoolSetup<'storage> {
     /// Initializes supplied startup cells. Refuses an empty slice.
     pub fn new(cells: &'storage mut [IndexSlot]) -> Result<Self, CapacityError> {
-        if cells.is_empty() { return Err(CapacityError); }
-        for cell in cells.iter_mut() { *cell = IndexSlot::new(); }
-        Ok(Self { cells, policy: LifetimePolicy::DEFAULT })
+        if cells.is_empty() {
+            return Err(CapacityError);
+        }
+        for cell in cells.iter_mut() {
+            *cell = IndexSlot::new();
+        }
+        Ok(Self {
+            cells,
+            policy: LifetimePolicy::DEFAULT,
+        })
     }
     /// Consumes setup and enables shared acquisition; initialization is no longer available.
     pub fn enter_runtime(self) -> IndexPool<'storage> {
-        IndexPool { cells: self.cells, gate: AtomicU32::new(OPEN), policy: self.policy, warning: AtomicU32::new(0) }
+        IndexPool {
+            cells: self.cells,
+            gate: AtomicU32::new(OPEN),
+            policy: self.policy,
+            warning: AtomicU32::new(0),
+        }
     }
 }
 
@@ -128,11 +150,23 @@ pub struct IndexPool<'storage> {
 // entry points supply no-op closures; later codegen must check their elimination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
-    ParentTopFirst(u32), ParentMiddle(u32), ParentTopLast(u32),
-    ClockParentFirst(u64), ClockLow(u32), ClockParentLast(u64),
-    Read(usize, u64), BeforeClaim(usize, u32), Claimed(usize), Collected(u128),
-    ReleaseTop(u32), ReleaseMiddle(u32), BeforePublish(u64), Published(u64),
-    CloseRequested, ClosedSlot(usize), Closed,
+    ParentTopFirst(u32),
+    ParentMiddle(u32),
+    ParentTopLast(u32),
+    ClockParentFirst(u64),
+    ClockLow(u32),
+    ClockParentLast(u64),
+    Read(usize, u64),
+    BeforeClaim(usize, u32),
+    Claimed(usize),
+    Collected(u128),
+    ReleaseTop(u32),
+    ReleaseMiddle(u32),
+    BeforePublish(u64),
+    Published(u64),
+    CloseRequested,
+    ClosedSlot(usize),
+    Closed,
 }
 
 impl<'storage> IndexPool<'storage> {
@@ -147,11 +181,14 @@ impl<'storage> IndexPool<'storage> {
         self.acquire_with(&mut |_| {})
     }
 
-    fn acquire_with(&self, hook: &mut impl FnMut(Event)) -> Result<IndexLease<'_, 'storage>, PoolError> {
+    fn acquire_with(
+        &self,
+        hook: &mut impl FnMut(Event),
+    ) -> Result<IndexLease<'_, 'storage>, PoolError> {
         let mut previous: Option<u128> = None;
         'retry: loop {
             match self.gate.load(SeqCst) {
-                OPEN => {},
+                OPEN => {}
                 RETIRED => return Err(PoolError::PoolRetired),
                 _ => {
                     self.close_with(hook);
@@ -180,12 +217,21 @@ impl<'storage> IndexPool<'storage> {
                     // Carry observations are odd. This even observation is
                     // therefore the actual raw FREE digit, whose bit0 is zero.
                     let claimed = seen.raw | 1;
-                    if cell.low.compare_exchange(seen.raw, claimed, SeqCst, SeqCst).is_ok() {
+                    if cell
+                        .low
+                        .compare_exchange(seen.raw, claimed, SeqCst, SeqCst)
+                        .is_ok()
+                    {
                         hook(Event::Claimed(index));
                         let parent = cell.read_parent(hook);
                         let held = (parent << LOW_BITS) | u64::from(claimed & LOW_MASK);
                         self.warn_for(held);
-                        return Ok(IndexLease { pool: self, cell, index, held });
+                        return Ok(IndexLease {
+                            pool: self,
+                            cell,
+                            index,
+                            held,
+                        });
                     }
                     previous = None;
                     continue 'retry;
@@ -209,7 +255,9 @@ impl<'storage> IndexPool<'storage> {
     }
 
     fn close_with(&self, hook: &mut impl FnMut(Event)) {
-        if self.gate.load(SeqCst) == RETIRED { return; }
+        if self.gate.load(SeqCst) == RETIRED {
+            return;
+        }
         // Never regress RETIRED to CLOSING if another helper completes first.
         let _ = self.gate.compare_exchange(OPEN, CLOSING, SeqCst, SeqCst);
         hook(Event::CloseRequested);
@@ -275,7 +323,9 @@ impl<'storage> IndexPool<'storage> {
         // Physical publication; LAST access to this slot's generation fields.
         // For terminal publication, CLOSED is inseparable from the free state.
         hook(Event::Published(next));
-        if next == LAST_FREE { self.close_with(hook); }
+        if next == LAST_FREE {
+            self.close_with(hook);
+        }
     }
 }
 
@@ -294,7 +344,9 @@ pub struct IndexLease<'pool, 'storage> {
 }
 impl IndexLease<'_, '_> {
     /// The stable slot index exclusively owned by this lease.
-    pub fn index(&self) -> usize { self.index }
+    pub fn index(&self) -> usize {
+        self.index
+    }
 }
 impl Drop for IndexLease<'_, '_> {
     #[allow(unsafe_code)]
@@ -330,77 +382,135 @@ pub enum LifetimeState {
 /// Initialization policy in successful hottest-slot reuse cycles, never divided
 /// by pool capacity. The default is a planning margin, not a timing qualification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LifetimePolicy { warning_remaining: u64 }
+pub struct LifetimePolicy {
+    warning_remaining: u64,
+}
 impl LifetimePolicy {
     /// Planning default of 2^32 hottest-slot reuse cycles; target timing must be qualified.
-    pub const DEFAULT: Self = Self { warning_remaining: 1_u64 << 32 };
+    pub const DEFAULT: Self = Self {
+        warning_remaining: 1_u64 << 32,
+    };
     /// Total successful reuse cycles of one initially zero counter.
     pub const MAX_REUSES: u64 = (u64::MAX - 1) / 2;
     /// Validates a nonzero warning margin within the representable lifetime.
     pub const fn new(warning_remaining: u64) -> Result<Self, CapacityError> {
         if warning_remaining == 0 || warning_remaining > Self::MAX_REUSES {
             Err(CapacityError)
-        } else { Ok(Self { warning_remaining }) }
+        } else {
+            Ok(Self { warning_remaining })
+        }
     }
     /// Checked setup sizing: hottest-slot reuse/second, monitor interval plus
     /// safe-response latency in milliseconds, and an explicit in-flight reserve.
     /// The integrator must qualify all three assumptions on the actual target.
-    pub const fn for_response(rate_per_second: u64, response_ms: u64, in_flight: u64)
-        -> Result<Self, CapacityError>
-    {
-        if rate_per_second == 0 || response_ms == 0 { return Err(CapacityError); }
+    pub const fn for_response(
+        rate_per_second: u64,
+        response_ms: u64,
+        in_flight: u64,
+    ) -> Result<Self, CapacityError> {
+        if rate_per_second == 0 || response_ms == 0 {
+            return Err(CapacityError);
+        }
         let work = (rate_per_second as u128) * (response_ms as u128);
-        let cycles = work / 1000 + (if !work.is_multiple_of(1000) { 1 } else { 0 }) + in_flight as u128;
-        if cycles > Self::MAX_REUSES as u128 { return Err(CapacityError); }
+        let cycles =
+            work / 1000 + (if !work.is_multiple_of(1000) { 1 } else { 0 }) + in_flight as u128;
+        if cycles > Self::MAX_REUSES as u128 {
+            return Err(CapacityError);
+        }
         Self::new(cycles as u64)
     }
     /// Configured hottest-slot reuse reserve.
-    pub const fn warning_remaining(self) -> u64 { self.warning_remaining }
+    pub const fn warning_remaining(self) -> u64 {
+        self.warning_remaining
+    }
 }
-impl Default for LifetimePolicy { fn default() -> Self { Self::DEFAULT } }
-impl Default for IndexSlot { fn default() -> Self { Self::new() } }
+impl Default for LifetimePolicy {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+impl Default for IndexSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl core::fmt::Debug for IndexSlot {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.write_str("IndexSlot { .. }") }
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("IndexSlot { .. }")
+    }
 }
 impl core::fmt::Debug for IndexPoolSetup<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.debug_struct("IndexPoolSetup").field("slots", &self.cells.len()).field("policy", &self.policy).finish() }
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("IndexPoolSetup")
+            .field("slots", &self.cells.len())
+            .field("policy", &self.policy)
+            .finish()
+    }
 }
 impl core::fmt::Debug for IndexPool<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.debug_struct("IndexPool").field("slots", &self.cells.len()).field("lifetime", &self.lifetime()).finish() }
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("IndexPool")
+            .field("slots", &self.cells.len())
+            .field("lifetime", &self.lifetime())
+            .finish()
+    }
 }
 impl core::fmt::Debug for IndexLease<'_, '_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.debug_struct("IndexLease").field("index", &self.index).finish() }
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("IndexLease")
+            .field("index", &self.index)
+            .finish()
+    }
 }
 impl<'storage> IndexPoolSetup<'storage> {
     /// Selects the validated warning policy before enabling runtime acquisition.
-    pub fn with_lifetime_policy(mut self, policy: LifetimePolicy) -> Self { self.policy = policy; self }
+    pub fn with_lifetime_policy(mut self, policy: LifetimePolicy) -> Self {
+        self.policy = policy;
+        self
+    }
     /// Test-only initialization of one free counter. There is no runtime reset.
     #[cfg(any(test, up_rust_test_hooks))]
     pub fn __seed_free_for_test(&mut self, index: usize, even: u64) -> Result<(), CapacityError> {
-        if even & 1 != 0 || even > LAST_FREE { return Err(CapacityError); }
+        if even & 1 != 0 || even > LAST_FREE {
+            return Err(CapacityError);
+        }
         let cell = self.cells.get(index).ok_or(CapacityError)?;
         let parent = even >> LOW_BITS;
         let top = (parent >> MID_BITS) as u32;
         cell.top.store(top, SeqCst);
-        cell.middle.store(((top & 1) << MID_BITS) | (parent as u32 & MID_MASK), SeqCst);
-        cell.low.store((((parent & 1) as u32) << LOW_BITS) | (even as u32 & LOW_MASK), SeqCst);
+        cell.middle
+            .store(((top & 1) << MID_BITS) | (parent as u32 & MID_MASK), SeqCst);
+        cell.low.store(
+            (((parent & 1) as u32) << LOW_BITS) | (even as u32 & LOW_MASK),
+            SeqCst,
+        );
         Ok(())
     }
 }
 impl<'storage> IndexPool<'storage> {
     /// Reports closure beginning or completion, without revoking any held index.
-    pub fn is_retired(&self) -> bool { self.gate.load(SeqCst) != OPEN }
+    pub fn is_retired(&self) -> bool {
+        self.gate.load(SeqCst) != OPEN
+    }
     /// Samples the latched health state without allocation, waiting, or callbacks.
     pub fn lifetime(&self) -> LifetimeState {
-        if self.is_retired() { LifetimeState::Retired }
-        else if self.warning.load(SeqCst) != 0 { LifetimeState::LifetimeMarginLow }
-        else { LifetimeState::Healthy }
+        if self.is_retired() {
+            LifetimeState::Retired
+        } else if self.warning.load(SeqCst) != 0 {
+            LifetimeState::LifetimeMarginLow
+        } else {
+            LifetimeState::Healthy
+        }
     }
     /// Returns this incarnation's immutable warning policy.
-    pub fn lifetime_policy(&self) -> LifetimePolicy { self.policy }
+    pub fn lifetime_policy(&self) -> LifetimePolicy {
+        self.policy
+    }
     fn warn_for(&self, clock: u64) {
         let remaining = (LAST_FREE - clock.min(LAST_FREE)) / 2;
-        if remaining <= self.policy.warning_remaining { self.warning.store(1, SeqCst); }
+        if remaining <= self.policy.warning_remaining {
+            self.warning.store(1, SeqCst);
+        }
     }
     /// Seeds control state only while the complete pool is exclusively in setup.
     /// # Safety
@@ -413,13 +523,27 @@ impl<'storage> IndexPool<'storage> {
     /// acquisition may begin only after this call and setup publication complete.
     #[allow(unsafe_code)]
     #[cfg(any(test, up_rust_test_hooks))]
-    pub(crate) unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), CapacityError> {
-        let mut setup = IndexPoolSetup { cells: self.cells, policy: self.policy };
+    pub(crate) unsafe fn seed_for_setup(
+        &self,
+        index: usize,
+        even: u64,
+    ) -> Result<(), CapacityError> {
+        let mut setup = IndexPoolSetup {
+            cells: self.cells,
+            policy: self.policy,
+        };
         setup.__seed_free_for_test(index, even)
     }
-    pub(crate) fn retire(&self) { self.close_with(&mut |_| {}); }
-    pub(crate) fn warn(&self) { self.warning.store(1, SeqCst); }
-    pub(crate) fn with_policy(mut self, policy: LifetimePolicy) -> Self { self.policy = policy; self }
+    pub(crate) fn retire(&self) {
+        self.close_with(&mut |_| {});
+    }
+    pub(crate) fn warn(&self) {
+        self.warning.store(1, SeqCst);
+    }
+    pub(crate) fn with_policy(mut self, policy: LifetimePolicy) -> Self {
+        self.policy = policy;
+        self
+    }
     /// Internal raw-index ownership adapter for ready queues. Only the unique
     /// index owner calls this, after its final payload/destructor access. No
     /// mutable reference into a slot or its fields may survive this call.
@@ -446,14 +570,22 @@ impl<'storage> IndexPool<'storage> {
     }
 }
 impl IndexPool<'static> {
-    pub(crate) fn new_in(memory: &crate::memory::StartupMemory, count: usize)
-        -> Result<Self, crate::memory::StartupError>
-    {
+    pub(crate) fn new_in(
+        memory: &crate::memory::StartupMemory,
+        count: usize,
+    ) -> Result<Self, crate::memory::StartupError> {
         let mut cells = memory.fixed_vec::<IndexSlot>(count)?;
-        for _ in 0..count { cells.push(IndexSlot::new())?; }
+        for _ in 0..count {
+            cells.push(IndexSlot::new())?;
+        }
         // Zero capacity is an internal empty table; two equal empty collects
         // prove Full. The public setup rejects an accidental empty declaration.
-        Ok(Self { cells: cells.into_static_slice(), gate: AtomicU32::new(OPEN), policy: LifetimePolicy::DEFAULT, warning: AtomicU32::new(0) })
+        Ok(Self {
+            cells: cells.into_static_slice(),
+            gate: AtomicU32::new(OPEN),
+            policy: LifetimePolicy::DEFAULT,
+            warning: AtomicU32::new(0),
+        })
     }
 }
 impl IndexLease<'_, '_> {
@@ -461,7 +593,11 @@ impl IndexLease<'_, '_> {
     /// Consumes the lease without returning its cell and transfers its unique
     /// return obligation to the raw index. Exactly one later unsafe return_index
     /// on the originating pool may consume it, after complete payload cleanup.
-    pub(crate) fn into_index(self) -> usize { let index = self.index; core::mem::forget(self); index }
+    pub(crate) fn into_index(self) -> usize {
+        let index = self.index;
+        core::mem::forget(self);
+        index
+    }
 }
 
 #[cfg(test)]
@@ -472,9 +608,14 @@ mod retirement_tests {
     #[test]
     fn retirement_more_than_word_capacity_and_exact_full() {
         let mut cells = [const { IndexSlot::new() }; 65];
-        let pool = IndexPoolSetup::new(&mut cells).require_fixture().enter_runtime();
+        let pool = IndexPoolSetup::new(&mut cells)
+            .require_fixture()
+            .enter_runtime();
         let mut leases = [const { None }; 65];
-        for (i, lease) in leases.iter_mut().enumerate() { *lease = Some(pool.try_acquire().require_fixture()); assert_eq!(lease.as_ref().require_fixture().index(), i); }
+        for (i, lease) in leases.iter_mut().enumerate() {
+            *lease = Some(pool.try_acquire().require_fixture());
+            assert_eq!(lease.as_ref().require_fixture().index(), i);
+        }
         assert!(matches!(pool.try_acquire(), Err(PoolError::Full)));
         drop(leases.get_mut(47).require_fixture().take());
         assert_eq!(pool.try_acquire().require_fixture().index(), 47);
@@ -488,16 +629,34 @@ mod retirement_tests {
             setup.__seed_free_for_test(0, initial).require_fixture();
             let pool = setup.enter_runtime();
             drop(pool.try_acquire().require_fixture());
-            assert_eq!(pool.cells.first().require_fixture().read_clock(&mut |_| {}).value, initial + 2);
+            assert_eq!(
+                pool.cells
+                    .first()
+                    .require_fixture()
+                    .read_clock(&mut |_| {})
+                    .value,
+                initial + 2
+            );
             drop(pool.try_acquire().require_fixture());
-            assert_eq!(pool.cells.first().require_fixture().read_clock(&mut |_| {}).value, initial + 4);
+            assert_eq!(
+                pool.cells
+                    .first()
+                    .require_fixture()
+                    .read_clock(&mut |_| {})
+                    .value,
+                initial + 4
+            );
         }
     }
     #[test]
     fn retirement_warning_precedes_terminal_and_held_owner_survives() {
         let mut cells = [IndexSlot::new(), IndexSlot::new()];
-        let mut setup = IndexPoolSetup::new(&mut cells).require_fixture().with_lifetime_policy(LifetimePolicy::new(3).require_fixture());
-        setup.__seed_free_for_test(0, LAST_FREE - 8).require_fixture();
+        let mut setup = IndexPoolSetup::new(&mut cells)
+            .require_fixture()
+            .with_lifetime_policy(LifetimePolicy::new(3).require_fixture());
+        setup
+            .__seed_free_for_test(0, LAST_FREE - 8)
+            .require_fixture();
         let pool = setup.enter_runtime();
         assert_eq!(pool.lifetime(), LifetimeState::Healthy);
         let first = pool.try_acquire().require_fixture();
@@ -505,7 +664,9 @@ mod retirement_tests {
         assert!(matches!(pool.try_acquire(), Err(PoolError::Full)));
         assert_eq!(pool.lifetime(), LifetimeState::LifetimeMarginLow);
         drop(first);
-        for _ in 0..3 { drop(pool.try_acquire().require_fixture()); }
+        for _ in 0..3 {
+            drop(pool.try_acquire().require_fixture());
+        }
         assert!(pool.is_retired());
         assert_eq!(held.index(), 1);
         assert!(matches!(pool.try_acquire(), Err(PoolError::PoolRetired)));
@@ -517,7 +678,9 @@ mod retirement_tests {
     fn retirement_publication_does_not_require_an_observer() {
         let mut cells = [IndexSlot::new()];
         let mut setup = IndexPoolSetup::new(&mut cells).require_fixture();
-        setup.__seed_free_for_test(0, LAST_FREE - 2).require_fixture();
+        setup
+            .__seed_free_for_test(0, LAST_FREE - 2)
+            .require_fixture();
         let pool = setup.enter_runtime();
         drop(pool.try_acquire().require_fixture()); // no monitor ran during the last lifetime
         assert_eq!(pool.lifetime(), LifetimeState::Retired);
@@ -527,12 +690,18 @@ mod retirement_tests {
     fn retirement_preclose_claim_completes_without_revocation() {
         let mut cells = [IndexSlot::new(), IndexSlot::new()];
         let mut setup = IndexPoolSetup::new(&mut cells).require_fixture();
-        setup.__seed_free_for_test(0, LAST_FREE - 2).require_fixture();
+        setup
+            .__seed_free_for_test(0, LAST_FREE - 2)
+            .require_fixture();
         let pool = setup.enter_runtime();
         let mut terminal = Some(pool.try_acquire().require_fixture());
-        let admitted = pool.acquire_with(&mut |event| {
-            if event == Event::Claimed(1) { drop(terminal.take()); }
-        }).require_fixture();
+        let admitted = pool
+            .acquire_with(&mut |event| {
+                if event == Event::Claimed(1) {
+                    drop(terminal.take());
+                }
+            })
+            .require_fixture();
         assert_eq!(admitted.index(), 1);
         assert_eq!(pool.lifetime(), LifetimeState::Retired);
         drop(admitted);
@@ -542,18 +711,32 @@ mod retirement_tests {
     fn retirement_closure_defeats_paused_unadmitted_claim() {
         let mut cells = [IndexSlot::new(), IndexSlot::new()];
         let mut setup = IndexPoolSetup::new(&mut cells).require_fixture();
-        setup.__seed_free_for_test(0, LAST_FREE - 2).require_fixture();
+        setup
+            .__seed_free_for_test(0, LAST_FREE - 2)
+            .require_fixture();
         let pool = setup.enter_runtime();
         let mut terminal = Some(pool.try_acquire().require_fixture());
         let result = pool.acquire_with(&mut |event| {
-            if matches!(event, Event::BeforeClaim(1, _)) { drop(terminal.take()); }
+            if matches!(event, Event::BeforeClaim(1, _)) {
+                drop(terminal.take());
+            }
         });
         assert!(matches!(result, Err(PoolError::PoolRetired)));
     }
     #[test]
     fn retirement_policy_validation_and_real_width_margin() {
-        assert_eq!(LifetimePolicy::for_response(1_000_000, 2_500, 32).require_fixture().warning_remaining(), 2_500_032);
-        assert_eq!(LifetimePolicy::for_response(1, 1, 0).require_fixture().warning_remaining(), 1);
+        assert_eq!(
+            LifetimePolicy::for_response(1_000_000, 2_500, 32)
+                .require_fixture()
+                .warning_remaining(),
+            2_500_032
+        );
+        assert_eq!(
+            LifetimePolicy::for_response(1, 1, 0)
+                .require_fixture()
+                .warning_remaining(),
+            1
+        );
         assert!(LifetimePolicy::new(0).is_err());
         assert!(LifetimePolicy::new(u64::MAX).is_err());
         assert!(LifetimePolicy::for_response(u64::MAX, u64::MAX, u64::MAX).is_err());

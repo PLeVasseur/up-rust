@@ -16,10 +16,12 @@ use std::vec::Vec;
 const A: u64 = 0x0123_4567_89ab_cdef;
 const B: u64 = 0x0765_4321_fedc_ba98;
 static POLICY_A: LifetimePolicy = match LifetimePolicy::new(A) {
-    Ok(p) => p, Err(_) => LifetimePolicy::DEFAULT,
+    Ok(p) => p,
+    Err(_) => LifetimePolicy::DEFAULT,
 };
 static POLICY_B: LifetimePolicy = match LifetimePolicy::new(B) {
-    Ok(p) => p, Err(_) => LifetimePolicy::DEFAULT,
+    Ok(p) => p,
+    Err(_) => LifetimePolicy::DEFAULT,
 };
 
 #[test]
@@ -66,19 +68,26 @@ fn native32_old_policy_target_remains_valid_after_republication() {
 fn native32_policy_is_the_same_in_setup_route_report_and_runtime() {
     static REGION: StartupRegion<262144> = StartupRegion::new();
     let memory = REGION.claim().unwrap();
-    let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).unwrap()
-        .with_lifetime_policy(POLICY_A).unwrap();
+    let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff)
+        .unwrap()
+        .with_lifetime_policy(POLICY_A)
+        .unwrap();
     let shared = setup.shared;
     let identity = setup.id();
     let role = Publisher::<u32>::on(&setup, &TestUri(7), 0x8001)
-        .wire(TestWire { fail_encode: false }).build().unwrap();
+        .wire(TestWire { fail_encode: false })
+        .build()
+        .unwrap();
     let runtime = setup.enter_runtime().unwrap();
     assert_eq!(identity, runtime.core.id);
     assert_eq!(shared.lifetime_policy(), POLICY_A);
     assert_eq!(runtime.routes().len(), 1);
     for route in runtime.routes() {
         assert_eq!(route.lifetime_policy, POLICY_A);
-        assert_eq!(runtime.pool_lifetime(route.id), Some(LifetimeState::Healthy));
+        assert_eq!(
+            runtime.pool_lifetime(route.id),
+            Some(LifetimeState::Healthy)
+        );
     }
     let _active = role.activate(&runtime).unwrap();
     assert!(!core::mem::needs_drop::<TransportRuntime>());
@@ -95,15 +104,21 @@ fn native32_policy_change_after_route_reservation_keeps_existing_refusal() {
     let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).unwrap();
     let shared = setup.shared;
     setup.next_route_id().unwrap();
-    assert!(matches!(setup.with_lifetime_policy(POLICY_A),
-        Err(StartupError::InvalidConfig("set lifetime policy before declaring routes"))));
+    assert!(matches!(
+        setup.with_lifetime_policy(POLICY_A),
+        Err(StartupError::InvalidConfig(
+            "set lifetime policy before declaring routes"
+        ))
+    ));
     assert_eq!(shared.lifetime_policy(), LifetimePolicy::DEFAULT);
 }
 
 fn exhaust(memory: &StartupMemory) {
     let crate::memory::StartupError::MemoryExhausted { remaining, .. } =
         memory.bytes(usize::MAX).unwrap_err()
-    else { panic!("expected bounded memory exhaustion"); };
+    else {
+        panic!("expected bounded memory exhaustion");
+    };
     memory.bytes(remaining).unwrap();
 }
 
@@ -115,8 +130,12 @@ fn native32_same_policy_needs_no_space_changed_policy_failure_is_atomic() {
     let shared = setup.shared;
     exhaust(&memory);
     let setup = setup.with_lifetime_policy(LifetimePolicy::DEFAULT).unwrap();
-    assert!(matches!(setup.with_lifetime_policy(POLICY_A),
-        Err(StartupError::Memory(crate::memory::StartupError::MemoryExhausted { .. }))));
+    assert!(matches!(
+        setup.with_lifetime_policy(POLICY_A),
+        Err(StartupError::Memory(
+            crate::memory::StartupError::MemoryExhausted { .. }
+        ))
+    ));
     assert_eq!(shared.lifetime_policy(), LifetimePolicy::DEFAULT);
 }
 
@@ -145,7 +164,9 @@ fn native32_concurrent_setup_identities_survive_abandoned_setups() {
             }));
         }
         let mut ids = Vec::new();
-        for worker in workers { ids.extend(worker.join().unwrap()); }
+        for worker in workers {
+            ids.extend(worker.join().unwrap());
+        }
         ids
     });
     let mut unique = ids;
@@ -159,10 +180,19 @@ fn native32_concurrent_setup_identities_survive_abandoned_setups() {
 struct FailStart;
 impl BindingSetup for FailStart {
     type Running = NullHandoff;
-    fn name(&self) -> &'static str { "publication-fail-start" }
-    fn capabilities(&self) -> Capabilities { NullHandoff.capabilities() }
-    fn qos_support(&self, kind: RouteKind) -> QosSupport { NullHandoff.qos_support(kind) }
-    fn prepare_route(&mut self, route: &RouteDeclaration<'_>) -> Result<PreparedRoute, BindingRefusal> {
+    fn name(&self) -> &'static str {
+        "publication-fail-start"
+    }
+    fn capabilities(&self) -> Capabilities {
+        NullHandoff.capabilities()
+    }
+    fn qos_support(&self, kind: RouteKind) -> QosSupport {
+        NullHandoff.qos_support(kind)
+    }
+    fn prepare_route(
+        &mut self,
+        route: &RouteDeclaration<'_>,
+    ) -> Result<PreparedRoute, BindingRefusal> {
         NullHandoff.prepare_route(route)
     }
     fn into_running(self, _: RuntimePort) -> Result<NullHandoff, BindingRefusal> {
@@ -174,11 +204,16 @@ impl BindingSetup for FailStart {
 fn native32_failed_start_cannot_recycle_identity_or_policy() {
     static REGION: StartupRegion<32768> = StartupRegion::new();
     let memory = REGION.claim().unwrap();
-    let failed = TransportSetup::handoff_on(&memory, &CLOCK, FailStart).unwrap()
-        .with_lifetime_policy(POLICY_A).unwrap();
+    let failed = TransportSetup::handoff_on(&memory, &CLOCK, FailStart)
+        .unwrap()
+        .with_lifetime_policy(POLICY_A)
+        .unwrap();
     let failed_id = failed.id();
     let retained_shared = failed.shared;
-    assert!(matches!(failed.enter_runtime(), Err(StartupError::Binding { .. })));
+    assert!(matches!(
+        failed.enter_runtime(),
+        Err(StartupError::Binding { .. })
+    ));
     let next = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).unwrap();
     assert_ne!(next.id(), failed_id);
     assert_eq!(retained_shared.lifetime_policy(), POLICY_A);
@@ -193,9 +228,12 @@ fn native32_published_policy_warning_and_retirement_keep_held_owners() {
     publication.publish(&POLICY_A);
     let mut cells = [IndexSlot::new(), IndexSlot::new()];
     let last_free = u64::MAX - 1;
-    let mut setup = IndexPoolSetup::new(&mut cells).unwrap()
+    let mut setup = IndexPoolSetup::new(&mut cells)
+        .unwrap()
         .with_lifetime_policy(publication.get());
-    setup.__seed_free_for_test(0, last_free - 2 * A - 2).unwrap();
+    setup
+        .__seed_free_for_test(0, last_free - 2 * A - 2)
+        .unwrap();
     setup.__seed_free_for_test(1, last_free - 2).unwrap();
     let pool = setup.enter_runtime();
     assert_eq!(pool.lifetime(), LifetimeState::Healthy);
@@ -229,9 +267,14 @@ fn native32_wrong_transport_activation_is_still_refused() {
     let first = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).unwrap();
     let second = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).unwrap();
     let role = Publisher::<u32>::on(&first, &TestUri(9), 0x8001)
-        .wire(TestWire { fail_encode: false }).build().unwrap();
+        .wire(TestWire { fail_encode: false })
+        .build()
+        .unwrap();
     let first_runtime = first.enter_runtime().unwrap();
     let second_runtime = second.enter_runtime().unwrap();
     assert_ne!(first_runtime.core.id, second_runtime.core.id);
-    assert!(matches!(role.activate(&second_runtime), Err(StartupError::WrongTransport)));
+    assert!(matches!(
+        role.activate(&second_runtime),
+        Err(StartupError::WrongTransport)
+    ));
 }

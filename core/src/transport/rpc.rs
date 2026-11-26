@@ -32,13 +32,13 @@
 //! On a native route nothing is decoded. The response stays in the transport's
 //! storage until its [`Call`] is dropped, and the caller borrows it checked.
 
+use crate::platform::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use crate::platform::context::{self, NativeScope};
 use core::cell::UnsafeCell;
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::{self, MaybeUninit};
 use core::ops::Deref;
-use crate::platform::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
-use crate::platform::context::{self, NativeScope};
 
 use super::binding::{BindingRoute, InboundFrame, PayloadBytes, PeerLossOutcome, PeerRef};
 use super::envelope::ParsedFrame;
@@ -207,9 +207,11 @@ impl<Resp: Send + Sync + 'static> PreparedCallTable<Resp> {
     /// # Safety-usable invariant
     /// Keeps sole seed cleanup in the returned unpublished wrapper. Allocation
     /// refusal destroys completed seeds before return; no table handle escapes.
-    pub(crate) fn with_responses(self, memory: &StartupMemory, common: RxCommon)
-        -> Result<PreparedClientResponses<Resp>, StartupError>
-    {
+    pub(crate) fn with_responses(
+        self,
+        memory: &StartupMemory,
+        common: RxCommon,
+    ) -> Result<PreparedClientResponses<Resp>, StartupError> {
         // Every call slot shares its response route's class, fixed here at setup
         // and before any call can be reserved (R5-01).
         if common.carries_native() {
@@ -217,21 +219,30 @@ impl<Resp: Send + Sync + 'static> PreparedCallTable<Resp> {
                 slot.wake.mark_native();
             }
         }
-        let responses = memory.place(ClientResponses { common, table: self.table })?;
-        Ok(PreparedClientResponses { responses, seeds: self.seeds })
+        let responses = memory.place(ClientResponses {
+            common,
+            table: self.table,
+        })?;
+        Ok(PreparedClientResponses {
+            responses,
+            seeds: self.seeds,
+        })
     }
 }
 
 impl<Resp: Send + Sync + 'static> PreparedClientResponses<Resp> {
-    pub(crate) fn report(&self) -> RouteReport { self.responses.report() }
+    pub(crate) fn report(&self) -> RouteReport {
+        self.responses.report()
+    }
 
     /// # Safety-usable invariant
     /// Installs the complete dispatch entry and consumes seed cleanup before
     /// returning its usable handle. add_rx has no fallible step after dispatch
     /// insertion; errors leave no installed table and this guard clears seeds.
-    pub(crate) fn install(self, setup: &super::mode::TransportSetup)
-        -> Result<&'static ClientResponses<Resp>, StartupError>
-    {
+    pub(crate) fn install(
+        self,
+        setup: &super::mode::TransportSetup,
+    ) -> Result<&'static ClientResponses<Resp>, StartupError> {
         setup.add_rx(self.responses)?;
         if let Some(seeds) = self.seeds {
             seeds.commit();
@@ -262,8 +273,17 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         // list is placed, before any table storage is reserved or any response
         // value is seeded.
         let admitted = super::decoded::place_values::<Resp>(memory, wires, decision)?;
-        Self::prepare_admitted(memory, capacity, max_response_len, retained, wires, init_wire,
-            policy, &admitted, seeded)
+        Self::prepare_admitted(
+            memory,
+            capacity,
+            max_response_len,
+            retained,
+            wires,
+            init_wire,
+            policy,
+            &admitted,
+            seeded,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -311,7 +331,10 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
             allocation: admitted.allocation(),
             due: AtomicU32::new(0),
         })?;
-        Ok(PreparedCallTable { table: &*table, seeds })
+        Ok(PreparedCallTable {
+            table: &*table,
+            seeds,
+        })
     }
 
     // Preserve existing private state-machine fixtures without giving production
@@ -327,10 +350,20 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         init_wire: Option<&'static dyn Wire<Resp>>,
         policy: super::LifetimePolicy,
     ) -> Result<&'static Self, StartupError> {
-        let prepared = Self::prepare_admitted(memory, capacity, max_response_len, retained,
-            wires, init_wire, policy, &super::decoded::AdmittedValues::unchecked_for_storage_tests(),
-            &core::cell::Cell::new(false))?;
-        if let Some(seeds) = prepared.seeds { seeds.commit(); }
+        let prepared = Self::prepare_admitted(
+            memory,
+            capacity,
+            max_response_len,
+            retained,
+            wires,
+            init_wire,
+            policy,
+            &super::decoded::AdmittedValues::unchecked_for_storage_tests(),
+            &core::cell::Cell::new(false),
+        )?;
+        if let Some(seeds) = prepared.seeds {
+            seeds.commit();
+        }
         Ok(prepared.table)
     }
 
@@ -363,7 +396,10 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// requests it consumed.
     /// Runs caller hooks and nothing else.
     pub(crate) fn run_deferred_wakes(&self) -> usize {
-        self.slots.iter().filter(|slot| slot.wake.run_deferred()).count()
+        self.slots
+            .iter()
+            .filter(|slot| slot.wake.run_deferred())
+            .count()
     }
 
     /// Whether any call slot records a deferred wake. Atomic loads only.
@@ -385,7 +421,12 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// UNKNOWN until a send/response destination-binding protocol exists. An
     /// observed receive peer is insufficient. UNKNOWN calls retain response/TTL
     /// completion and cannot be failed by a loss/restart event.
-    pub(crate) fn reserve(&self, id: &UUID, deadline: Monotonic, peer: PeerRef) -> Result<u32, CallError> {
+    pub(crate) fn reserve(
+        &self,
+        id: &UUID,
+        deadline: Monotonic,
+        peer: PeerRef,
+    ) -> Result<u32, CallError> {
         // A reservation is one of the route's own operations: it finishes any
         // cleanup a shared pass left due, so that capacity comes back here.
         self.finish_due_cleanup();
@@ -435,11 +476,19 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// All other expected phases fail without a state change or wake.
     #[cfg(test)]
     fn try_complete(&self, slot: &CallSlot, state: u64, next: CompletionFailure) -> bool {
-        if phase(state) != ARMED { return false; }
-        if slot.metadata.compare_state(state, with_phase(state, next.phase())).is_ok() {
+        if phase(state) != ARMED {
+            return false;
+        }
+        if slot
+            .metadata
+            .compare_state(state, with_phase(state, next.phase()))
+            .is_ok()
+        {
             slot.wake.wake_route(); // region ended before external wake
             true
-        } else { false }
+        } else {
+            false
+        }
     }
 
     /// Planning snapshot only, never a payload/ownership witness. Reuse may
@@ -450,7 +499,8 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         for slot in self.slots {
             let snapshot = slot.metadata.snapshot();
             if phase(snapshot.state) == ARMED {
-                earliest = Some(earliest.map_or(snapshot.deadline, |old| old.min(snapshot.deadline)));
+                earliest =
+                    Some(earliest.map_or(snapshot.deadline, |old| old.min(snapshot.deadline)));
             }
         }
         earliest.map(Monotonic)
@@ -521,11 +571,21 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// slots[index] at generation state. Only that claimant writes response/frame
     /// storage; its completion consumes this claim. Concurrent Call drop can only
     /// mark ABANDONED, transferring final cleanup to this claimant.
-    fn begin_delivery(&self, parsed: &ParsedFrame<'_>, peer: PeerRef) -> Result<(usize, u64), ReceiveError> {
-        let reqid = parsed.header.reqid.as_ref().ok_or(ReceiveError::NoMatchingCall)?;
+    fn begin_delivery(
+        &self,
+        parsed: &ParsedFrame<'_>,
+        peer: PeerRef,
+    ) -> Result<(usize, u64), ReceiveError> {
+        let reqid = parsed
+            .header
+            .reqid
+            .as_ref()
+            .ok_or(ReceiveError::NoMatchingCall)?;
         let (msb, lsb) = reqid.as_u64_pair();
         for (index, slot) in self.slots.iter().enumerate() {
-            if let Some(state) = slot.metadata.begin_delivery(msb, lsb, peer) { return Ok((index, state)); }
+            if let Some(state) = slot.metadata.begin_delivery(msb, lsb, peer) {
+                return Ok((index, state));
+            }
         }
         Err(ReceiveError::NoMatchingCall)
     }
@@ -539,7 +599,10 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// In a shared pass (CALLBACK-002) it runs no hook: a completion records
     /// the call's wake request, and an abandoned call's cleanup is left due on
     /// the slot for the route's own next operation.
-    #[allow(clippy::unnecessary_operation, reason = "The redundant braces are inside unsafe code, which is not edited for a style lint")]
+    #[allow(
+        clippy::unnecessary_operation,
+        reason = "The redundant braces are inside unsafe code, which is not edited for a style lint"
+    )]
     unsafe fn finish_delivery(&self, index: usize, slot: &CallSlot, state: u64, pass: Pass) {
         // SAFETY: the caller binds current index/state/slot and unique DELIVERING
         // ownership. No state other than ABANDONED may defeat the COMPLETE comparison for
@@ -552,7 +615,9 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         // with no view kept, so the one later claimer (finish_due_cleanup)
         // inherits exactly this cleanup. A failed CAS falls back to cleaning here.
         unsafe {
-            if slot.metadata.compare_state(with_phase(state, DELIVERING), with_phase(state, COMPLETE))
+            if slot
+                .metadata
+                .compare_state(with_phase(state, DELIVERING), with_phase(state, COMPLETE))
                 .is_ok()
             {
                 match pass {
@@ -581,7 +646,9 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
             // SAFETY: finish_delivery's state machine granted sole ABANDONED
             // completion; retained destruction/wake cleanup above have finished.
             // Its index/slot pair is from the same checked delivery reservation.
-            { self.finish_return(index as u32, slot, state) };
+            {
+                self.finish_return(index as u32, slot, state)
+            };
         }
     }
 
@@ -606,7 +673,12 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
 
     /// Stores a copied response for the call whose reservation holds this
     /// request ID, in a pass of the given kind.
-    fn complete_copied_in(&self, parsed: &ParsedFrame<'_>, peer: PeerRef, pass: Pass) -> Result<(), ReceiveError> {
+    fn complete_copied_in(
+        &self,
+        parsed: &ParsedFrame<'_>,
+        peer: PeerRef,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         let (index, state) = self.begin_delivery(parsed, peer)?;
         let slot = self.slots.get(index).ok_or(ReceiveError::NoMatchingCall)?;
         self.record_header(slot, parsed);
@@ -817,8 +889,8 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         // old-value Drop unwinds. A panic can break semantic decode success, not
         // the safe reference's value validity. No no-panic/trait-law premise is used.
         {
-            let encoding =
-                PayloadEncoding::try_from_wire_id(encoding).map_err(|_| CallError::UnknownEncoding)?;
+            let encoding = PayloadEncoding::try_from_wire_id(encoding)
+                .map_err(|_| CallError::UnknownEncoding)?;
             let wire = self
                 .wires
                 .iter()
@@ -854,7 +926,12 @@ impl<Resp: Send + Sync + 'static> ClientResponses<Resp> {
     /// Filters a parsed response, handling restarts, then completes its call.
     /// A restart fails the restarted peer's older calls in a pass of the given
     /// kind (see [`CallTable::fail_older`]).
-    fn admit_response(&self, parsed: &ParsedFrame<'_>, peer: PeerRef, pass: Pass) -> Result<(), ReceiveError> {
+    fn admit_response(
+        &self,
+        parsed: &ParsedFrame<'_>,
+        peer: PeerRef,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         let admission = self.common.admit_addressing(parsed, peer)?;
         // A status-only response carries no payload encoding to match.
         let status_only = parsed.header.payload_encoding.is_none()
@@ -874,7 +951,11 @@ impl<Resp: Send + Sync + 'static> ClientResponses<Resp> {
 
 impl<Resp: Send + Sync + 'static> ClientResponses<Resp> {
     /// Delivers a borrowed response in a pass of the given kind.
-    fn deliver_borrowed(&'static self, frame: InboundFrame<'_>, pass: Pass) -> Result<(), ReceiveError> {
+    fn deliver_borrowed(
+        &'static self,
+        frame: InboundFrame<'_>,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         let parsed = self
             .common
             .envelope
@@ -951,7 +1032,8 @@ impl<Resp: Send + Sync + 'static> ClientResponses<Resp> {
         // table's begin_delivery. No copy is consumed elsewhere; frame's local
         // preliminary views are no longer used after it moves into final storage.
         let outcome = unsafe {
-            self.table.complete_retained(&self.common, delivering, frame, pass)
+            self.table
+                .complete_retained(&self.common, delivering, frame, pass)
         };
         match outcome {
             Ok(()) => add(&self.common.counters.carried),
@@ -978,15 +1060,27 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
         self.deliver_borrowed(frame, pass)
     }
 
-    fn deliver_pulled_in(&'static self, frame: InboundFrame<'_>, pass: Pass) -> Result<(), ReceiveError> {
+    fn deliver_pulled_in(
+        &'static self,
+        frame: InboundFrame<'_>,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         self.deliver_borrowed(frame, pass)
     }
 
-    fn deliver_retained_pulled_in(&'static self, frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError> {
+    fn deliver_retained_pulled_in(
+        &'static self,
+        frame: RetainedFrame,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         self.deliver_owned(frame, pass)
     }
 
-    fn deliver_retained_in(&'static self, frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError> {
+    fn deliver_retained_in(
+        &'static self,
+        frame: RetainedFrame,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         self.deliver_owned(frame, pass)
     }
 
@@ -1018,7 +1112,10 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
         // removal. Each current slot independently checks its full stored peer.
         let calls_failed = self.table.fail_peer(peer, pass);
         self.common.wake_waiters_in(pass);
-        PeerLossOutcome::Applied { peer_removed, calls_failed }
+        PeerLossOutcome::Applied {
+            peer_removed,
+            calls_failed,
+        }
     }
 
     fn readable(&'static self) {
@@ -1027,10 +1124,16 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
         self.common.wake_waiters();
     }
 
-    fn common(&self) -> &RxCommon { &self.common }
+    fn common(&self) -> &RxCommon {
+        &self.common
+    }
 
-    fn rpc_deadline(&self) -> Option<Monotonic> { self.table.next_expiry() }
-    fn rpc_capacity(&self) -> usize { self.table.capacity() }
+    fn rpc_deadline(&self) -> Option<Monotonic> {
+        self.table.next_expiry()
+    }
+    fn rpc_capacity(&self) -> usize {
+        self.table.capacity()
+    }
 
     fn service(&'static self, now: Monotonic) -> usize {
         let counted = usize::from(self.common.check_deadline_at(now));
@@ -1038,7 +1141,9 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
     }
 
     fn pull_limit(&self) -> usize {
-        self.table.capacity().saturating_add(1)
+        self.table
+            .capacity()
+            .saturating_add(1)
             .min(usize::from(self.common.qos.depth).saturating_add(1))
     }
 
@@ -1067,12 +1172,18 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
     /// acquisition may begin only after this call and setup publication complete.
     #[allow(unsafe_code)]
     #[cfg(any(test, up_rust_test_hooks))]
-    unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError> {
+    unsafe fn seed_for_setup(
+        &self,
+        index: usize,
+        even: u64,
+    ) -> Result<(), super::pool::CapacityError> {
         // SAFETY: this function's caller supplies exclusive, never-runtime setup
         // rights for this same pool, excluding every live owner and observer.
         unsafe { self.table.free.seed_for_setup(index, even) }
     }
-    fn pool_lifetime(&self) -> super::LifetimeState { self.table.free.lifetime() }
+    fn pool_lifetime(&self) -> super::LifetimeState {
+        self.table.free.lifetime()
+    }
 
     fn report(&self) -> RouteReport {
         self.common.report(
@@ -1140,7 +1251,14 @@ impl<Resp: 'static, M: WireMode> Call<Resp, M> {
         index: u32,
     ) -> Self {
         // The caller contract establishes all private Call field invariants.
-        let call = Self { table, responses, shared, index, decoded_success: false, _marker: PhantomData };
+        let call = Self {
+            table,
+            responses,
+            shared,
+            index,
+            decoded_success: false,
+            _marker: PhantomData,
+        };
         // The fully initialized Call owns the reservation before invoking any
         // safe platform callback. Reentry/unwind cannot observe a partial owner.
         // A stall from ARMED to here is charged in service configuration evidence.
@@ -1214,15 +1332,21 @@ impl<Resp: 'static> CallTable<Resp> {
         // unwind prevents return. Native tables have no decoded values. Only
         // after cleanup may warning/state publication and final free.push run.
         unsafe {
-            if let Some(value) = self.values.get(index as usize) { value.clear(); }
+            if let Some(value) = self.values.get(index as usize) {
+                value.clear();
+            }
             let generation = state >> 8;
             let remaining = (u64::MAX >> 8) - generation;
-            if remaining <= self.free.policy().warning_remaining() { self.free.warn(); }
+            if remaining <= self.free.policy().warning_remaining() {
+                self.free.warn();
+            }
             if remaining == 0 {
                 // Existing phase observers must never see a recycled generation.
                 // Close before publishing any availability; other owners stay valid.
                 self.free.retire();
-            } else { slot.metadata.set_state(free_state(state)); }
+            } else {
+                slot.metadata.set_state(free_state(state));
+            }
             self.free.push(index); // final access to this slot, after all cleanup
         }
     }
@@ -1286,8 +1410,7 @@ impl<Resp: 'static> CallTable<Resp> {
                 } else {
                     with_phase(state, RELEASING)
                 };
-                match slot.metadata.compare_state(state, next)
-                {
+                match slot.metadata.compare_state(state, next) {
                     Ok(_) => {
                         if phase(next) == RELEASING {
                             // The slot goes free only after its frame and waker are
@@ -1340,7 +1463,10 @@ impl<Resp: 'static> CallTable<Resp> {
         loop {
             let current = phase(state);
             if current == DELIVERING {
-                match slot.metadata.compare_state(state, with_phase(state, ABANDONED)) {
+                match slot
+                    .metadata
+                    .compare_state(state, with_phase(state, ABANDONED))
+                {
                     Ok(_) => return,
                     Err(actual) => {
                         state = actual;
@@ -1358,7 +1484,10 @@ impl<Resp: 'static> CallTable<Resp> {
             // Raise the hint first, so a claimant that sees CLEANUP_DUE never
             // lowers it below zero.
             self.due.fetch_add(1, Ordering::AcqRel);
-            match slot.metadata.compare_state(state, with_phase(state, CLEANUP_DUE)) {
+            match slot
+                .metadata
+                .compare_state(state, with_phase(state, CLEANUP_DUE))
+            {
                 Ok(_) => return,
                 Err(actual) => {
                     self.due.fetch_sub(1, Ordering::AcqRel);
@@ -1491,7 +1620,6 @@ impl<Resp: Send + Sync + 'static, M: WireMode> Call<Resp, M> {
         // The returned Outcome borrows self; no mutable take or Drop can overlap.
         unsafe { self.table.check_outcome(self.index, now) }
     }
-
 }
 
 impl<Resp: Send + Sync + 'static> Call<Resp, Encoded> {
@@ -1532,7 +1660,8 @@ impl<Resp: Send + Sync + 'static> Call<Resp, Encoded> {
             Outcome::Response { encoding, payload } => {
                 // SAFETY: try_response has exclusive &mut Call; poll_outcome
                 // established completed immutable bytes. No typed Reply exists.
-                let decoded = unsafe { self.table.decode_into_value(self.index, encoding, payload) };
+                let decoded =
+                    unsafe { self.table.decode_into_value(self.index, encoding, payload) };
                 // SAFETY: decode returned and payload is no longer used. This
                 // exclusive encoded Call may drop its retained frame before Reply.
                 unsafe { self.mark_taken(true) };
@@ -1662,13 +1791,16 @@ pub(crate) fn check_decoders<T: 'static>(
     wires: &[TypedWire<T>],
     name: impl Fn() -> super::error::RouteName,
 ) -> Result<(), StartupError> {
-    let native_payload = wires.iter().any(|wire| wire.info.identity.native_type_token.is_some());
+    let native_payload = wires
+        .iter()
+        .any(|wire| wire.info.identity.native_type_token.is_some());
     for wire in wires {
         match wire.info.decode_heap() {
             RuntimeHeap::None => {}
             RuntimeHeap::Allocates(reason) if native_payload => {
                 return Err(StartupError::RouteNeedsHeapAtRuntime {
-                    route: name(), wire: reason,
+                    route: name(),
+                    wire: reason,
                 });
             }
             RuntimeHeap::Allocates(_) => {}
@@ -1703,11 +1835,29 @@ mod gcr_transition_regressions {
     fn peer_loss_table_keeps_newer_and_other_peer_calls_armed() {
         static REGION: StartupRegion<16384> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
-        let table = CallTable::<u32>::place(&memory, 4, 4, true, &[], None,
-            super::super::LifetimePolicy::new(16).unwrap()).unwrap();
-        let lost = PeerRef { peer: 42, incarnation: 7 };
-        let identities = [lost, PeerRef { incarnation: 8, ..lost },
-            PeerRef { peer: 43, ..lost }, PeerRef::UNKNOWN];
+        let table = CallTable::<u32>::place(
+            &memory,
+            4,
+            4,
+            true,
+            &[],
+            None,
+            super::super::LifetimePolicy::new(16).unwrap(),
+        )
+        .unwrap();
+        let lost = PeerRef {
+            peer: 42,
+            incarnation: 7,
+        };
+        let identities = [
+            lost,
+            PeerRef {
+                incarnation: 8,
+                ..lost
+            },
+            PeerRef { peer: 43, ..lost },
+            PeerRef::UNKNOWN,
+        ];
         // Fresh fixture has no payload/Call owner or callback. Publish only
         // synthetic metadata; no test obtains payload or pool-return authority.
         for (slot, peer) in table.slots.iter().zip(identities) {
@@ -1731,10 +1881,24 @@ mod gcr_transition_regressions {
     fn g2_restart_table_scopes_failures_to_the_same_identified_peer() {
         static REGION: StartupRegion<16384> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
-        let table = CallTable::<u32>::place(&memory, 4, 4, true, &[], None,
-            super::super::LifetimePolicy::new(16).unwrap()).unwrap();
-        let a = PeerRef { peer: 42, incarnation: 7 };
-        let new_a = PeerRef { incarnation: 8, ..a };
+        let table = CallTable::<u32>::place(
+            &memory,
+            4,
+            4,
+            true,
+            &[],
+            None,
+            super::super::LifetimePolicy::new(16).unwrap(),
+        )
+        .unwrap();
+        let a = PeerRef {
+            peer: 42,
+            incarnation: 7,
+        };
+        let new_a = PeerRef {
+            incarnation: 8,
+            ..a
+        };
         let identities = [a, new_a, PeerRef { peer: 43, ..a }, PeerRef::UNKNOWN];
         // Metadata-only fixture: no payload access, Call, or return obligation.
         for (slot, peer) in table.slots.iter().zip(identities) {
@@ -1743,8 +1907,10 @@ mod gcr_transition_regressions {
         }
         table.fail_older(new_a, Pass::Own);
         for (slot, peer) in table.slots.iter().zip(identities) {
-            assert_eq!(phase(slot.metadata.state()),
-                if peer == a { PEER_RESTARTED } else { ARMED });
+            assert_eq!(
+                phase(slot.metadata.state()),
+                if peer == a { PEER_RESTARTED } else { ARMED }
+            );
             slot.metadata.set_state(FREE);
         }
     }
@@ -1766,10 +1932,24 @@ mod gcr_transition_regressions {
         use core::sync::atomic::Ordering::SeqCst;
         static REGION: StartupRegion<16384> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
-        let table = CallTable::<u32>::place(&memory, 4, 4, true, &[], None,
-            super::super::LifetimePolicy::new(16).unwrap()).unwrap();
-        let a = PeerRef { peer: 42, incarnation: 7 };
-        let new_a = PeerRef { incarnation: 8, ..a };
+        let table = CallTable::<u32>::place(
+            &memory,
+            4,
+            4,
+            true,
+            &[],
+            None,
+            super::super::LifetimePolicy::new(16).unwrap(),
+        )
+        .unwrap();
+        let a = PeerRef {
+            peer: 42,
+            incarnation: 7,
+        };
+        let new_a = PeerRef {
+            incarnation: 8,
+            ..a
+        };
         // Metadata-only fixture: no payload access, Call, or return obligation.
         for slot in table.slots.iter().take(2) {
             slot.metadata.reserve(1, 2, 100, a);
@@ -1779,11 +1959,26 @@ mod gcr_transition_regressions {
         R4_01_WAKES.store(0, SeqCst);
         table.fail_older(new_a, Pass::Shared);
         for slot in table.slots.iter().take(2) {
-            assert_eq!(phase(slot.metadata.state()), PEER_RESTARTED, "the failure is decided first");
+            assert_eq!(
+                phase(slot.metadata.state()),
+                PEER_RESTARTED,
+                "the failure is decided first"
+            );
         }
-        assert_eq!(R4_01_WAKES.load(SeqCst), 0, "no hook runs inside a shared pass");
-        assert!(table.deferred_pending(), "each failed call's request is recorded");
-        assert_eq!(table.run_deferred_wakes(), 2, "delivery consumes each request once");
+        assert_eq!(
+            R4_01_WAKES.load(SeqCst),
+            0,
+            "no hook runs inside a shared pass"
+        );
+        assert!(
+            table.deferred_pending(),
+            "each failed call's request is recorded"
+        );
+        assert_eq!(
+            table.run_deferred_wakes(),
+            2,
+            "delivery consumes each request once"
+        );
         assert_eq!(R4_01_WAKES.load(SeqCst), 2);
         assert!(!table.deferred_pending());
         // The route's own report (the binding's restart event) wakes inline.
@@ -1793,7 +1988,11 @@ mod gcr_transition_regressions {
             slot.wake.install_hook(r4_01_counting_hook);
         }
         table.fail_older(new_a, Pass::Own);
-        assert_eq!(R4_01_WAKES.load(SeqCst), 4, "the route's own path runs each hook inline");
+        assert_eq!(
+            R4_01_WAKES.load(SeqCst),
+            4,
+            "the route's own path runs each hook inline"
+        );
         assert!(!table.deferred_pending(), "and records nothing");
         for slot in table.slots.iter() {
             slot.metadata.set_state(FREE);
@@ -1807,24 +2006,56 @@ mod gcr_transition_regressions {
         use crate::uattributes::UMessageType;
         static REGION: StartupRegion<16384> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
-        let table = CallTable::<u32>::place(&memory, 1, 4, false, &[], None,
-            super::super::LifetimePolicy::new(16).unwrap()).unwrap();
+        let table = CallTable::<u32>::place(
+            &memory,
+            1,
+            4,
+            false,
+            &[],
+            None,
+            super::super::LifetimePolicy::new(16).unwrap(),
+        )
+        .unwrap();
         let id = UUID::try_from_wire_pair(0x7000, 0x8000_0000_0000_0001).unwrap();
-        let a = PeerRef { peer: 42, incarnation: 7 };
+        let a = PeerRef {
+            peer: 42,
+            incarnation: 7,
+        };
         let index = table.reserve(&id, Monotonic(100), a).unwrap();
         let slot = table.slots.get(index as usize).unwrap();
         let parsed = ParsedFrame {
-            header: RxHeader::assemble(UMessageType::Response, None, id.clone(),
-                Some(id), None, None, None,
-                crate::uri::UUri::try_from_wire_parts("", 0x0001_0001, 1, 1).unwrap(), None,
-                Some(PayloadEncoding::private_use(0xf001)), None, 0, None, None),
-            payload: PayloadBytes::one(&[1, 2, 3, 4]), matched: None,
+            header: RxHeader::assemble(
+                UMessageType::Response,
+                None,
+                id.clone(),
+                Some(id),
+                None,
+                None,
+                None,
+                crate::uri::UUri::try_from_wire_parts("", 0x0001_0001, 1, 1).unwrap(),
+                None,
+                Some(PayloadEncoding::private_use(0xf001)),
+                None,
+                0,
+                None,
+                None,
+            ),
+            payload: PayloadBytes::one(&[1, 2, 3, 4]),
+            matched: None,
         };
         let before = slot.metadata.state();
-        for response in [PeerRef::UNKNOWN, PeerRef { peer: 43, ..a },
-            PeerRef { incarnation: 8, ..a }]
-        {
-            assert_eq!(table.complete_copied(&parsed, response), Err(ReceiveError::NoMatchingCall));
+        for response in [
+            PeerRef::UNKNOWN,
+            PeerRef { peer: 43, ..a },
+            PeerRef {
+                incarnation: 8,
+                ..a
+            },
+        ] {
+            assert_eq!(
+                table.complete_copied(&parsed, response),
+                Err(ReceiveError::NoMatchingCall)
+            );
             assert_eq!(slot.metadata.state(), before);
             assert_eq!(slot.response_len.load(Ordering::Relaxed), 0);
             assert_eq!(slot.encoding.load(Ordering::Relaxed), NO_ENCODING);
@@ -1846,8 +2077,16 @@ mod gcr_transition_regressions {
         extern crate std;
         static REGION: StartupRegion<16384> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
-        let table = CallTable::<u32>::place(&memory, 4, 4, true, &[], None,
-            super::super::LifetimePolicy::new(16).unwrap()).unwrap();
+        let table = CallTable::<u32>::place(
+            &memory,
+            4,
+            4,
+            true,
+            &[],
+            None,
+            super::super::LifetimePolicy::new(16).unwrap(),
+        )
+        .unwrap();
         let report = memory.seal();
         std::println!("g2-layout target_pointer_bits={} snapshot={}/{} metadata={}/{} call_slot={}/{} table={}/{} capacity={} startup_used={} startup_capacity={}",
             usize::BITS,
@@ -1866,26 +2105,47 @@ mod gcr_transition_regressions {
     fn rpc_terminal_observer_cannot_reopen_owned_or_incomplete_states() {
         static REGION: StartupRegion<16384> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
-        let table = CallTable::<u32>::place(&memory, 1, 4, true, &[], None,
-            super::super::LifetimePolicy::new(16).unwrap()).unwrap();
+        let table = CallTable::<u32>::place(
+            &memory,
+            1,
+            4,
+            true,
+            &[],
+            None,
+            super::super::LifetimePolicy::new(16).unwrap(),
+        )
+        .unwrap();
         let slot = table.slots.first().unwrap();
         // Isolated fresh table: no reserved Call, retained owner, value view or
         // other user exists. Synthetic states below authorize no raw payload access.
-        for p in [FREE, RESERVED, DELIVERING, COMPLETE, TIMED_OUT, PEER_RESTARTED,
-            PEER_LOST, ABANDONED, TAKEN, RELEASING]
-        {
+        for p in [
+            FREE,
+            RESERVED,
+            DELIVERING,
+            COMPLETE,
+            TIMED_OUT,
+            PEER_RESTARTED,
+            PEER_LOST,
+            ABANDONED,
+            TAKEN,
+            RELEASING,
+        ] {
             let observed = with_phase(17 << 8, p);
             slot.metadata.set_state(observed);
-            for failure in [CompletionFailure::TimedOut, CompletionFailure::PeerRestarted,
-                CompletionFailure::PeerLost]
-            {
+            for failure in [
+                CompletionFailure::TimedOut,
+                CompletionFailure::PeerRestarted,
+                CompletionFailure::PeerLost,
+            ] {
                 assert!(!table.try_complete(slot, observed, failure));
                 assert_eq!(slot.metadata.state(), observed);
             }
         }
-        for failure in [CompletionFailure::TimedOut, CompletionFailure::PeerRestarted,
-            CompletionFailure::PeerLost]
-        {
+        for failure in [
+            CompletionFailure::TimedOut,
+            CompletionFailure::PeerRestarted,
+            CompletionFailure::PeerLost,
+        ] {
             let armed = with_phase(17 << 8, ARMED);
             slot.metadata.set_state(armed);
             assert!(table.try_complete(slot, armed, failure));

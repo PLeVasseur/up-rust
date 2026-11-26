@@ -4,25 +4,54 @@
 use super::*;
 use crate::memory::StartupRegion;
 use crate::transport::mode::{RuntimeCore, TransportSetup};
-use crate::transport::tests::{CLOCK, NullHandoff};
+use crate::transport::tests::{NullHandoff, CLOCK};
 
-#[cfg(any(all(target_os = "macos", target_pointer_width = "64"),
-    all(target_os = "linux", target_env = "gnu", target_pointer_width = "64",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))))]
+#[cfg(any(
+    all(target_os = "macos", target_pointer_width = "64"),
+    all(
+        target_os = "linux",
+        target_env = "gnu",
+        target_pointer_width = "64",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    )
+))]
 #[path = "prepared_service_tests.rs"]
 mod service;
 
 fn core(memory: &crate::memory::StartupMemory) -> &'static RuntimeCore {
     let setup = TransportSetup::handoff_on(memory, &CLOCK, NullHandoff).unwrap();
-    memory.place(RuntimeCore { activation_sample_ns: 0, id: 1, binding: "fixture",
-        shared: setup.shared(), tx: &[], rx: &[], waivers: &[], reports: &[] }).unwrap()
+    memory
+        .place(RuntimeCore {
+            activation_sample_ns: 0,
+            id: 1,
+            binding: "fixture",
+            shared: setup.shared(),
+            tx: &[],
+            rx: &[],
+            waivers: &[],
+            reports: &[],
+        })
+        .unwrap()
 }
 
 fn worker(memory: &crate::memory::StartupMemory) -> PthreadWorker {
-    PthreadWorker { control: memory.place(Control::new(&CLOCK)).unwrap(), join: None,
-        observation: PthreadObservation { implementation: WorkerImplementation::PthreadV1,
-            clock: ClockImplementation::LinuxMonotonic, stack_bytes: 0,
-            scheduler_policy: 0, scheduler_priority: 0 }, activated: false, committed: false }
+    PthreadWorker {
+        control: memory.place(Control::new(&CLOCK)).unwrap(),
+        join: None,
+        observation: PthreadObservation {
+            implementation: WorkerImplementation::PthreadV1,
+            clock: ClockImplementation::LinuxMonotonic,
+            stack_bytes: 0,
+            scheduler_policy: 0,
+            scheduler_priority: 0,
+        },
+        activated: false,
+        committed: false,
+    }
 }
 
 // Tests irreversible entry ownership and cancellation, without creating a native
@@ -35,10 +64,16 @@ fn second_activation_cannot_replace_published_core() {
     let other = core(&memory);
     let mut worker = worker(&memory);
     worker.activate(DeadlineServiceEntry::new(first)).unwrap();
-    assert_eq!(worker.activate(DeadlineServiceEntry::new(other)), Err(TimingGap::WorkerActivationFailed));
+    assert_eq!(
+        worker.activate(DeadlineServiceEntry::new(other)),
+        Err(TimingGap::WorkerActivationFailed)
+    );
     assert!(core::ptr::eq(worker.control.core().unwrap(), first));
     worker.cancel().unwrap();
-    assert_eq!(worker.control.command.load(Ordering::Acquire), RETAIN_FOREVER);
+    assert_eq!(
+        worker.control.command.load(Ordering::Acquire),
+        RETAIN_FOREVER
+    );
     assert!(first.shared.deadline_cancelled.load(Ordering::Acquire));
     assert!(!other.shared.deadline_cancelled.load(Ordering::Acquire));
 }
@@ -52,7 +87,9 @@ fn forgotten_worker_never_revokes_published_storage() {
         let memory = REGION.claim().unwrap();
         let expected = core(&memory);
         let mut worker = worker(&memory);
-        worker.activate(DeadlineServiceEntry::new(expected)).unwrap();
+        worker
+            .activate(DeadlineServiceEntry::new(expected))
+            .unwrap();
         let control = worker.control;
         core::mem::forget(worker);
         (control, expected)
@@ -75,9 +112,19 @@ fn committed_initialization_owner_drops_without_stopping_service() {
     assert!(!core.shared.deadline_cancelled.load(Ordering::Acquire));
 }
 
-#[cfg(any(all(target_os = "macos", target_pointer_width = "64"),
-    all(target_os = "linux", target_env = "gnu", target_pointer_width = "64",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))))]
+#[cfg(any(
+    all(target_os = "macos", target_pointer_width = "64"),
+    all(
+        target_os = "linux",
+        target_env = "gnu",
+        target_pointer_width = "64",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    )
+))]
 #[test]
 #[ignore = "requires a separate root grant for real pthread creation, stack locking and join"]
 fn native_worker_prepares_before_activation_and_joins_on_initialization_cancel() {
@@ -93,25 +140,43 @@ fn native_worker_prepares_before_activation_and_joins_on_initialization_cancel()
     assert!(worker.join.is_some());
     worker.cancel().unwrap();
     assert!(worker.join.is_none());
-    assert_eq!(worker.control.command.load(Ordering::Acquire), CANCEL_INITIALIZATION);
+    assert_eq!(
+        worker.control.command.load(Ordering::Acquire),
+        CANCEL_INITIALIZATION
+    );
 }
 
 // Separate non-inlined access sites exercise the canonical copy under the
 // selected multiple-codegen-unit build. This cannot prove vtable uniqueness;
 // the source contract avoids requiring it. No native worker is prepared.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "nto", target_os = "qnx"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "nto",
+    target_os = "qnx"
+))]
 #[inline(never)]
 fn canonical_runtime_first() -> &'static dyn Platform {
     crate::platform::PlatformInit::runtime(&crate::platform::NATIVE)
 }
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "nto", target_os = "qnx"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "nto",
+    target_os = "qnx"
+))]
 mod canonical_runtime_other_unit {
     #[inline(never)]
     pub(super) fn get() -> &'static dyn crate::platform::Platform {
         crate::platform::PlatformInit::runtime(&crate::platform::NATIVE)
     }
 }
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "nto", target_os = "qnx"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "nto",
+    target_os = "qnx"
+))]
 #[test]
 fn canonical_native_runtime_reference_is_copied_into_control() {
     let first = canonical_runtime_first();

@@ -19,9 +19,9 @@
 //! The queue commits one immutable control descriptor with a native-word CAS.
 //! Payload ownership and existing receive credits bound its control protection.
 
+use crate::platform::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
-use crate::platform::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::memory::{StartupError, StartupMemory};
 
@@ -41,15 +41,29 @@ impl FreeIndices {
     /// Success creates count initialized pool cells, count<u32::MAX, with no
     /// outstanding leases. Each successful pop has one unique in-range index.
     pub fn new_in(memory: &StartupMemory, count: usize) -> Result<Self, StartupError> {
-        if count >= u32::MAX as usize { return Err(StartupError::MemoryExhausted { requested: count, remaining: 0 }); }
-        Ok(Self { pool: IndexPool::new_in(memory, count)? })
+        if count >= u32::MAX as usize {
+            return Err(StartupError::MemoryExhausted {
+                requested: count,
+                remaining: 0,
+            });
+        }
+        Ok(Self {
+            pool: IndexPool::new_in(memory, count)?,
+        })
     }
-    pub fn with_policy(mut self, policy: LifetimePolicy) -> Self { self.pool = self.pool.with_policy(policy); self }
+    pub fn with_policy(mut self, policy: LifetimePolicy) -> Self {
+        self.pool = self.pool.with_policy(policy);
+        self
+    }
     /// # Safety-usable invariant
     /// `Ok(index)` transfers the only live return obligation for this pool cell;
     /// `index < count < u32::MAX`. Its payload may be accessed exclusively until
     /// ownership transfers; no other pop obtains it before its one matching push.
-    pub fn pop(&self) -> Result<u32, PoolError> { self.pool.try_acquire().map(|lease| lease.into_index() as u32) }
+    pub fn pop(&self) -> Result<u32, PoolError> {
+        self.pool
+            .try_acquire()
+            .map(|lease| lease.into_index() as u32)
+    }
     /// # Safety
     /// The caller must own this pool's unique live return obligation for `index`,
     /// from `pop` or a transfer of that obligation. All payload borrows/accesses,
@@ -61,8 +75,12 @@ impl FreeIndices {
         // contract; the lossless index conversion preserves the originating cell.
         unsafe { self.pool.return_index(index as usize) };
     }
-    pub fn lifetime(&self) -> LifetimeState { self.pool.lifetime() }
-    pub fn policy(&self) -> LifetimePolicy { self.pool.lifetime_policy() }
+    pub fn lifetime(&self) -> LifetimeState {
+        self.pool.lifetime()
+    }
+    pub fn policy(&self) -> LifetimePolicy {
+        self.pool.lifetime_policy()
+    }
     /// Seeds control state only while the complete pool is exclusively in setup.
     /// # Safety
     /// Caller owns initialization rights for this pool and must exclude every
@@ -74,13 +92,21 @@ impl FreeIndices {
     /// acquisition may begin only after this call and setup publication complete.
     #[allow(unsafe_code)]
     #[cfg(any(test, up_rust_test_hooks))]
-    pub unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError> {
+    pub unsafe fn seed_for_setup(
+        &self,
+        index: usize,
+        even: u64,
+    ) -> Result<(), super::pool::CapacityError> {
         // SAFETY: this function's caller supplies exclusive, never-runtime setup
         // rights for this same pool, excluding every live owner and observer.
         unsafe { self.pool.seed_for_setup(index, even) }
     }
-    pub fn retire(&self) { self.pool.retire(); }
-    pub fn warn(&self) { self.pool.warn(); }
+    pub fn retire(&self) {
+        self.pool.retire();
+    }
+    pub fn warn(&self) {
+        self.pool.warn();
+    }
 }
 
 // Control descriptors only: exactly one root determines unread membership.
@@ -142,8 +168,10 @@ pub(crate) struct ReadyQueue {
 
 impl core::fmt::Debug for ReadyQueue {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("ReadyQueue").field("depth", &self.depth)
-            .field("control_descriptors", &self.controls.len()).finish_non_exhaustive()
+        f.debug_struct("ReadyQueue")
+            .field("depth", &self.depth)
+            .field("control_descriptors", &self.controls.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -172,12 +200,20 @@ impl Drop for QueueProtectionGuard<'_> {
         // offer forgets this guard before any post-CAS context access. The phase
         // CAS cannot free PUBLISHED/RECLAIMING tenures.
         unsafe {
-            let candidate = self.queue.protected(self.context).candidate.load(Ordering::SeqCst);
+            let candidate = self
+                .queue
+                .protected(self.context)
+                .candidate
+                .load(Ordering::SeqCst);
             if candidate != NO_CONTROL && !self.committed {
                 // Only an uncommitted private candidate may be abandoned. A winning
                 // pop marks its descriptor committed before this guard drops.
                 let _ = self.queue.control(candidate).phase.compare_exchange(
-                    CONTROL_CANDIDATE, CONTROL_FREE, Ordering::SeqCst, Ordering::SeqCst);
+                    CONTROL_CANDIDATE,
+                    CONTROL_FREE,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
             }
             self.queue.clear_protection(self.context);
         }
@@ -189,33 +225,61 @@ impl ReadyQueue {
     /// Success establishes Q-geometry/Q-root and initialized atomic arrays;
     /// root 0 describes no payloads and all contexts are unreserved. No payload
     /// owner is fabricated. Overflow/zero geometry returns an error before use.
-    pub fn new_in(memory: &StartupMemory, slots: u32, depth: u32, consumers: usize)
-        -> Result<Self, StartupError>
-    {
-        let exhausted = || StartupError::MemoryExhausted { requested: usize::MAX, remaining: 0 };
-        if depth == 0 || slots == 0 { return Err(exhausted()); }
+    pub fn new_in(
+        memory: &StartupMemory,
+        slots: u32,
+        depth: u32,
+        consumers: usize,
+    ) -> Result<Self, StartupError> {
+        let exhausted = || StartupError::MemoryExhausted {
+            requested: usize::MAX,
+            remaining: 0,
+        };
+        if depth == 0 || slots == 0 {
+            return Err(exhausted());
+        }
         let payload_slots = slots as usize;
         let contexts = payload_slots.checked_add(consumers).ok_or_else(exhausted)?;
-        let banks = contexts.checked_mul(3).and_then(|n| n.checked_add(2)).ok_or_else(exhausted)?;
+        let banks = contexts
+            .checked_mul(3)
+            .and_then(|n| n.checked_add(2))
+            .ok_or_else(exhausted)?;
         let entries = banks.checked_mul(depth as usize).ok_or_else(exhausted)?;
         let mut controls = memory.fixed_vec::<QueueControl>(banks)?;
         for index in 0..banks {
             controls.push(QueueControl {
-                phase: AtomicU32::new(if index == 0 { CONTROL_PUBLISHED } else { CONTROL_FREE }),
+                phase: AtomicU32::new(if index == 0 {
+                    CONTROL_PUBLISHED
+                } else {
+                    CONTROL_FREE
+                }),
                 len: AtomicU32::new(0),
             })?;
         }
         let mut order = memory.fixed_vec::<AtomicU32>(entries)?;
-        for _ in 0..entries { order.push(AtomicU32::new(0))?; }
+        for _ in 0..entries {
+            order.push(AtomicU32::new(0))?;
+        }
         let mut protection = memory.fixed_vec::<QueueProtection>(contexts)?;
         for _ in 0..contexts {
-            protection.push(QueueProtection { root: AtomicUsize::new(NO_CONTROL), candidate: AtomicUsize::new(NO_CONTROL) })?;
+            protection.push(QueueProtection {
+                root: AtomicUsize::new(NO_CONTROL),
+                candidate: AtomicUsize::new(NO_CONTROL),
+            })?;
         }
         let mut consumer_claimed = memory.fixed_vec::<AtomicBool>(consumers)?;
-        for _ in 0..consumers { consumer_claimed.push(AtomicBool::new(false))?; }
-        Ok(Self { controls: controls.into_static_slice(), order: order.into_static_slice(),
-            protection: protection.into_static_slice(), consumer_claimed: consumer_claimed.into_static_slice(),
-            root: AtomicUsize::new(0), depth: depth as usize, payload_slots })
+        for _ in 0..consumers {
+            consumer_claimed.push(AtomicBool::new(false))?;
+        }
+        Ok(Self {
+            controls: controls.into_static_slice(),
+            order: order.into_static_slice(),
+            protection: protection.into_static_slice(),
+            consumer_claimed: consumer_claimed.into_static_slice(),
+            root: AtomicUsize::new(0),
+            depth: depth as usize,
+            payload_slots,
+        })
     }
 
     /// # Safety
@@ -263,7 +327,10 @@ impl ReadyQueue {
     pub fn reserve_consumer(&self) -> usize {
         loop {
             for (index, claimed) in self.consumer_claimed.iter().enumerate() {
-                if claimed.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                if claimed
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
                     return self.payload_slots.wrapping_add(index);
                 }
             }
@@ -309,16 +376,26 @@ impl ReadyQueue {
                     // A root is immutable even if its publisher was suspended at
                     // the CAS. Help record its commitment before moving it again.
                     let _ = self.control(root).phase.compare_exchange(
-                        CONTROL_CANDIDATE, CONTROL_PUBLISHED, Ordering::SeqCst, Ordering::SeqCst);
+                        CONTROL_CANDIDATE,
+                        CONTROL_PUBLISHED,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
                     #[cfg(test)]
                     queue_schedule::fire(queue_schedule::Event::ProtectedRoot(root));
                     #[cfg(test)]
-                    queue_schedule::fire(queue_schedule::Event::ReviewRootValidated(context, root, self.control(root).phase.load(Ordering::SeqCst)));
+                    queue_schedule::fire(queue_schedule::Event::ReviewRootValidated(
+                        context,
+                        root,
+                        self.control(root).phase.load(Ordering::SeqCst),
+                    ));
                     return root;
                 }
                 #[cfg(test)]
                 queue_schedule::fire(queue_schedule::Event::ReviewRootRetried(context, root));
-                self.protected(context).root.store(NO_CONTROL, Ordering::SeqCst);
+                self.protected(context)
+                    .root
+                    .store(NO_CONTROL, Ordering::SeqCst);
             }
         }
     }
@@ -335,8 +412,18 @@ impl ReadyQueue {
         // old tenure can become FREE; no payload ownership depends on old entries.
         unsafe {
             let control = self.control(index);
-            if control.phase.compare_exchange(CONTROL_PUBLISHED, CONTROL_RECLAIMING,
-                Ordering::SeqCst, Ordering::SeqCst).is_err() { return; }
+            if control
+                .phase
+                .compare_exchange(
+                    CONTROL_PUBLISHED,
+                    CONTROL_RECLAIMING,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_err()
+            {
+                return;
+            }
             #[cfg(test)]
             queue_schedule::fire(queue_schedule::Event::ReclaimClaimed(index));
             // PUBLISHED means previously committed, never merely a candidate.
@@ -346,11 +433,23 @@ impl ReadyQueue {
             let current = self.root.load(Ordering::SeqCst) == index;
             #[cfg(test)]
             queue_schedule::fire(queue_schedule::Event::ReclaimRootChecked(index, current));
-            let referenced = current || self.protection.iter().any(|p|
-                p.root.load(Ordering::SeqCst) == index || p.candidate.load(Ordering::SeqCst) == index);
+            let referenced = current
+                || self.protection.iter().any(|p| {
+                    p.root.load(Ordering::SeqCst) == index
+                        || p.candidate.load(Ordering::SeqCst) == index
+                });
             #[cfg(test)]
-            queue_schedule::fire(queue_schedule::Event::ReviewReclaimDecision(index, current, referenced));
-            control.phase.store(if referenced { CONTROL_PUBLISHED } else { CONTROL_FREE }, Ordering::SeqCst);
+            queue_schedule::fire(queue_schedule::Event::ReviewReclaimDecision(
+                index, current, referenced,
+            ));
+            control.phase.store(
+                if referenced {
+                    CONTROL_PUBLISHED
+                } else {
+                    CONTROL_FREE
+                },
+                Ordering::SeqCst,
+            );
         }
     }
 
@@ -367,18 +466,32 @@ impl ReadyQueue {
         // until a root CAS commits it. The 3K+2 bank bound affects progress, not bounds.
         unsafe {
             let existing = self.protected(context).candidate.load(Ordering::SeqCst);
-            if existing != NO_CONTROL { return existing; }
+            if existing != NO_CONTROL {
+                return existing;
+            }
             loop {
                 for (index, control) in self.controls.iter().enumerate() {
                     self.reclaim(index);
-                    if control.phase.compare_exchange(CONTROL_FREE, CONTROL_PRIVATE,
-                        Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    if control
+                        .phase
+                        .compare_exchange(
+                            CONTROL_FREE,
+                            CONTROL_PRIVATE,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        )
+                        .is_ok()
+                    {
                         #[cfg(test)]
-                        queue_schedule::fire(queue_schedule::Event::ReviewCandidateClaimed(context, index));
+                        queue_schedule::fire(queue_schedule::Event::ReviewCandidateClaimed(
+                            context, index,
+                        ));
                         // PRIVATE prevents reclamation before the protection is
                         // installed. CANDIDATE cannot be reclaimed or treated as
                         // committed; its owner may still publish it on any retry.
-                        self.protected(context).candidate.store(index, Ordering::SeqCst);
+                        self.protected(context)
+                            .candidate
+                            .store(index, Ordering::SeqCst);
                         control.phase.store(CONTROL_CANDIDATE, Ordering::SeqCst);
                         return index;
                     }
@@ -415,7 +528,11 @@ impl ReadyQueue {
         // caller ownership and candidate rights for the next retry.
         unsafe {
             let context = index as usize;
-            let guard = QueueProtectionGuard { queue: self, context, committed: false };
+            let guard = QueueProtectionGuard {
+                queue: self,
+                context,
+                committed: false,
+            };
             #[cfg(test)]
             queue_schedule::fire(queue_schedule::Event::Counted(index));
             #[cfg(test)]
@@ -423,7 +540,9 @@ impl ReadyQueue {
             loop {
                 let root = self.protect_root(context);
                 let len = self.control(root).len.load(Ordering::SeqCst) as usize;
-                if len == self.depth && !replace_oldest { return ReadyOffer::Full; }
+                if len == self.depth && !replace_oldest {
+                    return ReadyOffer::Full;
+                }
                 let replacing = len == self.depth;
                 if replacing {
                     #[cfg(test)]
@@ -431,24 +550,42 @@ impl ReadyQueue {
                 }
                 let next = self.candidate(context);
                 let start = if replacing { 1 } else { 0 };
-                let victim = if replacing { Some(self.entry(root, 0).load(Ordering::SeqCst)) } else { None };
+                let victim = if replacing {
+                    Some(self.entry(root, 0).load(Ordering::SeqCst))
+                } else {
+                    None
+                };
                 for position in start..len {
                     let value = self.entry(root, position).load(Ordering::SeqCst);
-                    self.entry(next, position.wrapping_sub(start)).store(value, Ordering::SeqCst);
+                    self.entry(next, position.wrapping_sub(start))
+                        .store(value, Ordering::SeqCst);
                 }
                 let destination = len.wrapping_sub(start);
                 self.entry(next, destination).store(index, Ordering::SeqCst);
-                self.control(next).len.store(destination.wrapping_add(1) as u32, Ordering::SeqCst);
-                if self.root.compare_exchange(root, next, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                self.control(next)
+                    .len
+                    .store(destination.wrapping_add(1) as u32, Ordering::SeqCst);
+                if self
+                    .root
+                    .compare_exchange(root, next, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
                     // No access to this protection after transfer. A receiver may
                     // already consume/return/reuse index before we run again.
                     core::mem::forget(guard);
                     #[cfg(test)]
-                    queue_schedule::fire(queue_schedule::Event::ReviewOfferTransferred(index, root, next, victim));
-                    if let Some(victim) = victim { self.clear_protection(victim as usize); }
+                    queue_schedule::fire(queue_schedule::Event::ReviewOfferTransferred(
+                        index, root, next, victim,
+                    ));
+                    if let Some(victim) = victim {
+                        self.clear_protection(victim as usize);
+                    }
                     #[cfg(test)]
                     queue_schedule::fire(queue_schedule::Event::Linked(index));
-                    return match victim { Some(victim) => ReadyOffer::Replaced(victim), None => ReadyOffer::Inserted };
+                    return match victim {
+                        Some(victim) => ReadyOffer::Replaced(victim),
+                        None => ReadyOffer::Inserted,
+                    };
                 }
             }
         }
@@ -491,28 +628,51 @@ impl ReadyQueue {
         // Removal uniquely grants clearing the producer protection. The guard then
         // ends descriptor reads before clearing consumer protection.
         unsafe {
-            let mut guard = QueueProtectionGuard { queue: self, context, committed: false };
+            let mut guard = QueueProtectionGuard {
+                queue: self,
+                context,
+                committed: false,
+            };
             loop {
                 let root = self.protect_root(context);
                 let len = self.control(root).len.load(Ordering::SeqCst) as usize;
-                if len == 0 { return None; }
+                if len == 0 {
+                    return None;
+                }
                 #[cfg(test)]
                 queue_schedule::fire(queue_schedule::Event::PopLocked);
                 let next = self.candidate(context);
                 let index = self.entry(root, 0).load(Ordering::SeqCst);
                 for position in 1..len {
                     let value = self.entry(root, position).load(Ordering::SeqCst);
-                    self.entry(next, position.wrapping_sub(1)).store(value, Ordering::SeqCst);
+                    self.entry(next, position.wrapping_sub(1))
+                        .store(value, Ordering::SeqCst);
                 }
-                self.control(next).len.store(len.wrapping_sub(1) as u32, Ordering::SeqCst);
-                if self.root.compare_exchange(root, next, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                self.control(next)
+                    .len
+                    .store(len.wrapping_sub(1) as u32, Ordering::SeqCst);
+                if self
+                    .root
+                    .compare_exchange(root, next, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
                     guard.committed = true;
                     #[cfg(test)]
-                    queue_schedule::fire(queue_schedule::Event::ReviewPopCommitted(context, root, next, index, self.control(next).phase.load(Ordering::SeqCst)));
+                    queue_schedule::fire(queue_schedule::Event::ReviewPopCommitted(
+                        context,
+                        root,
+                        next,
+                        index,
+                        self.control(next).phase.load(Ordering::SeqCst),
+                    ));
                     // Consumer context remains uniquely held until this call ends.
                     // Its candidate is now committed, even if root already moved.
                     let _ = self.control(next).phase.compare_exchange(
-                        CONTROL_CANDIDATE, CONTROL_PUBLISHED, Ordering::SeqCst, Ordering::SeqCst);
+                        CONTROL_CANDIDATE,
+                        CONTROL_PUBLISHED,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
                     // Only the winner owns index and its transferred protection.
                     self.clear_protection(index as usize);
                     return Some(index);
@@ -530,7 +690,15 @@ impl ReadyQueue {
             // Only quiescent schedule cuts use this diagnostic; never admission.
             let root = self.root.load(Ordering::SeqCst);
             let len = self.control(root).len.load(Ordering::SeqCst);
-            (root, len, if len == 0 { None } else { Some(self.entry(root, 0).load(Ordering::SeqCst)) })
+            (
+                root,
+                len,
+                if len == 0 {
+                    None
+                } else {
+                    Some(self.entry(root, 0).load(Ordering::SeqCst))
+                },
+            )
         }
     }
 
@@ -540,7 +708,9 @@ impl ReadyQueue {
         // SAFETY: Q-root keeps the loaded root within controls. Only an atomic
         // length is read; no payload ownership or synchronization claim follows.
         unsafe {
-            self.control(self.root.load(Ordering::SeqCst)).len.load(Ordering::SeqCst)
+            self.control(self.root.load(Ordering::SeqCst))
+                .len
+                .load(Ordering::SeqCst)
         }
     }
 }
@@ -623,8 +793,13 @@ impl SlotPool {
         })
     }
 
-    pub(crate) fn with_policy(mut self, policy: LifetimePolicy) -> Self { self.free = self.free.with_policy(policy); self }
-    pub(crate) fn lifetime(&self) -> LifetimeState { self.free.lifetime() }
+    pub(crate) fn with_policy(mut self, policy: LifetimePolicy) -> Self {
+        self.free = self.free.with_policy(policy);
+        self
+    }
+    pub(crate) fn lifetime(&self) -> LifetimeState {
+        self.free.lifetime()
+    }
 
     /// Seeds control state only while the complete pool is exclusively in setup.
     /// # Safety
@@ -637,7 +812,11 @@ impl SlotPool {
     /// acquisition may begin only after this call and setup publication complete.
     #[allow(unsafe_code)]
     #[cfg(any(test, up_rust_test_hooks))]
-    pub(crate) unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError> {
+    pub(crate) unsafe fn seed_for_setup(
+        &self,
+        index: usize,
+        even: u64,
+    ) -> Result<(), super::pool::CapacityError> {
         // SAFETY: this function's caller supplies exclusive, never-runtime setup
         // rights for this same pool, excluding every live owner and observer.
         unsafe { self.free.seed_for_setup(index, even) }
@@ -689,12 +868,19 @@ impl SlotPool {
     #[must_use]
     pub unsafe fn fixed_slot(&self, index: u32) -> &[u8] {
         let range = self.slot_range(index);
-        if range.is_empty() { return &[]; }
+        if range.is_empty() {
+            return &[];
+        }
         // SAFETY: slot_range returns one initialized allocation subrange. raw_get
         // is the documented UnsafeCell contents projection; u8 has alignment1
         // and the live slice bounds give nonnull/isize fit/no address wrap.
         // fixed_slot's contract excludes mutation for the returned self borrow.
-        unsafe { core::slice::from_raw_parts(UnsafeCell::raw_get(range.as_ptr()).cast_const(), range.len()) }
+        unsafe {
+            core::slice::from_raw_parts(
+                UnsafeCell::raw_get(range.as_ptr()).cast_const(),
+                range.len(),
+            )
+        }
     }
 
     /// Writes one fixed slot.
@@ -707,7 +893,9 @@ impl SlotPool {
     #[must_use]
     pub unsafe fn fixed_slot_mut(&self, index: u32) -> &mut [u8] {
         let range = self.slot_range(index);
-        if range.is_empty() { return &mut []; }
+        if range.is_empty() {
+            return &mut [];
+        }
         // SAFETY: slot_range returns one initialized allocation subrange. raw_get
         // supplies its UnsafeCell contents pointer; nonempty slice origin gives
         // nonnull/alignment1/isize fit/no wrap. fixed_slot_mut's caller retains
@@ -790,11 +978,18 @@ impl ByteSlots {
     /// mutation, destruction and reuse for the complete returned self borrow.
     pub(crate) unsafe fn slot(&self, index: u32) -> &[u8] {
         let range = self.range(index);
-        if range.is_empty() { return &[]; }
+        if range.is_empty() {
+            return &[];
+        }
         // SAFETY: range's postcondition gives initialized single-allocation
         // extent/isize fit and a nonnull aligned base. raw_get projects the cell
         // contents. slot's contract excludes writes for the returned borrow.
-        unsafe { core::slice::from_raw_parts(UnsafeCell::raw_get(range.as_ptr()).cast_const(), range.len()) }
+        unsafe {
+            core::slice::from_raw_parts(
+                UnsafeCell::raw_get(range.as_ptr()).cast_const(),
+                range.len(),
+            )
+        }
     }
 
     /// One region, for exclusive writing.
@@ -806,7 +1001,9 @@ impl ByteSlots {
     #[allow(clippy::mut_from_ref)]
     pub(crate) unsafe fn slot_mut(&self, index: u32) -> &mut [u8] {
         let range = self.range(index);
-        if range.is_empty() { return &mut []; }
+        if range.is_empty() {
+            return &mut [];
+        }
         // SAFETY: range's postcondition gives initialized single-allocation
         // extent/isize fit and nonnull alignment1. raw_get projects the cell
         // contents. slot_mut's contract excludes all non-derived access for the
@@ -902,9 +1099,18 @@ pub(crate) mod queue_schedule {
     use self::std::{boxed::Box, cell::RefCell};
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum Event {
-        Counted(u32), TailSwapped(u32), Linked(u32), PopLocked, BeforeSurplus, ProtectedRoot(usize), ReclaimClaimed(usize), ReclaimRootChecked(usize, bool),
-        ReviewRootLoaded(usize, usize), ReviewRootValidated(usize, usize, u32),
-        ReviewRootRetried(usize, usize), ReviewReclaimDecision(usize, bool, bool),
+        Counted(u32),
+        TailSwapped(u32),
+        Linked(u32),
+        PopLocked,
+        BeforeSurplus,
+        ProtectedRoot(usize),
+        ReclaimClaimed(usize),
+        ReclaimRootChecked(usize, bool),
+        ReviewRootLoaded(usize, usize),
+        ReviewRootValidated(usize, usize, u32),
+        ReviewRootRetried(usize, usize),
+        ReviewReclaimDecision(usize, bool, bool),
         ReviewCandidateClaimed(usize, usize),
         ReviewOfferTransferred(u32, usize, usize, Option<u32>),
         /// (consumer context, prior bank, committed bank, removed index, phase).
@@ -940,7 +1146,9 @@ pub(crate) mod queue_schedule {
         }
     }
     impl Drop for Guard {
-        fn drop(&mut self) { HOOK.with(|cell| *cell.borrow_mut() = None); }
+        fn drop(&mut self) {
+            HOOK.with(|cell| *cell.borrow_mut() = None);
+        }
     }
 }
 
@@ -955,7 +1163,9 @@ mod unsafe_projection_cases {
     fn unsafe_review_slot_bytes_empty_nonempty_and_reuse() {
         static MEMORY: StartupRegion<32768> = StartupRegion::new();
         let memory = MEMORY.claim().unwrap();
-        let pool: &'static SlotPool = memory.place(SlotPool::new_in(&memory, 2, 3).unwrap()).unwrap();
+        let pool: &'static SlotPool = memory
+            .place(SlotPool::new_in(&memory, 2, 3).unwrap())
+            .unwrap();
         let mut first = pool.acquire().unwrap();
         let mut second = pool.acquire().unwrap();
         first.bytes_mut().copy_from_slice(&[3, 5, 7]);
@@ -971,7 +1181,9 @@ mod unsafe_projection_cases {
         assert_eq!(second.bytes(), &[11, 13, 17]);
         drop(reused);
         drop(second);
-        let empty: &'static SlotPool = memory.place(SlotPool::new_in(&memory, 1, 0).unwrap()).unwrap();
+        let empty: &'static SlotPool = memory
+            .place(SlotPool::new_in(&memory, 1, 0).unwrap())
+            .unwrap();
         let mut slot = empty.acquire().unwrap();
         assert!(slot.bytes().is_empty());
         slot.bytes_mut().fill(23);
@@ -1008,22 +1220,29 @@ mod unsafe_projection_cases {
 #[allow(clippy::unwrap_used)]
 mod gcr_commit_unwind_regressions {
     extern crate std;
+    use self::std::{boxed::Box, cell::Cell, rc::Rc};
     use super::*;
     use crate::memory::StartupRegion;
-    use self::std::{boxed::Box, cell::Cell, rc::Rc};
 
     #[test]
     #[allow(clippy::panic)] // This fixture deliberately tests the hook unwind cut.
     fn queue_pop_commit_hook_unwind_preserves_current_descriptor() {
         static REGION: StartupRegion<65536> = StartupRegion::new();
         let memory = REGION.claim().unwrap();
-        let pool: &'static SlotPool = memory.place(SlotPool::new_in(&memory, 2, 1).unwrap()).unwrap();
+        let pool: &'static SlotPool = memory
+            .place(SlotPool::new_in(&memory, 2, 1).unwrap())
+            .unwrap();
         let queue = ReadyQueue::new_in(&memory, 2, 2, 1).unwrap();
-        let mut a = pool.acquire().unwrap(); *a.bytes_mut().first_mut().unwrap() = 73; let ai = a.index();
-        let mut b = pool.acquire().unwrap(); *b.bytes_mut().first_mut().unwrap() = 91; let bi = b.index();
+        let mut a = pool.acquire().unwrap();
+        *a.bytes_mut().first_mut().unwrap() = 73;
+        let ai = a.index();
+        let mut b = pool.acquire().unwrap();
+        *b.bytes_mut().first_mut().unwrap() = 91;
+        let bi = b.index();
         // Transfer the two initialized raw obligations to this queue; no byte
         // reference survives. Forget suppresses only the original guard returns.
-        core::mem::forget(a); core::mem::forget(b);
+        core::mem::forget(a);
+        core::mem::forget(b);
         // SAFETY: these are distinct owned indices in this pool/queue geometry.
         // Each successful offer consumes the corresponding sole obligation.
         unsafe {
@@ -1036,7 +1255,8 @@ mod gcr_commit_unwind_regressions {
         let hook_copy = committed.clone();
         let hook = queue_schedule::install(Box::new(move |event| {
             if let queue_schedule::Event::ReviewPopCommitted(c, _, next, index, phase) = event {
-                assert_eq!(c, context); assert_eq!(index, ai);
+                assert_eq!(c, context);
+                assert_eq!(index, ai);
                 // Keep the original observation cut BEFORE phase promotion.
                 assert_eq!(phase, CONTROL_CANDIDATE);
                 hook_copy.set(Some(next));
@@ -1053,7 +1273,10 @@ mod gcr_commit_unwind_regressions {
         assert_eq!(queue.root.load(Ordering::SeqCst), next);
         // SAFETY: next is the root returned by this queue's committed hook and
         // lies in controls. No other thread operates on this local queue.
-        assert_ne!(unsafe { queue.control(next) }.phase.load(Ordering::SeqCst), CONTROL_FREE);
+        assert_ne!(
+            unsafe { queue.control(next) }.phase.load(Ordering::SeqCst),
+            CONTROL_FREE
+        );
         assert_eq!(queue.review_snapshot(), (next, 1, Some(bi)));
         // SAFETY: `ReadyQueue::pop`'s test-only unwind postcondition applies:
         // the hook recorded ai's winning removal and immediately panicked, with
@@ -1077,9 +1300,14 @@ mod gcr_commit_unwind_regressions {
         // no other guard owns either slot, and each guard below returns it once.
         let a = SlotGuard { pool, index: ai };
         let b = SlotGuard { pool, index: bi };
-        assert_eq!(a.bytes(), &[73]); assert_eq!(b.bytes(), &[91]);
-        drop(a); drop(b);
-        let a = pool.acquire().unwrap(); let b = pool.acquire().unwrap();
-        assert_ne!(a.index(), b.index()); drop(a); drop(b);
+        assert_eq!(a.bytes(), &[73]);
+        assert_eq!(b.bytes(), &[91]);
+        drop(a);
+        drop(b);
+        let a = pool.acquire().unwrap();
+        let b = pool.acquire().unwrap();
+        assert_ne!(a.index(), b.index());
+        drop(a);
+        drop(b);
     }
 }

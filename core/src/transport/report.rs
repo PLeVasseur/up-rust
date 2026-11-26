@@ -18,7 +18,9 @@ use crate::platform::atomic::{AtomicU32, Ordering};
 use super::envelope::Envelope;
 use super::error::RouteName;
 use super::qos::Qos;
-use super::resource::{BindingResources, Failure, FrameRelease, PolicyFact, ResourcePolicy, Waiting};
+use super::resource::{
+    BindingResources, Failure, FrameRelease, PolicyFact, ResourcePolicy, Waiting,
+};
 use crate::wire::RuntimeHeap;
 
 /// How a send route hands frames to its transport, reported at startup (R16).
@@ -122,7 +124,12 @@ pub struct WireHeap {
 
 impl WireHeap {
     pub(crate) const fn new(heap: RuntimeHeap, wire: &'static str) -> Self {
-        Self { heap, wire, declaration: None, policy: None }
+        Self {
+            heap,
+            wire,
+            declaration: None,
+            policy: None,
+        }
     }
 
     pub(crate) const fn declared(
@@ -130,7 +137,12 @@ impl WireHeap {
         wire: &'static str,
         declaration: Option<&'static crate::wire::CleanupDeclaration>,
     ) -> Self {
-        Self { heap, wire, declaration, policy: None }
+        Self {
+            heap,
+            wire,
+            declaration,
+            policy: None,
+        }
     }
 
     /// This entry with the wire's declared policy for its direction.
@@ -144,24 +156,32 @@ impl WireHeap {
     /// declaration. The value-scope state folds these over every wire.
     fn value_state(&self, values: DecodedValues, guarantee: ValueGuarantee) -> GuaranteeState {
         match values {
-            DecodedValues::NotOwned => return GuaranteeState::Established(GuaranteeBasis::NoDecodedValues),
+            DecodedValues::NotOwned => {
+                return GuaranteeState::Established(GuaranteeBasis::NoDecodedValues)
+            }
             DecodedValues::WithoutDropGlue => {
-                if matches!(guarantee, ValueGuarantee::NoPanicDestruction | ValueGuarantee::NonWaitingRelease) {
+                if matches!(
+                    guarantee,
+                    ValueGuarantee::NoPanicDestruction | ValueGuarantee::NonWaitingRelease
+                ) {
                     return GuaranteeState::Established(GuaranteeBasis::NoDropGlue);
                 }
             }
             DecodedValues::WithDropGlue => {}
         }
         match guarantee {
-            ValueGuarantee::NoPanicDestruction | ValueGuarantee::NonWaitingRelease => match self.declaration {
-                None => GuaranteeState::Unestablished,
-                Some(declaration) => match (guarantee, declaration.release) {
-                    (ValueGuarantee::NonWaitingRelease, crate::wire::ReleaseWait::MayWait { dependency }) => {
-                        GuaranteeState::Contradicted(dependency)
-                    }
-                    _ => GuaranteeState::Declared,
-                },
-            },
+            ValueGuarantee::NoPanicDestruction | ValueGuarantee::NonWaitingRelease => {
+                match self.declaration {
+                    None => GuaranteeState::Unestablished,
+                    Some(declaration) => match (guarantee, declaration.release) {
+                        (
+                            ValueGuarantee::NonWaitingRelease,
+                            crate::wire::ReleaseWait::MayWait { dependency },
+                        ) => GuaranteeState::Contradicted(dependency),
+                        _ => GuaranteeState::Declared,
+                    },
+                }
+            }
             // R2-01: no wire declaration states non-waiting acquisition.
             ValueGuarantee::NonWaitingAcquisition => GuaranteeState::Unestablished,
             ValueGuarantee::RecoverableAllocation => {
@@ -185,9 +205,17 @@ impl WireHeap {
     /// wait on a lock it holds. A stated policy can only lower these.
     fn own_state(&self, guarantee: ValueGuarantee) -> (GuaranteeState, Option<&'static str>) {
         if let RuntimeHeap::Middleware(_) = self.heap {
-            return (GuaranteeState::Unestablished, Some("a wire may not declare a middleware heap class"));
+            return (
+                GuaranteeState::Unestablished,
+                Some("a wire may not declare a middleware heap class"),
+            );
         }
-        class_state(self.heap, self.policy, guarantee, "the allocating wire declares no resource policy")
+        class_state(
+            self.heap,
+            self.policy,
+            guarantee,
+            "the allocating wire declares no resource policy",
+        )
     }
 }
 
@@ -207,7 +235,11 @@ fn worse(
     left: (GuaranteeState, Option<&'static str>),
     right: (GuaranteeState, Option<&'static str>),
 ) -> (GuaranteeState, Option<&'static str>) {
-    if rank(right.0) > rank(left.0) { right } else { left }
+    if rank(right.0) > rank(left.0) {
+        right
+    } else {
+        left
+    }
 }
 
 /// How a route owns the decoded values it ends (`req~ssr-heap-slot-types~2`).
@@ -299,7 +331,9 @@ impl ValueGuarantees {
 
     /// Every guarantee in this set, in a fixed order.
     pub fn iter(self) -> impl Iterator<Item = ValueGuarantee> {
-        ALL_VALUE_GUARANTEES.into_iter().filter(move |guarantee| self.contains(*guarantee))
+        ALL_VALUE_GUARANTEES
+            .into_iter()
+            .filter(move |guarantee| self.contains(*guarantee))
     }
 
     /// This set with `guarantee` added.
@@ -488,14 +522,22 @@ impl RouteAllocation {
     /// value-scope state is the worst of these over every wire, and is
     /// unestablished when the route lists no wire but owns values.
     #[must_use]
-    pub fn wire_value_guarantee(&self, index: usize, guarantee: ValueGuarantee) -> Option<GuaranteeState> {
-        self.wires.get(index).map(|entry| entry.value_state(self.values, guarantee))
+    pub fn wire_value_guarantee(
+        &self,
+        index: usize,
+        guarantee: ValueGuarantee,
+    ) -> Option<GuaranteeState> {
+        self.wires
+            .get(index)
+            .map(|entry| entry.value_state(self.values, guarantee))
     }
 
     /// Whether any wire entry declares allocation in the route's direction.
     #[must_use]
     pub fn wire_allocates(&self) -> bool {
-        self.wires.iter().any(|entry| matches!(entry.heap, RuntimeHeap::Allocates(_)))
+        self.wires
+            .iter()
+            .any(|entry| matches!(entry.heap, RuntimeHeap::Allocates(_)))
     }
 
     /// Whether `guarantee` is established for this route from a checked fact
@@ -522,7 +564,12 @@ impl RouteAllocation {
     pub fn guarantee(&self, guarantee: ValueGuarantee) -> GuaranteeState {
         ValueFacts::of(
             self.values,
-            self.wires.iter().map(|entry| (entry.heap, entry.declaration.map(|declaration| declaration.release))),
+            self.wires.iter().map(|entry| {
+                (
+                    entry.heap,
+                    entry.declaration.map(|declaration| declaration.release),
+                )
+            }),
         )
         .state(guarantee)
     }
@@ -546,7 +593,13 @@ impl ValueFacts {
         values: DecodedValues,
         wires: impl Iterator<Item = (RuntimeHeap, Option<crate::wire::ReleaseWait>)>,
     ) -> Self {
-        let mut facts = Self { values, any_wire: false, all_declared: true, first_may_wait: None, all_heap_free: true };
+        let mut facts = Self {
+            values,
+            any_wire: false,
+            all_declared: true,
+            first_may_wait: None,
+            all_heap_free: true,
+        };
         for (heap, release) in wires {
             facts.any_wire = true;
             if !matches!(heap, RuntimeHeap::None) {
@@ -567,7 +620,9 @@ impl ValueFacts {
 
     pub(crate) fn state(&self, guarantee: ValueGuarantee) -> GuaranteeState {
         let basis = match self.values {
-            DecodedValues::NotOwned => return GuaranteeState::Established(GuaranteeBasis::NoDecodedValues),
+            DecodedValues::NotOwned => {
+                return GuaranteeState::Established(GuaranteeBasis::NoDecodedValues)
+            }
             DecodedValues::WithoutDropGlue => Some(GuaranteeBasis::NoDropGlue),
             DecodedValues::WithDropGlue => None,
         };
@@ -581,7 +636,11 @@ impl ValueFacts {
                         return GuaranteeState::Contradicted(dependency);
                     }
                 }
-                if self.any_wire && self.all_declared { GuaranteeState::Declared } else { GuaranteeState::Unestablished }
+                if self.any_wire && self.all_declared {
+                    GuaranteeState::Declared
+                } else {
+                    GuaranteeState::Unestablished
+                }
             }
             // R2-01: acquisition happens in initialization and decoding, so
             // drop glue says nothing about it, and neither does heap absence:
@@ -595,7 +654,11 @@ impl ValueFacts {
             // (an allocating or middleware class, or no wire entry) reaches
             // providers this scope does not cover and is unestablished.
             ValueGuarantee::RecoverableAllocation => {
-                if self.any_wire && self.all_heap_free { GuaranteeState::Declared } else { GuaranteeState::Unestablished }
+                if self.any_wire && self.all_heap_free {
+                    GuaranteeState::Declared
+                } else {
+                    GuaranteeState::Unestablished
+                }
             }
         }
     }
@@ -641,9 +704,13 @@ impl core::fmt::Display for Contributor {
             Self::Values => f.write_str("the decoded values"),
             Self::Wire { wire, direction } => write!(f, "wire {wire} ({direction:?})"),
             Self::Binding => f.write_str("the binding"),
-            Self::Provider { domain: Some(domain) } => write!(f, "allocation provider {domain}"),
+            Self::Provider {
+                domain: Some(domain),
+            } => write!(f, "allocation provider {domain}"),
             Self::Provider { domain: None } => f.write_str("an unnamed allocation provider"),
-            Self::Configuration => f.write_str("the configuration (build, contexts and setup requests)"),
+            Self::Configuration => {
+                f.write_str("the configuration (build, contexts and setup requests)")
+            }
         }
     }
 }
@@ -698,7 +765,8 @@ impl RouteGuarantee {
     }
 }
 
-const CONFIGURATION_MISSING: &str = "no supported configuration package or evidenced extension binds the \
+const CONFIGURATION_MISSING: &str =
+    "no supported configuration package or evidenced extension binds the \
     build, the execution contexts and setup's own requests in this revision";
 
 /// The state a heap class, with an optional stated policy, gives an
@@ -748,23 +816,34 @@ fn binding_state(
         "the allocating binding declares no allocation policy for this route",
     );
     let release = match guarantee {
-        ValueGuarantee::NonWaitingAcquisition | ValueGuarantee::RecoverableAllocation => return allocation,
+        ValueGuarantee::NonWaitingAcquisition | ValueGuarantee::RecoverableAllocation => {
+            return allocation
+        }
         ValueGuarantee::NoPanicDestruction | ValueGuarantee::NonWaitingRelease => match resources {
             None => (
                 GuaranteeState::Unestablished,
                 Some("the binding declares no frame-release behaviour for this route"),
             ),
             Some(resources) => match (resources.release, guarantee) {
-                (FrameRelease::Inline { failure, .. }, ValueGuarantee::NoPanicDestruction) => match failure {
-                    PolicyFact::Stated(Failure::Never) => (GuaranteeState::Declared, None),
-                    PolicyFact::Stated(_) => {
-                        (GuaranteeState::Contradicted("the binding's frame release can panic or end the process"), None)
+                (FrameRelease::Inline { failure, .. }, ValueGuarantee::NoPanicDestruction) => {
+                    match failure {
+                        PolicyFact::Stated(Failure::Never) => (GuaranteeState::Declared, None),
+                        PolicyFact::Stated(_) => (
+                            GuaranteeState::Contradicted(
+                                "the binding's frame release can panic or end the process",
+                            ),
+                            None,
+                        ),
+                        PolicyFact::Unknown(missing) => {
+                            (GuaranteeState::Unestablished, Some(missing))
+                        }
                     }
-                    PolicyFact::Unknown(missing) => (GuaranteeState::Unestablished, Some(missing)),
-                },
+                }
                 (FrameRelease::Inline { wait, .. }, _) => match wait {
                     PolicyFact::Stated(Waiting::Never) => (GuaranteeState::Declared, None),
-                    PolicyFact::Stated(Waiting::MayWait(dependency)) => (GuaranteeState::Contradicted(dependency), None),
+                    PolicyFact::Stated(Waiting::MayWait(dependency)) => {
+                        (GuaranteeState::Contradicted(dependency), None)
+                    }
                     PolicyFact::Unknown(missing) => (GuaranteeState::Unestablished, Some(missing)),
                 },
                 (FrameRelease::Deferred { .. }, _) => (
@@ -836,19 +915,33 @@ impl ProviderNode {
             // Each provider on a chain states its own facts; the providers it
             // links are their own contributors further down the chain.
             Self::Linked(provider) => (
-                Contributor::Provider { domain: Some(provider.domain) },
+                Contributor::Provider {
+                    domain: Some(provider.domain),
+                },
                 provider.state_with_missing(guarantee),
             ),
             Self::Unlinked(domain) => (
-                Contributor::Provider { domain: Some(domain) },
-                (GuaranteeState::Unestablished, Some("no provider policy is declared for this domain")),
+                Contributor::Provider {
+                    domain: Some(domain),
+                },
+                (
+                    GuaranteeState::Unestablished,
+                    Some("no provider policy is declared for this domain"),
+                ),
             ),
             Self::Unnamed => (
                 Contributor::Provider { domain: None },
-                (GuaranteeState::Unestablished, Some("an allocating contributor names no allocation domain")),
+                (
+                    GuaranteeState::Unestablished,
+                    Some("an allocating contributor names no allocation domain"),
+                ),
             ),
         };
-        ContributorState { contributor, state, missing }
+        ContributorState {
+            contributor,
+            state,
+            missing,
+        }
     }
 }
 
@@ -865,7 +958,11 @@ fn chain_node(first: &'static ResourcePolicy, depth: usize) -> Option<&'static R
 
 /// Whether `node` is one of the first `depth` providers of the chain from
 /// `first`: that is, whether reaching `node` at `depth` closes a cycle.
-fn repeats_earlier(first: &'static ResourcePolicy, depth: usize, node: &'static ResourcePolicy) -> bool {
+fn repeats_earlier(
+    first: &'static ResourcePolicy,
+    depth: usize,
+    node: &'static ResourcePolicy,
+) -> bool {
     let mut current = Some(first);
     for _ in 0..depth {
         match current {
@@ -919,7 +1016,10 @@ impl Contributors<'_> {
             return Some(ProviderHead::of(entry.heap, entry.policy));
         }
         if index == wires.len() {
-            let policy = self.report.binding_resources.and_then(|resources| resources.allocation);
+            let policy = self
+                .report
+                .binding_resources
+                .and_then(|resources| resources.allocation);
             return Some(ProviderHead::of(self.report.heap, policy));
         }
         None
@@ -961,14 +1061,21 @@ impl Iterator for Contributors<'_> {
                         }),
                         GuaranteeState::Established(_) | GuaranteeState::Declared | GuaranteeState::Contradicted(_) => None,
                     };
-                    return Some(ContributorState { contributor: Contributor::Values, state, missing });
+                    return Some(ContributorState {
+                        contributor: Contributor::Values,
+                        state,
+                        missing,
+                    });
                 }
                 1 => {
                     if let Some(entry) = report.allocation.wires.get(self.index) {
                         self.index += 1;
                         let (state, missing) = entry.own_state(guarantee);
                         return Some(ContributorState {
-                            contributor: Contributor::Wire { wire: entry.wire, direction: report.allocation.direction },
+                            contributor: Contributor::Wire {
+                                wire: entry.wire,
+                                direction: report.allocation.direction,
+                            },
                             state,
                             missing,
                         });
@@ -978,8 +1085,13 @@ impl Iterator for Contributors<'_> {
                 }
                 2 => {
                     self.phase = 3;
-                    let (state, missing) = binding_state(report.heap, report.binding_resources, guarantee);
-                    return Some(ContributorState { contributor: Contributor::Binding, state, missing });
+                    let (state, missing) =
+                        binding_state(report.heap, report.binding_resources, guarantee);
+                    return Some(ContributorState {
+                        contributor: Contributor::Binding,
+                        state,
+                        missing,
+                    });
                 }
                 3 => {
                     let Some(source) = self.provider_source(self.index) else {
@@ -1071,7 +1183,13 @@ impl RouteReport {
     /// take Θ(N³). S, L and the names are fixed when the route is admitted.
     #[must_use]
     pub fn contributors(&self, guarantee: ValueGuarantee) -> Contributors<'_> {
-        Contributors { report: self, guarantee, phase: 0, index: 0, depth: 0 }
+        Contributors {
+            report: self,
+            guarantee,
+            phase: 0,
+            index: 0,
+            depth: 0,
+        }
     }
 
     /// `guarantee` for the whole route: required, established over every
@@ -1098,12 +1216,20 @@ impl RouteReport {
         }
         let required = self.allocation.route_required.contains(guarantee);
         match worst {
-            Some(blocking) if !all_established => {
-                RouteGuarantee { guarantee, required, state: blocking.state, blocking: Some(blocking) }
-            }
+            Some(blocking) if !all_established => RouteGuarantee {
+                guarantee,
+                required,
+                state: blocking.state,
+                blocking: Some(blocking),
+            },
             // Unreachable while the configuration contributor is never
             // established; kept total rather than asserting.
-            _ => RouteGuarantee { guarantee, required, state: GuaranteeState::Unestablished, blocking: worst },
+            _ => RouteGuarantee {
+                guarantee,
+                required,
+                state: GuaranteeState::Unestablished,
+                blocking: worst,
+            },
         }
     }
 }
@@ -1226,7 +1352,12 @@ impl GuaranteeSummary {
                 *slot = slot.saturating_add(1);
             }
         }
-        Self { routes: routes.len(), counts, undeclared_bindings, unnamed_providers }
+        Self {
+            routes: routes.len(),
+            counts,
+            undeclared_bindings,
+            unnamed_providers,
+        }
     }
 }
 

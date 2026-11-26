@@ -179,7 +179,10 @@ pub struct QosSupport {
 impl QosSupport {
     /// Starts with no supported policies. A binding enables only what it honors.
     #[must_use]
-    #[allow(clippy::new_without_default, reason = "A Default impl would add public API; new() and NONE already name the empty support set")]
+    #[allow(
+        clippy::new_without_default,
+        reason = "A Default impl would add public API; new() and NONE already name the empty support set"
+    )]
     pub const fn new() -> Self {
         Self::NONE
     }
@@ -365,37 +368,59 @@ pub struct SendReport {
     pub counts_exact: bool,
 }
 impl Default for SendReport {
-    fn default() -> Self { Self::exact(0, 0) }
+    fn default() -> Self {
+        Self::exact(0, 0)
+    }
 }
 impl SendReport {
     /// Complete counts observed at the binding boundary, including exact zero.
     pub const fn exact(delivered: u64, dropped_full: u64) -> Self {
-        Self { delivered, dropped_full, counts_exact: true }
+        Self {
+            delivered,
+            dropped_full,
+            counts_exact: true,
+        }
     }
     /// No receiver counts are available from this binding operation.
     pub const fn unknown() -> Self {
-        Self { delivered: 0, dropped_full: 0, counts_exact: false }
+        Self {
+            delivered: 0,
+            dropped_full: 0,
+            counts_exact: false,
+        }
     }
     /// Combines disjoint observed receiver effects, preserving unknown totals.
     pub fn append(&mut self, other: Self) {
         self.counts_exact &= other.counts_exact;
         match self.delivered.checked_add(other.delivered) {
             Some(n) => self.delivered = n,
-            None => { self.delivered = u64::MAX; self.counts_exact = false; }
+            None => {
+                self.delivered = u64::MAX;
+                self.counts_exact = false;
+            }
         }
         match self.dropped_full.checked_add(other.dropped_full) {
             Some(n) => self.dropped_full = n,
-            None => { self.dropped_full = u64::MAX; self.counts_exact = false; }
+            None => {
+                self.dropped_full = u64::MAX;
+                self.counts_exact = false;
+            }
         }
     }
     /// Records one known acceptance without representing overflow as exact.
     pub fn accepted(&mut self) {
-        if let Some(n) = self.delivered.checked_add(1) { self.delivered = n; }
-        else { self.counts_exact = false; }
+        if let Some(n) = self.delivered.checked_add(1) {
+            self.delivered = n;
+        } else {
+            self.counts_exact = false;
+        }
     }
     /// Records one known queue-full discard without losing an overflow signal.
     pub fn discarded_full(&mut self) {
-        if let Some(n) = self.dropped_full.checked_add(1) { self.dropped_full = n; }
-        else { self.counts_exact = false; }
+        if let Some(n) = self.dropped_full.checked_add(1) {
+            self.dropped_full = n;
+        } else {
+            self.counts_exact = false;
+        }
     }
 }

@@ -20,17 +20,18 @@
 //! Frames are decoded into permanently reserved `T` slots, or, for a native route,
 //! the retained frame itself is kept and borrowed through a checked typed view.
 
+use crate::platform::atomic::{AtomicU32, Ordering};
+use crate::platform::context::{self, NativeScope};
 use core::cell::UnsafeCell;
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::{self, MaybeUninit};
 use core::ops::Deref;
-use crate::platform::atomic::{AtomicU32, Ordering};
-use crate::platform::context::{self, NativeScope};
 use core::time::Duration;
 
 use super::binding::{
-    copy_frame, BindingRoute, InboundFrame, PayloadBytes, PeerLossOutcome, PeerRef, ReplyToken, StaticHeader,
+    copy_frame, BindingRoute, InboundFrame, PayloadBytes, PeerLossOutcome, PeerRef, ReplyToken,
+    StaticHeader,
 };
 use super::envelope::{AdmittedWire, Envelope, ParsedFrame};
 use super::error::{ReceiveError, RouteName, StartupError};
@@ -38,7 +39,7 @@ use super::frame::RetainedFrame;
 use super::mode::TransportShared;
 use super::qos::{Overflow, Qos};
 use super::report::{add, Counters, RouteId, RouteReport};
-use super::slots::{ByteSlots, FreeIndices, ReadyQueue, ReadyOffer};
+use super::slots::{ByteSlots, FreeIndices, ReadyOffer, ReadyQueue};
 use super::wake::RouteWake;
 use crate::frame::header::{HeaderLimits, RxHeader};
 use crate::payload::loan::borrow_checked;
@@ -75,37 +76,59 @@ impl PeerTable {
     /// Places the fixed full-identity table in startup memory.
     /// # Errors
     /// Refuses insufficient startup memory. The target image owns exclusion.
-    pub fn new_in(memory: &crate::memory::StartupMemory, max_peers: usize) -> Result<Self, crate::memory::StartupError> {
-        Ok(Self { metadata: super::metadata::PeerMetadata::new_in(memory, max_peers)? })
+    pub fn new_in(
+        memory: &crate::memory::StartupMemory,
+        max_peers: usize,
+    ) -> Result<Self, crate::memory::StartupError> {
+        Ok(Self {
+            metadata: super::metadata::PeerMetadata::new_in(memory, max_peers)?,
+        })
     }
     /// Classifies a full peer incarnation before any payload slot is claimed.
     /// # Errors
     /// Returns StalePeer or genuine PeerTableFull, never observer saturation.
-    pub fn admit(&self, peer: PeerRef) -> Result<PeerAdmission, ReceiveError> { self.metadata.admit(peer) }
+    pub fn admit(&self, peer: PeerRef) -> Result<PeerAdmission, ReceiveError> {
+        self.metadata.admit(peer)
+    }
     /// Compatibility notification: removes only this exact nonzero identity.
     /// Use `forget_exact` when the caller must observe whether anything was removed.
     /// Unknown identities are not wildcards.
-    pub fn forget(&self, peer: PeerRef) { let _ = self.forget_exact(peer); }
+    pub fn forget(&self, peer: PeerRef) {
+        let _ = self.forget_exact(peer);
+    }
     /// Removes only this exact nonzero identity in one metadata region.
     /// Returns whether that entry was removed. Unknown identities are not wildcards.
     #[must_use]
-    pub fn forget_exact(&self, peer: PeerRef) -> bool { self.metadata.forget(peer) }
+    pub fn forget_exact(&self, peer: PeerRef) -> bool {
+        self.metadata.forget(peer)
+    }
     /// Records an event and reports whether this operation advanced a known peer.
-    pub fn admit_event(&self, peer: PeerRef) -> bool { matches!(self.admit(peer), Ok(PeerAdmission::Restarted)) }
+    pub fn admit_event(&self, peer: PeerRef) -> bool {
+        matches!(self.admit(peer), Ok(PeerAdmission::Restarted))
+    }
     /// Returns the full highest incarnation in one table scan.
     #[must_use]
-    pub fn latest(&self) -> u64 { self.metadata.latest() }
+    pub fn latest(&self) -> u64 {
+        self.metadata.latest()
+    }
     /// Copies the sole fully identified peer, or `PeerRef::UNKNOWN` when empty,
     /// ambiguous or not yet at a nonzero incarnation. No arbitrary peer is selected.
     /// The copy may immediately become stale; it confers no lifetime, actual
     /// delivery-destination, loss-notification or storage authority. RpcClient
     /// does not use this observation to bind a call to a send destination.
     #[must_use]
-    pub fn single_peer(&self) -> PeerRef { self.metadata.single_peer() }
+    pub fn single_peer(&self) -> PeerRef {
+        self.metadata.single_peer()
+    }
     /// Test hook for a first sighting at zero incarnation.
     #[doc(hidden)]
     #[cfg(up_rust_test_hooks)]
-    pub fn __claim_first_entry(&self, peer: u64) { let _ = self.admit(PeerRef { peer, incarnation: 0 }); }
+    pub fn __claim_first_entry(&self, peer: u64) {
+        let _ = self.admit(PeerRef {
+            peer,
+            incarnation: 0,
+        });
+    }
 }
 
 // The monitor lives in separately allocated, exclusively armed startup storage.
@@ -218,10 +241,10 @@ impl RxCommon {
     /// whether the native rule binds it (`req~ssr-heap-none~3`). A fixed setup
     /// fact read from the admitted wires; no declaration enters it.
     pub(crate) fn carries_native(&self) -> bool {
-        self.admitted.iter().any(|wire| wire.native_type_token.is_some())
+        self.admitted
+            .iter()
+            .any(|wire| wire.native_type_token.is_some())
     }
-
-
 
     /// This route state with the binding's declaration for the route.
     pub(crate) fn with_binding_resources(
@@ -337,7 +360,8 @@ impl RxCommon {
     /// taking a frame and a readability hint are not arrival evidence.
     // [impl->req~ssr-qos-deadline~3]
     pub(crate) fn queue_arrived(&self, sampled: Monotonic) {
-        self.monitor.arrival(sampled.0, &self.counters.deadline_missed);
+        self.monitor
+            .arrival(sampled.0, &self.counters.deadline_missed);
         // Unconditional after the wrapper: successful rearm may return false.
         // The full report is already committed; the legacy mirror and wake
         // remain separate visibility/J obligations. No second counter add.
@@ -354,7 +378,8 @@ impl RxCommon {
     }
 
     pub(crate) fn check_deadline_at(&self, sampled: Monotonic) -> bool {
-        self.monitor.check(sampled.0, &self.counters.deadline_missed)
+        self.monitor
+            .check(sampled.0, &self.counters.deadline_missed)
     }
 
     pub(crate) fn check_deadline(&self) -> bool {
@@ -398,12 +423,20 @@ impl RxCommon {
             envelope: self.envelope,
             qos: self.qos,
             heap: self.heap,
-            native_payload: self.admitted.iter().any(|wire| wire.native_type_token.is_some()),
+            native_payload: self
+                .admitted
+                .iter()
+                .any(|wire| wire.native_type_token.is_some()),
             deviations: self.deviations,
             lifetime_policy: self.shared.lifetime_policy(),
             deadline_timing: self.monitor.get().map_or_else(
-                || super::deadline_timing::DeadlineTimingReport::pending(self.qos.deadline.duration()),
-                |armed| armed.report),
+                || {
+                    super::deadline_timing::DeadlineTimingReport::pending(
+                        self.qos.deadline.duration(),
+                    )
+                },
+                |armed| armed.report,
+            ),
             binding_resources: self.binding_resources,
         }
     }
@@ -442,7 +475,6 @@ impl ByteRange {
         // obligation (including zero length) for exactly the chosen lifetime'a.
         unsafe { core::slice::from_raw_parts(self.start, self.len) }
     }
-
 }
 
 /// A frame's byte views, destined for its slot's metadata.
@@ -565,16 +597,19 @@ pub(crate) struct PreparedInbound<T: 'static, M: WireMode> {
 }
 
 impl<T: Send + Sync + 'static, M: WireMode> PreparedInbound<T, M> {
-    pub(crate) fn report(&self) -> RouteReport { self.route.report() }
+    pub(crate) fn report(&self) -> RouteReport {
+        self.route.report()
+    }
 
     /// # Safety-usable invariant
     /// On success adds the complete route and consumes seed cleanup before a
     /// usable route handle escapes. add_rx has no fallible step after installing
     /// the dispatch entry. On error the route was not installed and seeds remain
     /// solely owned by this wrapper; its Drop clears them before returning.
-    pub(crate) fn install(self, setup: &super::mode::TransportSetup)
-        -> Result<&'static TypedInbound<T, M>, StartupError>
-    {
+    pub(crate) fn install(
+        self,
+        setup: &super::mode::TransportSetup,
+    ) -> Result<&'static TypedInbound<T, M>, StartupError> {
         setup.add_rx(self.route)?;
         if let Some(seeds) = self.seeds {
             seeds.commit();
@@ -681,7 +716,10 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
             allocation: admitted.allocation(),
             _mode: PhantomData,
         })?;
-        Ok(PreparedInbound { route: &*route, seeds })
+        Ok(PreparedInbound {
+            route: &*route,
+            seeds,
+        })
     }
 
     /// Acquires actual payload storage. Full is the existing pool's exact
@@ -750,7 +788,10 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
     /// Caller owns RX-owner's initialized index exclusively with no live views.
     /// Drop completes the retained owner and any owned decoded value before
     /// consuming the one pool obligation; unwind keeps that index withheld.
-    #[allow(clippy::unnecessary_operation, reason = "The redundant braces are inside unsafe code, which is not edited for a style lint")]
+    #[allow(
+        clippy::unnecessary_operation,
+        reason = "The redundant braces are inside unsafe code, which is not edited for a style lint"
+    )]
     unsafe fn release_slot(&self, index: u32) {
         // SAFETY: RX-owner and the caller's unique initialized index prove meta's
         // assume_init_ref and retained frame's assume_init_drop. No callback can
@@ -775,11 +816,15 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
                 if retained {
                     // SAFETY: as above; a retained slot holds an initialized frame,
                     // and this is the only drop of it. The index is released after.
-                    { (*slot.frame.get()).assume_init_drop() };
+                    {
+                        (*slot.frame.get()).assume_init_drop()
+                    };
                 }
             }
             if decoded {
-                if let Some(value) = self.values.get(index as usize) { value.clear(); }
+                if let Some(value) = self.values.get(index as usize) {
+                    value.clear();
+                }
             }
             self.free.push(index);
         }
@@ -793,15 +838,23 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
     /// Caller uniquely owns an initialized RX-owner slot with no surviving
     /// mutable borrow; reserved_depth names its own outstanding depth credit.
     /// This consumes the index on every normal return, by publication or cleanup.
-    unsafe fn publish(&'static self, index: u32, reserved_depth: bool, pass: Pass) -> Result<(), ReceiveError> {
+    unsafe fn publish(
+        &'static self,
+        index: u32,
+        reserved_depth: bool,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         // SAFETY: RX-owner gives index bounds, initialized meta and exclusive
         // producer ownership. slot_meta reads before transfer. ready.offer's
         // contract is satisfied; success ends incoming access and Replaced gives
         // exclusive victim ownership. Full preserves incoming ownership, allowing
         // release_slot. Each release completes cleanup before pool return.
         unsafe {
-            match self.ready.offer(index, matches!(self.overflow, Overflow::DropOldest)) {
-                ReadyOffer::Inserted => {},
+            match self
+                .ready
+                .offer(index, matches!(self.overflow, Overflow::DropOldest))
+            {
+                ReadyOffer::Inserted => {}
                 ReadyOffer::Replaced(victim) => {
                     add(&self.common.counters.dropped_oldest);
                     self.release_slot(victim);
@@ -810,7 +863,9 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
                     self.unreserve(reserved_depth);
                     if matches!(self.overflow, Overflow::Wait { .. }) {
                         add(&self.common.counters.busy);
-                    } else { add(&self.common.counters.dropped_newest); }
+                    } else {
+                        add(&self.common.counters.dropped_newest);
+                    }
                     self.release_slot(index);
                     self.common.wake_waiters_in(pass);
                     return Err(ReceiveError::SlotsExhausted);
@@ -878,7 +933,12 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
         // the temporary &mut ends inside this block, before any caller code runs.
         let (pending, encoding, payload, retained) = unsafe {
             let meta = (*slot.meta.get()).assume_init_mut();
-            let taken = (meta.pending, meta.header.payload_encoding, meta.payload, meta.retained);
+            let taken = (
+                meta.pending,
+                meta.header.payload_encoding,
+                meta.payload,
+                meta.retained,
+            );
             // From here this tenure owns the value's state, so any release
             // (refusal, unwind, lease drop) clears the value.
             meta.pending = NOT_PENDING;
@@ -887,8 +947,8 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
         if pending == NOT_PENDING {
             return Ok(());
         }
-        let encoding = encoding
-            .ok_or_else(|| self.refuse_wire(WireError::Malformed("no payload")))?;
+        let encoding =
+            encoding.ok_or_else(|| self.refuse_wire(WireError::Malformed("no payload")))?;
         let Some(range) = payload else {
             return Err(self.refuse_wire(WireError::Malformed("no payload")));
         };
@@ -905,7 +965,8 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
             // SAFETY: decode_into_slot needs exclusive ownership of this encoded
             // slot through initialization and decode, which the caller supplies;
             // no value borrow exists. The guard owns the index only during it.
-            let decoded = unsafe { self.decode_into_slot(index, usize::from(pending), encoding, body) };
+            let decoded =
+                unsafe { self.decode_into_slot(index, usize::from(pending), encoding, body) };
             guard.returned();
             decoded?;
         }
@@ -994,8 +1055,8 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
             // SAFETY: caller holds this unpublished index through the complete
             // mutable decode borrow and every initializer/decode callback. No
             // value view or pool return can overlap; the borrow ends at return.
-            let into = unsafe { value.get_or_init(wire.wire) }
-                .map_err(|error| self.refuse_wire(error))?;
+            let into =
+                unsafe { value.get_or_init(wire.wire) }.map_err(|error| self.refuse_wire(error))?;
             wire.wire
                 .decode(encoding, body, into)
                 .map_err(|error| self.refuse_wire(error))
@@ -1099,7 +1160,8 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
             // Each copy takes its own split-off piece, so copying the second text
             // cannot invalidate the view of the first.
             let mut copy = |bytes: &[u8]| -> Option<ByteRange> {
-                let (target, tail) = core::mem::take(&mut rest).split_at_mut_checked(bytes.len())?;
+                let (target, tail) =
+                    core::mem::take(&mut rest).split_at_mut_checked(bytes.len())?;
                 rest = tail;
                 target.copy_from_slice(bytes);
                 Some(ByteRange::of(target))
@@ -1139,17 +1201,27 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
                 if let Some(index) = self.pop_ready(context) {
                     return Some(index);
                 }
-                if self.free.lifetime() == super::LifetimeState::Retired || self.common.shared.receive_fault(self.common.binding_route).is_some() { return None; }
+                if self.free.lifetime() == super::LifetimeState::Retired
+                    || self
+                        .common
+                        .shared
+                        .receive_fault(self.common.binding_route)
+                        .is_some()
+                {
+                    return None;
+                }
                 if budget.remaining() == 0 {
                     // More may be waiting: make sure a parked caller looks again.
                     self.common.wake_waiters();
                     return None;
                 }
-                if self
-                    .common
-                    .shared
-                    .pump_route_bounded(self.common.binding_route, self, 1, &budget, Pass::Own)
-                    == 0
+                if self.common.shared.pump_route_bounded(
+                    self.common.binding_route,
+                    self,
+                    1,
+                    &budget,
+                    Pass::Own,
+                ) == 0
                 {
                     return self.pop_ready(context);
                 }
@@ -1177,7 +1249,9 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
             let bound = self.slots.len().saturating_add(1);
             for _ in 0..bound {
                 let index = self.ready.pop(context)?;
-                if self.reserves_depth() { self.queued.fetch_sub(1, Ordering::AcqRel); }
+                if self.reserves_depth() {
+                    self.queued.fetch_sub(1, Ordering::AcqRel);
+                }
                 let slot = self.slots.get(index as usize)?;
                 // SAFETY: this caller popped `index` from `ready`, and its meta was
                 // written before it was published.
@@ -1260,10 +1334,17 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
             // Given back unless a `Received` takes it over: also when a wire's `decode`
             // unwinds out of the pull below (R2-4).
             let context = self.ready.reserve_consumer();
-            let reservation = LeaseReservation { route: self, context };
+            let reservation = LeaseReservation {
+                route: self,
+                context,
+            };
             let Some(index) = self.next_ready(context) else {
-                if self.free.lifetime() == super::LifetimeState::Retired { return Err(ReceiveError::PoolRetired); }
-                if let Some(fault) = self.common.shared.receive_fault(self.common.binding_route) { return Err(fault); }
+                if self.free.lifetime() == super::LifetimeState::Retired {
+                    return Err(ReceiveError::PoolRetired);
+                }
+                if let Some(fault) = self.common.shared.receive_fault(self.common.binding_route) {
+                    return Err(fault);
+                }
                 return Ok(None);
             };
             reservation.taken();
@@ -1302,12 +1383,17 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
     }
 
     #[cfg(test)]
-    pub(crate) fn __review_queue_snapshot(&self) -> (usize, u32, Option<u32>) { self.ready.review_snapshot() }
+    pub(crate) fn __review_queue_snapshot(&self) -> (usize, u32, Option<u32>) {
+        self.ready.review_snapshot()
+    }
 
     #[cfg(test)]
     pub(crate) fn __queued_for_test(&self) -> u32 {
-        if self.reserves_depth() { self.queued.load(Ordering::Acquire) }
-        else { self.ready.unread_for_test() }
+        if self.reserves_depth() {
+            self.queued.load(Ordering::Acquire)
+        } else {
+            self.ready.unread_for_test()
+        }
     }
 
     /// Leases charged to the application, due ones included (R5-01).
@@ -1370,7 +1456,7 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
             let metadata: &[u8] = { &*frame.metadata_ptr() };
             let parts = frame.payload_parts();
             // SAFETY: as above.
-            let payload_bytes = parts.map(|(bytes, _)| { &*bytes });
+            let payload_bytes = parts.map(|(bytes, _)| &*bytes);
             let payload = payload_bytes.map_or(PayloadBytes::Absent, PayloadBytes::one);
             // Reject a malformed or foreign frame before it can evict anything.
             let (parsed, wire_index) = match self.parse_and_admit(metadata, payload, peer) {
@@ -1428,11 +1514,15 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
                     Err(self.refuse_wire(WireError::Malformed("no payload")))
                 }
                 RxKind::Encoded { .. } => match u16::try_from(wire_index) {
-                    Ok(pending) if pending != NOT_PENDING => self.retain_in_slot(index, frame, peer, pending),
+                    Ok(pending) if pending != NOT_PENDING => {
+                        self.retain_in_slot(index, frame, peer, pending)
+                    }
                     _ => {
                         add(&self.common.counters.refused);
                         drop(frame);
-                        Err(ReceiveError::Unsupported("more admitted wires than a slot can name"))
+                        Err(ReceiveError::Unsupported(
+                            "more admitted wires than a slot can name",
+                        ))
                     }
                 },
                 RxKind::InPlace { .. } => self.retain_in_slot(index, frame, peer, NOT_PENDING),
@@ -1454,7 +1544,10 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
     /// Success initializes its retained frame/meta at final address; Err leaves
     /// no live frame and preserves the raw index for caller return. Unwind may
     /// leak the owned slot, but cannot publish or return a partially stored owner.
-    #[allow(clippy::unnecessary_operation, reason = "The redundant braces are inside unsafe code, which is not edited for a style lint")]
+    #[allow(
+        clippy::unnecessary_operation,
+        reason = "The redundant braces are inside unsafe code, which is not edited for a style lint"
+    )]
     unsafe fn retain_in_slot(
         &'static self,
         index: u32,
@@ -1481,7 +1574,7 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
             let metadata: &[u8] = { &*owner.metadata_ptr() };
             let parts = owner.payload_parts();
             // SAFETY: as above.
-            let bytes = parts.map(|(bytes, _)| { &*bytes });
+            let bytes = parts.map(|(bytes, _)| &*bytes);
             let payload = bytes.map_or(PayloadBytes::Absent, PayloadBytes::one);
             let stored = self
                 .common
@@ -1498,12 +1591,22 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
                         // time; an owed decode needs its body.
                         return Err(self.refuse_wire(WireError::Malformed("no payload")));
                     }
-                    self.store_meta(index, &parsed, views, peer, ReplyToken::default(), true, pending)
+                    self.store_meta(
+                        index,
+                        &parsed,
+                        views,
+                        peer,
+                        ReplyToken::default(),
+                        true,
+                        pending,
+                    )
                 });
             if stored.is_err() {
                 // SAFETY: the owner was written above and nothing else can reach
                 // this slot; this is its only drop.
-                { (*slot.frame.get()).assume_init_drop() };
+                {
+                    (*slot.frame.get()).assume_init_drop()
+                };
             }
             stored
         }
@@ -1670,10 +1773,12 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
             } else {
                 PayloadBytes::Absent
             };
-            let copied_parse =
-                self.common
-                    .envelope
-                    .parse(self.common.admitted, head, payload, &self.common.limits);
+            let copied_parse = self.common.envelope.parse(
+                self.common.admitted,
+                head,
+                payload,
+                &self.common.limits,
+            );
             let copied_parsed = match copied_parse {
                 Ok(parsed) => parsed,
                 Err(error) => {
@@ -1693,7 +1798,9 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
                     Ok(pending) if pending != NOT_PENDING => Ok(pending),
                     _ => {
                         add(&self.common.counters.refused);
-                        Err(ReceiveError::Unsupported("more admitted wires than a slot can name"))
+                        Err(ReceiveError::Unsupported(
+                            "more admitted wires than a slot can name",
+                        ))
                     }
                 },
                 RxKind::InPlace { .. } => {
@@ -1711,7 +1818,15 @@ impl<T: Send + Sync + 'static, M: WireMode> TypedInbound<T, M> {
                 }
             };
             let views = Self::store_views(&copied_parsed, body);
-            let stored = self.store_meta(index, &copied_parsed, views, frame.peer, frame.reply, false, pending);
+            let stored = self.store_meta(
+                index,
+                &copied_parsed,
+                views,
+                frame.peer,
+                frame.reply,
+                false,
+                pending,
+            );
             if let Err(error) = stored {
                 release(self, index);
                 return Err(error);
@@ -1736,12 +1851,17 @@ impl<T: Send + Sync + 'static, M: WireMode> InboundDispatch for TypedInbound<T, 
         self.deliver_copied(frame, false, pass)
     }
 
-    fn deliver_retained_in(&'static self, frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError> {
+    fn deliver_retained_in(
+        &'static self,
+        frame: RetainedFrame,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         self.deliver_retained_inner(frame, false, pass)
     }
 
     fn begin_pull(&'static self) -> bool {
-        self.free.lifetime() != super::LifetimeState::Retired && (!self.reserves_depth() || self.try_reserve_depth())
+        self.free.lifetime() != super::LifetimeState::Retired
+            && (!self.reserves_depth() || self.try_reserve_depth())
     }
 
     fn end_pull_unused(&'static self) {
@@ -1768,7 +1888,9 @@ impl<T: Send + Sync + 'static, M: WireMode> InboundDispatch for TypedInbound<T, 
         }
     }
 
-    fn common(&self) -> &RxCommon { &self.common }
+    fn common(&self) -> &RxCommon {
+        &self.common
+    }
 
     fn service(&'static self, now: Monotonic) -> usize {
         usize::from(self.common.check_deadline_at(now))
@@ -1786,13 +1908,18 @@ impl<T: Send + Sync + 'static, M: WireMode> InboundDispatch for TypedInbound<T, 
         if self.native {
             return Ok(());
         }
-        let native_payload = self.common.admitted.iter().any(|wire| wire.native_type_token.is_some());
+        let native_payload = self
+            .common
+            .admitted
+            .iter()
+            .any(|wire| wire.native_type_token.is_some());
         if let RxKind::Encoded { wires } = self.kind {
             for wire in wires {
                 if native_payload {
                     if let RuntimeHeap::Allocates(reason) = wire.info.decode_heap() {
                         return Err(StartupError::RouteNeedsHeapAtRuntime {
-                            route: self.common.name.clone(), wire: reason,
+                            route: self.common.name.clone(),
+                            wire: reason,
                         });
                     }
                 }
@@ -1825,12 +1952,18 @@ impl<T: Send + Sync + 'static, M: WireMode> InboundDispatch for TypedInbound<T, 
     /// acquisition may begin only after this call and setup publication complete.
     #[allow(unsafe_code)]
     #[cfg(any(test, up_rust_test_hooks))]
-    unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError> {
+    unsafe fn seed_for_setup(
+        &self,
+        index: usize,
+        even: u64,
+    ) -> Result<(), super::pool::CapacityError> {
         // SAFETY: this function's caller supplies exclusive, never-runtime setup
         // rights for this same pool, excluding every live owner and observer.
         unsafe { self.free.seed_for_setup(index, even) }
     }
-    fn pool_lifetime(&self) -> super::LifetimeState { self.free.lifetime() }
+    fn pool_lifetime(&self) -> super::LifetimeState {
+        self.free.lifetime()
+    }
 
     fn report(&self) -> RouteReport {
         self.common.report(
@@ -1853,16 +1986,24 @@ impl<T: Send + Sync + 'static, M: WireMode> InboundDispatch for TypedInbound<T, 
 pub(crate) trait InboundDispatch: Send + Sync {
     fn common(&self) -> &RxCommon;
 
-    fn queue_arrived(&self, sampled: Monotonic) { self.common().queue_arrived(sampled); }
+    fn queue_arrived(&self, sampled: Monotonic) {
+        self.common().queue_arrived(sampled);
+    }
 
-    fn deadline_schedule(&self, previous: u64, sampled: u64)
-        -> Option<super::deadline_monitor::CountSchedule>
-    {
+    fn deadline_schedule(
+        &self,
+        previous: u64,
+        sampled: u64,
+    ) -> Option<super::deadline_monitor::CountSchedule> {
         self.common().monitor.schedule(previous, sampled)
     }
 
-    fn rpc_deadline(&self) -> Option<Monotonic> { None }
-    fn rpc_capacity(&self) -> usize { 0 }
+    fn rpc_deadline(&self) -> Option<Monotonic> {
+        None
+    }
+    fn rpc_capacity(&self) -> usize {
+        0
+    }
 
     /// Seeds control state only while the complete pool is exclusively in setup.
     /// # Safety
@@ -1875,9 +2016,17 @@ pub(crate) trait InboundDispatch: Send + Sync {
     /// acquisition may begin only after this call and setup publication complete.
     #[allow(unsafe_code)]
     #[cfg(any(test, up_rust_test_hooks))]
-    unsafe fn seed_for_setup(&self, _index: usize, _even: u64) -> Result<(), super::pool::CapacityError> { Ok(()) }
+    unsafe fn seed_for_setup(
+        &self,
+        _index: usize,
+        _even: u64,
+    ) -> Result<(), super::pool::CapacityError> {
+        Ok(())
+    }
 
-    fn pool_lifetime(&self) -> super::LifetimeState { super::LifetimeState::Healthy }
+    fn pool_lifetime(&self) -> super::LifetimeState {
+        super::LifetimeState::Healthy
+    }
     fn deliver(&'static self, frame: InboundFrame<'_>) -> Result<(), ReceiveError>;
 
     fn deliver_retained(&'static self, frame: RetainedFrame) -> Result<(), ReceiveError> {
@@ -1933,13 +2082,14 @@ pub(crate) trait InboundDispatch: Send + Sync {
 
     /// The exact peer incarnation lost, reported by the binding, in a pass of the
     /// given kind (a report always records).
-    fn peer_lost(&'static self, _peer: PeerRef, _pass: Pass) -> PeerLossOutcome { PeerLossOutcome::Unsupported }
+    fn peer_lost(&'static self, _peer: PeerRef, _pass: Pass) -> PeerLossOutcome {
+        PeerLossOutcome::Unsupported
+    }
 
     /// Applies deadlines. Returns how many completed with an error.
     fn service(&'static self, _now: Monotonic) -> usize {
         0
     }
-
 
     /// The only wake an SDK pass serving more than one route gives a route
     /// (CALLBACK-002): records the hook request and notifies the SDK-owned
@@ -1981,13 +2131,21 @@ pub(crate) trait InboundDispatch: Send + Sync {
 
     /// As [`Self::deliver_pulled`], in a pass of the given kind. Only a route
     /// the transport-wide pump serves distinguishes the kinds.
-    fn deliver_pulled_in(&'static self, frame: InboundFrame<'_>, pass: Pass) -> Result<(), ReceiveError> {
+    fn deliver_pulled_in(
+        &'static self,
+        frame: InboundFrame<'_>,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         let _ = pass;
         self.deliver_pulled(frame)
     }
 
     /// As [`Self::deliver_retained_pulled`], in a pass of the given kind.
-    fn deliver_retained_pulled_in(&'static self, frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError> {
+    fn deliver_retained_pulled_in(
+        &'static self,
+        frame: RetainedFrame,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         let _ = pass;
         self.deliver_retained_pulled(frame)
     }
@@ -1999,7 +2157,11 @@ pub(crate) trait InboundDispatch: Send + Sync {
     }
 
     /// As [`Self::deliver_retained`], in a pass of the given kind.
-    fn deliver_retained_in(&'static self, frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError> {
+    fn deliver_retained_in(
+        &'static self,
+        frame: RetainedFrame,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         let _ = pass;
         self.deliver_retained(frame)
     }
@@ -2254,7 +2416,10 @@ impl<T: 'static, M: WireMode> TypedInbound<T, M> {
     /// # Safety
     /// Caller owns the sole Received obligation for this initialized RX-owner
     /// index; all derived borrows have ended. Consumes the slot after full drop.
-    #[allow(clippy::unnecessary_operation, reason = "The redundant braces are inside unsafe code, which is not edited for a style lint")]
+    #[allow(
+        clippy::unnecessary_operation,
+        reason = "The redundant braces are inside unsafe code, which is not edited for a style lint"
+    )]
     unsafe fn release_lease(&self, index: u32) {
         // SAFETY: RX-owner and caller contract prove initialized meta/frame and
         // exclusive destruction of frame and decoded value. DecodedSlot::clear
@@ -2268,10 +2433,14 @@ impl<T: 'static, M: WireMode> TypedInbound<T, M> {
                 if retained {
                     // SAFETY: a retained slot holds an initialized frame, and this
                     // is the only drop of it; the index is released just after.
-                    { (*slot.frame.get()).assume_init_drop() };
+                    {
+                        (*slot.frame.get()).assume_init_drop()
+                    };
                 }
             }
-            if let Some(value) = self.values.get(index as usize) { value.clear(); }
+            if let Some(value) = self.values.get(index as usize) {
+                value.clear();
+            }
             self.free.push(index);
         }
     }

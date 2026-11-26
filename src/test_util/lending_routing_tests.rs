@@ -103,7 +103,7 @@ fn prepare(
     qos: Qos,
 ) -> BindingRoute {
     p.prepare_route(&RouteDeclaration {
-            lifetime_policy: Default::default(),
+        lifetime_policy: Default::default(),
         direction: if receive {
             RouteDirection::Receive
         } else {

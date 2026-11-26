@@ -43,7 +43,7 @@ use support::{
 use tokio::sync::mpsc;
 use up_rust::{
     communication::application::{
-        acquire, CallError, CleanupLeg, Delivery, Deployment, OperationOptions, LegacyPublisher,
+        acquire, CallError, CleanupLeg, Delivery, Deployment, LegacyPublisher, OperationOptions,
         Receiver, RoleSetError, RpcClient, RpcServer, SerializedError, SerializedStopError,
         ServerOptions,
     },
@@ -81,7 +81,9 @@ async fn optional<E>(stop: Option<impl Future<Output = Result<(), E>>>) -> Resul
 async fn serialized_publisher_and_subscriber_programs_exchange_decoded_events() {
     use up_rust::communication::application::PublisherDeployment;
     use up_rust::test_util::handoff::InMemoryBus;
-    use up_rust::two_mode::{ClassicUri, StartupError, Subscriber, TransportSetup, TransportSetupExt};
+    use up_rust::two_mode::{
+        ClassicUri, StartupError, Subscriber, TransportSetup, TransportSetupExt,
+    };
 
     // Existing bounded medium; no adapter to the legacy Arc/UOwnedTransport.
     // This is a host fixture only; running it cannot qualify a physical/MCU binding.
@@ -94,28 +96,48 @@ async fn serialized_publisher_and_subscriber_programs_exchange_decoded_events() 
     let pressure_topic = device_address.get_resource_uri(schema::PRESSURE_RESOURCE);
     let prepared = {
         let json = PublisherDeployment::new(&device, &core_address, schema::Format::Json);
-        assert!(matches!(apps::MultiplePublishers::prepare(&json),
-                         Err(StartupError::InvalidConfig(_))), "no allocating JSON or protobuf fallback");
+        assert!(
+            matches!(
+                apps::MultiplePublishers::prepare(&json),
+                Err(StartupError::InvalidConfig(_))
+            ),
+            "no allocating JSON or protobuf fallback"
+        );
         let local = PublisherDeployment::new(&device, &core_address, schema::Format::Protobuf);
         apps::MultiplePublishers::prepare(&local).expect("publisher-only program")
     };
     // These are independent receiver routes in existing binding storage, not
     // a second SDK inbox. RX capacity is explicit; six is only the TX maximum.
     let temperatures = Subscriber::<schema::Reading>::on(&panel, topic.clone())
-        .wire(schema::ReadingProtobuf).max_payload(64).build().expect("temperature route");
+        .wire(schema::ReadingProtobuf)
+        .max_payload(64)
+        .build()
+        .expect("temperature route");
     let pressures = Subscriber::<schema::Reading>::on(&panel, pressure_topic.clone())
-        .wire(schema::ReadingProtobuf).max_payload(64).build().expect("pressure route");
+        .wire(schema::ReadingProtobuf)
+        .max_payload(64)
+        .build()
+        .expect("pressure route");
     let tx = device.enter_runtime().expect("publisher runtime");
     let rx = panel.enter_runtime().expect("subscriber runtime");
     let publishers = prepared.activate(&tx).expect("activate publishers");
     // Verify the host export is the same concrete common SDK handle.
-    let _: &up_rust::communication::application::Publisher<schema::Reading> = &publishers.temperature;
-    let temperatures = temperatures.activate(&rx).expect("activate temperature route");
+    let _: &up_rust::communication::application::Publisher<schema::Reading> =
+        &publishers.temperature;
+    let temperatures = temperatures
+        .activate(&rx)
+        .expect("activate temperature route");
     let pressures = pressures.activate(&rx).expect("activate pressure route");
 
-    publishers.publish_readings(&[21, 22, 23], 101).await.expect("same real service body");
+    publishers
+        .publish_readings(&[21, 22, 23], 101)
+        .await
+        .expect("same real service body");
     for expected in [21, 22, 23] {
-        let event = temperatures.try_recv().expect("receive temperature").expect("temperature present");
+        let event = temperatures
+            .try_recv()
+            .expect("receive temperature")
+            .expect("temperature present");
         let header = event.header();
         assert_eq!(event.value, expected);
         assert_eq!(header.kind, UMessageType::Publish);
@@ -123,27 +145,53 @@ async fn serialized_publisher_and_subscriber_programs_exchange_decoded_events() 
         assert_eq!(header.sink, None);
         assert_eq!(header.payload_encoding, Some(PayloadEncoding::PROTOBUF));
         assert!(header.native_type_token.is_none());
-        assert_eq!(event.payload_bytes(), Some([0x08, expected as u8].as_slice()));
+        assert_eq!(
+            event.payload_bytes(),
+            Some([0x08, expected as u8].as_slice())
+        );
     }
-    assert!(temperatures.try_recv().expect("temperature drained").is_none(),
-            "pressure is an independent resource");
-    let event = pressures.try_recv().expect("receive pressure").expect("pressure present");
+    assert!(
+        temperatures
+            .try_recv()
+            .expect("temperature drained")
+            .is_none(),
+        "pressure is an independent resource"
+    );
+    let event = pressures
+        .try_recv()
+        .expect("receive pressure")
+        .expect("pressure present");
     assert_eq!(event.value, 101);
     assert_eq!(event.header().source, pressure_topic);
     assert_eq!(event.header().kind, UMessageType::Publish);
     assert_eq!(event.header().sink, None);
-    assert_eq!(event.header().payload_encoding, Some(PayloadEncoding::PROTOBUF));
+    assert_eq!(
+        event.header().payload_encoding,
+        Some(PayloadEncoding::PROTOBUF)
+    );
     assert!(event.header().native_type_token.is_none());
     drop(event);
     assert!(pressures.try_recv().expect("pressure drained").is_none());
 
     // Proto3 zero is a present empty payload, retaining its encoding identity.
-    publishers.publish_readings(&[], 0).await.expect("empty temperature batch and zero pressure");
-    assert!(temperatures.try_recv().expect("no extra temperature").is_none());
-    let zero = pressures.try_recv().expect("receive zero").expect("zero present");
+    publishers
+        .publish_readings(&[], 0)
+        .await
+        .expect("empty temperature batch and zero pressure");
+    assert!(temperatures
+        .try_recv()
+        .expect("no extra temperature")
+        .is_none());
+    let zero = pressures
+        .try_recv()
+        .expect("receive zero")
+        .expect("zero present");
     assert_eq!(zero.value, 0);
     assert_eq!(zero.payload_bytes(), Some(&[][..]));
-    assert_eq!(zero.header().payload_encoding, Some(PayloadEncoding::PROTOBUF));
+    assert_eq!(
+        zero.header().payload_encoding,
+        Some(PayloadEncoding::PROTOBUF)
+    );
 }
 
 #[tokio::test]
@@ -157,9 +205,11 @@ async fn legacy_serialized_publishers_preserve_json_and_subscription_lifecycle()
         let device = schema::bind_format(local(medium.clone(), "device", 1), format);
         // Preserve the original legacy codec/subscription coverage explicitly.
         let temperature: LegacyPublisher<schema::Reading> = schema::TEMPERATURE
-            .publisher(&device, Default::default()).expect("legacy temperature");
+            .publisher(&device, Default::default())
+            .expect("legacy temperature");
         let pressure: LegacyPublisher<schema::Reading> = schema::PRESSURE
-            .publisher(&device, Default::default()).expect("legacy pressure");
+            .publisher(&device, Default::default())
+            .expect("legacy pressure");
         // Subscriber program: its own deployment and only the publisher's ADDRESS.
         let panel = schema::bind_format(local(medium.clone(), "panel", 2), format);
         let device_address = address("device", 1);
@@ -178,9 +228,15 @@ async fn legacy_serialized_publishers_preserve_json_and_subscription_lifecycle()
         assert_eq!(service.subscribed(), std::slice::from_ref(&topic));
 
         for value in [21, 22, 23] {
-            temperature.publish(&schema::Reading { value }).await.expect("legacy temperature");
+            temperature
+                .publish(&schema::Reading { value })
+                .await
+                .expect("legacy temperature");
         }
-        pressure.publish(&schema::Reading { value: 101 }).await.expect("legacy pressure");
+        pressure
+            .publish(&schema::Reading { value: 101 })
+            .await
+            .expect("legacy pressure");
         for expected in [21, 22, 23] {
             let event = next(&mut seen).await;
             assert_eq!(event.value, expected);
@@ -1271,7 +1327,9 @@ async fn reusable_l2_protocol_and_direct_l1_reach_an_independent_subscriber() {
 async fn common_service_cancellation_wrong_transport_and_busy_stop() {
     use up_rust::communication::application::{PublishError, PublisherDeployment};
     use up_rust::test_util::handoff::InMemoryBus;
-    use up_rust::two_mode::{ClassicUri, SendError, StartupError, Subscriber, TransportSetup, TransportSetupExt};
+    use up_rust::two_mode::{
+        ClassicUri, SendError, StartupError, Subscriber, TransportSetup, TransportSetupExt,
+    };
     let bus = InMemoryBus::with_medium(8, 512, 1);
     let setup = TransportSetup::handoff(bus.participant(1)).unwrap();
     let receiver = TransportSetup::handoff(bus.participant(2)).unwrap();
@@ -1281,14 +1339,29 @@ async fn common_service_cancellation_wrong_transport_and_busy_stop() {
     let deployment = PublisherDeployment::new(&setup, &core_address, schema::Format::Protobuf);
     let wrong = apps::MultiplePublishers::prepare(&deployment).unwrap();
     let prepared = apps::MultiplePublishers::prepare(&deployment).unwrap();
-    let temperatures = Subscriber::<schema::Reading>::on(&receiver, address.get_resource_uri(schema::TEMPERATURE_RESOURCE))
-        .wire(schema::ReadingProtobuf).max_payload(64).build().unwrap();
-    let pressures = Subscriber::<schema::Reading>::on(&receiver, address.get_resource_uri(schema::PRESSURE_RESOURCE))
-        .wire(schema::ReadingProtobuf).max_payload(64).build().unwrap();
+    let temperatures = Subscriber::<schema::Reading>::on(
+        &receiver,
+        address.get_resource_uri(schema::TEMPERATURE_RESOURCE),
+    )
+    .wire(schema::ReadingProtobuf)
+    .max_payload(64)
+    .build()
+    .unwrap();
+    let pressures = Subscriber::<schema::Reading>::on(
+        &receiver,
+        address.get_resource_uri(schema::PRESSURE_RESOURCE),
+    )
+    .wire(schema::ReadingProtobuf)
+    .max_payload(64)
+    .build()
+    .unwrap();
     let tx = setup.enter_runtime().unwrap();
     let rx = receiver.enter_runtime().unwrap();
     let wrong_runtime = other.enter_runtime().unwrap();
-    assert!(matches!(wrong.activate(&wrong_runtime), Err(StartupError::WrongTransport)));
+    assert!(matches!(
+        wrong.activate(&wrong_runtime),
+        Err(StartupError::WrongTransport)
+    ));
     let app = prepared.activate(&tx).unwrap();
     let temperatures = temperatures.activate(&rx).unwrap();
     let pressures = pressures.activate(&rx).unwrap();
@@ -1296,7 +1369,10 @@ async fn common_service_cancellation_wrong_transport_and_busy_stop() {
     assert!(temperatures.try_recv().unwrap().is_none());
     assert!(pressures.try_recv().unwrap().is_none());
     // First poll completes each synchronous send until medium capacity refuses.
-    assert_eq!(app.publish_readings(&[21, 22, 23], 101).await, Err(PublishError::Send(SendError::Busy)));
+    assert_eq!(
+        app.publish_readings(&[21, 22, 23], 101).await,
+        Err(PublishError::Send(SendError::Busy))
+    );
     let held = temperatures.try_recv().unwrap().unwrap();
     assert_eq!(held.value, 21);
     drop(held);
@@ -1311,7 +1387,9 @@ async fn common_service_cancellation_wrong_transport_and_busy_stop() {
 async fn common_service_preserves_partial_discard_report_without_retry() {
     use up_rust::communication::application::{PublishError, PublisherDeployment};
     use up_rust::test_util::lending::LendingBus;
-    use up_rust::two_mode::{ClassicUri, Qos, SendReport, Subscriber, TransportSetup, TransportSetupExt};
+    use up_rust::two_mode::{
+        ClassicUri, Qos, SendReport, Subscriber, TransportSetup, TransportSetupExt,
+    };
     let bus = LendingBus::new();
     let setup = TransportSetup::lending(bus.participant(1)).unwrap();
     let first = TransportSetup::lending(bus.participant(2)).unwrap();
@@ -1321,27 +1399,65 @@ async fn common_service_preserves_partial_discard_report_without_retry() {
     let deployment = PublisherDeployment::new(&setup, &core_address, schema::Format::Protobuf);
     let prepared = apps::MultiplePublishers::prepare(&deployment).unwrap();
     let topic = address.get_resource_uri(schema::TEMPERATURE_RESOURCE);
-    let one = Subscriber::<schema::Reading>::on(&first, topic.clone()).wire(schema::ReadingProtobuf)
-        .max_payload(64).qos(Qos { depth: 1, ..Qos::DEFAULT }).build().unwrap();
-    let two = Subscriber::<schema::Reading>::on(&second, topic).wire(schema::ReadingProtobuf)
-        .max_payload(64).qos(Qos { depth: 1, ..Qos::DEFAULT }).build().unwrap();
-    let pressure = Subscriber::<schema::Reading>::on(&first, address.get_resource_uri(schema::PRESSURE_RESOURCE))
-        .wire(schema::ReadingProtobuf).max_payload(64).build().unwrap();
-    let tx = setup.enter_runtime().unwrap(); let first = first.enter_runtime().unwrap(); let second = second.enter_runtime().unwrap();
-    let app = prepared.activate(&tx).unwrap(); let one = one.activate(&first).unwrap(); let two = two.activate(&second).unwrap();
+    let one = Subscriber::<schema::Reading>::on(&first, topic.clone())
+        .wire(schema::ReadingProtobuf)
+        .max_payload(64)
+        .qos(Qos {
+            depth: 1,
+            ..Qos::DEFAULT
+        })
+        .build()
+        .unwrap();
+    let two = Subscriber::<schema::Reading>::on(&second, topic)
+        .wire(schema::ReadingProtobuf)
+        .max_payload(64)
+        .qos(Qos {
+            depth: 1,
+            ..Qos::DEFAULT
+        })
+        .build()
+        .unwrap();
+    let pressure = Subscriber::<schema::Reading>::on(
+        &first,
+        address.get_resource_uri(schema::PRESSURE_RESOURCE),
+    )
+    .wire(schema::ReadingProtobuf)
+    .max_payload(64)
+    .build()
+    .unwrap();
+    let tx = setup.enter_runtime().unwrap();
+    let first = first.enter_runtime().unwrap();
+    let second = second.enter_runtime().unwrap();
+    let app = prepared.activate(&tx).unwrap();
+    let one = one.activate(&first).unwrap();
+    let two = two.activate(&second).unwrap();
     let pressure = pressure.activate(&first).unwrap();
-    app.temperature.publish(&schema::Reading { value: 10 }).await.unwrap();
+    app.temperature
+        .publish(&schema::Reading { value: 10 })
+        .await
+        .unwrap();
     drop(two.try_recv().unwrap().unwrap()); // one stays full; two has room.
     let mut expected = SendReport::default();
-    expected.delivered = 2; expected.dropped_full = 1;
-    assert_eq!(app.publish_readings(&[21, 22], 101).await, Err(PublishError::Dropped(expected)));
+    expected.delivered = 2;
+    expected.dropped_full = 1;
+    assert_eq!(
+        app.publish_readings(&[21, 22], 101).await,
+        Err(PublishError::Dropped(expected))
+    );
     assert_eq!(one.try_recv().unwrap().unwrap().value, 21);
     assert_eq!(two.try_recv().unwrap().unwrap().value, 21);
-    assert!(one.try_recv().unwrap().is_none()); assert!(two.try_recv().unwrap().is_none());
+    assert!(one.try_recv().unwrap().is_none());
+    assert!(two.try_recv().unwrap().is_none());
     assert!(pressure.try_recv().unwrap().is_none());
     // The lending TX owner was returned on the error path; no retry was hidden.
     expected.dropped_full = 0;
-    assert_eq!(app.temperature.publish_report(&schema::Reading { value: 31 }).await.unwrap(), expected);
+    assert_eq!(
+        app.temperature
+            .publish_report(&schema::Reading { value: 31 })
+            .await
+            .unwrap(),
+        expected
+    );
 }
 
 #[tokio::test]
@@ -1351,167 +1467,392 @@ async fn common_publisher_keeps_exact_core_send_error() {
     use up_rust::two_mode::{ClassicUri, SendError, TransportSetup, TransportSetupExt};
     let bus = InMemoryBus::new(8, 512);
     let setup = TransportSetup::handoff(bus.participant(1).with_options(InMemoryOptions {
-        fail_sends: Some((up_rust::UCode::Unavailable, "execution-package refusal")), ..Default::default()
-    })).unwrap();
-    let address = address("device", 1); let core_address = ClassicUri(&address);
+        fail_sends: Some((up_rust::UCode::Unavailable, "execution-package refusal")),
+        ..Default::default()
+    }))
+    .unwrap();
+    let address = address("device", 1);
+    let core_address = ClassicUri(&address);
     let deployment = PublisherDeployment::new(&setup, &core_address, schema::Format::Protobuf);
     let prepared = apps::MultiplePublishers::prepare(&deployment).unwrap();
-    let runtime = setup.enter_runtime().unwrap(); let app = prepared.activate(&runtime).unwrap();
-    let error = SendError::Rejected { code: up_rust::UCode::Unavailable, detail: "execution-package refusal" };
-    assert_eq!(app.publish_readings(&[1, 2], 3).await, Err(PublishError::Send(error)));
-    assert_eq!(app.temperature.publish_report(&schema::Reading { value: 1 }).await, Err(error));
+    let runtime = setup.enter_runtime().unwrap();
+    let app = prepared.activate(&runtime).unwrap();
+    let error = SendError::Rejected {
+        code: up_rust::UCode::Unavailable,
+        detail: "execution-package refusal",
+    };
+    assert_eq!(
+        app.publish_readings(&[1, 2], 3).await,
+        Err(PublishError::Send(error))
+    );
+    assert_eq!(
+        app.temperature
+            .publish_report(&schema::Reading { value: 1 })
+            .await,
+        Err(error)
+    );
 }
 
 #[test]
 fn common_reading_wire_matches_pinned_protobuf_boundaries() {
-    use protobuf::{Message, well_known_types::wrappers::UInt32Value};
+    use protobuf::{well_known_types::wrappers::UInt32Value, Message};
     use std::mem::MaybeUninit;
     use up_rust_core::wire::{PayloadWriter, Wire};
     let wire = schema::ReadingProtobuf;
-    for value in [0, 1, 0x7f, 0x80, 0x3fff, 0x4000, 0x1fffff, 0x200000, 0xfffffff, 0x10000000, u32::MAX] {
-        let mut expected = UInt32Value::new(); expected.value = value;
+    for value in [
+        0,
+        1,
+        0x7f,
+        0x80,
+        0x3fff,
+        0x4000,
+        0x1fffff,
+        0x200000,
+        0xfffffff,
+        0x10000000,
+        u32::MAX,
+    ] {
+        let mut expected = UInt32Value::new();
+        expected.value = value;
         let expected = expected.write_to_bytes().unwrap();
-        let mut bytes = [MaybeUninit::uninit(); 6]; let mut writer = PayloadWriter::new(&mut bytes);
-        wire.encode(&schema::Reading { value }, &mut writer).unwrap();
+        let mut bytes = [MaybeUninit::uninit(); 6];
+        let mut writer = PayloadWriter::new(&mut bytes);
+        wire.encode(&schema::Reading { value }, &mut writer)
+            .unwrap();
         assert_eq!(writer.as_written(), expected, "canonical encode {value}");
         let mut decoded = schema::Reading { value: 77 };
-        wire.decode(PayloadEncoding::PROTOBUF, &expected, &mut decoded).unwrap();
+        wire.decode(PayloadEncoding::PROTOBUF, &expected, &mut decoded)
+            .unwrap();
         assert_eq!(decoded.value, value);
         if !expected.is_empty() {
-            let mut small = [MaybeUninit::uninit(); 6]; let mut writer = PayloadWriter::new(&mut small[..expected.len() - 1]);
-            assert!(wire.encode(&schema::Reading { value }, &mut writer).is_err());
+            let mut small = [MaybeUninit::uninit(); 6];
+            let mut writer = PayloadWriter::new(&mut small[..expected.len() - 1]);
+            assert!(wire
+                .encode(&schema::Reading { value }, &mut writer)
+                .is_err());
             assert!(writer.as_written().is_empty());
         }
     }
     let mut cases = vec![
-        vec![], vec![8, 1, 8, 2], vec![16, 1, 8, 42], vec![10, 1, 0],
-        vec![8, 0x80, 0], vec![8, 0xff, 0xff, 0xff, 0xff, 0x0f],
-        vec![8, 0xff, 0xff, 0xff, 0xff, 0x10], vec![8, 0x80],
+        vec![],
+        vec![8, 1, 8, 2],
+        vec![16, 1, 8, 42],
+        vec![10, 1, 0],
+        vec![8, 0x80, 0],
+        vec![8, 0xff, 0xff, 0xff, 0xff, 0x0f],
+        vec![8, 0xff, 0xff, 0xff, 0xff, 0x10],
+        vec![8, 0x80],
         vec![8, 0x80, 0x80, 0x80, 0x80, 0x80, 0],
-        vec![18, 3, 1], vec![17, 0], vec![21, 0], vec![0], vec![15],
-        vec![12], vec![11], vec![11, 20], vec![11, 19, 20],
+        vec![18, 3, 1],
+        vec![17, 0],
+        vec![21, 0],
+        vec![0],
+        vec![15],
+        vec![12],
+        vec![11],
+        vec![11, 20],
+        vec![11, 19, 20],
         vec![16, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1],
         vec![16, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2],
     ];
     for depth in [100, 101, 102] {
-        let mut group = vec![11; depth]; group.extend(std::iter::repeat_n(12, depth)); cases.push(group);
+        let mut group = vec![11; depth];
+        group.extend(std::iter::repeat_n(12, depth));
+        cases.push(group);
     }
     for bytes in cases {
         let expected = UInt32Value::parse_from_bytes(&bytes);
         let mut got = schema::Reading { value: 0x12345678 };
         let result = wire.decode(PayloadEncoding::PROTOBUF, &bytes, &mut got);
-        assert_eq!(result.is_ok(), expected.is_ok(), "parse agreement {bytes:?}");
-        if let Ok(expected) = expected { assert_eq!(got.value, expected.value, "decoded {bytes:?}"); }
-        else { assert_eq!(got.value, 0x12345678, "refusal must leave destination intact"); }
+        assert_eq!(
+            result.is_ok(),
+            expected.is_ok(),
+            "parse agreement {bytes:?}"
+        );
+        if let Ok(expected) = expected {
+            assert_eq!(got.value, expected.value, "decoded {bytes:?}");
+        } else {
+            assert_eq!(
+                got.value, 0x12345678,
+                "refusal must leave destination intact"
+            );
+        }
     }
     let mut got = schema::Reading { value: 77 };
-    assert!(wire.decode(PayloadEncoding::JSON, &[8, 42], &mut got).is_err());
+    assert!(wire
+        .decode(PayloadEncoding::JSON, &[8, 42], &mut got)
+        .is_err());
     assert_eq!(got.value, 77);
 }
 
 #[global_allocator]
-static CP_HEAP: up_rust::heap_guard::HeapGuard = up_rust::heap_guard::HeapGuard::new(std::alloc::System);
+static CP_HEAP: up_rust::heap_guard::HeapGuard =
+    up_rust::heap_guard::HeapGuard::new(std::alloc::System);
 
 fn cp_ready<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
-    match future.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+    match future
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
         std::task::Poll::Ready(value) => value,
         std::task::Poll::Pending => panic!("common synchronous send unexpectedly suspended"),
     }
 }
 fn cp_runtime<T>(name: &str, operation: impl FnOnce() -> T) -> T {
-    use up_rust::heap_guard::{HeapWindow,Scope};
-    let window=HeapWindow::open_counts_only(Scope::Enrolled);
-    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation));
-    let report=window.finish();
-    println!("CP runtime {name}: {:?}; unwound={}",report.counts(),result.is_err());
-    assert!(result.is_ok(),"runtime operation panicked");
+    use up_rust::heap_guard::{HeapWindow, Scope};
+    let window = HeapWindow::open_counts_only(Scope::Enrolled);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation));
+    let report = window.finish();
+    println!(
+        "CP runtime {name}: {:?}; unwound={}",
+        report.counts(),
+        result.is_err()
+    );
+    assert!(result.is_ok(), "runtime operation panicked");
     report.assert_no_heap(name);
     result.unwrap()
 }
 
 #[test]
 fn cpr2_handoff_exact_zero_two_and_mixed_discards_without_runtime_heap() {
-    use up_rust::communication::application::{PublisherDeployment,PublishError};
+    use up_rust::communication::application::{PublishError, PublisherDeployment};
     use up_rust::test_util::handoff::InMemoryBus;
-    use up_rust::two_mode::{ClassicUri,Qos,Overflow,SendReport,Subscriber,TransportSetup,TransportSetupExt};
+    use up_rust::two_mode::{
+        ClassicUri, Overflow, Qos, SendReport, Subscriber, TransportSetup, TransportSetupExt,
+    };
     // Exact zero must not become one merely because the medium accepted send().
-    let empty=InMemoryBus::new(8,512);let setup=TransportSetup::handoff(empty.participant(1)).unwrap();
-    let source=address("device",1);let uri=ClassicUri(&source);
-    let prepared=apps::MultiplePublishers::prepare(&PublisherDeployment::new(&setup,&uri,schema::Format::Protobuf)).unwrap();
-    let tx=setup.enter_runtime().unwrap();let app=prepared.activate(&tx).unwrap();
-    assert_eq!(cp_runtime("zero receivers",||cp_ready(app.temperature.publish_report(&schema::Reading{value:1}))).unwrap(),SendReport::exact(0,0));
-    for overflow in [Overflow::DropNewest,Overflow::DropOldest] {
-        let bus=InMemoryBus::new(8,512);let setup=TransportSetup::handoff(bus.participant(1)).unwrap();
-        let a=TransportSetup::handoff(bus.participant(2)).unwrap();let b=TransportSetup::handoff(bus.participant(3)).unwrap();
-        let prepared=apps::MultiplePublishers::prepare(&PublisherDeployment::new(&setup,&uri,schema::Format::Protobuf)).unwrap();
-        let topic=source.get_resource_uri(schema::TEMPERATURE_RESOURCE);let qos=Qos{depth:1,overflow,..Qos::DEFAULT};
-        let first=Subscriber::<schema::Reading>::on(&a,topic.clone()).wire(schema::ReadingProtobuf).max_payload(64).qos(qos).build().unwrap();
-        let second=Subscriber::<schema::Reading>::on(&b,topic).wire(schema::ReadingProtobuf).max_payload(64).qos(qos).build().unwrap();
-        let pressure=Subscriber::<schema::Reading>::on(&a,source.get_resource_uri(schema::PRESSURE_RESOURCE)).wire(schema::ReadingProtobuf).max_payload(64).build().unwrap();
-        let tx=setup.enter_runtime().unwrap();let ar=a.enter_runtime().unwrap();let br=b.enter_runtime().unwrap();
-        let app=prepared.activate(&tx).unwrap();let first=first.activate(&ar).unwrap();let second=second.activate(&br).unwrap();let pressure=pressure.activate(&ar).unwrap();
-        assert_eq!(cp_runtime("two available receivers",||cp_ready(app.temperature.publish_report(&schema::Reading{value:10}))).unwrap(),SendReport::exact(2,0));
-        drop(cp_runtime("drain second",||second.try_recv()).unwrap().unwrap());
-        let expected=SendReport::exact(if overflow==Overflow::DropNewest {1}else{2},1);
-        assert_eq!(cp_runtime("mixed full and available; service stops",||cp_ready(app.publish_readings(&[21,22],101))),Err(PublishError::Dropped(expected)));
-        assert_eq!(first.try_recv().unwrap().unwrap().value,if overflow==Overflow::DropNewest{10}else{21});
-        assert_eq!(second.try_recv().unwrap().unwrap().value,21);
-        assert!(first.try_recv().unwrap().is_none());assert!(second.try_recv().unwrap().is_none());assert!(pressure.try_recv().unwrap().is_none());
+    let empty = InMemoryBus::new(8, 512);
+    let setup = TransportSetup::handoff(empty.participant(1)).unwrap();
+    let source = address("device", 1);
+    let uri = ClassicUri(&source);
+    let prepared = apps::MultiplePublishers::prepare(&PublisherDeployment::new(
+        &setup,
+        &uri,
+        schema::Format::Protobuf,
+    ))
+    .unwrap();
+    let tx = setup.enter_runtime().unwrap();
+    let app = prepared.activate(&tx).unwrap();
+    assert_eq!(
+        cp_runtime("zero receivers", || cp_ready(
+            app.temperature
+                .publish_report(&schema::Reading { value: 1 })
+        ))
+        .unwrap(),
+        SendReport::exact(0, 0)
+    );
+    for overflow in [Overflow::DropNewest, Overflow::DropOldest] {
+        let bus = InMemoryBus::new(8, 512);
+        let setup = TransportSetup::handoff(bus.participant(1)).unwrap();
+        let a = TransportSetup::handoff(bus.participant(2)).unwrap();
+        let b = TransportSetup::handoff(bus.participant(3)).unwrap();
+        let prepared = apps::MultiplePublishers::prepare(&PublisherDeployment::new(
+            &setup,
+            &uri,
+            schema::Format::Protobuf,
+        ))
+        .unwrap();
+        let topic = source.get_resource_uri(schema::TEMPERATURE_RESOURCE);
+        let qos = Qos {
+            depth: 1,
+            overflow,
+            ..Qos::DEFAULT
+        };
+        let first = Subscriber::<schema::Reading>::on(&a, topic.clone())
+            .wire(schema::ReadingProtobuf)
+            .max_payload(64)
+            .qos(qos)
+            .build()
+            .unwrap();
+        let second = Subscriber::<schema::Reading>::on(&b, topic)
+            .wire(schema::ReadingProtobuf)
+            .max_payload(64)
+            .qos(qos)
+            .build()
+            .unwrap();
+        let pressure = Subscriber::<schema::Reading>::on(
+            &a,
+            source.get_resource_uri(schema::PRESSURE_RESOURCE),
+        )
+        .wire(schema::ReadingProtobuf)
+        .max_payload(64)
+        .build()
+        .unwrap();
+        let tx = setup.enter_runtime().unwrap();
+        let ar = a.enter_runtime().unwrap();
+        let br = b.enter_runtime().unwrap();
+        let app = prepared.activate(&tx).unwrap();
+        let first = first.activate(&ar).unwrap();
+        let second = second.activate(&br).unwrap();
+        let pressure = pressure.activate(&ar).unwrap();
+        assert_eq!(
+            cp_runtime("two available receivers", || cp_ready(
+                app.temperature
+                    .publish_report(&schema::Reading { value: 10 })
+            ))
+            .unwrap(),
+            SendReport::exact(2, 0)
+        );
+        drop(
+            cp_runtime("drain second", || second.try_recv())
+                .unwrap()
+                .unwrap(),
+        );
+        let expected = SendReport::exact(
+            if overflow == Overflow::DropNewest {
+                1
+            } else {
+                2
+            },
+            1,
+        );
+        assert_eq!(
+            cp_runtime("mixed full and available; service stops", || cp_ready(
+                app.publish_readings(&[21, 22], 101)
+            )),
+            Err(PublishError::Dropped(expected))
+        );
+        assert_eq!(
+            first.try_recv().unwrap().unwrap().value,
+            if overflow == Overflow::DropNewest {
+                10
+            } else {
+                21
+            }
+        );
+        assert_eq!(second.try_recv().unwrap().unwrap().value, 21);
+        assert!(first.try_recv().unwrap().is_none());
+        assert!(second.try_recv().unwrap().is_none());
+        assert!(pressure.try_recv().unwrap().is_none());
         // The full-only case must report observed loss and never claim acceptance.
-        cp_ready(app.temperature.publish(&schema::Reading{value:31})).unwrap();
-        let report=cp_runtime("both full",||cp_ready(app.temperature.publish_report(&schema::Reading{value:32}))).unwrap();
-        assert_eq!(report,SendReport::exact(if overflow==Overflow::DropNewest{0}else{2},2));
+        cp_ready(app.temperature.publish(&schema::Reading { value: 31 })).unwrap();
+        let report = cp_runtime("both full", || {
+            cp_ready(
+                app.temperature
+                    .publish_report(&schema::Reading { value: 32 }),
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            report,
+            SendReport::exact(
+                if overflow == Overflow::DropNewest {
+                    0
+                } else {
+                    2
+                },
+                2
+            )
+        );
     }
 }
 
 #[test]
 fn cpr2_handoff_refusal_preserves_accepted_prefix_and_original_error() {
-    use up_rust::communication::application::{PublisherDeployment,PublishError};
+    use up_rust::communication::application::{PublishError, PublisherDeployment};
     use up_rust::test_util::handoff::InMemoryBus;
-    use up_rust::two_mode::{ClassicUri,SendError,SendReport,Subscriber,TransportSetup,TransportSetupExt};
-    let bus=InMemoryBus::with_medium(8,512,1);let setup=TransportSetup::handoff(bus.participant(1)).unwrap();
-    let a=TransportSetup::handoff(bus.participant(2)).unwrap();let b=TransportSetup::handoff(bus.participant(3)).unwrap();
-    let source=address("device",1);let uri=ClassicUri(&source);
-    let prepared=apps::MultiplePublishers::prepare(&PublisherDeployment::new(&setup,&uri,schema::Format::Protobuf)).unwrap();
-    let topic=source.get_resource_uri(schema::TEMPERATURE_RESOURCE);
-    let first=Subscriber::<schema::Reading>::on(&a,topic.clone()).wire(schema::ReadingProtobuf).max_payload(64).build().unwrap();
-    let second=Subscriber::<schema::Reading>::on(&b,topic).wire(schema::ReadingProtobuf).max_payload(64).build().unwrap();
-    let tx=setup.enter_runtime().unwrap();let ar=a.enter_runtime().unwrap();let br=b.enter_runtime().unwrap();let app=prepared.activate(&tx).unwrap();
-    let first=first.activate(&ar).unwrap();let second=second.activate(&br).unwrap();
-    let Err(PublishError::Send(error))=cp_runtime("Busy after first acceptance",||cp_ready(app.publish_readings(&[21,22],101))) else{panic!("missing refusal")};
-    assert_eq!(error.cause(),SendError::Busy);assert_eq!(error.code(),SendError::Busy.code());assert_eq!(error.delivery_report(),Some(SendReport::exact(1,0)));
-    assert_eq!(first.try_recv().unwrap().unwrap().value,21);assert!(first.try_recv().unwrap().is_none());assert!(second.try_recv().unwrap().is_none());
+    use up_rust::two_mode::{
+        ClassicUri, SendError, SendReport, Subscriber, TransportSetup, TransportSetupExt,
+    };
+    let bus = InMemoryBus::with_medium(8, 512, 1);
+    let setup = TransportSetup::handoff(bus.participant(1)).unwrap();
+    let a = TransportSetup::handoff(bus.participant(2)).unwrap();
+    let b = TransportSetup::handoff(bus.participant(3)).unwrap();
+    let source = address("device", 1);
+    let uri = ClassicUri(&source);
+    let prepared = apps::MultiplePublishers::prepare(&PublisherDeployment::new(
+        &setup,
+        &uri,
+        schema::Format::Protobuf,
+    ))
+    .unwrap();
+    let topic = source.get_resource_uri(schema::TEMPERATURE_RESOURCE);
+    let first = Subscriber::<schema::Reading>::on(&a, topic.clone())
+        .wire(schema::ReadingProtobuf)
+        .max_payload(64)
+        .build()
+        .unwrap();
+    let second = Subscriber::<schema::Reading>::on(&b, topic)
+        .wire(schema::ReadingProtobuf)
+        .max_payload(64)
+        .build()
+        .unwrap();
+    let tx = setup.enter_runtime().unwrap();
+    let ar = a.enter_runtime().unwrap();
+    let br = b.enter_runtime().unwrap();
+    let app = prepared.activate(&tx).unwrap();
+    let first = first.activate(&ar).unwrap();
+    let second = second.activate(&br).unwrap();
+    let Err(PublishError::Send(error)) = cp_runtime("Busy after first acceptance", || {
+        cp_ready(app.publish_readings(&[21, 22], 101))
+    }) else {
+        panic!("missing refusal")
+    };
+    assert_eq!(error.cause(), SendError::Busy);
+    assert_eq!(error.code(), SendError::Busy.code());
+    assert_eq!(error.delivery_report(), Some(SendReport::exact(1, 0)));
+    assert_eq!(first.try_recv().unwrap().unwrap().value, 21);
+    assert!(first.try_recv().unwrap().is_none());
+    assert!(second.try_recv().unwrap().is_none());
     // Retry remains an explicit caller decision. The service did not send22/101.
 }
 
 #[test]
 fn cpr2_heap_counter_positive_control_counts_allocations_and_frees() {
-    use up_rust::heap_guard::{HeapWindow,Scope};
-    let w=HeapWindow::open_counts_only(Scope::Enrolled);
-    let value=std::hint::black_box(Box::new([7_u8;64]));drop(std::hint::black_box(value));
-    let r=w.finish();println!("CP allocation/free control: {:?}",r.counts());
-    assert!(r.counts().allocations>=1);assert!(r.counts().deallocations>=1);
+    use up_rust::heap_guard::{HeapWindow, Scope};
+    let w = HeapWindow::open_counts_only(Scope::Enrolled);
+    let value = std::hint::black_box(Box::new([7_u8; 64]));
+    drop(std::hint::black_box(value));
+    let r = w.finish();
+    println!("CP allocation/free control: {:?}", r.counts());
+    assert!(r.counts().allocations >= 1);
+    assert!(r.counts().deallocations >= 1);
 }
 
 #[test]
 fn cpr2_unavailable_receiver_counts_are_explicit() {
     use up_rust::communication::application::PublisherDeployment;
     use up_rust::test_util::carrier::ScriptedHandoff;
-    use up_rust::two_mode::{ClassicUri,Envelope,SendReport,TransportSetup,TransportSetupExt};
-    let (binding, control)=ScriptedHandoff::new(Envelope::NativeWholeFrame);
-    let setup=TransportSetup::handoff(binding).unwrap();let source=address("device",1);let uri=ClassicUri(&source);
-    let prepared=apps::MultiplePublishers::prepare(&PublisherDeployment::new(&setup,&uri,schema::Format::Protobuf)).unwrap();
-    let tx=setup.enter_runtime().unwrap();let app=prepared.activate(&tx).unwrap();
-    assert_eq!(cp_runtime("unavailable receiver counts",||cp_ready(app.temperature.publish_report(&schema::Reading{value:1}))).unwrap(),SendReport::unknown());
+    use up_rust::two_mode::{ClassicUri, Envelope, SendReport, TransportSetup, TransportSetupExt};
+    let (binding, control) = ScriptedHandoff::new(Envelope::NativeWholeFrame);
+    let setup = TransportSetup::handoff(binding).unwrap();
+    let source = address("device", 1);
+    let uri = ClassicUri(&source);
+    let prepared = apps::MultiplePublishers::prepare(&PublisherDeployment::new(
+        &setup,
+        &uri,
+        schema::Format::Protobuf,
+    ))
+    .unwrap();
+    let tx = setup.enter_runtime().unwrap();
+    let app = prepared.activate(&tx).unwrap();
+    assert_eq!(
+        cp_runtime("unavailable receiver counts", || cp_ready(
+            app.temperature
+                .publish_report(&schema::Reading { value: 1 })
+        ))
+        .unwrap(),
+        SendReport::unknown()
+    );
     let _ = control; // Capturing a local send is not observing remote recipients.
 }
 
 /// Fixed stack storage keeps formatter checks inside the runtime heap window.
-struct CpReportText { bytes: [u8; 256], len: usize }
+struct CpReportText {
+    bytes: [u8; 256],
+    len: usize,
+}
 impl CpReportText {
-    fn new() -> Self { Self { bytes: [0; 256], len: 0 } }
-    fn text(&self) -> &str { std::str::from_utf8(&self.bytes[..self.len]).unwrap() }
+    fn new() -> Self {
+        Self {
+            bytes: [0; 256],
+            len: 0,
+        }
+    }
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap()
+    }
 }
 impl std::fmt::Write for CpReportText {
     fn write_str(&mut self, value: &str) -> std::fmt::Result {
@@ -1529,34 +1870,72 @@ fn cpr2_formatter_distinguishes_exact_and_incomplete_counts_without_heap() {
     use up_rust::communication::application::PublishError;
     use up_rust::two_mode::SendReport;
     let mut exact = CpReportText::new();
-    cp_runtime("exact report formatting", || write!(&mut exact, "{}", PublishError::Dropped(SendReport::exact(2, 1)))).unwrap();
-    assert_eq!(exact.text(), "publication accepted by 2 routes; 1 queue-full discards");
+    cp_runtime("exact report formatting", || {
+        write!(
+            &mut exact,
+            "{}",
+            PublishError::Dropped(SendReport::exact(2, 1))
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        exact.text(),
+        "publication accepted by 2 routes; 1 queue-full discards"
+    );
     let mut partial = SendReport::exact(2, 1);
     partial.append(SendReport::unknown());
     let mut incomplete = CpReportText::new();
-    cp_runtime("incomplete report formatting", || write!(&mut incomplete, "{}", PublishError::Dropped(partial))).unwrap();
+    cp_runtime("incomplete report formatting", || {
+        write!(&mut incomplete, "{}", PublishError::Dropped(partial))
+    })
+    .unwrap();
     assert_eq!(incomplete.text(), "publication accepted by at least 2 routes; at least 1 queue-full discards (incomplete counts)");
 }
 
 #[test]
 fn cpr2_report_overflow_preserves_lower_bounds_and_observed_discards() {
     use up_rust::two_mode::SendReport;
-    let (accept, discard, combined, unknown) = cp_runtime("report overflow and unknown composition", || {
-        let mut accept = SendReport::exact(u64::MAX, 1);
-        accept.accepted();
-        let mut discard = SendReport::exact(1, u64::MAX);
-        discard.discarded_full();
-        let mut combined = SendReport::exact(u64::MAX - 1, u64::MAX - 1);
-        combined.append(SendReport::exact(2, 2));
-        let mut unknown = SendReport::exact(4, 3);
-        unknown.append(SendReport::unknown());
-        unknown.accepted();
-        unknown.discarded_full();
-        (accept, discard, combined, unknown)
-    });
-    assert_eq!((accept.delivered, accept.dropped_full, accept.counts_exact), (u64::MAX, 1, false));
-    assert_eq!((discard.delivered, discard.dropped_full, discard.counts_exact), (1, u64::MAX, false));
-    assert_eq!((combined.delivered, combined.dropped_full, combined.counts_exact), (u64::MAX, u64::MAX, false));
-    assert_eq!((unknown.delivered, unknown.dropped_full, unknown.counts_exact), (5, 4, false));
+    let (accept, discard, combined, unknown) =
+        cp_runtime("report overflow and unknown composition", || {
+            let mut accept = SendReport::exact(u64::MAX, 1);
+            accept.accepted();
+            let mut discard = SendReport::exact(1, u64::MAX);
+            discard.discarded_full();
+            let mut combined = SendReport::exact(u64::MAX - 1, u64::MAX - 1);
+            combined.append(SendReport::exact(2, 2));
+            let mut unknown = SendReport::exact(4, 3);
+            unknown.append(SendReport::unknown());
+            unknown.accepted();
+            unknown.discarded_full();
+            (accept, discard, combined, unknown)
+        });
+    assert_eq!(
+        (accept.delivered, accept.dropped_full, accept.counts_exact),
+        (u64::MAX, 1, false)
+    );
+    assert_eq!(
+        (
+            discard.delivered,
+            discard.dropped_full,
+            discard.counts_exact
+        ),
+        (1, u64::MAX, false)
+    );
+    assert_eq!(
+        (
+            combined.delivered,
+            combined.dropped_full,
+            combined.counts_exact
+        ),
+        (u64::MAX, u64::MAX, false)
+    );
+    assert_eq!(
+        (
+            unknown.delivered,
+            unknown.dropped_full,
+            unknown.counts_exact
+        ),
+        (5, 4, false)
+    );
     assert_eq!(SendReport::default(), SendReport::exact(0, 0));
 }

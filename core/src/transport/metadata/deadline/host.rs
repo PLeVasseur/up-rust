@@ -12,7 +12,10 @@ pub(crate) struct CoherentDeadline {
 impl CoherentDeadline {
     pub(crate) fn try_new(config: MonitorConfig, origin_ns: u64) -> Option<Self> {
         let profile = crate::platform::deadline_atomic128::AtomicProfile::admit()?;
-        Some(Self { config, state: HostDeadline::new(config, origin_ns, profile) })
+        Some(Self {
+            config,
+            state: HostDeadline::new(config, origin_ns, profile),
+        })
     }
     #[cfg(test)]
     pub(crate) fn new(config: MonitorConfig, origin_ns: u64) -> Self {

@@ -1,18 +1,21 @@
 //! Permanent MCU worker registrations. No runtime allocation or list removal.
-use super::{device, Exclusion, Native, Platform, PlatformInit, Masked};
+use super::{device, Exclusion, Masked, Native, Platform, PlatformInit};
 use crate::platform::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use crate::platform::prepared::WorkerObservation;
-use crate::transport::{DeadlineServiceEntry, TimingGap};
-use crate::transport::mode::RuntimeCore;
 use crate::transport::deadline_monitor::WaitRequest;
 use crate::transport::deadline_service;
 use crate::transport::error::StartupError;
+use crate::transport::mode::RuntimeCore;
+use crate::transport::{DeadlineServiceEntry, TimingGap};
 
 const PARKED: u32 = 0;
 const ACTIVE: u32 = 1;
 const INACTIVE: u32 = 2;
 
-struct Cursor { previous: u64, next: u64 }
+struct Cursor {
+    previous: u64,
+    next: u64,
+}
 struct Node {
     // Safety invariant: null or a fully initialized permanent shared Node;
     // fixed before HEAD publication, never changed afterwards.
@@ -41,7 +44,9 @@ impl Node {
     /// no mutable reference is produced and the lifetime is never shortened.
     fn core(&self) -> Option<&'static RuntimeCore> {
         let ptr = self.core.load(Ordering::Acquire);
-        if ptr.is_null() { return None; }
+        if ptr.is_null() {
+            return None;
+        }
         // SAFETY: core field invariant supplies aligned initialized static
         // backing; Acquire observes activation's Release. No reset/free exists.
         Some(unsafe { &*ptr })
@@ -52,19 +57,30 @@ impl Node {
 /// ptr is null or one published permanent node. It must not point into setup
 /// storage still being exclusively initialized. Returns only a shared alias.
 unsafe fn node(ptr: *const Node) -> Option<&'static Node> {
-    if ptr.is_null() { None } else {
+    if ptr.is_null() {
+        None
+    } else {
         // SAFETY: caller supplies a published initialized aligned permanent
         // Node with shared-only aliases; no mutation of its ordinary fields.
         Some(unsafe { &*ptr })
     }
 }
 
-pub(crate) struct Worker { node: &'static Node, activated: bool, committed: bool }
+pub(crate) struct Worker {
+    node: &'static Node,
+    activated: bool,
+    committed: bool,
+}
 impl Worker {
-    pub(crate) fn platform(&self) -> &'static dyn Platform { self.node.platform }
+    pub(crate) fn platform(&self) -> &'static dyn Platform {
+        self.node.platform
+    }
     pub(crate) fn observation(&self) -> WorkerObservation {
-        WorkerObservation::Mcu { board: device::BOARD, clock_hz: device::CLOCK_HZ,
-            stack_bytes: super::stack_bytes() }
+        WorkerObservation::Mcu {
+            board: device::BOARD,
+            clock_hz: device::CLOCK_HZ,
+            stack_bytes: super::stack_bytes(),
+        }
     }
     pub(crate) fn activate(&mut self, entry: DeadlineServiceEntry) -> Result<(), TimingGap> {
         if self.activated || self.node.command.load(Ordering::Acquire) != PARKED {
@@ -74,9 +90,19 @@ impl Worker {
         // Only initialized permanent shared input is installed. No callback or
         // reentry occurs between cursor initialization and ACTIVE publication.
         // SAFETY: private copied cursor fields, no callback or escaping borrow.
-        unsafe { self.node.cursor.with(|c| { c.previous = core.activation_sample_ns; }) };
-        self.node.core.compare_exchange(core::ptr::null_mut(),
-            core::ptr::from_ref(core).cast_mut(), Ordering::Release, Ordering::Relaxed)
+        unsafe {
+            self.node.cursor.with(|c| {
+                c.previous = core.activation_sample_ns;
+            })
+        };
+        self.node
+            .core
+            .compare_exchange(
+                core::ptr::null_mut(),
+                core::ptr::from_ref(core).cast_mut(),
+                Ordering::Release,
+                Ordering::Relaxed,
+            )
             .map_err(|_| TimingGap::WorkerActivationFailed)?;
         self.activated = true;
         self.node.command.store(ACTIVE, Ordering::Release);
@@ -84,10 +110,14 @@ impl Worker {
         device::pend();
         Ok(())
     }
-    pub(crate) fn commit(&mut self) { self.committed = true; }
+    pub(crate) fn commit(&mut self) {
+        self.committed = true;
+    }
     pub(crate) fn cancel(&mut self) -> Result<(), TimingGap> {
         if !self.committed {
-            if let Some(core) = self.node.core() { core.shared.cancel_deadline_service(); }
+            if let Some(core) = self.node.core() {
+                core.shared.cancel_deadline_service();
+            }
             self.node.command.store(INACTIVE, Ordering::Release);
             device::pend();
         }
@@ -95,27 +125,44 @@ impl Worker {
     }
 }
 impl Drop for Worker {
-    fn drop(&mut self) { let _ = self.cancel(); }
+    fn drop(&mut self) {
+        let _ = self.cancel();
+    }
 }
 
-pub(crate) fn prepare(memory: &crate::memory::StartupMemory,
-    native: &'static Native, signal: &'static crate::signal::Signal)
-    -> Result<Worker, StartupError>
-{
+pub(crate) fn prepare(
+    memory: &crate::memory::StartupMemory,
+    native: &'static Native,
+    signal: &'static crate::signal::Signal,
+) -> Result<Worker, StartupError> {
     if !super::ready() {
-        return Err(StartupError::InvalidConfig("MCU Native needs the SDK-owned boot entry"));
+        return Err(StartupError::InvalidConfig(
+            "MCU Native needs the SDK-owned boot entry",
+        ));
     }
-    let placed = memory.place(Node { next: core::ptr::null(), core: AtomicPtr::new(core::ptr::null_mut()),
-        command: AtomicU32::new(PARKED), requested: AtomicBool::new(false),
-        cursor: Masked::new(Cursor { previous: 0, next: u64::MAX }),
-        word: signal.service_word(), platform: native.runtime() })?;
+    let placed = memory.place(Node {
+        next: core::ptr::null(),
+        core: AtomicPtr::new(core::ptr::null_mut()),
+        command: AtomicU32::new(PARKED),
+        requested: AtomicBool::new(false),
+        cursor: Masked::new(Cursor {
+            previous: 0,
+            next: u64::MAX,
+        }),
+        word: signal.service_word(),
+        platform: native.runtime(),
+    })?;
     let gate = Exclusion::new();
     let _guard = gate.enter();
     placed.next = HEAD.load(Ordering::Acquire);
     // Consume the exclusive startup reference before publishing any pointer.
     let shared: &'static Node = placed;
     HEAD.store(core::ptr::from_ref(shared).cast_mut(), Ordering::Release);
-    Ok(Worker { node: shared, activated: false, committed: false })
+    Ok(Worker {
+        node: shared,
+        activated: false,
+        committed: false,
+    })
 }
 
 pub(super) fn wake(word: &AtomicU32) {
@@ -152,12 +199,22 @@ pub(super) unsafe fn dispatch() {
                 if let Some(done) = deadline_service::cycle_in::<true>(core, previous) {
                     let due = match done.next {
                         WaitRequest::Until(due) => due,
-                        WaitRequest::ServiceNow => { n.requested.store(true, Ordering::Release); 0 }
+                        WaitRequest::ServiceNow => {
+                            n.requested.store(true, Ordering::Release);
+                            0
+                        }
                     };
                     // SAFETY: only callback-free copied assignments. Dispatcher
                     // nonnesting guarantees no competing cursor update was lost.
-                    unsafe { n.cursor.with(|c| { c.previous = done.oldest_sample_ns; c.next = due; }) };
-                } else { n.command.store(INACTIVE, Ordering::Release); }
+                    unsafe {
+                        n.cursor.with(|c| {
+                            c.previous = done.oldest_sample_ns;
+                            c.next = due;
+                        })
+                    };
+                } else {
+                    n.command.store(INACTIVE, Ordering::Release);
+                }
             }
         }
         ptr = n.next;

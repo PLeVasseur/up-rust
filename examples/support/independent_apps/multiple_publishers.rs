@@ -16,7 +16,9 @@ pub struct MultiplePublishersSetup {
     pressure: PublisherSetup<Reading>,
 }
 impl MultiplePublishers {
-    pub fn prepare(local: &PublisherDeployment<'_, Format>) -> Result<MultiplePublishersSetup, StartupError> {
+    pub fn prepare(
+        local: &PublisherDeployment<'_, Format>,
+    ) -> Result<MultiplePublishersSetup, StartupError> {
         Ok(MultiplePublishersSetup {
             temperature: local.publisher(TEMPERATURE_RESOURCE, PublisherOptions::default())?,
             pressure: local.publisher(PRESSURE_RESOURCE, PublisherOptions::default())?,

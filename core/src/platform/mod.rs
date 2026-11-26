@@ -26,13 +26,19 @@
 pub(crate) mod atomic;
 pub mod context;
 pub(crate) mod exclusion;
-pub(crate) mod progress;
 pub(crate) mod prepared;
+pub(crate) mod progress;
 
-#[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))]
+#[cfg(any(
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
+))]
 #[doc(hidden)]
 pub mod mcu;
-#[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))]
+#[cfg(any(
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
+))]
 pub use mcu::Native;
 
 use crate::platform::atomic::AtomicU32;
@@ -167,13 +173,20 @@ pub trait PlatformInit: Sync {
     /// permanent storage. The opaque result cannot be implemented or constructed
     /// by a safe caller. It is correlated again with this exact setup before arm.
     /// Platform implementations without a worker remain explicitly incomplete.
-    #[allow(clippy::result_large_err, reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator")]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator"
+    )]
     fn prepare_deadline_service(
-        &'static self, _memory: &crate::memory::StartupMemory,
+        &'static self,
+        _memory: &crate::memory::StartupMemory,
         _request: crate::transport::DeadlineServiceRequest,
-    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError> {
+    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError>
+    {
         Err(crate::transport::error::StartupError::DeadlineTiming {
-            gap: crate::transport::TimingGap::BackendMissing, cleanup_code: None })
+            gap: crate::transport::TimingGap::BackendMissing,
+            cleanup_code: None,
+        })
     }
 
     /// Fills `out` with OS entropy. Used once, to seed message-ID generators.
@@ -259,5 +272,13 @@ pub(crate) fn aligned_bounds(
     Ok((start & !mask, end, aligned_end))
 }
 
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_env = "gnu", any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")))]
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+))]
 pub(crate) mod deadline_atomic128;

@@ -49,7 +49,9 @@ use super::envelope::Envelope;
 use super::error::{ReceiveError, RouteDirection};
 use super::mode::RuntimeCore;
 use super::qos::{Overflow, Qos, QosSupport, SendReport};
-use super::{Frame, InitializedTx, LoanError, PreparedTxStorage, ReceiveBudget, SendError, TxFrameLayout};
+use super::{
+    Frame, InitializedTx, LoanError, PreparedTxStorage, ReceiveBudget, SendError, TxFrameLayout,
+};
 use crate::frame::header::RxHeader;
 use crate::uattributes::{PayloadEncoding, UMessageType};
 use crate::ucode::UCode;
@@ -268,17 +270,30 @@ pub struct HandoffFailure {
 impl HandoffFailure {
     /// Refusal before attempting any receiver: exactly zero observed effects.
     pub const fn before_send(refusal: SendRefusal) -> Self {
-        Self { refusal, report: Some(SendReport::exact(0, 0)) }
+        Self {
+            refusal,
+            report: Some(SendReport::exact(0, 0)),
+        }
     }
     /// Refusal with no available observation of receiver effects.
-    pub const fn unknown(refusal: SendRefusal) -> Self { Self { refusal, report: None } }
+    pub const fn unknown(refusal: SendRefusal) -> Self {
+        Self {
+            refusal,
+            report: None,
+        }
+    }
     /// Refusal after the binding recorded the supplied prefix.
     pub const fn after(refusal: SendRefusal, report: SendReport) -> Self {
-        Self { refusal, report: Some(report) }
+        Self {
+            refusal,
+            report: Some(report),
+        }
     }
 }
 impl From<SendRefusal> for HandoffFailure {
-    fn from(refusal: SendRefusal) -> Self { Self::unknown(refusal) }
+    fn from(refusal: SendRefusal) -> Self {
+        Self::unknown(refusal)
+    }
 }
 
 /// A binding's fixed-size setup refusal.
@@ -525,10 +540,16 @@ pub trait BindingSetup: Send + 'static {
 pub trait LendingRuntime: Send + Sync + 'static {
     /// Latched receive fault, sampled before and after an SDK pull. Never clear
     /// PoolRetired or encode it as an empty queue. No allocation or callback.
-    fn receive_fault(&self, route: BindingRoute) -> Option<ReceiveError> { let _ = route; None }
+    fn receive_fault(&self, route: BindingRoute) -> Option<ReceiveError> {
+        let _ = route;
+        None
+    }
     /// Lifetime of this binding route's native pools. A point-in-time observation;
     /// a monitor must run within the deployment's qualified response budget.
-    fn pool_lifetime(&self, route: BindingRoute) -> super::LifetimeState { let _ = route; super::LifetimeState::Healthy }
+    fn pool_lifetime(&self, route: BindingRoute) -> super::LifetimeState {
+        let _ = route;
+        super::LifetimeState::Healthy
+    }
 
     /// Exclusive transmit loan, allowed to borrow this runtime.
     type Tx<'a>: PreparedTxStorage
@@ -602,10 +623,16 @@ pub trait LendingRuntime: Send + Sync + 'static {
 pub trait HandoffRuntime: Send + Sync + 'static {
     /// Latched receive fault, sampled before and after an SDK pull. Never clear
     /// PoolRetired or encode it as an empty queue. No allocation or callback.
-    fn receive_fault(&self, route: BindingRoute) -> Option<ReceiveError> { let _ = route; None }
+    fn receive_fault(&self, route: BindingRoute) -> Option<ReceiveError> {
+        let _ = route;
+        None
+    }
     /// Lifetime of this binding route's native pools. A point-in-time observation;
     /// a monitor must run within the deployment's qualified response budget.
-    fn pool_lifetime(&self, route: BindingRoute) -> super::LifetimeState { let _ = route; super::LifetimeState::Healthy }
+    fn pool_lifetime(&self, route: BindingRoute) -> super::LifetimeState {
+        let _ = route;
+        super::LifetimeState::Healthy
+    }
 
     /// Hands one frame to the transport, copying only what it must.
     ///
@@ -614,7 +641,11 @@ pub trait HandoffRuntime: Send + Sync + 'static {
     /// Reports available acceptance/discard counts. Use `SendReport::unknown()`
     /// when the middleware only reports send acceptance. Never invent a receiver.
     /// On refusal preserve any known prefix in `HandoffFailure`; do not retry it.
-    fn send(&self, route: BindingRoute, frame: OutgoingFrame<'_>) -> Result<SendReport, HandoffFailure>;
+    fn send(
+        &self,
+        route: BindingRoute,
+        frame: OutgoingFrame<'_>,
+    ) -> Result<SendReport, HandoffFailure>;
 
     /// Pull form of receive, for a binding that holds received frames itself.
     ///
@@ -747,9 +778,11 @@ impl RuntimePort {
     /// does not report again. This retains native storage; it adds no unread queue.
     /// Bad safe binding reports can break timing/metrics, never Rust memory safety.
     // [impl->req~ssr-qos-deadline~3]
-    pub fn arrived(&self, route: InboundRoute, sampled: crate::platform::Monotonic)
-        -> Result<(), ReceiveError>
-    {
+    pub fn arrived(
+        &self,
+        route: InboundRoute,
+        sampled: crate::platform::Monotonic,
+    ) -> Result<(), ReceiveError> {
         let inbound = self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?;
         inbound.queue_arrived(sampled);
         Ok(())
@@ -772,18 +805,22 @@ impl RuntimePort {
     /// Delivers an arrival already reported at a binding-owned queue boundary.
     /// Buffered push bindings use this when dequeuing; direct push uses `deliver`.
     /// This avoids a second report at take/admission. No receipt buffer is added.
-    pub fn deliver_after_arrival(&self, route: InboundRoute, frame: InboundFrame<'_>)
-        -> Result<(), ReceiveError>
-    {
+    pub fn deliver_after_arrival(
+        &self,
+        route: InboundRoute,
+        frame: InboundFrame<'_>,
+    ) -> Result<(), ReceiveError> {
         let inbound = self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?;
         inbound.deliver_in(frame, REPORT)
     }
 
     /// Retained counterpart of `deliver_after_arrival`; the original storage owner
     /// is preserved. Its true arrival must already have been reported once.
-    pub fn deliver_frame_after_arrival<F: Frame>(&self, route: InboundRoute, frame: F)
-        -> Result<(), ReceiveError>
-    {
+    pub fn deliver_frame_after_arrival<F: Frame>(
+        &self,
+        route: InboundRoute,
+        frame: F,
+    ) -> Result<(), ReceiveError> {
         let inbound = self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?;
         inbound.deliver_retained_in(super::frame::RetainedFrame::new(frame), REPORT)
     }

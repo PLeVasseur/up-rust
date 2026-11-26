@@ -28,7 +28,7 @@ use up_rust_core::platform::{Monotonic, Platform, PlatformError, PlatformInit, W
 use up_rust_core::transport::binding::{
     BindingRefusal, BindingRoute, BindingSetup, Capabilities, Flow, HandoffRuntime, InboundFrame,
     InboundRoute, LendingRuntime, OutgoingFrame, PayloadBytes, PeerRef, PreparedRoute, ReplyToken,
-    RouteDeclaration, RouteKind, RuntimePort, 
+    RouteDeclaration, RouteKind, RuntimePort,
 };
 use up_rust_core::transport::qos::{QosSupport, SendReport};
 use up_rust_core::transport::{
@@ -310,20 +310,30 @@ impl BindingSetup for HandoffDouble {
 
 impl HandoffRuntime for HandoffRunning {
     fn receive_bounded(
-        &self, route: up_rust::two_mode::BindingRoute, budget: &up_rust::two_mode::ReceiveBudget,
+        &self,
+        route: up_rust::two_mode::BindingRoute,
+        budget: &up_rust::two_mode::ReceiveBudget,
         sink: &mut dyn FnMut(up_rust::two_mode::InboundFrame<'_>) -> up_rust::two_mode::Flow,
     ) -> usize {
         // Explicitly selected sink-visible adapter; no hidden filtering loop.
-        if !budget.try_take() { return 0; }
+        if !budget.try_take() {
+            return 0;
+        }
         self.receive(route, &mut |frame| {
             let flow = sink(frame);
             if matches!(flow, up_rust::two_mode::Flow::Stop) || !budget.try_take() {
                 up_rust::two_mode::Flow::Stop
-            } else { up_rust::two_mode::Flow::Continue }
+            } else {
+                up_rust::two_mode::Flow::Continue
+            }
         })
     }
 
-    fn send(&self, _: BindingRoute, frame: OutgoingFrame<'_>) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
+    fn send(
+        &self,
+        _: BindingRoute,
+        frame: OutgoingFrame<'_>,
+    ) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
         let mut all = frame.metadata.to_vec();
         for chunk in frame.payload.chunks() {
             all.extend_from_slice(chunk);
@@ -438,8 +448,14 @@ impl BindingSetup for LendingDouble {
 
 impl LendingRuntime for LendingRunning {
     // Explicit single-attempt adapter, justified by this retained implementation.
-    fn receive_bounded(&self, route: up_rust::two_mode::BindingRoute, budget: &up_rust::two_mode::ReceiveBudget) -> Option<Self::Rx> {
-        if !budget.try_take() { return None; }
+    fn receive_bounded(
+        &self,
+        route: up_rust::two_mode::BindingRoute,
+        budget: &up_rust::two_mode::ReceiveBudget,
+    ) -> Option<Self::Rx> {
+        if !budget.try_take() {
+            return None;
+        }
         self.receive(route)
     }
 

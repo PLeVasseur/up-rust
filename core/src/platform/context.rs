@@ -93,7 +93,9 @@ impl ContextCell {
     /// A cell outside native work.
     #[must_use]
     pub const fn new() -> Self {
-        Self { active: AtomicBool::new(false) }
+        Self {
+            active: AtomicBool::new(false),
+        }
     }
 
     /// Marks the context inside native work; returns whether it already was.
@@ -156,7 +158,11 @@ impl ContextBackend {
     /// A descriptor.
     #[must_use]
     pub const fn new(name: &'static str, revision: u32, scope: ContextScope) -> Self {
-        Self { name, revision, scope }
+        Self {
+            name,
+            revision,
+            scope,
+        }
     }
 }
 
@@ -242,7 +248,9 @@ impl core::error::Error for ContextInstallError {}
 ///
 /// # Errors
 /// [`ContextInstallError::Conflict`] when another backend governs.
-pub fn install_execution_contexts(facility: &'static ContextFacility) -> Result<(), ContextInstallError> {
+pub fn install_execution_contexts(
+    facility: &'static ContextFacility,
+) -> Result<(), ContextInstallError> {
     imp::install(facility)
 }
 
@@ -287,7 +295,9 @@ pub(crate) struct NativeScope {
 impl NativeScope {
     /// Opens a scope on the calling context.
     pub(crate) fn enter() -> Self {
-        Self { saved: imp::enter() }
+        Self {
+            saved: imp::enter(),
+        }
     }
 
     /// Opens a scope when `native`, for an operation whose route class decides.
@@ -304,7 +314,10 @@ impl Drop for NativeScope {
 
 // ---------------------------------------------------------------- the images
 
-#[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))]
+#[cfg(any(
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
+))]
 mod imp {
     use super::{ContextBackend, ContextCell, ContextFacility, ContextInstallError, ContextScope};
 
@@ -352,9 +365,14 @@ mod imp {
 
 // ---------------------------------------------------------------- hosted
 
-#[cfg(not(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e")))]
+#[cfg(not(any(
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
+)))]
 mod imp {
-    use super::{ContextBackend, ContextCell, ContextFacility, ContextInstallError, ExecutionContexts};
+    use super::{
+        ContextBackend, ContextCell, ContextFacility, ContextInstallError, ExecutionContexts,
+    };
     use crate::platform::atomic::{AtomicPtr, Ordering};
 
     // Safety invariant: null, or a pointer derived from a `&'static
@@ -466,14 +484,22 @@ mod imp {
         /// Nothing was marked: no backend governs, or the context's state was
         /// unavailable when the scope began.
         Nothing,
-        Keys { key: keys::Key, previous: bool },
-        Custom { backend: &'static dyn ExecutionContexts, previous: bool },
+        Keys {
+            key: keys::Key,
+            previous: bool,
+        },
+        Custom {
+            backend: &'static dyn ExecutionContexts,
+            previous: bool,
+        },
     }
 
     pub(super) fn enter() -> Saved {
         match resolve() {
             Resolved::Missing | Resolved::Unknown => Saved::Nothing,
-            Resolved::Keys(key) => keys::enter(key).map_or(Saved::Nothing, |previous| Saved::Keys { key, previous }),
+            Resolved::Keys(key) => {
+                keys::enter(key).map_or(Saved::Nothing, |previous| Saved::Keys { key, previous })
+            }
             Resolved::Custom(backend) => {
                 let mut previous = None;
                 let mut visited = false;
@@ -483,7 +509,10 @@ mod imp {
                         previous = cell.map(ContextCell::enter);
                     }
                 });
-                previous.map_or(Saved::Nothing, |previous| Saved::Custom { backend, previous })
+                previous.map_or(Saved::Nothing, |previous| Saved::Custom {
+                    backend,
+                    previous,
+                })
             }
         }
     }
@@ -533,7 +562,10 @@ mod imp {
     /// 2.40 (`nptl/descr.h`, `nptl/pthread_setspecific.c`) keeps keys below
     /// `PTHREAD_KEY_2NDLEVEL_SIZE` (32) in the thread descriptor's first block
     /// and allocates a second-level block only for larger keys.
-    #[cfg(any(all(target_os = "macos", target_pointer_width = "64"), all(target_os = "linux", target_env = "gnu")))]
+    #[cfg(any(
+        all(target_os = "macos", target_pointer_width = "64"),
+        all(target_os = "linux", target_env = "gnu")
+    ))]
     mod keys {
         use core::ffi::{c_int, c_void};
 
@@ -547,7 +579,10 @@ mod imp {
 
         #[cfg_attr(target_os = "linux", link(name = "pthread"))]
         unsafe extern "C" {
-            fn pthread_key_create(key: *mut Key, destructor: Option<unsafe extern "C" fn(*mut c_void)>) -> c_int;
+            fn pthread_key_create(
+                key: *mut Key,
+                destructor: Option<unsafe extern "C" fn(*mut c_void)>,
+            ) -> c_int;
             fn pthread_key_delete(key: Key) -> c_int;
             fn pthread_getspecific(key: Key) -> *mut c_void;
             fn pthread_setspecific(key: Key, value: *const c_void) -> c_int;
@@ -556,7 +591,8 @@ mod imp {
         pub(in super::super) const BACKEND: ContextBackend =
             ContextBackend::new("up-rust-core/pthread-key", 1, ContextScope::OsThread);
 
-        pub(in super::super) static BUILTIN: ContextFacility = ContextFacility::new(&super::Builtin);
+        pub(in super::super) static BUILTIN: ContextFacility =
+            ContextFacility::new(&super::Builtin);
 
         const NO_KEY: usize = usize::MAX;
         /// glibc's first block of per-thread keys (`PTHREAD_KEY_2NDLEVEL_SIZE`).
@@ -598,7 +634,9 @@ mod imp {
             // permitted and registers none. A C function: it does not unwind.
             let status = unsafe { pthread_key_create(&raw mut created, None) };
             if status != 0 {
-                return Err("pthread_key_create failed, so no execution-context backend can govern");
+                return Err(
+                    "pthread_key_create failed, so no execution-context backend can govern",
+                );
             }
             #[cfg(target_os = "linux")]
             if created >= FIRST_BLOCK_KEYS {
@@ -613,7 +651,10 @@ mod imp {
             if raw == NO_KEY {
                 return Err("pthread key out of range");
             }
-            if KEY.compare_exchange(NO_KEY, raw, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            if KEY
+                .compare_exchange(NO_KEY, raw, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
                 // Another setup published its key first: that one is used.
                 // SAFETY: as above; this key was never published.
                 let _ = unsafe { pthread_key_delete(created) };
@@ -648,7 +689,11 @@ mod imp {
         }
 
         pub(super) fn restore(key: Key, previous: bool) {
-            let value = if previous { active() } else { core::ptr::null() };
+            let value = if previous {
+                active()
+            } else {
+                core::ptr::null()
+            };
             // SAFETY: as in `enter`.
             if unsafe { pthread_setspecific(key, value) } != 0 {
                 DEGRADED.store(true, Ordering::Relaxed);
@@ -657,7 +702,10 @@ mod imp {
     }
 
     /// No built-in backend on this target: an installed one must govern.
-    #[cfg(not(any(all(target_os = "macos", target_pointer_width = "64"), all(target_os = "linux", target_env = "gnu"))))]
+    #[cfg(not(any(
+        all(target_os = "macos", target_pointer_width = "64"),
+        all(target_os = "linux", target_env = "gnu")
+    )))]
     mod keys {
         use super::super::{ContextBackend, ContextFacility, ContextScope};
 
@@ -667,7 +715,8 @@ mod imp {
         pub(in super::super) const BACKEND: ContextBackend =
             ContextBackend::new("up-rust-core/none", 0, ContextScope::OsThread);
 
-        pub(in super::super) static BUILTIN: ContextFacility = ContextFacility::new(&super::Builtin);
+        pub(in super::super) static BUILTIN: ContextFacility =
+            ContextFacility::new(&super::Builtin);
 
         pub(super) fn key() -> Option<Key> {
             None
@@ -698,9 +747,9 @@ mod tests {
     extern crate std;
 
     use super::{
-        admit_native_route, inside_native_work, install_execution_contexts, installed_execution_contexts,
-        ContextBackend, ContextCell, ContextFacility, ContextInstallError, ContextScope, ExecutionContexts,
-        NativeScope,
+        admit_native_route, inside_native_work, install_execution_contexts,
+        installed_execution_contexts, ContextBackend, ContextCell, ContextFacility,
+        ContextInstallError, ContextScope, ExecutionContexts, NativeScope,
     };
 
     fn admitted() {
@@ -717,13 +766,19 @@ mod tests {
             let _inner = NativeScope::enter();
             assert!(inside_native_work());
         }
-        assert!(inside_native_work(), "an inner scope's end never ends the outer one");
+        assert!(
+            inside_native_work(),
+            "an inner scope's end never ends the outer one"
+        );
         let unwound = std::panic::catch_unwind(|| {
             let _nested = NativeScope::enter();
             panic!("caller code unwinds inside a nested scope");
         });
         assert!(unwound.is_err());
-        assert!(inside_native_work(), "the nested scope restored its own previous state");
+        assert!(
+            inside_native_work(),
+            "the nested scope restored its own previous state"
+        );
         drop(outer);
         assert!(!inside_native_work());
         assert!(NativeScope::enter_if(false).is_none());
@@ -733,11 +788,17 @@ mod tests {
             panic!("caller code unwinds inside the outermost scope");
         });
         assert!(unwound.is_err());
-        assert!(!inside_native_work(), "the outermost scope restored the outside state");
+        assert!(
+            !inside_native_work(),
+            "the outermost scope restored the outside state"
+        );
     }
 
     // The image backends have one application context by premise.
-    #[cfg(not(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e")))]
+    #[cfg(not(any(
+        up_rust_native32_model = "cortex-m7-an500",
+        up_rust_native32_model = "riscv32-sifive-e"
+    )))]
     #[test]
     fn another_thread_is_outside_while_a_scope_is_open_here() {
         admitted();
@@ -754,7 +815,10 @@ mod tests {
         .join()
         .expect("the other thread");
         assert_eq!(elsewhere, (false, true, false));
-        assert!(inside_native_work(), "the other thread's scope did not touch this one");
+        assert!(
+            inside_native_work(),
+            "the other thread's scope did not touch this one"
+        );
         drop(scope);
         assert!(!inside_native_work());
     }
@@ -793,9 +857,19 @@ mod tests {
         assert_eq!(admit_native_route(), Ok(()), "admission is idempotent");
         assert_eq!(
             install_execution_contexts(&OTHER),
-            Err(ContextInstallError::Conflict { installed: governing })
+            Err(ContextInstallError::Conflict {
+                installed: governing
+            })
         );
-        assert_eq!(install_execution_contexts(&GOVERNING), Ok(()), "an equal descriptor is the same backend");
-        assert_eq!(installed_execution_contexts(), Some(governing), "nothing was replaced");
+        assert_eq!(
+            install_execution_contexts(&GOVERNING),
+            Ok(()),
+            "an equal descriptor is the same backend"
+        );
+        assert_eq!(
+            installed_execution_contexts(),
+            Some(governing),
+            "nothing was replaced"
+        );
     }
 }

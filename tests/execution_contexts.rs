@@ -24,7 +24,11 @@
 //! intact, which the serialized calls and native sends here exercise.
 
 // Auto-discovered: gated on the features the native routes need.
-#![cfg(all(feature = "test-util", feature = "zero-copy-transport", feature = "native-identity"))]
+#![cfg(all(
+    feature = "test-util",
+    feature = "zero-copy-transport",
+    feature = "native-identity"
+))]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -66,7 +70,8 @@ thread_local! {
     static CELL: ContextCell = const { ContextCell::new() };
 }
 
-const DESCRIPTOR: ContextBackend = ContextBackend::new("test/thread-local", 1, ContextScope::OsThread);
+const DESCRIPTOR: ContextBackend =
+    ContextBackend::new("test/thread-local", 1, ContextScope::OsThread);
 
 /// A thread-local backend whose answers the test can make dishonest.
 struct TestContexts;
@@ -207,9 +212,16 @@ fn invoke_inside_a_native_send(world: &World, id: u32) -> Result<(), CallError> 
 /// A whole serialized round trip outside native work.
 fn round_trip(world: &World, id: u32) -> Result<DoorState, CallError> {
     let mut call = world.client.invoke(&DoorState { id, open: 0 })?;
-    let request = world.server.try_recv().expect("receive").expect("the request");
+    let request = world
+        .server
+        .try_recv()
+        .expect("receive")
+        .expect("the request");
     request
-        .respond(&DoorState { id: id + 100, open: 1 })
+        .respond(&DoorState {
+            id: id + 100,
+            open: 1,
+        })
         .expect("respond");
     let response = call.try_response()?.map(|reply| *reply);
     Ok(response.expect("the response"))
@@ -227,13 +239,23 @@ fn drain_server(world: &World) {
 /// One test, so that installation happens first in this process.
 #[test]
 fn an_installed_backend_governs_and_every_backend_answer_keeps_ownership_intact() {
-    assert_eq!(installed_execution_contexts(), None, "nothing governs before installation");
+    assert_eq!(
+        installed_execution_contexts(),
+        None,
+        "nothing governs before installation"
+    );
     assert_eq!(install_execution_contexts(&FACILITY), Ok(()));
     assert_eq!(installed_execution_contexts(), Some(DESCRIPTOR));
-    assert_eq!(install_execution_contexts(&FACILITY), Ok(()), "installing it again is a no-op");
+    assert_eq!(
+        install_execution_contexts(&FACILITY),
+        Ok(()),
+        "installing it again is a no-op"
+    );
     assert_eq!(
         install_execution_contexts(&OTHER),
-        Err(ContextInstallError::Conflict { installed: DESCRIPTOR }),
+        Err(ContextInstallError::Conflict {
+            installed: DESCRIPTOR
+        }),
         "a different backend is refused"
     );
     let world = world();
@@ -246,8 +268,14 @@ fn an_installed_backend_governs_and_every_backend_answer_keeps_ownership_intact(
     // Honest: the nested serialized invoke is refused by name, and the same
     // invoke outside native work completes.
     let visits = VISITS.load(Ordering::Relaxed);
-    assert_eq!(invoke_inside_a_native_send(&world, 1), Err(CallError::InsideNativeWork));
-    assert!(VISITS.load(Ordering::Relaxed) > visits, "the SDK consulted the backend");
+    assert_eq!(
+        invoke_inside_a_native_send(&world, 1),
+        Err(CallError::InsideNativeWork)
+    );
+    assert!(
+        VISITS.load(Ordering::Relaxed) > visits,
+        "the SDK consulted the backend"
+    );
     assert_eq!(round_trip(&world, 2), Ok(DoorState { id: 102, open: 1 }));
 
     // No cell, or no visit at all: the state is unknown, treated as inside.
@@ -255,17 +283,32 @@ fn an_installed_backend_governs_and_every_backend_answer_keeps_ownership_intact(
     // SDK stays usable once the backend answers again.
     for mode in [ABSENT, SILENT] {
         MODE.store(mode, Ordering::Relaxed);
-        assert_eq!(invoke_inside_a_native_send(&world, 3), Err(CallError::InsideNativeWork));
-        assert_eq!(round_trip(&world, 4), Err(CallError::InsideNativeWork), "mode {mode}");
+        assert_eq!(
+            invoke_inside_a_native_send(&world, 3),
+            Err(CallError::InsideNativeWork)
+        );
+        assert_eq!(
+            round_trip(&world, 4),
+            Err(CallError::InsideNativeWork),
+            "mode {mode}"
+        );
         MODE.store(HONEST, Ordering::Relaxed);
-        assert_eq!(round_trip(&world, 5), Ok(DoorState { id: 105, open: 1 }), "mode {mode}");
+        assert_eq!(
+            round_trip(&world, 5),
+            Ok(DoorState { id: 105, open: 1 }),
+            "mode {mode}"
+        );
     }
 
     // Two visits: only the first is used, here a fresh cell the SDK never
     // sees again. The backend misleads the SDK into running the nested invoke
     // inside native work: wrong timing, ownership intact.
     MODE.store(TWICE, Ordering::Relaxed);
-    assert_eq!(invoke_inside_a_native_send(&world, 6), Ok(()), "the misled SDK ran it");
+    assert_eq!(
+        invoke_inside_a_native_send(&world, 6),
+        Ok(()),
+        "the misled SDK ran it"
+    );
     MODE.store(HONEST, Ordering::Relaxed);
     drain_server(&world);
     assert_eq!(round_trip(&world, 7), Ok(DoorState { id: 107, open: 1 }));
@@ -296,11 +339,22 @@ fn an_installed_backend_governs_and_every_backend_answer_keeps_ownership_intact(
             "the shared cell couples this thread to the other's native send"
         );
         let _ = release.send(());
-        assert!(sender.join().expect("the sender thread"), "the other native send completed");
+        assert!(
+            sender.join().expect("the sender thread"),
+            "the other native send completed"
+        );
     });
     while world.subscriber.try_recv().expect("receive").is_some() {}
-    assert_eq!(round_trip(&world, 10), Ok(DoorState { id: 110, open: 1 }), "the shared cell was restored");
+    assert_eq!(
+        round_trip(&world, 10),
+        Ok(DoorState { id: 110, open: 1 }),
+        "the shared cell was restored"
+    );
     MODE.store(HONEST, Ordering::Relaxed);
     assert_eq!(round_trip(&world, 11), Ok(DoorState { id: 111, open: 1 }));
-    assert_eq!(installed_execution_contexts(), Some(DESCRIPTOR), "never replaced");
+    assert_eq!(
+        installed_execution_contexts(),
+        Some(DESCRIPTOR),
+        "never replaced"
+    );
 }

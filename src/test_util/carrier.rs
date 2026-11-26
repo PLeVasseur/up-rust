@@ -400,24 +400,36 @@ pub struct ScriptedRunning {
 
 impl HandoffRuntime for ScriptedRunning {
     fn receive_bounded(
-        &self, route: crate::two_mode::BindingRoute, budget: &crate::two_mode::ReceiveBudget,
+        &self,
+        route: crate::two_mode::BindingRoute,
+        budget: &crate::two_mode::ReceiveBudget,
         sink: &mut dyn FnMut(crate::two_mode::InboundFrame<'_>) -> crate::two_mode::Flow,
     ) -> usize {
         // Explicitly selected sink-visible adapter; no hidden filtering loop.
-        if !budget.try_take() { return 0; }
+        if !budget.try_take() {
+            return 0;
+        }
         self.receive(route, &mut |frame| {
             let flow = sink(frame);
             if matches!(flow, crate::two_mode::Flow::Stop) || !budget.try_take() {
                 crate::two_mode::Flow::Stop
-            } else { crate::two_mode::Flow::Continue }
+            } else {
+                crate::two_mode::Flow::Continue
+            }
         })
     }
 
-    fn send(&self, _route: BindingRoute, frame: OutgoingFrame<'_>) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
+    fn send(
+        &self,
+        _route: BindingRoute,
+        frame: OutgoingFrame<'_>,
+    ) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
         let busy = self.shared.busy_sends.load(Ordering::SeqCst);
         if busy > 0 {
             self.shared.busy_sends.store(busy - 1, Ordering::SeqCst);
-            return Err(up_rust_core::transport::HandoffFailure::before_send(SendRefusal::Busy));
+            return Err(up_rust_core::transport::HandoffFailure::before_send(
+                SendRefusal::Busy,
+            ));
         }
         let mut capture = lock(&self.shared.capture);
         let capture = &mut *capture;

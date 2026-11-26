@@ -121,7 +121,11 @@ impl RequestLimits {
     /// Limits of `Layout` alone, with zero-size requests accepted.
     #[must_use]
     pub const fn layout_only() -> Self {
-        Self { max_size: None, max_alignment: None, zero_size: true }
+        Self {
+            max_size: None,
+            max_alignment: None,
+            zero_size: true,
+        }
     }
 
     /// These limits with a largest accepted request.
@@ -315,18 +319,25 @@ impl ResourcePolicy {
     }
 
     /// As [`Self::state`], with what is missing where the fact is unknown.
-    pub(crate) fn state_with_missing(&self, guarantee: ValueGuarantee) -> (GuaranteeState, Option<&'static str>) {
+    pub(crate) fn state_with_missing(
+        &self,
+        guarantee: ValueGuarantee,
+    ) -> (GuaranteeState, Option<&'static str>) {
         match guarantee {
             ValueGuarantee::NoPanicDestruction => match self.failure {
                 PolicyFact::Stated(Failure::Never) => (GuaranteeState::Declared, None),
-                PolicyFact::Stated(Failure::MayPanic) => {
-                    (GuaranteeState::Contradicted("a destruction or release can panic"), None)
-                }
-                PolicyFact::Stated(Failure::MayEndProcess) => {
-                    (GuaranteeState::Contradicted("a destruction or release can end the process"), None)
-                }
+                PolicyFact::Stated(Failure::MayPanic) => (
+                    GuaranteeState::Contradicted("a destruction or release can panic"),
+                    None,
+                ),
+                PolicyFact::Stated(Failure::MayEndProcess) => (
+                    GuaranteeState::Contradicted("a destruction or release can end the process"),
+                    None,
+                ),
                 PolicyFact::Stated(Failure::MayPanicOrEndProcess) => (
-                    GuaranteeState::Contradicted("a destruction or release can panic or end the process"),
+                    GuaranteeState::Contradicted(
+                        "a destruction or release can panic or end the process",
+                    ),
                     None,
                 ),
                 PolicyFact::Unknown(missing) => (GuaranteeState::Unestablished, Some(missing)),
@@ -347,15 +358,17 @@ impl ResourcePolicy {
             },
             ValueGuarantee::RecoverableAllocation => match self.exhaustion {
                 PolicyFact::Stated(Exhaustion::Refused) => (GuaranteeState::Declared, None),
-                PolicyFact::Stated(Exhaustion::EndsProcess) => {
-                    (GuaranteeState::Contradicted("exhaustion can end the process"), None)
-                }
+                PolicyFact::Stated(Exhaustion::EndsProcess) => (
+                    GuaranteeState::Contradicted("exhaustion can end the process"),
+                    None,
+                ),
                 PolicyFact::Stated(Exhaustion::Panics) => {
                     (GuaranteeState::Contradicted("exhaustion can panic"), None)
                 }
-                PolicyFact::Stated(Exhaustion::PanicsOrEndsProcess) => {
-                    (GuaranteeState::Contradicted("exhaustion can panic or end the process"), None)
-                }
+                PolicyFact::Stated(Exhaustion::PanicsOrEndsProcess) => (
+                    GuaranteeState::Contradicted("exhaustion can panic or end the process"),
+                    None,
+                ),
                 PolicyFact::Unknown(missing) => (GuaranteeState::Unestablished, Some(missing)),
             },
         }
@@ -455,7 +468,11 @@ impl BindingResources {
     /// allocation policy.
     #[must_use]
     pub const fn new(release: FrameRelease) -> Self {
-        Self { release, allocation: None, record: "" }
+        Self {
+            release,
+            allocation: None,
+            record: "",
+        }
     }
 
     /// This declaration with the policy of the binding's own allocation.

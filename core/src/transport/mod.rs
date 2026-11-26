@@ -35,34 +35,36 @@ use crate::frame::header::{UFrameHeaderError, WrittenHeader};
 use crate::ucode::UCode;
 use crate::wire::WireError;
 
-pub(crate) mod decoded;
 pub(crate) mod deadline_monitor;
 pub(crate) mod deadline_service;
 mod deadline_timing;
+pub(crate) mod decoded;
 pub use deadline_service::{DeadlineServiceEntry, DeadlineServiceRequest, PreparedDeadlineService};
-pub use deadline_timing::{ArrivalTiming, CounterReadContract, DeadlineConfiguration, DeadlineTimingReport,
-    ServiceRoute, TimingEvidencePins, TimingGap, TimingIdentity, TimingStatus, ValidatedJ};
+pub use deadline_timing::{
+    ArrivalTiming, CounterReadContract, DeadlineConfiguration, DeadlineTimingReport, ServiceRoute,
+    TimingEvidencePins, TimingGap, TimingIdentity, TimingStatus, ValidatedJ,
+};
 pub mod binding;
-mod receive_budget;
 pub mod carrier;
 pub mod envelope;
 pub mod error;
 pub mod frame;
+pub mod ids;
 #[doc(hidden)]
 pub mod local;
 mod metadata;
-pub mod ids;
+mod receive_budget;
 #[doc(hidden)]
 #[cfg(up_rust_test_hooks)]
 pub use metadata::__native32_records_control;
 pub mod inbound;
 pub mod mode;
+pub mod pool;
 pub mod qos;
 pub mod report;
 pub mod resource;
 pub mod rpc;
 pub mod slots;
-pub mod pool;
 pub use pool::{LifetimePolicy, LifetimeState, PoolError};
 mod strict;
 pub mod waiver;
@@ -77,15 +79,15 @@ pub(crate) mod tests;
 /// path, where `super::` names their own crate root (TEST-PRE-001).
 #[cfg(test)]
 pub(crate) mod test_access {
-    pub(crate) use super::{deadline_monitor::MonitorConfig, deadline_timing::ArmedDeadline,
-        metadata::CoherentDeadline};
+    pub(crate) use super::{
+        deadline_monitor::MonitorConfig, deadline_timing::ArmedDeadline, metadata::CoherentDeadline,
+    };
 }
 
-pub use receive_budget::ReceiveBudget;
 pub use binding::{
-    BindingRefusal, BindingRoute, BindingSetup, Capabilities, Flow, HandoffRuntime, InboundFrame,
-    InboundRoute, LendingRuntime, OutgoingFrame, PayloadBytes, PeerLossOutcome, PeerRef, PreparedRoute, ReplyToken,
-    RouteDeclaration, RouteKind, RuntimePort, SendRefusal, HandoffFailure,
+    BindingRefusal, BindingRoute, BindingSetup, Capabilities, Flow, HandoffFailure, HandoffRuntime,
+    InboundFrame, InboundRoute, LendingRuntime, OutgoingFrame, PayloadBytes, PeerLossOutcome,
+    PeerRef, PreparedRoute, ReplyToken, RouteDeclaration, RouteKind, RuntimePort, SendRefusal,
 };
 pub use carrier::{
     CarriedFrame, CarriedWire, CarrierRoute, EgressRoute, IngressRoute, ParkedFrame,
@@ -107,6 +109,7 @@ pub use mode::{
 pub use qos::{
     check_qos, Deadline, Overflow, Qos, QosRefused, QosSetting, QosSupport, Reliability, SendReport,
 };
+pub use receive_budget::ReceiveBudget;
 pub use report::{
     Contributor, ContributorState, Contributors, DeadlineReport, DecodedValues, GuaranteeBasis,
     GuaranteeCounts, GuaranteeState, GuaranteeSummary, ProviderPolicy, RouteAllocation,
@@ -115,7 +118,7 @@ pub use report::{
 };
 pub use resource::{
     BindingResources, Contexts, Exhaustion, Failure, FrameRelease, PolicyFact, ReleaseWaiting,
-    RequestLimits, ResourcePolicy, Resizing, Retention, Waiting,
+    RequestLimits, Resizing, ResourcePolicy, Retention, Waiting,
 };
 pub use rpc::{Call, CallTable, Reply};
 pub use waiver::{Deviation, DeviationKind, HeapOperation, RuntimePermit, RuntimeWaiver};
@@ -340,7 +343,11 @@ impl SendError {
     }
     /// Available prefix effects. None is no supplied report, never proof of zero.
     pub fn delivery_report(self) -> Option<SendReport> {
-        if let Self::PartialHandoff { report, .. } = self { Some(report) } else { None }
+        if let Self::PartialHandoff { report, .. } = self {
+            Some(report)
+        } else {
+            None
+        }
     }
 
     /// The uProtocol status code for this refusal. Heap-free.
@@ -350,8 +357,9 @@ impl SendError {
             Self::PartialHandoff { .. } => self.cause().code(),
             // A closed, foreign or invalid route is a precondition failure, not
             // exhausted capacity (RSR-09); retrying the same route cannot succeed.
-            Self::PoolRetired
-            | Self::Loan(LoanError::PoolRetired | LoanError::InvalidRoute) => UCode::FailedPrecondition,
+            Self::PoolRetired | Self::Loan(LoanError::PoolRetired | LoanError::InvalidRoute) => {
+                UCode::FailedPrecondition
+            }
             // Explicit loan variants, no wildcard: a new LoanError variant must
             // be classified here. SlotTooSmall keeps its capacity meaning.
             Self::SlotsExhausted
@@ -384,8 +392,12 @@ impl SendError {
 impl fmt::Display for SendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PartialHandoff { report, .. } => write!(f, "{}; prior delivery report: {:?}", self.cause(), report),
-            Self::PoolRetired => f.write_str("pool incarnation retired; use qualified supervisor recovery"),
+            Self::PartialHandoff { report, .. } => {
+                write!(f, "{}; prior delivery report: {:?}", self.cause(), report)
+            }
+            Self::PoolRetired => {
+                f.write_str("pool incarnation retired; use qualified supervisor recovery")
+            }
             Self::Loan(error) => write!(f, "transmit loan failed: {error}"),
             Self::TokenTooLong => f.write_str("token exceeds route capacity"),
             Self::TokenNotAllowed => f.write_str("route does not accept tokens"),

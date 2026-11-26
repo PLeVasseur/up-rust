@@ -1,9 +1,9 @@
 //! Prepared fixtures; NOT COMPILED OR RUN. Uses std only for test concurrency.
 extern crate std;
 
+use super::*;
 #[cfg(test)]
 use crate::test_support::FixtureResult as _;
-use super::*;
 
 fn monitor(deadline_ns: u64, now_ns: u64) -> DeadlineMonitor {
     DeadlineMonitor::new(MonitorConfig::new(deadline_ns, 0).require_fixture(), now_ns)
@@ -11,10 +11,22 @@ fn monitor(deadline_ns: u64, now_ns: u64) -> DeadlineMonitor {
 
 #[test]
 fn setup_rejects_unrepresentable_or_unapproved_enabled_deadlines() {
-    assert_eq!(MonitorConfig::new(0, 0), Err(SetupError::DeadlineBelowMinimum));
-    assert_eq!(MonitorConfig::new(1023, 0), Err(SetupError::DeadlineBelowMinimum));
-    assert_eq!(MonitorConfig::new(1024, 1025), Err(SetupError::LatencyExceedsDeadline));
-    assert_eq!(MonitorConfig::new(u64::MAX, 1), Err(SetupError::ThresholdOverflow));
+    assert_eq!(
+        MonitorConfig::new(0, 0),
+        Err(SetupError::DeadlineBelowMinimum)
+    );
+    assert_eq!(
+        MonitorConfig::new(1023, 0),
+        Err(SetupError::DeadlineBelowMinimum)
+    );
+    assert_eq!(
+        MonitorConfig::new(1024, 1025),
+        Err(SetupError::LatencyExceedsDeadline)
+    );
+    assert_eq!(
+        MonitorConfig::new(u64::MAX, 1),
+        Err(SetupError::ThresholdOverflow)
+    );
     assert!(MonitorConfig::new(1024, 1024).is_ok());
     // Route-level None is disabled; not a fabricated enabled zero interval.
     let disabled: Option<DeadlineMonitor> = None;
@@ -138,10 +150,15 @@ fn counted_silence_survives_multiple_full_tick_wraps_with_servicing() {
 fn stale_cas_recomputes_against_winning_arrival_instead_of_double_counting() {
     let m = monitor(1024, 0);
     let old = m.word.load(Ordering::Relaxed);
-    let (proposed, count) = m.transition(old, 1025, Observation::Check).require_fixture();
+    let (proposed, count) = m
+        .transition(old, 1025, Observation::Check)
+        .require_fixture();
     assert!(count);
     assert!(m.arrival(1025));
-    assert!(m.word.compare_exchange(old, proposed, Ordering::Relaxed, Ordering::Relaxed).is_err());
+    assert!(m
+        .word
+        .compare_exchange(old, proposed, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err());
     assert!(!m.check(1025));
 }
 
@@ -149,9 +166,14 @@ fn stale_cas_recomputes_against_winning_arrival_instead_of_double_counting() {
 fn stale_check_cas_cannot_overwrite_a_newer_sample() {
     let m = monitor(1024, 0);
     let old = m.word.load(Ordering::Relaxed);
-    let (proposed, _) = m.transition(old, 1025, Observation::Check).require_fixture();
+    let (proposed, _) = m
+        .transition(old, 1025, Observation::Check)
+        .require_fixture();
     assert!(m.arrival(2000));
-    assert!(m.word.compare_exchange(old, proposed, Ordering::Relaxed, Ordering::Relaxed).is_err());
+    assert!(m
+        .word
+        .compare_exchange(old, proposed, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err());
     assert!(!m.check(1025));
     assert_eq!(m.word.load(Ordering::Relaxed), 2000);
 }
@@ -161,9 +183,18 @@ fn competing_arrival_and_check_assign_one_increment_for_the_same_gap() {
     let m = monitor(1024, 0);
     let barrier = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
-        let left = scope.spawn(|| { barrier.wait(); m.arrival(1025) });
-        let right = scope.spawn(|| { barrier.wait(); m.check(1025) });
-        assert_eq!(u32::from(left.join().require_fixture()) + u32::from(right.join().require_fixture()), 1);
+        let left = scope.spawn(|| {
+            barrier.wait();
+            m.arrival(1025)
+        });
+        let right = scope.spawn(|| {
+            barrier.wait();
+            m.check(1025)
+        });
+        assert_eq!(
+            u32::from(left.join().require_fixture()) + u32::from(right.join().require_fixture()),
+            1
+        );
     });
 }
 
@@ -177,7 +208,10 @@ fn startup_exclusive_arm_and_large_report_preserve_full_values() {
     assert_eq!(report.inner_wait_from_sample_ns, u64::MAX);
     assert_eq!(report.quantum_ns, 1_u64 << 53);
     assert_eq!(report.completed_sample_max_age_ns, 1_u128 << 82);
-    assert_eq!(report.pending_observation_limit_ns, ((1_u128 << 28) - 1) * (1_u128 << 53) + 1);
+    assert_eq!(
+        report.pending_observation_limit_ns,
+        ((1_u128 << 28) - 1) * (1_u128 << 53) + 1
+    );
     assert!(report.detection_bound_ns > u128::from(u64::MAX));
 }
 
@@ -188,7 +222,10 @@ fn pending_physical_limit_preserves_strict_ticks_for_every_selected_quantum_phas
         let report = config.report();
         let q = report.quantum_ns;
         let max_delay = (u64::from(PAST_OFFSET) - 1) * q;
-        assert_eq!(report.pending_observation_limit_ns, u128::from(max_delay) + 1);
+        assert_eq!(
+            report.pending_observation_limit_ns,
+            u128::from(max_delay) + 1
+        );
         for phase in 0..q {
             let m = DeadlineMonitor::new(config, 0);
             let refresh = u64::from(REFRESH_AGE) * q;
@@ -218,7 +255,10 @@ fn wait_is_anchored_to_service_sample_including_prior_and_next_pass_time() {
     let mut counts = 0;
     for _ in 0..8 {
         let deadline = config.inner_service_deadline_ns(sample);
-        assert_eq!(config.inner_wait_budget_ns(sample, completed), deadline - completed);
+        assert_eq!(
+            config.inner_wait_budget_ns(sample, completed),
+            deadline - completed
+        );
         // Bounded dispatch/wake/pass latency. Old sample remains fresh through
         // completion; completion itself is NOT the next timing origin.
         let next_sample = deadline + 20;

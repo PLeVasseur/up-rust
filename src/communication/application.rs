@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 /// The same bounded application publisher implementation on host and MCU.
 pub use up_rust_application::application::{
-    PublishError, Publisher, PublisherDeployment, PublisherMapping,
-    PublisherOptions, PublisherSetup,
+    PublishError, Publisher, PublisherDeployment, PublisherMapping, PublisherOptions,
+    PublisherSetup,
 };
 
 use super::typed::SubscriptionLocal;
@@ -146,7 +146,9 @@ impl std::fmt::Debug for Deployment {
 }
 impl<P> std::fmt::Debug for LegacyPublisher<P> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("LegacyPublisher").finish_non_exhaustive()
+        formatter
+            .debug_struct("LegacyPublisher")
+            .finish_non_exhaustive()
     }
 }
 impl<P> std::fmt::Debug for Notifier<P> {

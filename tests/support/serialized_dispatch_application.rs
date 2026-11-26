@@ -1,7 +1,7 @@
 //! Explicit legacy owned-carriage compatibility control. Publisher annotations
 //! use LegacyPublisher; this is not a common bounded-core migration.
 use super::*;
-use up_rust::communication::application::{Deployment, Encoder, PublishOptions, LegacyPublisher};
+use up_rust::communication::application::{Deployment, Encoder, LegacyPublisher, PublishOptions};
 use up_rust::wire::{UFrameFieldsMetadataCodec, FORMAT_VERSION};
 
 struct EmptyPayload;

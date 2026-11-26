@@ -271,25 +271,32 @@ fn h2_a_binding_that_cannot_honour_the_size_refuses_at_setup() {
         }
     }
     impl up_rust_core::transport::binding::HandoffRuntime for LimitedRunning {
-    fn receive_bounded(
-        &self, route: up_rust::two_mode::BindingRoute, budget: &up_rust::two_mode::ReceiveBudget,
-        sink: &mut dyn FnMut(up_rust::two_mode::InboundFrame<'_>) -> up_rust::two_mode::Flow,
-    ) -> usize {
-        // Explicitly selected sink-visible adapter; no hidden filtering loop.
-        if !budget.try_take() { return 0; }
-        self.receive(route, &mut |frame| {
-            let flow = sink(frame);
-            if matches!(flow, up_rust::two_mode::Flow::Stop) || !budget.try_take() {
-                up_rust::two_mode::Flow::Stop
-            } else { up_rust::two_mode::Flow::Continue }
-        })
-    }
+        fn receive_bounded(
+            &self,
+            route: up_rust::two_mode::BindingRoute,
+            budget: &up_rust::two_mode::ReceiveBudget,
+            sink: &mut dyn FnMut(up_rust::two_mode::InboundFrame<'_>) -> up_rust::two_mode::Flow,
+        ) -> usize {
+            // Explicitly selected sink-visible adapter; no hidden filtering loop.
+            if !budget.try_take() {
+                return 0;
+            }
+            self.receive(route, &mut |frame| {
+                let flow = sink(frame);
+                if matches!(flow, up_rust::two_mode::Flow::Stop) || !budget.try_take() {
+                    up_rust::two_mode::Flow::Stop
+                } else {
+                    up_rust::two_mode::Flow::Continue
+                }
+            })
+        }
 
         fn send(
             &self,
             _: BindingRoute,
             _: up_rust_core::transport::binding::OutgoingFrame<'_>,
-        ) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure> {
+        ) -> Result<up_rust_core::transport::SendReport, up_rust_core::transport::HandoffFailure>
+        {
             Ok(up_rust_core::transport::SendReport::unknown())
         }
     }

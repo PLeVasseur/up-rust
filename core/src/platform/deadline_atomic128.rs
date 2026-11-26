@@ -125,9 +125,13 @@ impl AtomicProfile {
     /// # Safety-usable invariant
     /// Some certifies the selected shim's CPU feature for this process. Private
     /// construction and no public fields prevent callers forging a witness.
-    pub(crate) fn admit() -> Option<Self> { Self::admit_if(true) }
+    pub(crate) fn admit() -> Option<Self> {
+        Self::admit_if(true)
+    }
     fn admit_if(permitted: bool) -> Option<Self> {
-        if !permitted { return None; }
+        if !permitted {
+            return None;
+        }
         // SAFETY: hpr3_admit has no storage inputs and runs baseline ISA only.
         // Its selected platform contract returns true only with CMPXCHG16B on
         // Linux/Windows x86-64, LSE on Linux ARM64, or the Apple ARM64 baseline.
@@ -137,7 +141,11 @@ impl AtomicProfile {
         // does not establish migration safety. Linux ARM64 instead obtains its
         // system-wide LSE premise from the ELF HWCAP contract. Apple ARM64 uses
         // its baseline. No wide instruction occurs before this query returns.
-        if unsafe { hpr3_admit() } == 1 { Some(Self(())) } else { None }
+        if unsafe { hpr3_admit() } == 1 {
+            Some(Self(()))
+        } else {
+            None
+        }
     }
 }
 #[cfg(test)]

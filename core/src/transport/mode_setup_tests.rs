@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Force the dispatch-capacity failure after report capacity is available.
 //! No setup in these controls enters runtime.
+use super::*;
 #[cfg(test)]
 use crate::test_support::FixtureResult as _;
-use super::*;
 use crate::{
-    communication::{two_mode::{Publisher, Subscriber}, LocalUriProvider},
+    communication::{
+        two_mode::{Publisher, Subscriber},
+        LocalUriProvider,
+    },
     memory::StartupRegion,
     transport::tests::{NullHandoff, TestUri, TestWire, CLOCK},
 };
@@ -100,7 +103,9 @@ fn grow_table_reserves_one_then_eight_and_relocates_in_order() {
     assert_eq!(table.slice(), &[10, 11, 12, 13, 14, 15, 16, 17, 18]);
     // A refused growth leaves the entries and capacity unchanged.
     exhaust(&memory);
-    while table.len() < table.capacity { table.push(&memory, 0).require_fixture(); }
+    while table.len() < table.capacity {
+        table.push(&memory, 0).require_fixture();
+    }
     let before: [u32; 16] = table.slice().try_into().require_fixture();
     assert!(table.push(&memory, 99).is_err());
     assert_eq!(table.slice(), &before);
@@ -141,9 +146,16 @@ mod setup_ownership {
         }
         fn recover_predecessor(&mut self) -> Result<(), BindingRefusal> {
             self.recovered.fetch_add(1, SeqCst);
-            if self.refuse_recovery { Err(BindingRefusal("no predecessor")) } else { Ok(()) }
+            if self.refuse_recovery {
+                Err(BindingRefusal("no predecessor"))
+            } else {
+                Ok(())
+            }
         }
-        fn prepare_route(&mut self, _: &RouteDeclaration<'_>) -> Result<PreparedRoute, BindingRefusal> {
+        fn prepare_route(
+            &mut self,
+            _: &RouteDeclaration<'_>,
+        ) -> Result<PreparedRoute, BindingRefusal> {
             Ok(PreparedRoute::new(BindingRoute(0), RuntimeHeap::None))
         }
         fn into_running(self, _: RuntimePort) -> Result<NullHandoff, BindingRefusal> {
@@ -161,34 +173,68 @@ mod setup_ownership {
         let (handle, claim) = sealed.share_for_setup().require_fixture();
         drop(claim);
         let _ = sealed.seal();
-        let binding = Counted { drops: &DROPS, refuse_recovery: false, recovered: &RECOVERED };
-        let refused = TransportSetup::try_handoff_on(&handle, &CLOCK, binding).err().require_fixture();
-        assert!(matches!(refused.error(), StartupError::Memory(crate::memory::StartupError::RegionSealed)));
+        let binding = Counted {
+            drops: &DROPS,
+            refuse_recovery: false,
+            recovered: &RECOVERED,
+        };
+        let refused = TransportSetup::try_handoff_on(&handle, &CLOCK, binding)
+            .err()
+            .require_fixture();
+        assert!(matches!(
+            refused.error(),
+            StartupError::Memory(crate::memory::StartupError::RegionSealed)
+        ));
         let binding = refused.into_value();
-        assert_eq!((DROPS.load(SeqCst), RECOVERED.load(SeqCst)), (0, 0), "untouched, not recovered");
+        assert_eq!(
+            (DROPS.load(SeqCst), RECOVERED.load(SeqCst)),
+            (0, 0),
+            "untouched, not recovered"
+        );
         // Exhausted memory: recovery ran, then every reservation is refused
         // before the binding is taken.
         static FULL: StartupRegion<{ 1 << 12 }> = StartupRegion::new();
         let full = FULL.claim().require_fixture();
         exhaust(&full);
-        let refused = TransportSetup::try_handoff_on(&full, &CLOCK, binding).err().require_fixture();
-        assert!(matches!(refused.error(), StartupError::Memory(_)), "{refused}");
+        let refused = TransportSetup::try_handoff_on(&full, &CLOCK, binding)
+            .err()
+            .require_fixture();
+        assert!(
+            matches!(refused.error(), StartupError::Memory(_)),
+            "{refused}"
+        );
         let mut binding = refused.into_value();
         assert_eq!((DROPS.load(SeqCst), RECOVERED.load(SeqCst)), (0, 1));
         // A refused recovery returns it too.
         binding.refuse_recovery = true;
         static ROOM: StartupRegion<{ 1 << 14 }> = StartupRegion::new();
         let room = ROOM.claim().require_fixture();
-        let refused = TransportSetup::try_handoff_on(&room, &CLOCK, binding).err().require_fixture();
-        assert!(matches!(refused.error(), StartupError::Binding { binding: "counted", .. }));
+        let refused = TransportSetup::try_handoff_on(&room, &CLOCK, binding)
+            .err()
+            .require_fixture();
+        assert!(matches!(
+            refused.error(),
+            StartupError::Binding {
+                binding: "counted",
+                ..
+            }
+        ));
         let mut binding = refused.into_value();
         assert_eq!(DROPS.load(SeqCst), 0);
         // The by-value call drops a refused binding: ordinary destruction.
         assert!(TransportSetup::handoff_on(&room, &CLOCK, binding).is_err());
         assert_eq!(DROPS.load(SeqCst), 1);
-        binding = Counted { drops: &DROPS, refuse_recovery: false, recovered: &RECOVERED };
+        binding = Counted {
+            drops: &DROPS,
+            refuse_recovery: false,
+            recovered: &RECOVERED,
+        };
         let setup = TransportSetup::try_handoff_on(&room, &CLOCK, binding).require_fixture();
-        assert_eq!(DROPS.load(SeqCst), 1, "an admitted binding is placed, never dropped");
+        assert_eq!(
+            DROPS.load(SeqCst),
+            1,
+            "an admitted binding is placed, never dropped"
+        );
         drop(setup);
     }
 
@@ -206,10 +252,17 @@ mod setup_ownership {
         fn describe(&self) -> WireInfo {
             TestWire { fail_encode: false }.describe()
         }
-        fn encode(&self, value: &u32, out: &mut crate::wire::PayloadWriter<'_>) -> Result<(), crate::wire::WireError> {
+        fn encode(
+            &self,
+            value: &u32,
+            out: &mut crate::wire::PayloadWriter<'_>,
+        ) -> Result<(), crate::wire::WireError> {
             TestWire { fail_encode: false }.encode(value, out)
         }
-        fn init_slot<'s>(&self, slot: crate::wire::StartupSlot<'s, u32>) -> crate::wire::Ready<'s, u32> {
+        fn init_slot<'s>(
+            &self,
+            slot: crate::wire::StartupSlot<'s, u32>,
+        ) -> crate::wire::Ready<'s, u32> {
             slot.write(0)
         }
         fn decode(
@@ -228,7 +281,10 @@ mod setup_ownership {
         static REGION: StartupRegion<{ 1 << 12 }> = StartupRegion::new();
         let memory = REGION.claim().require_fixture();
         let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).require_fixture();
-        let huge = || Huge { drops: &DROPS, _bulk: [0; 1 << 13] };
+        let huge = || Huge {
+            drops: &DROPS,
+            _bulk: [0; 1 << 13],
+        };
         let refused = Subscriber::<u32>::on(&setup, TestUri(1).get_resource_uri(0x8001))
             .wire(huge())
             .try_build::<crate::wire::Encoded>()
@@ -236,7 +292,11 @@ mod setup_ownership {
             .require_fixture();
         assert!(matches!(refused.error(), StartupError::Memory(_)));
         let builder = refused.into_builder().require_fixture();
-        assert_eq!(DROPS.load(SeqCst), 0, "the refused wire came back untouched");
+        assert_eq!(
+            DROPS.load(SeqCst),
+            0,
+            "the refused wire came back untouched"
+        );
         drop(builder);
         assert_eq!(DROPS.load(SeqCst), 1, "its owner drops it, once");
         let refused = Publisher::<u32>::on(&setup, &TestUri(1), 0x8002)
@@ -255,8 +315,14 @@ mod setup_ownership {
             .wire(TestWire { fail_encode: false })
             .also_wire(huge());
         assert_eq!(DROPS.load(SeqCst), 3);
-        let refused: BuildRefused<_> = deferred.try_build::<crate::wire::Encoded>().err().require_fixture();
-        assert!(matches!(refused.error(), StartupError::InvalidConfig("no startup memory for a wire")));
+        let refused: BuildRefused<_> = deferred
+            .try_build::<crate::wire::Encoded>()
+            .err()
+            .require_fixture();
+        assert!(matches!(
+            refused.error(),
+            StartupError::InvalidConfig("no startup memory for a wire")
+        ));
         assert!(refused.into_builder().is_some(), "refused before placement");
     }
 }

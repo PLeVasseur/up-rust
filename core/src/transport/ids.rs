@@ -17,9 +17,9 @@
 //! a counter through private metadata operations, mixed with SplitMix64. Time
 //! comes from the runtime wall clock. IDs are unique, not secret (design 2.2.2).
 
+use super::metadata::Generator;
 #[cfg(test)]
 use crate::test_support::FixtureResult as _;
-use super::metadata::Generator;
 
 use crate::platform::Platform;
 use crate::uuid::UUID;
@@ -68,24 +68,38 @@ impl IdGenerator {
 #[cfg(test)]
 mod scoped_exclusion_tests {
     use super::*;
-    use crate::platform::{Monotonic, WaitResult};
     use crate::platform::atomic::{AtomicBool, AtomicU32, Ordering};
+    use crate::platform::{Monotonic, WaitResult};
 
-    struct Clock<'a> { generator: &'a IdGenerator, entered: AtomicBool }
+    struct Clock<'a> {
+        generator: &'a IdGenerator,
+        entered: AtomicBool,
+    }
     impl Platform for Clock<'_> {
-        fn now(&self) -> Monotonic { Monotonic(0) }
-        fn unix_time_ms(&self) -> Option<u64> {
-            if self.entered.swap(true, Ordering::Relaxed) { Some((1_u64 << 45) + 7) }
-            else { assert!(self.generator.next_id(self).is_some()); None }
+        fn now(&self) -> Monotonic {
+            Monotonic(0)
         }
-        fn wait(&self, _: &AtomicU32, _: u32, _: Option<Monotonic>) -> WaitResult { WaitResult::Returned }
+        fn unix_time_ms(&self) -> Option<u64> {
+            if self.entered.swap(true, Ordering::Relaxed) {
+                Some((1_u64 << 45) + 7)
+            } else {
+                assert!(self.generator.next_id(self).is_some());
+                None
+            }
+        }
+        fn wait(&self, _: &AtomicU32, _: u32, _: Option<Monotonic>) -> WaitResult {
+            WaitResult::Returned
+        }
         fn wake_one(&self, _: &AtomicU32) {}
         fn wake_all(&self, _: &AtomicU32) {}
     }
     #[test]
     fn reentrant_platform_clock_updates_shared_fallback_before_outer_id() {
         let generator = IdGenerator::seeded([7; 16], 1);
-        let clock = Clock { generator: &generator, entered: AtomicBool::new(false) };
+        let clock = Clock {
+            generator: &generator,
+            entered: AtomicBool::new(false),
+        };
         let id = generator.next_id(&clock).require_fixture();
         assert_eq!(id.as_u64_pair().0 >> 16, (1_u64 << 45) + 7);
     }

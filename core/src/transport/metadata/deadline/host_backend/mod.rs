@@ -170,7 +170,11 @@ impl HostDeadline {
             exhausted: AtomicBool::new(false),
         }
     }
-    pub(crate) fn rearm(&mut self, config: crate::transport::deadline_monitor::MonitorConfig, origin: u64) {
+    pub(crate) fn rearm(
+        &mut self,
+        config: crate::transport::deadline_monitor::MonitorConfig,
+        origin: u64,
+    ) {
         *self = Self::new(config, origin, self.profile);
     }
     #[cfg(test)]
@@ -363,10 +367,8 @@ impl HostDeadline {
             None
         } else {
             Some(
-                (u128::from(state.origin.wrapping_shr(self.shift))
-                    + u128::from(self.cutoff)
-                    + 1)
-                .wrapping_mul(1_u128.wrapping_shl(self.shift)),
+                (u128::from(state.origin.wrapping_shr(self.shift)) + u128::from(self.cutoff) + 1)
+                    .wrapping_mul(1_u128.wrapping_shl(self.shift)),
             )
         };
         CountSchedule::Events {
@@ -420,7 +422,10 @@ mod scheduling_progress_controls {
             assert!(first_won && later_won);
             assert_eq!((later.origin_ns, later.missed_gaps), (4096, initial + 2));
             assert_eq!(deadline.report(), later);
-            assert!(matches!(deadline.count_schedule(0, 4096), CountSchedule::Events { .. }));
+            assert!(matches!(
+                deadline.count_schedule(0, 4096),
+                CountSchedule::Events { .. }
+            ));
         });
     }
 }

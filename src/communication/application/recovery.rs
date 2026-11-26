@@ -2,8 +2,8 @@
 //! and the SDK-owned [`role_set!`](crate::role_set) built from those pieces.
 
 use super::{
-    Notifier, LegacyPublisher, Receiver, RpcClient, RpcServer, SerializedError, SerializedStopError,
-    Subscription, SubscriptionCloseError,
+    LegacyPublisher, Notifier, Receiver, RpcClient, RpcServer, SerializedError,
+    SerializedStopError, Subscription, SubscriptionCloseError,
 };
 use crate::{Completion, Failure, UStatus};
 use std::{convert::Infallible, future::Future, sync::Arc, time::Duration};

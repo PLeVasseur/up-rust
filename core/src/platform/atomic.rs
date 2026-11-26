@@ -20,7 +20,8 @@
 // Keep the documented operation surface even when a target uses only part of it.
 #[allow(unused_imports)]
 pub(crate) use core::sync::atomic::{
-    compiler_fence, fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering,
+    compiler_fence, fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize,
+    Ordering,
 };
 
 #[cfg(all(up_rust_native32_model = "host", target_has_atomic = "64"))]

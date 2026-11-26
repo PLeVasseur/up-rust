@@ -5,9 +5,9 @@
 //! The new report adds owner-approved validated J; physical qualification remains open.
 
 #[cfg(test)]
-use super::{DeadlineMonitor, COUNTED, HALF_RANGE, PAST_OFFSET, TICK_MASK};
-#[cfg(test)]
 use super::MonitorConfig;
+#[cfg(test)]
+use super::{DeadlineMonitor, COUNTED, HALF_RANGE, PAST_OFFSET, TICK_MASK};
 // [impl->req~ssr-atomic-width~1]
 // Facade-routing contribution only; target lowering and the whole SDK remain unqualified.
 #[cfg(test)]
@@ -48,7 +48,11 @@ impl CountSchedule {
     // [impl->req~ssr-qos-deadline~3]
     // Partial arithmetic contribution; real notification and service bounds remain open.
     pub(crate) fn wait_request(self, now_ns: u64, caller_deadline_ns: u64) -> WaitRequest {
-        let Self::Events { first_eligible_ns, maintenance_ns } = self else {
+        let Self::Events {
+            first_eligible_ns,
+            maintenance_ns,
+        } = self
+        else {
             return WaitRequest::ServiceNow;
         };
         let mut due = u128::from(caller_deadline_ns).min(maintenance_ns);
@@ -91,7 +95,8 @@ impl MonitorConfig {
         let tail = u128::from(self.threshold_ns).saturating_sub(preceding);
         CountTimeBudget {
             latest_count_offset_ns: u128::from(self.deadline_ns)
-                + u128::from(self.latency_ns) * 2 + q * 2,
+                + u128::from(self.latency_ns) * 2
+                + q * 2,
             resolution_ns: q * 2,
             eligibility_to_publication_budget_ns: tail as u64,
         }

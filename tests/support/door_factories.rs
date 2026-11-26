@@ -6,7 +6,7 @@ use crate::door::{Door, DoorState, SetDoor, CHANGED, SET, STATE};
 use std::sync::Arc;
 use up_rust::{
     communication::application::{
-        Handler, Notifier, LegacyPublisher, Receiver, RequestHandler, RpcClient, RpcServer,
+        Handler, LegacyPublisher, Notifier, Receiver, RequestHandler, RpcClient, RpcServer,
         SerializedError, Subscription,
     },
     core::usubscription::USubscription,

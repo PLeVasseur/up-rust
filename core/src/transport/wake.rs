@@ -22,9 +22,9 @@
 //! a late completion does not wake a stale task; on a serialized route the SDK
 //! also clears it when the owner ends (its crate-private `clear_route`).
 
+use crate::platform::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
-use crate::platform::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 /// What the async layer's hook is being asked to do.
 #[doc(hidden)]

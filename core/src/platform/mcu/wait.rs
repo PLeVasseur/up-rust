@@ -1,7 +1,7 @@
 //! Synchronous stack wait registrations. No public guard or borrowed callback.
-use core::cell::UnsafeCell;
 use super::{device, Exclusion, Monotonic, Native, Platform, WaitResult};
 use crate::platform::atomic::{AtomicPtr, AtomicU32, Ordering};
+use core::cell::UnsafeCell;
 
 struct Frame {
     next: *mut Frame,
@@ -27,8 +27,9 @@ unsafe fn unlink(p: *mut Frame) {
         // aligned frame storage; raw copied link does not create an alias.
         let next = unsafe { (*at).next };
         if at == p {
-            if prior.is_null() { HEAD.store(next, Ordering::Relaxed); }
-            else {
+            if prior.is_null() {
+                HEAD.store(next, Ordering::Relaxed);
+            } else {
                 // SAFETY: prior is a live linked frame observed in this masked
                 // traversal; no other accessor or exclusive reference exists.
                 unsafe { (*prior).next = next };
@@ -41,10 +42,15 @@ unsafe fn unlink(p: *mut Frame) {
 }
 
 pub(super) fn wait(word: &AtomicU32, expected: u32, deadline: Option<Monotonic>) -> WaitResult {
-    if !super::ready() { return WaitResult::Returned; }
-    let frame = UnsafeCell::new(Frame { next: core::ptr::null_mut(),
-        word: core::ptr::from_ref(word), deadline: deadline.map_or(u64::MAX, |d| d.0),
-        notified: false });
+    if !super::ready() {
+        return WaitResult::Returned;
+    }
+    let frame = UnsafeCell::new(Frame {
+        next: core::ptr::null_mut(),
+        word: core::ptr::from_ref(word),
+        deadline: deadline.map_or(u64::MAX, |d| d.0),
+        notified: false,
+    });
     let p = frame.get();
     // frame stays at this stack address until explicit unlink. No public guard
     // can be forgotten and no callback can unwind this function while linked.
@@ -70,7 +76,11 @@ pub(super) fn wait(word: &AtomicU32, expected: u32, deadline: Option<Monotonic>)
             unsafe { unlink(p) };
             super::rearm();
             drop(guard);
-            return if notified || changed { WaitResult::Returned } else { WaitResult::TimedOut };
+            return if notified || changed {
+                WaitResult::Returned
+            } else {
+                WaitResult::TimedOut
+            };
         }
         super::rearm();
         // No Rust reference into frame/list exists while hardware wakes us.
@@ -100,7 +110,9 @@ pub(super) fn wake(word: &AtomicU32, all: bool) {
         if core::ptr::eq(f.word, word) && !f.notified {
             f.notified = true;
             device::pend();
-            if !all { break; }
+            if !all {
+                break;
+            }
         }
         at = f.next;
     }
@@ -117,7 +129,9 @@ pub(super) fn next(now: u64) -> u64 {
         // Elapsed waiters already have a pending/entered timer or are presently
         // executing their synchronous recheck. Do not perpetually retrigger the
         // interrupt and starve the context that needs to unlink them.
-        if !f.notified && f.deadline > now { due = due.min(f.deadline); }
+        if !f.notified && f.deadline > now {
+            due = due.min(f.deadline);
+        }
         at = f.next;
     }
     due

@@ -8,9 +8,9 @@ use crate::communication::{
     LocalUriProvider,
 };
 use crate::memory::StartupRegion;
+use crate::platform::atomic::AtomicUsize;
 use crate::transport::tests::{NullHandoff, TestUri, TestWire, CLOCK};
 use crate::transport::{BindingSetup, Capabilities, QosSupport, RouteKind, RuntimePort};
-use crate::platform::atomic::AtomicUsize;
 
 struct Probe {
     counts: &'static Counts,
@@ -94,7 +94,7 @@ fn first4a1_snapshot_report_dispatch_and_refcell_faults_remain_latched() {
             };
             let source = TestUri(1).get_resource_uri(0x8002);
             let declaration = RouteDeclaration {
-            lifetime_policy: Default::default(),
+                lifetime_policy: Default::default(),
                 direction: if receive {
                     RouteDirection::Receive
                 } else {
@@ -171,7 +171,9 @@ fn first4a1_snapshot_report_dispatch_and_refcell_faults_remain_latched() {
             // table. The old `+ usize::from(stage == 2)` expected the superseded
             // partial-growth behavior; equal lengths is the stricter property.
             assert_eq!(after_reports, before_reports);
-            assert!(incomplete(&setup.prepare_route(&declaration, false).unwrap_err()));
+            assert!(incomplete(
+                &setup.prepare_route(&declaration, false).unwrap_err()
+            ));
             assert_eq!(counts.preparations.load(Ordering::Relaxed), 3);
             assert!(incomplete(&setup.enter_runtime().unwrap_err()));
             assert_eq!(counts.starts.load(Ordering::Relaxed), 0);

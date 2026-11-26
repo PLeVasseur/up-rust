@@ -22,21 +22,27 @@
 //! `enter_runtime` runs it only freezes pointers. A participant leaves by process
 //! exit; runtime mode has no release path (R38).
 
+use crate::platform::atomic::{AtomicBool, AtomicPtr, Ordering};
 use core::cell::{Cell, RefCell, UnsafeCell};
 use core::fmt;
 use core::mem::MaybeUninit;
-use crate::platform::atomic::{AtomicBool, AtomicPtr, Ordering};
 use core::time::Duration;
 
 // White-box mechanism image only. Production timing admission is unchanged.
-#[cfg(all(up_rust_mcu_service_control, any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e")))]
+#[cfg(all(
+    up_rust_mcu_service_control,
+    any(
+        up_rust_native32_model = "cortex-m7-an500",
+        up_rust_native32_model = "riscv32-sifive-e"
+    )
+))]
 #[path = "mcu_service_control.rs"]
 pub(crate) mod mcu_service_control;
 
 use super::binding::{
-    BindingRefusal, BindingRoute, BindingSetup, HandoffFailure, Capabilities, Flow, HandoffRuntime, InboundRoute,
-    LendingRuntime, OutgoingFrame, PayloadBytes, PreparedRoute, ReplyToken, RouteDeclaration,
-    RouteKind, RuntimePort, SendRefusal,
+    BindingRefusal, BindingRoute, BindingSetup, Capabilities, Flow, HandoffFailure, HandoffRuntime,
+    InboundRoute, LendingRuntime, OutgoingFrame, PayloadBytes, PreparedRoute, ReplyToken,
+    RouteDeclaration, RouteKind, RuntimePort, SendRefusal,
 };
 use super::carrier::{CarriedFrame, CarrierInbound, EgressRoute, IngressRoute};
 use super::envelope::{AdmittedWire, Envelope, PayloadSize};
@@ -48,7 +54,9 @@ use super::qos::{Qos, QosSupport, SendReport};
 use super::report::{add, Counters, RouteCounters, RouteId, RouteReport, SendMode};
 use super::slots::{as_uninit_mut, SlotPool};
 use super::waiver::RuntimeWaiver;
-use super::{InitializedTx, PreparedTxStorage, ReceiveBudget, ReceiveError, SendError, TxFrameLayout};
+use super::{
+    InitializedTx, PreparedTxStorage, ReceiveBudget, ReceiveError, SendError, TxFrameLayout,
+};
 use crate::frame::header::{TxHeaderParts, UFrameHeaderError, WrittenHeader};
 use crate::memory::{FixedVec, SetupClaim, StartupMemory};
 use crate::platform::context::{self, NativeScope};
@@ -86,8 +94,12 @@ impl TransportShared {
     pub(crate) fn lifetime_policy(&self) -> super::LifetimePolicy {
         self.lifetime_policy.get()
     }
-    pub(crate) fn receive_fault(&self, route: BindingRoute) -> Option<ReceiveError> { self.binding.receive_fault(route) }
-    pub(crate) fn binding_lifetime(&self, route: BindingRoute) -> super::LifetimeState { self.binding.pool_lifetime(route) }
+    pub(crate) fn receive_fault(&self, route: BindingRoute) -> Option<ReceiveError> {
+        self.binding.receive_fault(route)
+    }
+    pub(crate) fn binding_lifetime(&self, route: BindingRoute) -> super::LifetimeState {
+        self.binding.pool_lifetime(route)
+    }
 
     /// The transport's current signal.
     /// # Safety-usable invariant
@@ -320,7 +332,10 @@ impl TxRoute {
             qos: self.qos,
             heap: self.heap,
             native_payload: self.native
-                || self.admitted.iter().any(|wire| wire.native_type_token.is_some()),
+                || self
+                    .admitted
+                    .iter()
+                    .any(|wire| wire.native_type_token.is_some()),
             deviations: self.deviations,
             lifetime_policy: self.shared.lifetime_policy(),
             deadline_timing: super::DeadlineTimingReport::pending(None),
@@ -334,14 +349,18 @@ impl TxRoute {
 
     fn startup_check(&self) -> Result<(), StartupError> {
         let native_payload = self.native
-            || self.admitted.iter().any(|wire| wire.native_type_token.is_some());
+            || self
+                .admitted
+                .iter()
+                .any(|wire| wire.native_type_token.is_some());
         for entry in self.wire_heap {
             let name = entry.wire;
             match entry.heap {
                 RuntimeHeap::None => {}
                 RuntimeHeap::Allocates(reason) if native_payload => {
                     return Err(StartupError::RouteNeedsHeapAtRuntime {
-                        route: self.name.clone(), wire: reason,
+                        route: self.name.clone(),
+                        wire: reason,
                     });
                 }
                 RuntimeHeap::Allocates(_) => {}
@@ -420,7 +439,12 @@ impl<'a> InPlaceFrame<'a> {
         payload_len: usize,
         fill: FillFn<'a>,
     ) -> Self {
-        Self { parts, wire, payload_len, fill }
+        Self {
+            parts,
+            wire,
+            payload_len,
+            fill,
+        }
     }
 }
 
@@ -439,9 +463,15 @@ fn map_refusal(route: &TxRoute, failure: HandoffFailure) -> SendError {
         }
     };
     match failure.report {
-        Some(report) if report.delivered != 0 || report.dropped_full != 0 || !report.counts_exact =>
-            SendError::PartialHandoff { refusal, report },
-        None => SendError::PartialHandoff { refusal, report: SendReport::unknown() },
+        Some(report)
+            if report.delivered != 0 || report.dropped_full != 0 || !report.counts_exact =>
+        {
+            SendError::PartialHandoff { refusal, report }
+        }
+        None => SendError::PartialHandoff {
+            refusal,
+            report: SendReport::unknown(),
+        },
         _ => cause,
     }
 }
@@ -503,9 +533,13 @@ fn lend_value<R: LendingRuntime>(
         payload_len: Some(payload_len),
         payload_alignment: route.alignment,
     };
-    let mut tx = running
-        .loan(route.binding_route, layout)
-        .map_err(|e| if e == super::LoanError::PoolRetired { SendError::PoolRetired } else { SendError::Loan(e) })?;
+    let mut tx = running.loan(route.binding_route, layout).map_err(|e| {
+        if e == super::LoanError::PoolRetired {
+            SendError::PoolRetired
+        } else {
+            SendError::Loan(e)
+        }
+    })?;
     let head = {
         let metadata = tx.metadata_uninit_mut();
         if metadata.len() != metadata_len {
@@ -573,9 +607,13 @@ fn lend_in_place<R: LendingRuntime>(
         payload_len: Some(frame.payload_len),
         payload_alignment: route.alignment,
     };
-    let mut tx = running
-        .loan(route.binding_route, layout)
-        .map_err(|e| if e == super::LoanError::PoolRetired { SendError::PoolRetired } else { SendError::Loan(e) })?;
+    let mut tx = running.loan(route.binding_route, layout).map_err(|e| {
+        if e == super::LoanError::PoolRetired {
+            SendError::PoolRetired
+        } else {
+            SendError::Loan(e)
+        }
+    })?;
     let head = {
         let metadata = tx.metadata_uninit_mut();
         if metadata.len() != metadata_len {
@@ -640,9 +678,13 @@ fn lend_encoded<R: LendingRuntime>(
         payload_len,
         payload_alignment: route.alignment,
     };
-    let mut tx = running
-        .loan(route.binding_route, layout)
-        .map_err(|e| if e == super::LoanError::PoolRetired { SendError::PoolRetired } else { SendError::Loan(e) })?;
+    let mut tx = running.loan(route.binding_route, layout).map_err(|e| {
+        if e == super::LoanError::PoolRetired {
+            SendError::PoolRetired
+        } else {
+            SendError::Loan(e)
+        }
+    })?;
     let size = payload_len.map_or(PayloadSize::Absent, PayloadSize::Exact);
     let head = {
         let metadata = tx.metadata_uninit_mut();
@@ -709,9 +751,13 @@ fn lend_passthrough<R: LendingRuntime>(
         payload_len,
         payload_alignment: route.alignment,
     };
-    let mut tx = running
-        .loan(route.binding_route, layout)
-        .map_err(|e| if e == super::LoanError::PoolRetired { SendError::PoolRetired } else { SendError::Loan(e) })?;
+    let mut tx = running.loan(route.binding_route, layout).map_err(|e| {
+        if e == super::LoanError::PoolRetired {
+            SendError::PoolRetired
+        } else {
+            SendError::Loan(e)
+        }
+    })?;
     {
         let metadata = tx.metadata_uninit_mut();
         if metadata.len() != frame.metadata.len() {
@@ -791,7 +837,9 @@ pub(crate) trait ErasedBinding: Send + Sync {
     ) -> usize;
 
     fn receive_retained(
-        &'static self, route: BindingRoute, budget: &ReceiveBudget,
+        &'static self,
+        route: BindingRoute,
+        budget: &ReceiveBudget,
     ) -> Option<RetainedFrame>;
     fn pump_route(
         &'static self,
@@ -958,8 +1006,14 @@ where
     S: BindingSetup,
     S::Running: LendingRuntime,
 {
-    fn receive_fault(&self, route: BindingRoute) -> Option<ReceiveError> { self.running.try_get().and_then(|r| r.receive_fault(route)) }
-    fn pool_lifetime(&self, route: BindingRoute) -> super::LifetimeState { self.running.try_get().map_or(super::LifetimeState::Healthy, |r| r.pool_lifetime(route)) }
+    fn receive_fault(&self, route: BindingRoute) -> Option<ReceiveError> {
+        self.running.try_get().and_then(|r| r.receive_fault(route))
+    }
+    fn pool_lifetime(&self, route: BindingRoute) -> super::LifetimeState {
+        self.running
+            .try_get()
+            .map_or(super::LifetimeState::Healthy, |r| r.pool_lifetime(route))
+    }
 
     fn name(&self) -> &'static str {
         self.name
@@ -1061,16 +1115,24 @@ where
         };
         let binding = route.common.binding_route;
         route.carry_pulled(
-            &mut |budget| running.receive_bounded(binding, budget).map(RetainedFrame::new),
+            &mut |budget| {
+                running
+                    .receive_bounded(binding, budget)
+                    .map(RetainedFrame::new)
+            },
             sink,
         )
     }
 
     fn receive_retained(
-        &'static self, route: BindingRoute, budget: &ReceiveBudget,
+        &'static self,
+        route: BindingRoute,
+        budget: &ReceiveBudget,
     ) -> Option<RetainedFrame> {
         let running = self.running.try_get()?;
-        running.receive_bounded(route, budget).map(RetainedFrame::new)
+        running
+            .receive_bounded(route, budget)
+            .map(RetainedFrame::new)
     }
 
     fn pump_route(
@@ -1142,8 +1204,14 @@ where
     S: BindingSetup,
     S::Running: HandoffRuntime,
 {
-    fn receive_fault(&self, route: BindingRoute) -> Option<ReceiveError> { self.running.try_get().and_then(|r| r.receive_fault(route)) }
-    fn pool_lifetime(&self, route: BindingRoute) -> super::LifetimeState { self.running.try_get().map_or(super::LifetimeState::Healthy, |r| r.pool_lifetime(route)) }
+    fn receive_fault(&self, route: BindingRoute) -> Option<ReceiveError> {
+        self.running.try_get().and_then(|r| r.receive_fault(route))
+    }
+    fn pool_lifetime(&self, route: BindingRoute) -> super::LifetimeState {
+        self.running
+            .try_get()
+            .map_or(super::LifetimeState::Healthy, |r| r.pool_lifetime(route))
+    }
 
     fn name(&self) -> &'static str {
         self.name
@@ -1199,7 +1267,9 @@ where
             detail: "route carries already-encoded bytes only",
         })?;
         let mut slot = pool.acquire().map_err(|error| {
-            if error == super::PoolError::Full { add(&route.counters.slots_exhausted); }
+            if error == super::PoolError::Full {
+                add(&route.counters.slots_exhausted);
+            }
             SendError::from(error)
         })?;
         // The slot's bytes hold a token the moment the head is written, so every
@@ -1242,7 +1312,9 @@ where
             detail: "route has no metadata scratch",
         })?;
         let mut scratch = pool.acquire().map_err(|error| {
-            if error == super::PoolError::Full { add(&route.counters.slots_exhausted); }
+            if error == super::PoolError::Full {
+                add(&route.counters.slots_exhausted);
+            }
             SendError::from(error)
         })?;
         let size = if frame.payload.is_present() {
@@ -1278,9 +1350,9 @@ where
         wipe_token(&mut scratch, head.token);
         match result {
             Ok(report) => {
-                        add(&route.counters.carried);
-                        Ok(report)
-                    }
+                add(&route.counters.carried);
+                Ok(report)
+            }
             Err(refusal) => Err(map_refusal(route, refusal)),
         }
     }
@@ -1316,9 +1388,9 @@ where
         );
         match result {
             Ok(report) => {
-                        add(&route.counters.carried);
-                        Ok(report)
-                    }
+                add(&route.counters.carried);
+                Ok(report)
+            }
             Err(refusal) => Err(map_refusal(route, refusal)),
         }
     }
@@ -1360,7 +1432,9 @@ where
     }
 
     fn receive_retained(
-        &'static self, _route: BindingRoute, _budget: &ReceiveBudget,
+        &'static self,
+        _route: BindingRoute,
+        _budget: &ReceiveBudget,
     ) -> Option<RetainedFrame> {
         None
     }
@@ -1434,9 +1508,9 @@ fn send_value_from_slot<R: HandoffRuntime>(
             &frame.parts,
             size,
             // SAFETY: only Envelope::write_head receives this view; its
-                // safety-usable invariant preserves every initialized byte on
-                // success/error/unwind and exposes only initialized u8 to callbacks.
-                unsafe { as_uninit_mut(slot.bytes_mut()) },
+            // safety-usable invariant preserves every initialized byte on
+            // success/error/unwind and exposes only initialized u8 to callbacks.
+            unsafe { as_uninit_mut(slot.bytes_mut()) },
         )
         .map_err(SendError::Header)?;
     let token = head.token;
@@ -1457,10 +1531,12 @@ fn send_value_from_slot<R: HandoffRuntime>(
     }
     route
         .envelope
-        .finish(Some(used),
+        .finish(
+            Some(used),
             // SAFETY: finish's documented invariant only writes initialized u8;
             // it preserves the initialized head on all exits and has no callbacks.
-            unsafe { as_uninit_mut(head_region) })
+            unsafe { as_uninit_mut(head_region) },
+        )
         .map_err(SendError::Header)?;
     let bytes = slot.bytes();
     let (metadata, rest) = bytes
@@ -1553,21 +1629,40 @@ impl TransportRuntime {
     /// Use `routes()` for its name and configured margin. States are latched;
     /// this is not a synchronized snapshot or a monitor scheduling guarantee.
     pub fn pool_lifetime(&self, route: RouteId) -> Option<super::LifetimeState> {
-        for tx in self.core.tx { if tx.id == route {
-            let mut state = self.core.shared.binding_lifetime(tx.binding_route);
-            for pool in [tx.value_slots.as_ref(), tx.scratch.as_ref()].into_iter().flatten() { state = state.max(pool.lifetime()); }
-            return Some(state);
-        } }
-        for rx in self.core.rx { if rx.id() == route { return Some(rx.pool_lifetime().max(self.core.shared.binding_lifetime(rx.binding_route()))); } }
+        for tx in self.core.tx {
+            if tx.id == route {
+                let mut state = self.core.shared.binding_lifetime(tx.binding_route);
+                for pool in [tx.value_slots.as_ref(), tx.scratch.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    state = state.max(pool.lifetime());
+                }
+                return Some(state);
+            }
+        }
+        for rx in self.core.rx {
+            if rx.id() == route {
+                return Some(
+                    rx.pool_lifetime()
+                        .max(self.core.shared.binding_lifetime(rx.binding_route())),
+                );
+            }
+        }
         None
     }
     /// Latched binding receive fault. Poll alongside service/diagnostics even
     /// when `pump` returns zero, which is a work count rather than empty proof.
     pub fn receive_fault(&self, route: RouteId) -> Option<ReceiveError> {
-        for rx in self.core.rx { if rx.id() == route {
-            return if rx.pool_lifetime() == super::LifetimeState::Retired { Some(ReceiveError::PoolRetired) }
-                   else { self.core.shared.receive_fault(rx.binding_route()) };
-        } }
+        for rx in self.core.rx {
+            if rx.id() == route {
+                return if rx.pool_lifetime() == super::LifetimeState::Retired {
+                    Some(ReceiveError::PoolRetired)
+                } else {
+                    self.core.shared.receive_fault(rx.binding_route())
+                };
+            }
+        }
         Some(ReceiveError::UnknownRoute)
     }
 
@@ -1625,7 +1720,10 @@ impl TransportRuntime {
     /// Target execution and reporting-time guarantees require their own evidence.
     #[must_use]
     pub fn deadline_report(&self, route: RouteId) -> Option<super::report::DeadlineReport> {
-        self.core.rx.iter().find(|rx| rx.id() == route)
+        self.core
+            .rx
+            .iter()
+            .find(|rx| rx.id() == route)
             .and_then(|rx| rx.common().monitor.report())
     }
 
@@ -1770,7 +1868,10 @@ impl TransportRuntime {
     /// payloads, wholly or as a mixed route, which makes the pass work that
     /// native route shares. A native route the pump never serves does not.
     fn pump_serves_native(&self) -> bool {
-        self.core.rx.iter().any(|route| route.pumped() && route.carries_native())
+        self.core
+            .rx
+            .iter()
+            .any(|route| route.pumped() && route.carries_native())
     }
 
     /// Whether any receive route of this transport carries native payloads,
@@ -1894,7 +1995,10 @@ impl TransportRuntime {
     /// hook. A snapshot; a request may be recorded or delivered concurrently.
     #[must_use]
     pub fn deferred_wakes_pending(&self) -> bool {
-        self.core.rx.iter().any(|route| route.deferred_wakes_pending())
+        self.core
+            .rx
+            .iter()
+            .any(|route| route.deferred_wakes_pending())
     }
 
     /// The transport's binding name.
@@ -1954,8 +2058,16 @@ impl TransportRuntime {
         // authoritative arrival; this check supplements autonomous deadline service.
         route.route.common.check_deadline();
         if handed == 0 {
-            if route.route.pool_lifetime() == super::LifetimeState::Retired { return Err(ReceiveError::PoolRetired); }
-            if let Some(fault) = self.core.shared.receive_fault(route.route.common.binding_route) { return Err(fault); }
+            if route.route.pool_lifetime() == super::LifetimeState::Retired {
+                return Err(ReceiveError::PoolRetired);
+            }
+            if let Some(fault) = self
+                .core
+                .shared
+                .receive_fault(route.route.common.binding_route)
+            {
+                return Err(fault);
+            }
         }
         Ok(handed)
     }
@@ -2075,7 +2187,8 @@ impl<T: 'static + Clone> GrowTable<T> {
         let capacity = if self.capacity == 0 {
             1
         } else {
-            self.capacity.checked_mul(2)
+            self.capacity
+                .checked_mul(2)
                 .ok_or(StartupError::InvalidConfig("too many route table entries"))?
                 .max(8)
         };
@@ -2087,7 +2200,9 @@ impl<T: 'static + Clone> GrowTable<T> {
             // the table is restored before reporting it.
             if let Err(items) = next.append_moved(items) {
                 self.items = Some(items);
-                return Err(StartupError::InvalidConfig("internal: route table relocation"));
+                return Err(StartupError::InvalidConfig(
+                    "internal: route table relocation",
+                ));
             }
         }
         self.capacity = capacity;
@@ -2178,9 +2293,9 @@ impl PublishedLifetimePolicy {
         // The signature enforces initialized, aligned, immutable process-lived
         // storage. LifetimePolicy contains no UnsafeCell or borrowed ownership.
         // Release publishes that initialization; no pointee mutation occurs.
-        self.current.store(core::ptr::from_ref(policy).cast_mut(), Ordering::Release);
+        self.current
+            .store(core::ptr::from_ref(policy).cast_mut(), Ordering::Release);
     }
-
 }
 
 /// Space for the runtime core, reserved at construction.
@@ -2391,7 +2506,8 @@ impl TransportSetup {
     /// Supplies the exact deployment/evidence lookup inputs. This does not accept
     /// a J value or validate the platform; enter_runtime matches reviewed proof.
     pub fn with_deadline_configuration(
-        mut self, configuration: super::DeadlineConfiguration,
+        mut self,
+        configuration: super::DeadlineConfiguration,
     ) -> Self {
         self.deadline_configuration = Some(configuration);
         self
@@ -2400,8 +2516,15 @@ impl TransportSetup {
     /// Test instrumentation: seed one free control in each admitted SDK pool,
     /// exclusively during initialization. Not a production API or live reset.
     #[cfg(any(test, up_rust_test_hooks))]
-    pub fn __seed_pool_free_for_test(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError> {
-        let inner = self.inner.try_borrow_mut().map_err(|_| super::pool::CapacityError)?;
+    pub fn __seed_pool_free_for_test(
+        &self,
+        index: usize,
+        even: u64,
+    ) -> Result<(), super::pool::CapacityError> {
+        let inner = self
+            .inner
+            .try_borrow_mut()
+            .map_err(|_| super::pool::CapacityError)?;
         // SAFETY: TransportSetup retains the unique, unpublished initialization
         // capability. enter_runtime consumes it, so no RuntimePort/active role can
         // coexist with this borrow. The exclusive SetupInner borrow excludes
@@ -2411,11 +2534,16 @@ impl TransportSetup {
         // controls remain private; the borrow covers the complete seeding pass.
         unsafe {
             for tx in inner.tx.slice() {
-                for pool in [tx.value_slots.as_ref(), tx.scratch.as_ref()].into_iter().flatten() {
+                for pool in [tx.value_slots.as_ref(), tx.scratch.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
                     pool.seed_for_setup(index, even)?;
                 }
             }
-            for rx in inner.rx.slice() { rx.seed_for_setup(index, even)?; }
+            for rx in inner.rx.slice() {
+                rx.seed_for_setup(index, even)?;
+            }
         }
         Ok(())
     }
@@ -2427,7 +2555,17 @@ impl TransportSetup {
     /// repeating the current policy reserves nothing. Earlier values stay valid
     /// until process exit. Exhausted startup memory is an ordinary setup error.
     pub fn with_lifetime_policy(self, policy: super::LifetimePolicy) -> Result<Self, StartupError> {
-        if self.inner.try_borrow().map_err(|_| StartupError::InvalidConfig("re-entrant setup"))?.next_id != 0 { return Err(StartupError::InvalidConfig("set lifetime policy before declaring routes")); }
+        if self
+            .inner
+            .try_borrow()
+            .map_err(|_| StartupError::InvalidConfig("re-entrant setup"))?
+            .next_id
+            != 0
+        {
+            return Err(StartupError::InvalidConfig(
+                "set lifetime policy before declaring routes",
+            ));
+        }
         if self.shared.lifetime_policy() != policy {
             // Allocation/placement is setup-only. StartupMemory::place's
             // Safety-usable invariant guarantees a fully initialized, aligned,
@@ -2500,7 +2638,10 @@ impl TransportSetup {
             Err(error) => return Err(SetupRefused::new(error.into(), binding)),
         };
         if let Err(BindingRefusal(reason)) = binding.recover_predecessor() {
-            let error = StartupError::Binding { binding: binding.name(), reason };
+            let error = StartupError::Binding {
+                binding: binding.name(),
+                reason,
+            };
             return Err(SetupRefused::new(error, binding));
         }
         let name = binding.name();
@@ -2562,7 +2703,10 @@ impl TransportSetup {
             Err(error) => return Err(SetupRefused::new(error.into(), binding)),
         };
         if let Err(BindingRefusal(reason)) = binding.recover_predecessor() {
-            let error = StartupError::Binding { binding: binding.name(), reason };
+            let error = StartupError::Binding {
+                binding: binding.name(),
+                reason,
+            };
             return Err(SetupRefused::new(error, binding));
         }
         let name = binding.name();
@@ -2589,8 +2733,8 @@ impl TransportSetup {
         target_os = "macos",
         target_os = "nto",
         target_os = "qnx",
-    up_rust_native32_model = "cortex-m7-an500",
-    up_rust_native32_model = "riscv32-sifive-e"
+        up_rust_native32_model = "cortex-m7-an500",
+        up_rust_native32_model = "riscv32-sifive-e"
     ))]
     pub fn lending_in<S>(memory: &StartupMemory, binding: S) -> Result<Self, StartupError>
     where
@@ -2610,8 +2754,8 @@ impl TransportSetup {
         target_os = "macos",
         target_os = "nto",
         target_os = "qnx",
-    up_rust_native32_model = "cortex-m7-an500",
-    up_rust_native32_model = "riscv32-sifive-e"
+        up_rust_native32_model = "cortex-m7-an500",
+        up_rust_native32_model = "riscv32-sifive-e"
     ))]
     pub fn try_lending_in<S>(memory: &StartupMemory, binding: S) -> Result<Self, SetupRefused<S>>
     where
@@ -2630,8 +2774,8 @@ impl TransportSetup {
         target_os = "macos",
         target_os = "nto",
         target_os = "qnx",
-    up_rust_native32_model = "cortex-m7-an500",
-    up_rust_native32_model = "riscv32-sifive-e"
+        up_rust_native32_model = "cortex-m7-an500",
+        up_rust_native32_model = "riscv32-sifive-e"
     ))]
     pub fn handoff_in<S>(memory: &StartupMemory, binding: S) -> Result<Self, StartupError>
     where
@@ -2651,8 +2795,8 @@ impl TransportSetup {
         target_os = "macos",
         target_os = "nto",
         target_os = "qnx",
-    up_rust_native32_model = "cortex-m7-an500",
-    up_rust_native32_model = "riscv32-sifive-e"
+        up_rust_native32_model = "cortex-m7-an500",
+        up_rust_native32_model = "riscv32-sifive-e"
     ))]
     pub fn try_handoff_in<S>(memory: &StartupMemory, binding: S) -> Result<Self, SetupRefused<S>>
     where
@@ -2677,7 +2821,14 @@ impl TransportSetup {
         let signal = memory.reserve_slot::<Signal>()?;
         let shared = memory.reserve_slot::<TransportShared>()?;
         let core = memory.reserve_slot::<CoreCell>()?;
-        Ok((cell, SetupSlots { signal, shared, core }))
+        Ok((
+            cell,
+            SetupSlots {
+                signal,
+                shared,
+                core,
+            },
+        ))
     }
 
     /// Builds the setup on its own handle of the shared memory, and its claim,
@@ -2702,7 +2853,9 @@ impl TransportSetup {
             deadline_signal: Signal::new(),
             deadline_cancelled: AtomicBool::new(false),
         });
-        let core: &'static CoreCell = slots.core.write(CoreCell(UnsafeCell::new(MaybeUninit::uninit())));
+        let core: &'static CoreCell = slots
+            .core
+            .write(CoreCell(UnsafeCell::new(MaybeUninit::uninit())));
         Self {
             id: core.identity(),
             memory,
@@ -2937,20 +3090,27 @@ impl TransportSetup {
         // configuration is refused by name, before the binding prepares the
         // route and before anything is taken, leaving the setup usable.
         if native_payload {
-            context::admit_native_route().map_err(|reason| StartupError::ExecutionContextsUnavailable {
-                route: route_name(declaration.direction, declaration.kind, declaration.source, declaration.sink),
-                reason,
+            context::admit_native_route().map_err(|reason| {
+                StartupError::ExecutionContextsUnavailable {
+                    route: route_name(
+                        declaration.direction,
+                        declaration.kind,
+                        declaration.source,
+                        declaration.sink,
+                    ),
+                    reason,
+                }
             })?;
         }
         self.incomplete_preparation.set(true);
         self.attempt_prepared.set(true);
-        let prepared = self
-            .binding
-            .prepare_route(declaration)
-            .map_err(|BindingRefusal(reason)| StartupError::Binding {
-                binding: self.binding.name(),
-                reason,
-            })?;
+        let prepared =
+            self.binding
+                .prepare_route(declaration)
+                .map_err(|BindingRefusal(reason)| StartupError::Binding {
+                    binding: self.binding.name(),
+                    reason,
+                })?;
         // Mandatory, whatever the route requires: a deferred return is pending
         // cleanup, which must be isolated (`req~ssr-release-lease-drop~4`).
         // This revision cannot establish that isolation, so the route is
@@ -3052,10 +3212,14 @@ impl TransportSetup {
         inner.reports.reserve_one(&self.memory)?;
         inner.tx.reserve_one(&self.memory)?;
         if !inner.reports.push_reserved(route.report()) {
-            return Err(StartupError::InvalidConfig("internal: route report reservation"));
+            return Err(StartupError::InvalidConfig(
+                "internal: route report reservation",
+            ));
         }
         if !inner.tx.push_reserved(route) {
-            return Err(StartupError::InvalidConfig("internal: route table reservation"));
+            return Err(StartupError::InvalidConfig(
+                "internal: route table reservation",
+            ));
         }
         self.incomplete_preparation.set(false);
         Ok(())
@@ -3076,10 +3240,14 @@ impl TransportSetup {
         inner.reports.reserve_one(&self.memory)?;
         inner.rx.reserve_one(&self.memory)?;
         if !inner.reports.push_reserved(route.report()) {
-            return Err(StartupError::InvalidConfig("internal: route report reservation"));
+            return Err(StartupError::InvalidConfig(
+                "internal: route report reservation",
+            ));
         }
         if !inner.rx.push_reserved(route) {
-            return Err(StartupError::InvalidConfig("internal: route table reservation"));
+            return Err(StartupError::InvalidConfig(
+                "internal: route table reservation",
+            ));
         }
         self.incomplete_preparation.set(false);
         Ok(())
@@ -3203,10 +3371,20 @@ impl TransportSetup {
         let waivers = waivers.into_static();
         let original_reports = reports.into_static();
         // Reserve the final reports before the first arm as part of setup resources.
-        let final_reports = self.memory.fixed_vec::<RouteReport>(original_reports.len())?;
+        let final_reports = self
+            .memory
+            .fixed_vec::<RouteReport>(original_reports.len())?;
         let (mut worker, activation_sample_ns) = super::deadline_service::prepare_and_arm(
-            &self.memory, self.init, rx, &self.deadline_configuration, binding_name,
-            binding_version, shared, tx, original_reports)?;
+            &self.memory,
+            self.init,
+            rx,
+            &self.deadline_configuration,
+            binding_name,
+            binding_version,
+            shared,
+            tx,
+            original_reports,
+        )?;
         let reports = complete_reports(final_reports, original_reports, rx)?;
         let core: &'static RuntimeCore = {
             // SAFETY: UnsafeCell::get yields the reserved aligned MaybeUninit
@@ -3241,12 +3419,17 @@ impl TransportSetup {
         let port = RuntimePort { core };
         if let Err(BindingRefusal(reason)) = binding.start(port) {
             shared.cancel_deadline_service();
-            return Err(StartupError::Binding { binding: binding_name, reason });
+            return Err(StartupError::Binding {
+                binding: binding_name,
+                reason,
+            });
         }
         // Commit is an irreversible ownership transition, with no OS work.
         // Binding errors/unwind drop the local preparation and park an activated
         // worker permanently; unactivated failures join only in initialization.
-        if let Some(worker) = worker.as_mut() { worker.commit(); }
+        if let Some(worker) = worker.as_mut() {
+            worker.commit();
+        }
         self.memory.note_runtime_started();
         Ok(TransportRuntime { core })
     }
@@ -3264,7 +3447,9 @@ fn complete_reports(
     for original in original_reports {
         let mut report = *original;
         for route in rx {
-            if route.id() == report.id { report.deadline_timing = route.report().deadline_timing; }
+            if route.id() == report.id {
+                report.deadline_timing = route.report().deadline_timing;
+            }
         }
         final_reports.push(report)?;
     }

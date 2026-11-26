@@ -20,8 +20,8 @@
 //!
 //! No `pthread_mutex_t`, no lazily boxed object, no static needing first-use setup.
 
-use core::ffi::{c_int, c_void};
 use crate::platform::atomic::AtomicU32;
+use core::ffi::{c_int, c_void};
 
 use super::{Monotonic, Platform, PlatformError, PlatformInit, PlatformOp, WaitResult};
 
@@ -105,8 +105,12 @@ impl Native {
         // deadline cannot skip the timed entrypoint during initialization.
         let _ = unsafe {
             os_sync_wait_on_address_with_timeout(
-                word.as_ptr().cast(), 1, 4, SYNC_FLAGS_NONE,
-                OS_CLOCK_MACH_ABSOLUTE_TIME, 1,
+                word.as_ptr().cast(),
+                1,
+                4,
+                SYNC_FLAGS_NONE,
+                OS_CLOCK_MACH_ABSOLUTE_TIME,
+                1,
             )
         };
         // A mismatch can succeed without reading errno in wait(), so touch the
@@ -184,9 +188,11 @@ impl Platform for Native {
 impl PlatformInit for Native {
     #[cfg(target_pointer_width = "64")]
     fn prepare_deadline_service(
-        &'static self, memory: &crate::memory::StartupMemory,
+        &'static self,
+        memory: &crate::memory::StartupMemory,
         request: crate::transport::DeadlineServiceRequest,
-    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError> {
+    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError>
+    {
         crate::transport::PreparedDeadlineService::prepare_native(memory, self, request)
     }
 

@@ -181,8 +181,16 @@ fn r2_4_a_decode_that_unwinds_on_a_push_costs_its_frame_not_the_route() {
     let subscriber = subscriber.activate(&rx).unwrap();
     let (port, route) = (shared.port(), shared.route(0));
     PANIC_PUSHED.store(true, Ordering::SeqCst);
-    assert_eq!(push(port, route, &topic, 1), Ok(()), "the push runs no decode");
-    assert_eq!(read(subscriber), "panicked", "the first decode panics at the take");
+    assert_eq!(
+        push(port, route, &topic, 1),
+        Ok(()),
+        "the push runs no decode"
+    );
+    assert_eq!(
+        read(subscriber),
+        "panicked",
+        "the first decode panics at the take"
+    );
     assert_eq!(
         push(port, route, &topic, 2),
         Ok(()),
@@ -235,8 +243,16 @@ fn r2_4_decodes_that_unwind_give_their_slots_back() {
     let (port, route) = (shared.port(), shared.route(0));
     PANICS_LEFT.store(3, Ordering::SeqCst);
     for value in 1..=3 {
-        assert_eq!(push(port, route, &topic, value), Ok(()), "push {value} runs no decode");
-        assert_eq!(read(subscriber), "panicked", "decode {value} panics at the take");
+        assert_eq!(
+            push(port, route, &topic, value),
+            Ok(()),
+            "push {value} runs no decode"
+        );
+        assert_eq!(
+            read(subscriber),
+            "panicked",
+            "decode {value} panics at the take"
+        );
     }
     assert_eq!(
         push(port, route, &topic, 4),

@@ -237,10 +237,12 @@ impl BindingSetup for ProbeSetup {
 
 impl LendingRuntime for ProbeRunning {
     fn receive_bounded(&self, route: BindingRoute, budget: &ReceiveBudget) -> Option<ProbeFrame> {
-        self.inner.receive_bounded(route, budget).map(|inner| ProbeFrame {
-            inner,
-            metadata_reads: AtomicU32::new(0),
-        })
+        self.inner
+            .receive_bounded(route, budget)
+            .map(|inner| ProbeFrame {
+                inner,
+                metadata_reads: AtomicU32::new(0),
+            })
     }
 
     type Tx<'a> = LendTx<'a>;
@@ -662,10 +664,19 @@ fn a_call_dropped_during_a_shared_delivery_leaves_its_cleanup_due_on_the_slot() 
     });
     assert_eq!(rig.client_runtime.pump(), 1, "the response was delivered");
     let during_pump = EVENTS.with(|log| log.borrow().clone());
-    expect_events(&during_pump, &[(Disposal::MetadataReadInDelivery, Observed::NothingTried)]);
+    expect_events(
+        &during_pump,
+        &[(Disposal::MetadataReadInDelivery, Observed::NothingTried)],
+    );
     let counters = rig.client.response_counters();
-    assert_eq!(counters.carried, 1, "the delivery completed against the abandoned call");
-    assert_eq!(counters.refused, 0, "so the call really was dropped during delivery");
+    assert_eq!(
+        counters.carried, 1,
+        "the delivery completed against the abandoned call"
+    );
+    assert_eq!(
+        counters.refused, 0,
+        "so the call really was dropped during delivery"
+    );
 
     // The route's own reservation finishes the due cleanup first, then takes
     // the slot it freed.
@@ -679,7 +690,10 @@ fn a_call_dropped_during_a_shared_delivery_leaves_its_cleanup_due_on_the_slot() 
             (Disposal::WakerCleared, REFUSED),
         ],
     );
-    assert!(kept.borrow().is_empty(), "no claim succeeded during the cleanup");
+    assert!(
+        kept.borrow().is_empty(),
+        "no claim succeeded during the cleanup"
+    );
     assert!(next.is_ok(), "the slot is free once its cleanup is done");
 }
 
@@ -716,7 +730,10 @@ fn a_call_dropped_during_a_shared_delivery_refuses_a_claim_from_another_thread()
             (Disposal::WakerCleared, REFUSED),
         ],
     );
-    assert!(next.is_ok(), "the route's own reservation took the slot it cleaned");
+    assert!(
+        next.is_ok(),
+        "the route's own reservation took the slot it cleaned"
+    );
     drop(next);
     assert_eq!(
         claimant.claim(),
@@ -763,8 +780,17 @@ fn a_call_dropped_during_its_routes_own_delivery_is_cleaned_by_the_deliverer() {
             (Disposal::WakerCleared, REFUSED),
         ],
     );
-    assert!(kept.borrow().is_empty(), "no claim succeeded during the release");
-    assert!(matches!(polled, Ok(None)), "the other call is still outstanding");
+    assert!(
+        kept.borrow().is_empty(),
+        "no claim succeeded during the release"
+    );
+    assert!(
+        matches!(polled, Ok(None)),
+        "the other call is still outstanding"
+    );
     let next = rig.client.invoke(&door(4, 0));
-    assert!(next.is_ok(), "the slot is free once the deliverer has finished");
+    assert!(
+        next.is_ok(),
+        "the slot is free once the deliverer has finished"
+    );
 }

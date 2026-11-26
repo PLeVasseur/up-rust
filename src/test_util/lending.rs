@@ -743,8 +743,14 @@ fn frame_matches(rx: &RxRouteState, actual: &Routing) -> bool {
 
 impl LendingRuntime for RunningLender {
     // Explicit single-attempt adapter, justified by this retained implementation.
-    fn receive_bounded(&self, route: crate::two_mode::BindingRoute, budget: &crate::two_mode::ReceiveBudget) -> Option<Self::Rx> {
-        if !budget.try_take() { return None; }
+    fn receive_bounded(
+        &self,
+        route: crate::two_mode::BindingRoute,
+        budget: &crate::two_mode::ReceiveBudget,
+    ) -> Option<Self::Rx> {
+        if !budget.try_take() {
+            return None;
+        }
         self.receive(route)
     }
 

@@ -25,20 +25,28 @@ unsafe fn write(addr: usize, value: u32) {
 fn barrier() {
     // SAFETY: RV32IMAC M-mode supports fence; no pointers/stack operands and no
     // nomem/readonly promise permits device operations to cross the I/O fence.
-    unsafe { core::arch::asm!("fence iorw, iorw", options(nostack)); }
+    unsafe {
+        core::arch::asm!("fence iorw, iorw", options(nostack));
+    }
 }
 fn compare(value: u64) {
     // SAFETY: only owned aligned compare registers, no DMA pointer. Global mask
     // serializes this sequence. Low=max, high, low is the privileged-ISA RV32
     // sequence avoiding a transient compare below both old and new values.
-    unsafe { write(CMP_LO, u32::MAX); }
+    unsafe {
+        write(CMP_LO, u32::MAX);
+    }
     barrier();
     // SAFETY: same compare-register ownership; upper/lower truncations are the
     // intentional two halves of the initialized u64 device value.
-    unsafe { write(CMP_HI, (value >> 32) as u32); }
+    unsafe {
+        write(CMP_HI, (value >> 32) as u32);
+    }
     barrier();
     // SAFETY: final aligned low-half write completes the owned compare update.
-    unsafe { write(CMP_LO, value as u32); }
+    unsafe {
+        write(CMP_LO, value as u32);
+    }
     barrier();
 }
 /// # Safety
@@ -51,11 +59,15 @@ pub(super) unsafe fn initialize() -> bool {
     unsafe { write(MSIP, 0) };
     // SAFETY: owned privileged CSR. Enables MSIE/MTIE, leaves global mstatus.MIE
     // unchanged. No memory/stack operands, no false nomem declaration.
-    unsafe { core::arch::asm!("csrs mie, {mask}", mask = in(reg) 0x88_u32, options(nostack)); }
+    unsafe {
+        core::arch::asm!("csrs mie, {mask}", mask = in(reg) 0x88_u32, options(nostack));
+    }
     barrier();
     let enabled: u32;
     // SAFETY: M-mode read of mie initializes enabled; fixed CSR, no pointer.
-    unsafe { core::arch::asm!("csrr {value}, mie", value = out(reg) enabled, options(nostack)); }
+    unsafe {
+        core::arch::asm!("csrr {value}, mie", value = out(reg) enabled, options(nostack));
+    }
     enabled & 0x88 == 0x88
 }
 fn ticks() -> u64 {
@@ -63,12 +75,15 @@ fn ticks() -> u64 {
         // SAFETY: fixed aligned readable 32-bit mtime halves; high/low/high
         // captures an actual instant without a read of a Rust AtomicU64.
         let (h, l, again) = unsafe { (read(TIME_HI), read(TIME_LO), read(TIME_HI)) };
-        if h == again { return (u64::from(h) << 32) | u64::from(l); }
+        if h == again {
+            return (u64::from(h) << 32) | u64::from(l);
+        }
     }
 }
 pub(super) fn now_ns() -> u64 {
     let t = ticks();
-    (t >> 15).saturating_mul(1_000_000_000)
+    (t >> 15)
+        .saturating_mul(1_000_000_000)
         .saturating_add(((t & 32767) * 1_000_000_000) >> 15)
 }
 pub(super) fn pend() {
@@ -81,20 +96,29 @@ pub(super) fn ack_software() {
     unsafe { write(MSIP, 0) };
     barrier();
 }
-pub(super) fn ack_timer() { compare(u64::MAX); }
+pub(super) fn ack_timer() {
+    compare(u64::MAX);
+}
 pub(super) fn arm(due: u64) {
-    if due == u64::MAX { compare(u64::MAX); return; }
+    if due == u64::MAX {
+        compare(u64::MAX);
+        return;
+    }
     let seconds = due / 1_000_000_000;
     let fraction = due % 1_000_000_000;
     let numerator = fraction * 32768;
-    let target = seconds * 32768 + numerator / 1_000_000_000
-        + u64::from(numerator % 1_000_000_000 != 0);
+    let target =
+        seconds * 32768 + numerator / 1_000_000_000 + u64::from(numerator % 1_000_000_000 != 0);
     compare(target);
-    if target <= ticks() { pend(); }
+    if target <= ticks() {
+        pend();
+    }
 }
 pub(super) fn sleep() {
     // SAFETY: owned M-mode hart supports WFI. Individual source enables remain
     // set, so WFI observes pending interrupts even with global MIE clear. No
     // borrowed frame reference survives; caller restores its exact saved MIE.
-    unsafe { core::arch::asm!("fence iorw, iorw", "wfi", options(nostack)); }
+    unsafe {
+        core::arch::asm!("fence iorw, iorw", "wfi", options(nostack));
+    }
 }

@@ -28,7 +28,9 @@ pub struct ReceiveBudget {
 
 impl ReceiveBudget {
     pub(crate) const fn new(limit: usize) -> Self {
-        Self { remaining: Cell::new(limit) }
+        Self {
+            remaining: Cell::new(limit),
+        }
     }
 
     /// Takes permission for one raw receive attempt. On refusal, leave the next
@@ -64,7 +66,9 @@ mod tests {
 
     #[test]
     fn nested_layers_share_the_same_allowance() {
-        fn discard(budget: &ReceiveBudget) -> bool { budget.try_take() }
+        fn discard(budget: &ReceiveBudget) -> bool {
+            budget.try_take()
+        }
         let budget = ReceiveBudget::new(3);
         let forwarded = &budget;
         assert!(discard(forwarded));
@@ -91,5 +95,4 @@ mod tests {
         assert!(budget.try_take());
         assert_eq!(budget.remaining(), 7);
     }
-
 }

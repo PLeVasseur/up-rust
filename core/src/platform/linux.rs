@@ -20,8 +20,8 @@
 //! Everything is process-private (`FUTEX_PRIVATE_FLAG`). There is deliberately
 //! no shared-memory futex and no robust list: R40 forbids cross-process locks.
 
-use core::ffi::{c_int, c_long, c_uint, c_void};
 use crate::platform::atomic::AtomicU32;
+use core::ffi::{c_int, c_long, c_uint, c_void};
 
 use super::{Monotonic, Platform, PlatformError, PlatformInit, PlatformOp, WaitResult};
 
@@ -183,11 +183,21 @@ impl Platform for Native {
 }
 
 impl PlatformInit for Native {
-    #[cfg(all(target_env = "gnu", target_pointer_width = "64", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
+    #[cfg(all(
+        target_env = "gnu",
+        target_pointer_width = "64",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    ))]
     fn prepare_deadline_service(
-        &'static self, memory: &crate::memory::StartupMemory,
+        &'static self,
+        memory: &crate::memory::StartupMemory,
         request: crate::transport::DeadlineServiceRequest,
-    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError> {
+    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError>
+    {
         crate::transport::PreparedDeadlineService::prepare_native(memory, self, request)
     }
 

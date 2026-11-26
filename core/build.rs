@@ -5,7 +5,13 @@
 //! Automatic host selection does not establish bounded waiting or qualification.
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(up_rust_mcu_service_control)");
-    if matches!(std::env::var("TARGET").as_deref(), Ok("aarch64-apple-darwin" | "aarch64-unknown-linux-gnu" | "x86_64-unknown-linux-gnu" | "x86_64-pc-windows-msvc")) {
+    if matches!(
+        std::env::var("TARGET").as_deref(),
+        Ok("aarch64-apple-darwin"
+            | "aarch64-unknown-linux-gnu"
+            | "x86_64-unknown-linux-gnu"
+            | "x86_64-pc-windows-msvc")
+    ) {
         build_hpr3_atomic();
     }
     println!("cargo:rerun-if-env-changed=CARGO_CFG_UP_RUST_NATIVE32_MODEL");
@@ -14,7 +20,9 @@ fn main() {
     let os = std::env::var("CARGO_CFG_TARGET_OS").expect("Cargo supplies target OS");
     let model = match std::env::var("CARGO_CFG_UP_RUST_NATIVE32_MODEL") {
         Ok(explicit) => explicit,
-        Err(std::env::VarError::NotPresent) if os == "macos" || os == "linux" || target == "x86_64-pc-windows-msvc" => {
+        Err(std::env::VarError::NotPresent)
+            if os == "macos" || os == "linux" || target == "x86_64-pc-windows-msvc" =>
+        {
             // Emit the selection for this crate, including its unit tests.
             // A dependency's build script does not set flags for its consumers.
             println!("cargo:rustc-cfg=up_rust_native32_model=\"host\"");
@@ -42,7 +50,10 @@ fn build_hpr3_atomic() {
     // The Windows compiler target is always explicit, including cross builds.
     // Other profiles retain their previously reviewed native-build restriction.
     if !windows {
-        assert_eq!(target, host, "PAL C compiler requires a native build in this candidate");
+        assert_eq!(
+            target, host,
+            "PAL C compiler requires a native build in this candidate"
+        );
     }
     if target == "x86_64-unknown-linux-gnu" || windows {
         // CPUID describes the executing CPU, not all CPUs available after
@@ -60,34 +71,60 @@ fn build_hpr3_atomic() {
         // nonvolatile register. CX16 uses RBX; freestanding compilation alone
         // does not emit that information. Inspect the generated COFF tables
         // when qualifying a compiler; no dynamic registration is used.
-        "x86_64-pc-windows-msvc" => (&["--target=x86_64-pc-windows-msvc", "-ffreestanding", "-funwind-tables"], &["-mcx16"]),
+        "x86_64-pc-windows-msvc" => (
+            &[
+                "--target=x86_64-pc-windows-msvc",
+                "-ffreestanding",
+                "-funwind-tables",
+            ],
+            &["-mcx16"],
+        ),
         "aarch64-unknown-linux-gnu" => (&[], &["-march=armv8-a+lse"]),
         _ => panic!("unsupported wide atomic target"),
     };
     let compiler = env::var_os("CC").unwrap_or_else(|| "clang".into());
-    let archiver = env::var_os("AR")
-        .unwrap_or_else(|| if windows { "llvm-lib".into() } else { "ar".into() });
+    let archiver = env::var_os("AR").unwrap_or_else(|| {
+        if windows {
+            "llvm-lib".into()
+        } else {
+            "ar".into()
+        }
+    });
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let mut objects = Vec::new();
     for (file, flags) in [("atomic128", wide), ("atomic128_admission", &[][..])] {
         let extension = if windows { "obj" } else { "o" };
         let object = out.join(format!("{file}.{extension}"));
-        let status = Command::new(&compiler).args(base).args(flags)
+        let status = Command::new(&compiler)
+            .args(base)
+            .args(flags)
             .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-c"])
-            .arg(format!("src/{file}.c")).arg("-o").arg(&object)
-            .status().expect("Clang required");
+            .arg(format!("src/{file}.c"))
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .expect("Clang required");
         assert!(status.success(), "PAL C compilation rejected");
         println!("cargo:rerun-if-changed=src/{file}.c");
         objects.push(object);
     }
-    let archive = out.join(if windows { "hpr3_atomic128.lib" } else { "libhpr3_atomic128.a" });
+    let archive = out.join(if windows {
+        "hpr3_atomic128.lib"
+    } else {
+        "libhpr3_atomic128.a"
+    });
     let mut librarian = Command::new(archiver);
     if windows {
-        librarian.arg("/NOLOGO").arg(format!("/OUT:{}", archive.display()));
+        librarian
+            .arg("/NOLOGO")
+            .arg(format!("/OUT:{}", archive.display()));
     } else {
         librarian.arg("crs").arg(&archive);
     }
-    let status = librarian.args(objects).status().expect("PAL archiver required");
+    let status = librarian
+        .args(objects)
+        .status()
+        .expect("PAL archiver required");
     assert!(status.success(), "atomic128 archive failed");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=hpr3_atomic128");

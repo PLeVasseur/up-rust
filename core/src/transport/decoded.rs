@@ -5,8 +5,8 @@
 use super::error::RouteName;
 use super::inbound::TypedWire;
 use super::report::{DecodedValues, RouteAllocation, ValueGuarantees, WireHeap};
-use crate::wire::RuntimeHeap;
 use super::StartupError;
+use crate::wire::RuntimeHeap;
 use crate::{
     memory::StartupMemory,
     wire::{StartupSlot, Wire, WireError},
@@ -51,7 +51,12 @@ impl<T: 'static> AdmittedValues<T> {
         } else {
             DecodedValues::WithoutDropGlue
         };
-        Self { values, requested: ValueGuarantees::NONE, wires: &[], _type: PhantomData }
+        Self {
+            values,
+            requested: ValueGuarantees::NONE,
+            wires: &[],
+            _type: PhantomData,
+        }
     }
 }
 
@@ -125,7 +130,10 @@ pub(crate) fn decide_values<'w, T: 'static>(
         DecodedValues::WithoutDropGlue
     };
     if values == DecodedValues::WithDropGlue && native_payload {
-        return Err(StartupError::NativeValueNeedsDrop { route: name(), value_type });
+        return Err(StartupError::NativeValueNeedsDrop {
+            route: name(),
+            value_type,
+        });
     }
     let mut declarations = [None; MAX_ROUTE_WIRES];
     let mut count = 0_usize;
@@ -137,15 +145,20 @@ pub(crate) fn decide_values<'w, T: 'static>(
         // contributor that the route's report lists (PAIR-03).
         for (info, _) in wires {
             let Some(slot) = in_place.get_mut(in_place_count) else {
-                return Err(StartupError::InvalidConfig("more than 8 wires on one route"));
+                return Err(StartupError::InvalidConfig(
+                    "more than 8 wires on one route",
+                ));
             };
             *slot = (info.decode_heap(), info.name);
             in_place_count += 1;
         }
     } else {
         for (info, wire) in wires {
-            let (Some(slot), Some(heap_slot)) = (declarations.get_mut(count), heaps.get_mut(count)) else {
-                return Err(StartupError::InvalidConfig("more than 8 wires on one route"));
+            let (Some(slot), Some(heap_slot)) = (declarations.get_mut(count), heaps.get_mut(count))
+            else {
+                return Err(StartupError::InvalidConfig(
+                    "more than 8 wires on one route",
+                ));
             };
             *heap_slot = info.decode_heap();
             if values == DecodedValues::WithDropGlue {
@@ -176,16 +189,32 @@ pub(crate) fn decide_values<'w, T: 'static>(
     }
     let facts = super::report::ValueFacts::of(
         values,
-        heaps.iter().zip(&declarations).take(count)
+        heaps
+            .iter()
+            .zip(&declarations)
+            .take(count)
             .map(|(heap, declaration)| (*heap, declaration.map(|declaration| declaration.release))),
     );
     for guarantee in requested.iter() {
         let state = facts.state(guarantee);
         if !matches!(state, super::report::GuaranteeState::Established(_)) {
-            return Err(StartupError::ValueGuaranteeRefused { route: name(), value_type, guarantee, state });
+            return Err(StartupError::ValueGuaranteeRefused {
+                route: name(),
+                value_type,
+                guarantee,
+                state,
+            });
         }
     }
-    Ok(ValueDecision { values, requested, declarations, count, in_place, in_place_count, _type: PhantomData })
+    Ok(ValueDecision {
+        values,
+        requested,
+        declarations,
+        count,
+        in_place,
+        in_place_count,
+        _type: PhantomData,
+    })
 }
 
 /// Places the route report's wire list for a decision `decide_values` made:
@@ -200,14 +229,24 @@ pub(crate) fn place_values<T: 'static>(
     decision: ValueDecision<T>,
 ) -> Result<AdmittedValues<T>, StartupError> {
     if wires.len() != decision.count {
-        return Err(StartupError::InvalidConfig("value admission covered a different wire list"));
+        return Err(StartupError::InvalidConfig(
+            "value admission covered a different wire list",
+        ));
     }
-    let in_place = decision.in_place.get(..decision.in_place_count).unwrap_or(&[]);
+    let in_place = decision
+        .in_place
+        .get(..decision.in_place_count)
+        .unwrap_or(&[]);
     let list: &'static [WireHeap] = if !wires.is_empty() {
         let mut list = memory.fixed_vec::<WireHeap>(wires.len())?;
         for (typed, declaration) in wires.iter().zip(decision.declarations.iter()) {
-            let policy = typed.wire.resource_policy(super::report::WireDirection::Decode);
-            list.push(WireHeap::declared(typed.info.decode_heap(), typed.info.name, *declaration).with_policy(policy))?;
+            let policy = typed
+                .wire
+                .resource_policy(super::report::WireDirection::Decode);
+            list.push(
+                WireHeap::declared(typed.info.decode_heap(), typed.info.name, *declaration)
+                    .with_policy(policy),
+            )?;
         }
         list.into_static_slice()
     } else if !in_place.is_empty() {
@@ -220,7 +259,12 @@ pub(crate) fn place_values<T: 'static>(
     } else {
         &[]
     };
-    Ok(AdmittedValues { values: decision.values, requested: decision.requested, wires: list, _type: PhantomData })
+    Ok(AdmittedValues {
+        values: decision.values,
+        requested: decision.requested,
+        wires: list,
+        _type: PhantomData,
+    })
 }
 
 /// [`decide_values`] then [`place_values`] over already placed wires, for
@@ -303,7 +347,10 @@ impl<T: 'static> DecodedSlot<T> {
     /// initializer error/unwind does not publish a T or set the flag; a safe
     /// initializer that writes then unwinds may leak that value. A previously
     /// initialized T remains valid when no initializer is called.
-    #[expect(clippy::mut_from_ref, reason = "The unsafe caller contract requires exclusive slot ownership for the full returned borrow, including reentry")]
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "The unsafe caller contract requires exclusive slot ownership for the full returned borrow, including reentry"
+    )]
     pub(crate) unsafe fn get_or_init(&self, wire: &dyn Wire<T>) -> Result<&mut T, WireError> {
         // SAFETY: exclusive slot ownership covers the flag and typed storage
         // through the returned borrow. NonNull/typed allocation establish

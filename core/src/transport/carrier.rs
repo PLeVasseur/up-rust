@@ -67,13 +67,15 @@
 //! setup, because the worker would be the one waiting; on an ingress it means the
 //! upstream sender waits, and the worker simply does not take the frame.
 
+use crate::platform::atomic::{AtomicU32, AtomicU8, Ordering};
 use core::cell::UnsafeCell;
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
-use crate::platform::atomic::{AtomicU32, AtomicU8, Ordering};
 
-use super::binding::{Flow, InboundFrame, PayloadBytes, PeerLossOutcome, PeerRef, ReplyToken, RouteDeclaration};
+use super::binding::{
+    Flow, InboundFrame, PayloadBytes, PeerLossOutcome, PeerRef, ReplyToken, RouteDeclaration,
+};
 use super::envelope::{AdmittedWire, Envelope, ParsedFrame};
 use super::error::{ReceiveError, RouteDirection, RouteName, StartupError};
 use super::frame::RetainedFrame;
@@ -84,7 +86,7 @@ use super::mode::{
 };
 use super::qos::{check_qos, Overflow, Qos, SendReport};
 use super::report::{add, Counters, RouteId, RouteReport};
-use super::slots::{FreeIndices, ReadyQueue, ReadyOffer, SlotPool};
+use super::slots::{FreeIndices, ReadyOffer, ReadyQueue, SlotPool};
 use super::SendError;
 use crate::frame::header::{HeaderLimits, RxHeader};
 use crate::memory::{FixedVec, StartupMemory};
@@ -384,7 +386,10 @@ impl CarrierInbound {
     /// Caller owns this initialized C-owner index's sole release obligation;
     /// hold is HOLD_NONE and every payload/meta/frame borrow has ended. Consumes
     /// the frame and pool obligation exactly once, after full destructor return.
-    #[allow(clippy::unnecessary_operation, reason = "The redundant braces are inside unsafe code, which is not edited for a style lint")]
+    #[allow(
+        clippy::unnecessary_operation,
+        reason = "The redundant braces are inside unsafe code, which is not edited for a style lint"
+    )]
     unsafe fn release_slot(&self, index: u32) {
         // SAFETY: C-owner and caller contract give a live uniquely owned frame in
         // the checked slot. assume_init_drop has exclusive access/no remaining
@@ -394,7 +399,9 @@ impl CarrierInbound {
             if let Some(slot) = self.slot(index) {
                 // SAFETY: the caller owns `index` and the frame was written before it
                 // was published; this is the only drop of it.
-                { (*slot.frame.get()).assume_init_drop() };
+                {
+                    (*slot.frame.get()).assume_init_drop()
+                };
             }
             self.free.push(index);
         }
@@ -658,10 +665,12 @@ impl CarrierInbound {
                     // Keeping the frame is the choice that cannot release it twice.
                     _ => return,
                 };
-                match slot
-                    .hold
-                    .compare_exchange_weak(hold, next, Ordering::AcqRel, Ordering::Acquire)
-                {
+                match slot.hold.compare_exchange_weak(
+                    hold,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
                     Ok(_) => break,
                     Err(actual) => hold = actual,
                 }
@@ -692,7 +701,9 @@ impl CarrierInbound {
             while budget.remaining() != 0 {
                 // Same admitted retained-frame budget as the pull path. A pending
                 // consumer is already reserved before it can remove an unread owner.
-                if !self.reserve_retained() { break; }
+                if !self.reserve_retained() {
+                    break;
+                }
                 let context = self.ready.reserve_consumer();
                 let index = self.ready.pop(context);
                 self.ready.release_consumer(context);
@@ -871,7 +882,11 @@ impl InboundDispatch for CarrierInbound {
         self.deliver_retained_in(frame, Pass::Own)
     }
 
-    fn deliver_retained_in(&'static self, frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError> {
+    fn deliver_retained_in(
+        &'static self,
+        frame: RetainedFrame,
+        pass: Pass,
+    ) -> Result<(), ReceiveError> {
         // SAFETY: local frame views are used only before the frame moves.
         // claim_for_push's unique raw pool index and C-owner geometry permit store.
         // Store Err completes cleanup before push. Success supplies initialized
@@ -887,7 +902,7 @@ impl InboundDispatch for CarrierInbound {
                 let metadata: &[u8] = { &*frame.metadata_ptr() };
                 let parts = frame.payload_parts();
                 // SAFETY: as above.
-                let bytes = parts.map(|(bytes, _)| { &*bytes });
+                let bytes = parts.map(|(bytes, _)| &*bytes);
                 let payload = bytes.map_or(PayloadBytes::Absent, PayloadBytes::one);
                 self.admit(metadata, payload, peer)?;
             }
@@ -912,17 +927,21 @@ impl InboundDispatch for CarrierInbound {
                 return Err(error);
             }
             match self.ready.offer(index, !reserved) {
-                ReadyOffer::Inserted => {},
+                ReadyOffer::Inserted => {}
                 ReadyOffer::Replaced(victim) => {
                     add(&self.common.counters.dropped_oldest);
                     self.release_slot(victim);
                 }
                 ReadyOffer::Full => {
-                    if reserved { self.queued.fetch_sub(1, Ordering::AcqRel); }
+                    if reserved {
+                        self.queued.fetch_sub(1, Ordering::AcqRel);
+                    }
                     self.release_slot(index);
                     if matches!(self.overflow, Overflow::Wait { .. }) {
                         add(&self.common.counters.busy);
-                    } else { add(&self.common.counters.dropped_newest); }
+                    } else {
+                        add(&self.common.counters.dropped_newest);
+                    }
                     return Err(ReceiveError::SlotsExhausted);
                 }
             }
@@ -942,7 +961,9 @@ impl InboundDispatch for CarrierInbound {
         }
     }
 
-    fn common(&self) -> &RxCommon { &self.common }
+    fn common(&self) -> &RxCommon {
+        &self.common
+    }
 
     fn service(&'static self, now: Monotonic) -> usize {
         usize::from(self.common.check_deadline_at(now))
@@ -971,15 +992,25 @@ impl InboundDispatch for CarrierInbound {
     /// acquisition may begin only after this call and setup publication complete.
     #[allow(unsafe_code)]
     #[cfg(any(test, up_rust_test_hooks))]
-    unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError> {
+    unsafe fn seed_for_setup(
+        &self,
+        index: usize,
+        even: u64,
+    ) -> Result<(), super::pool::CapacityError> {
         // SAFETY: this function's caller supplies exclusive, never-runtime setup
         // rights for this same pool, excluding every live owner and observer.
         unsafe { self.free.seed_for_setup(index, even) }
     }
-    fn pool_lifetime(&self) -> super::LifetimeState { self.free.lifetime() }
+    fn pool_lifetime(&self) -> super::LifetimeState {
+        self.free.lifetime()
+    }
 
     fn report(&self) -> RouteReport {
-        self.common.report(self.slots.len(), 0, super::report::RouteAllocation::forward())
+        self.common.report(
+            self.slots.len(),
+            0,
+            super::report::RouteAllocation::forward(),
+        )
     }
 
     fn counters(&self) -> &Counters {
@@ -1437,7 +1468,12 @@ impl TransportSetup {
         required: super::ValueGuarantees,
     ) -> Result<IngressRoute, StartupError> {
         if let Some(error) = super::report::route_guarantee_refusal(required, || {
-            route_name(RouteDirection::Receive, route.kind, route.source_filter, route.sink_filter)
+            route_name(
+                RouteDirection::Receive,
+                route.kind,
+                route.source_filter,
+                route.sink_filter,
+            )
         }) {
             return Err(error);
         }
@@ -1455,7 +1491,12 @@ impl TransportSetup {
         required: super::ValueGuarantees,
     ) -> Result<EgressRoute, StartupError> {
         if let Some(error) = super::report::route_guarantee_refusal(required, || {
-            route_name(RouteDirection::Send, route.kind, route.source_filter, route.sink_filter)
+            route_name(
+                RouteDirection::Send,
+                route.kind,
+                route.source_filter,
+                route.sink_filter,
+            )
         }) {
             return Err(error);
         }
@@ -1494,24 +1535,27 @@ impl TransportSetup {
         let slots = route.slots.max(1);
         let depth = usize::from(route.qos.depth);
         let prepared = self
-            .prepare_route(&RouteDeclaration {
-            lifetime_policy: self.shared().lifetime_policy(),
-                direction: RouteDirection::Receive,
-                kind: route.kind,
-                source,
-                sink,
-                inbound: Some(inbound),
-                envelope: admission.envelope,
-                encodings: admission.encodings.as_slice(),
-                families: admission.families.as_slice(),
-                max_metadata_len: admission.head,
-                max_payload_len: route.max_payload,
-                payload_alignment: admission.alignment,
-                slots: depth.saturating_add(slots).saturating_add(1),
-                qos: route.qos,
-                native: false,
-                max_peers: route.max_peers,
-            }, carries_native_payload(false, admission.admitted))
+            .prepare_route(
+                &RouteDeclaration {
+                    lifetime_policy: self.shared().lifetime_policy(),
+                    direction: RouteDirection::Receive,
+                    kind: route.kind,
+                    source,
+                    sink,
+                    inbound: Some(inbound),
+                    envelope: admission.envelope,
+                    encodings: admission.encodings.as_slice(),
+                    families: admission.families.as_slice(),
+                    max_metadata_len: admission.head,
+                    max_payload_len: route.max_payload,
+                    payload_alignment: admission.alignment,
+                    slots: depth.saturating_add(slots).saturating_add(1),
+                    qos: route.qos,
+                    native: false,
+                    max_peers: route.max_peers,
+                },
+                carries_native_payload(false, admission.admitted),
+            )
             .map_err(|error| {
                 if let StartupError::Binding { reason, .. } = error {
                     carrier_refusal(self, &name, reason)
@@ -1541,7 +1585,8 @@ impl TransportSetup {
             prepared.heap,
             prepared.deviations,
             self.shared(),
-        ).with_binding_resources(prepared.resources);
+        )
+        .with_binding_resources(prepared.resources);
         // A route parks at most `slots - 1` frames, so one slot stays free for the
         // frame being carried; a route of one slot parks the frame it holds.
         let max_parked = slots.saturating_sub(1).max(1);
@@ -1590,24 +1635,27 @@ impl TransportSetup {
         let id = self.next_route_id()?;
         let slots = route.slots.max(1);
         let prepared = self
-            .prepare_route(&RouteDeclaration {
-            lifetime_policy: self.shared().lifetime_policy(),
-                direction: RouteDirection::Send,
-                kind: route.kind,
-                source,
-                sink,
-                inbound: None,
-                envelope: admission.envelope,
-                encodings: admission.encodings.as_slice(),
-                families: admission.families.as_slice(),
-                max_metadata_len: admission.head,
-                max_payload_len: route.max_payload,
-                payload_alignment: admission.alignment,
-                slots,
-                qos: route.qos,
-                native: false,
-                max_peers: 0,
-            }, carries_native_payload(false, admission.admitted))
+            .prepare_route(
+                &RouteDeclaration {
+                    lifetime_policy: self.shared().lifetime_policy(),
+                    direction: RouteDirection::Send,
+                    kind: route.kind,
+                    source,
+                    sink,
+                    inbound: None,
+                    envelope: admission.envelope,
+                    encodings: admission.encodings.as_slice(),
+                    families: admission.families.as_slice(),
+                    max_metadata_len: admission.head,
+                    max_payload_len: route.max_payload,
+                    payload_alignment: admission.alignment,
+                    slots,
+                    qos: route.qos,
+                    native: false,
+                    max_peers: 0,
+                },
+                carries_native_payload(false, admission.admitted),
+            )
             .map_err(|error| {
                 if let StartupError::Binding { reason, .. } = error {
                     carrier_refusal(self, &name, reason)
@@ -1620,7 +1668,10 @@ impl TransportSetup {
         let scratch = if lending {
             None
         } else {
-            Some(SlotPool::new_in(memory, slots, admission.head)?.with_policy(self.shared().lifetime_policy()))
+            Some(
+                SlotPool::new_in(memory, slots, admission.head)?
+                    .with_policy(self.shared().lifetime_policy()),
+            )
         };
         let name_ref: &'static RouteName = memory.place(name)?;
         let source_owned = source.clone();
@@ -1802,7 +1853,9 @@ mod whitebox {
         route.kind = Some(UMessageType::Publish);
         route.physical_source = Some(&topic);
         route.slots = 4;
-        route.qos = Qos::DEFAULT.with_depth(2).with_overflow(Overflow::DropOldest);
+        route.qos = Qos::DEFAULT
+            .with_depth(2)
+            .with_overflow(Overflow::DropOldest);
         let ingress = setup.carrier_ingress(&route).unwrap();
         let first = whole_frame(setup.memory(), &topic, &[1, 2, 3, 4]);
         let second = whole_frame(setup.memory(), &topic, &[5, 6, 7, 8]);
@@ -1832,21 +1885,41 @@ mod whitebox {
         assert_eq!(runtime.counters(ingress.id()).dropped_oldest, 0);
         port.deliver_frame(
             InboundRoute(0),
-            StaticFrame { bytes: third, peer: from },
-        ).unwrap();
+            StaticFrame {
+                bytes: third,
+                peer: from,
+            },
+        )
+        .unwrap();
         assert_eq!(runtime.counters(ingress.id()).dropped_oldest, 1);
         let expected: [&[u8]; 2] = [&[5, 6, 7, 8], &[9, 10, 11, 12]];
         let mut seen = 0;
-        assert_eq!(runtime.receive(ingress, &mut |frame: CarriedFrame<'_>| {
-            assert!(seen < expected.len(), "more than the configured depth delivered");
-            assert_eq!(frame.payload().as_contiguous(), Some(expected[seen]));
-            seen += 1;
-            Flow::Continue
-        }).unwrap(), 2);
-        assert_eq!(seen, 2, "the two surviving committed frames must be delivered");
-        assert_eq!(runtime.receive(ingress, &mut |_| {
-            panic!("an evicted or already delivered frame reappeared")
-        }).unwrap(), 0);
+        assert_eq!(
+            runtime
+                .receive(ingress, &mut |frame: CarriedFrame<'_>| {
+                    assert!(
+                        seen < expected.len(),
+                        "more than the configured depth delivered"
+                    );
+                    assert_eq!(frame.payload().as_contiguous(), Some(expected[seen]));
+                    seen += 1;
+                    Flow::Continue
+                })
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            seen, 2,
+            "the two surviving committed frames must be delivered"
+        );
+        assert_eq!(
+            runtime
+                .receive(ingress, &mut |_| {
+                    panic!("an evicted or already delivered frame reappeared")
+                })
+                .unwrap(),
+            0
+        );
         assert_eq!(runtime.counters(ingress.id()).dropped_oldest, 1);
     }
 }

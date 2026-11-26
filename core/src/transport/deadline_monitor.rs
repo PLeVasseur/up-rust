@@ -76,23 +76,37 @@ impl MonitorConfig {
         // can overestimate the actual duration by up to Q-1 nanoseconds.
         // floor_ticks is 1024..=2047; cutoff can be 2048.
         let cutoff_ticks = (floor_ticks as u32).wrapping_add(u32::from(remainder != 0));
-        Ok(Self { deadline_ns, latency_ns, threshold_ns, shift, cutoff_ticks })
+        Ok(Self {
+            deadline_ns,
+            latency_ns,
+            threshold_ns,
+            shift,
+            cutoff_ticks,
+        })
     }
 
-    pub(crate) fn deadline_ns(self) -> u64 { self.deadline_ns }
-    pub(crate) fn latency_ns(self) -> u64 { self.latency_ns }
+    pub(crate) fn deadline_ns(self) -> u64 {
+        self.deadline_ns
+    }
+    pub(crate) fn latency_ns(self) -> u64 {
+        self.latency_ns
+    }
 
     /// # Safety-usable invariant
     /// Returns the immutable constructor-checked shift in 0..=53. Performs only
     /// a scalar copy; invokes no callback, destructor or metadata operation.
     // Used by the host wide-CAS backend; the native32 record uses tick_of.
     #[allow(dead_code)]
-    pub(crate) fn tick_shift(self) -> u32 { self.shift }
+    pub(crate) fn tick_shift(self) -> u32 {
+        self.shift
+    }
 
     /// # Safety-usable invariant
     /// Returns the immutable cutoff ceil((D + L) / quantum), in 1024..=2048.
     /// Performs only a scalar copy; invokes no callback or metadata operation.
-    pub(crate) fn cutoff_ticks(self) -> u32 { self.cutoff_ticks }
+    pub(crate) fn cutoff_ticks(self) -> u32 {
+        self.cutoff_ticks
+    }
 
     pub(crate) fn report(self) -> MonitorReport {
         let quantum_ns = 1_u64.wrapping_shl(self.shift);
@@ -103,15 +117,16 @@ impl MonitorConfig {
             quantization_tolerance_ns: resolution_ns,
             // Exact setup reporting, not silently saturating the advertised bound.
             detection_bound_ns: u128::from(self.deadline_ns)
-                + u128::from(self.latency_ns) * 2 + resolution_ns,
+                + u128::from(self.latency_ns) * 2
+                + resolution_ns,
             // Age of the latest completed service's SAMPLE, not completion
             // spacing. Physical age <= R*Q is sufficient for tick age <= R.
             completed_sample_max_age_ns: 1_u128.wrapping_shl(self.shift.saturating_add(29)),
             // Strict tick distance < P: a phase-independent physical delay
             // <= (P-1)*Q suffices. +1 encodes that inclusive integer-ns bound
             // as a strict limit. The old P*Q advertisement was too generous.
-            pending_observation_limit_ns: (u128::from(PAST_OFFSET) - 1)
-                * u128::from(quantum_ns) + 1,
+            pending_observation_limit_ns: (u128::from(PAST_OFFSET) - 1) * u128::from(quantum_ns)
+                + 1,
             // Upper span measured FROM THE PREVIOUS SERVICE SAMPLE. Subtract
             // time already spent completing that service before waiting.
             inner_wait_from_sample_ns: self.sample_wait_span_ns(),
@@ -124,7 +139,9 @@ impl MonitorConfig {
     }
 
     fn sample_wait_span_ns(self) -> u64 {
-        1_u64.checked_shl(self.shift.saturating_add(28)).unwrap_or(u64::MAX)
+        1_u64
+            .checked_shl(self.shift.saturating_add(28))
+            .unwrap_or(u64::MAX)
     }
 
     /// Exact `floor(ns / 2^shift)` for EVERY `u64` input and every stored `u32`
@@ -136,7 +153,10 @@ impl MonitorConfig {
     /// # Safety-usable invariant
     /// Pure scalar function of copied values: reads no shared state, invokes no
     /// callback, destructor or metadata operation, and cannot panic.
-    #[allow(dead_code, reason = "Used by CoherentDeadline in metadata/deadline.rs (targets without the host wide-CAS backend) and by checked_schedule_tests")]
+    #[allow(
+        dead_code,
+        reason = "Used by CoherentDeadline in metadata/deadline.rs (targets without the host wide-CAS backend) and by checked_schedule_tests"
+    )]
     pub(crate) fn tick_of(self, ns: u64) -> u64 {
         ns.checked_shr(self.shift).unwrap_or(0)
     }
@@ -147,7 +167,10 @@ impl MonitorConfig {
     /// `u128`. For every value this type can hold (constructor domain: shift in
     /// 0..=53, C in 1024..=2048, no mutator) the value is below
     /// `(2^64 + 2^12) * 2^53 < 2^118`, so `None` is unreachable (PROOF.md P-1).
-    #[allow(dead_code, reason = "Used by CoherentDeadline in metadata/deadline.rs (targets without the host wide-CAS backend) and by checked_schedule_tests")]
+    #[allow(
+        dead_code,
+        reason = "Used by CoherentDeadline in metadata/deadline.rs (targets without the host wide-CAS backend) and by checked_schedule_tests"
+    )]
     pub(crate) fn first_eligible_ns(self, origin_ns: u64) -> Option<u128> {
         let quantum = 1_u128.checked_shl(self.shift)?;
         u128::from(self.tick_of(origin_ns))
@@ -159,7 +182,10 @@ impl MonitorConfig {
     /// Exact maintenance event `previous + inner span` (the span reported as
     /// `MonitorReport::inner_wait_from_sample_ns`). Both operands are `u64`, so
     /// the exact sum is below `2^65` and the checked add is always `Some`.
-    #[allow(dead_code, reason = "Used by CoherentDeadline in metadata/deadline.rs (targets without the host wide-CAS backend) and by checked_schedule_tests")]
+    #[allow(
+        dead_code,
+        reason = "Used by CoherentDeadline in metadata/deadline.rs (targets without the host wide-CAS backend) and by checked_schedule_tests"
+    )]
     pub(crate) fn maintenance_ns(self, previous_ns: u64) -> Option<u128> {
         u128::from(previous_ns).checked_add(u128::from(self.sample_wait_span_ns()))
     }
@@ -182,7 +208,8 @@ impl MonitorConfig {
         if now_ns < previous_sample_ns {
             return 0;
         }
-        self.inner_service_deadline_ns(previous_sample_ns).saturating_sub(now_ns)
+        self.inner_service_deadline_ns(previous_sample_ns)
+            .saturating_sub(now_ns)
     }
 
     #[cfg(test)]
@@ -219,13 +246,19 @@ pub(crate) struct DeadlineMonitor {
 
 #[cfg(test)]
 #[derive(Clone, Copy)]
-enum Observation { Arrival, Check }
+enum Observation {
+    Arrival,
+    Check,
+}
 
 #[cfg(test)]
 impl DeadlineMonitor {
     /// Construct/arm at activation before sharing the runtime route.
     pub(crate) fn new(config: MonitorConfig, now_ns: u64) -> Self {
-        Self { config, word: AtomicU32::new(config.tick(now_ns)) }
+        Self {
+            config,
+            word: AtomicU32::new(config.tick(now_ns)),
+        }
     }
 
     /// Startup-only exclusive reset: shared runtime handles cannot re-arm it.
@@ -252,14 +285,22 @@ impl DeadlineMonitor {
             // No payload or other memory is synchronized by this word, so relaxed
             // ordering suffices. Strong CAS avoids gratuitous spurious retries;
             // contention still has progress-dependent retries, not a fixed bound.
-            match self.word.compare_exchange(word, next, Ordering::Relaxed, Ordering::Relaxed) {
+            match self
+                .word
+                .compare_exchange(word, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
                 Ok(_) => return counted_now,
                 Err(actual) => word = actual,
             }
         }
     }
 
-    fn transition(&self, word: u32, now_tick: u32, observation: Observation) -> Option<(u32, bool)> {
+    fn transition(
+        &self,
+        word: u32,
+        now_tick: u32,
+        observation: Observation,
+    ) -> Option<(u32, bool)> {
         let age = now_tick.wrapping_sub(word & TICK_MASK) & TICK_MASK;
         if age == 0 || age >= HALF_RANGE {
             // Equal/older sampled arrival or check cannot move the state back.
@@ -268,7 +309,9 @@ impl DeadlineMonitor {
         }
         let already_counted = word & COUNTED != 0;
         match observation {
-            Observation::Arrival => Some((now_tick, !already_counted && age > self.config.cutoff_ticks)),
+            Observation::Arrival => {
+                Some((now_tick, !already_counted && age > self.config.cutoff_ticks))
+            }
             Observation::Check => {
                 let counted_now = !already_counted && age > self.config.cutoff_ticks;
                 if !already_counted && !counted_now {
@@ -299,11 +342,11 @@ mod tests;
 mod count_schedule;
 pub(crate) use count_schedule::{CountSchedule, WaitRequest};
 #[cfg(test)]
-#[path = "deadline_monitor/counter_publication.rs"]
-mod counter_publication;
-#[cfg(test)]
 #[path = "deadline_monitor/count_schedule_tests.rs"]
 mod count_schedule_tests;
+#[cfg(test)]
+#[path = "deadline_monitor/counter_publication.rs"]
+mod counter_publication;
 
 // PANIC-IRQ-001 discriminating controls for the checked helpers that the
 // native32 CoherentDeadline (compiled only for the MCU targets) now calls.
@@ -312,23 +355,46 @@ mod checked_schedule_tests {
     #![allow(clippy::unwrap_used)]
     use super::MonitorConfig;
 
-    const DEADLINES: [u64; 11] = [1024, 1025, 2047, 2048, 4095, 5_000_000, 1 << 40,
-        (1 << 63) - 1, 1 << 63, u64::MAX - 1, u64::MAX];
-    const SAMPLES: [u64; 8] = [0, 1, 1023, 1024, 1 << 53, (1 << 63) + 7, u64::MAX - 1, u64::MAX];
+    const DEADLINES: [u64; 11] = [
+        1024,
+        1025,
+        2047,
+        2048,
+        4095,
+        5_000_000,
+        1 << 40,
+        (1 << 63) - 1,
+        1 << 63,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    const SAMPLES: [u64; 8] = [
+        0,
+        1,
+        1023,
+        1024,
+        1 << 53,
+        (1 << 63) + 7,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
 
     #[test]
     fn helpers_equal_the_full_width_expressions_over_the_constructor_domain() {
         let mut checked = 0;
         for d in DEADLINES {
             for l in [0, 1, d / 2, d] {
-                let Ok(c) = MonitorConfig::new(d, l) else { continue };
+                let Ok(c) = MonitorConfig::new(d, l) else {
+                    continue;
+                };
                 let s = c.tick_shift();
                 assert!(s <= 53, "{d} {l} -> shift {s}");
                 assert!((1024..=2048).contains(&c.cutoff_ticks()));
                 let span = c.report().inner_wait_from_sample_ns;
                 for x in SAMPLES {
                     assert_eq!(c.tick_of(x), x >> s);
-                    let exact = (u128::from(x >> s) + u128::from(c.cutoff_ticks()) + 1) * (1_u128 << s);
+                    let exact =
+                        (u128::from(x >> s) + u128::from(c.cutoff_ticks()) + 1) * (1_u128 << s);
                     assert_eq!(c.first_eligible_ns(x), Some(exact));
                     assert!(exact < 1_u128 << 118);
                     assert_eq!(c.maintenance_ns(x), Some(u128::from(x) + u128::from(span)));
@@ -354,6 +420,9 @@ mod checked_schedule_tests {
             }
         }
         let c = MonitorConfig { shift: 70, ..base };
-        assert_eq!(c.first_eligible_ns(u64::MAX), Some((u128::from(base.cutoff_ticks()) + 1) << 70));
+        assert_eq!(
+            c.first_eligible_ns(u64::MAX),
+            Some((u128::from(base.cutoff_ticks()) + 1) << 70)
+        );
     }
 }

@@ -1,8 +1,6 @@
 //! Closed, callback-free operations over full ordinary metadata.
 //! Exclusion/reference creation is confined to this module. Callers receive
 //! copied scalars/results, never a guard, reference, or generic closure API.
-#[cfg(test)]
-use crate::test_support::FixtureResult as _;
 use super::binding::PeerRef;
 use super::error::ReceiveError;
 use super::inbound::PeerAdmission;
@@ -14,6 +12,8 @@ use crate::memory::{StartupError, StartupMemory};
 use crate::platform::atomic::{AtomicU64, Ordering};
 use crate::platform::exclusion::Exclusion;
 use crate::platform::progress::ProgressBackend;
+#[cfg(test)]
+use crate::test_support::FixtureResult as _;
 use core::cell::UnsafeCell;
 
 mod deadline;
@@ -117,7 +117,10 @@ pub fn __native32_records_control(memory: &StartupMemory) -> Result<u32, Startup
     if peers.forget_exact(peer) || peers.latest() != u64::MAX {
         failed |= 2;
     }
-    if !peers.forget_exact(PeerRef { incarnation: u64::MAX, ..peer }) {
+    if !peers.forget_exact(PeerRef {
+        incarnation: u64::MAX,
+        ..peer
+    }) {
         failed |= 2;
     }
     if peers.admit(PeerRef {
@@ -130,7 +133,15 @@ pub fn __native32_records_control(memory: &StartupMemory) -> Result<u32, Startup
     }
 
     let call = CallMetadata::new();
-    call.reserve(u64::MAX, 1_u64 << 62, u64::MAX, PeerRef { peer: u64::MAX - 3, incarnation: 1_u64 << 60 });
+    call.reserve(
+        u64::MAX,
+        1_u64 << 62,
+        u64::MAX,
+        PeerRef {
+            peer: u64::MAX - 3,
+            incarnation: 1_u64 << 60,
+        },
+    );
     call.arm();
     let snapshot = call.snapshot();
     if snapshot.msb != u64::MAX
@@ -139,11 +150,35 @@ pub fn __native32_records_control(memory: &StartupMemory) -> Result<u32, Startup
         || snapshot.peer != u64::MAX - 3
         || snapshot.incarnation != 1_u64 << 60
         || call.fail_due(u64::MAX - 1)
-        || call.fail_older(PeerRef { peer: u64::MAX - 3, incarnation: 1_u64 << 60 })
-        || call.begin_delivery(u64::MAX, 0, PeerRef { peer: u64::MAX - 3, incarnation: 1_u64 << 60 }).is_some()
-        || call.begin_delivery(u64::MAX, 1_u64 << 62, PeerRef { peer: u64::MAX - 3, incarnation: 1_u64 << 60 }).is_none()
+        || call.fail_older(PeerRef {
+            peer: u64::MAX - 3,
+            incarnation: 1_u64 << 60,
+        })
+        || call
+            .begin_delivery(
+                u64::MAX,
+                0,
+                PeerRef {
+                    peer: u64::MAX - 3,
+                    incarnation: 1_u64 << 60,
+                },
+            )
+            .is_some()
+        || call
+            .begin_delivery(
+                u64::MAX,
+                1_u64 << 62,
+                PeerRef {
+                    peer: u64::MAX - 3,
+                    incarnation: 1_u64 << 60,
+                },
+            )
+            .is_none()
         || call.fail_due(u64::MAX)
-        || call.fail_peer(PeerRef { peer: u64::MAX - 3, incarnation: 1_u64 << 60 })
+        || call.fail_peer(PeerRef {
+            peer: u64::MAX - 3,
+            incarnation: 1_u64 << 60,
+        })
         || phase(call.state()) != DELIVERING
     {
         failed |= 4;
@@ -308,7 +343,10 @@ impl PeerMetadata {
             self.data.apply(|table| {
                 for entry in table.entries.iter_mut() {
                     if entry.id == peer.peer && entry.incarnation == peer.incarnation {
-                        *entry = Peer { id: 0, incarnation: 0 };
+                        *entry = Peer {
+                            id: 0,
+                            incarnation: 0,
+                        };
                         return true;
                     }
                 }
@@ -322,7 +360,12 @@ impl PeerMetadata {
         // reference, guard, destructor or execution-context handoff.
         unsafe {
             self.data.apply(|table| {
-                table.entries.iter().map(|v| v.incarnation).max().unwrap_or(0)
+                table
+                    .entries
+                    .iter()
+                    .map(|v| v.incarnation)
+                    .max()
+                    .unwrap_or(0)
             })
         }
     }
@@ -338,11 +381,16 @@ impl PeerMetadata {
             self.data.apply(|table| {
                 let mut observed = PeerRef::UNKNOWN;
                 for entry in table.entries.iter() {
-                    if entry.id == 0 { continue; }
+                    if entry.id == 0 {
+                        continue;
+                    }
                     if observed.peer != 0 || entry.incarnation == 0 {
                         return PeerRef::UNKNOWN;
                     }
-                    observed = PeerRef { peer: entry.id, incarnation: entry.incarnation };
+                    observed = PeerRef {
+                        peer: entry.id,
+                        incarnation: entry.incarnation,
+                    };
                 }
                 observed
             })
@@ -493,8 +541,10 @@ impl CallMetadata {
         // the phase changes, while generation and payload obligations remain.
         unsafe {
             self.data.apply(|m| {
-                if phase(m.state) != ARMED || m.peer != peer.peer
-                    || m.incarnation == 0 || m.incarnation >= peer.incarnation
+                if phase(m.state) != ARMED
+                    || m.peer != peer.peer
+                    || m.incarnation == 0
+                    || m.incarnation >= peer.incarnation
                 {
                     return false;
                 }
@@ -527,7 +577,8 @@ impl CallMetadata {
         // preserves the generation word. No payload ownership is transferred.
         unsafe {
             self.data.apply(|m| {
-                if phase(m.state) != ARMED || m.peer != peer.peer
+                if phase(m.state) != ARMED
+                    || m.peer != peer.peer
                     || m.incarnation != peer.incarnation
                 {
                     return false;
@@ -549,9 +600,7 @@ impl CallMetadata {
         // callback, nested leaf, destructor, reference escape or handoff occurs.
         unsafe {
             self.data.apply(|m| {
-                if phase(m.state) != ARMED
-                    || now.is_some_and(|n| m.deadline > n)
-                {
+                if phase(m.state) != ARMED || now.is_some_and(|n| m.deadline > n) {
                     return false;
                 }
                 m.state = with_phase(m.state, next);
@@ -577,7 +626,9 @@ impl CallMetadata {
             self.data.apply(|m| {
                 let unbound = m.peer == 0 && m.incarnation == 0;
                 let same_peer = m.peer == peer.peer && m.incarnation == peer.incarnation;
-                if phase(m.state) != ARMED || m.msb != msb || m.lsb != lsb
+                if phase(m.state) != ARMED
+                    || m.msb != msb
+                    || m.lsb != lsb
                     || (!unbound && !same_peer)
                 {
                     return None;
@@ -686,14 +737,49 @@ mod scoped_exclusion_tests {
         let memory = REGION.claim().require_fixture();
         let peers = PeerMetadata::new_in(&memory, 1).require_fixture();
         let peer = 0x55_u64;
-        peers.admit(PeerRef { peer, incarnation: 7 }).require_fixture();
-        assert_eq!(peers.admit(PeerRef { peer, incarnation: 8 }), Ok(PeerAdmission::Restarted));
-        assert!(!peers.forget(PeerRef { peer, incarnation: 7 }));
+        peers
+            .admit(PeerRef {
+                peer,
+                incarnation: 7,
+            })
+            .require_fixture();
+        assert_eq!(
+            peers.admit(PeerRef {
+                peer,
+                incarnation: 8
+            }),
+            Ok(PeerAdmission::Restarted)
+        );
+        assert!(!peers.forget(PeerRef {
+            peer,
+            incarnation: 7
+        }));
         // These observations precede re-admission and fail under ID-only removal.
-        assert_eq!(peers.single_peer(), PeerRef { peer, incarnation: 8 });
-        assert_eq!(peers.admit(PeerRef { peer, incarnation: 7 }), Err(ReceiveError::StalePeer));
-        assert!(peers.forget(PeerRef { peer, incarnation: 8 }));
-        assert_eq!(peers.admit(PeerRef { peer: 9, incarnation: 1 }), Ok(PeerAdmission::Current));
+        assert_eq!(
+            peers.single_peer(),
+            PeerRef {
+                peer,
+                incarnation: 8
+            }
+        );
+        assert_eq!(
+            peers.admit(PeerRef {
+                peer,
+                incarnation: 7
+            }),
+            Err(ReceiveError::StalePeer)
+        );
+        assert!(peers.forget(PeerRef {
+            peer,
+            incarnation: 8
+        }));
+        assert_eq!(
+            peers.admit(PeerRef {
+                peer: 9,
+                incarnation: 1
+            }),
+            Ok(PeerAdmission::Current)
+        );
     }
 
     // [utest->req~ssr-peer-stale-rejected~1]
@@ -702,10 +788,16 @@ mod scoped_exclusion_tests {
         static REGION: StartupRegion<4096> = StartupRegion::new();
         let memory = REGION.claim().require_fixture();
         let peers = PeerMetadata::new_in(&memory, 1).require_fixture();
-        let current = PeerRef { peer: u64::MAX, incarnation: u64::MAX };
+        let current = PeerRef {
+            peer: u64::MAX,
+            incarnation: u64::MAX,
+        };
         peers.admit(current).require_fixture();
         assert!(!peers.forget(PeerRef::UNKNOWN));
-        assert!(!peers.forget(PeerRef { incarnation: 0, ..current }));
+        assert!(!peers.forget(PeerRef {
+            incarnation: 0,
+            ..current
+        }));
         assert!(!peers.forget(PeerRef { peer: 0, ..current }));
         assert_eq!(peers.single_peer(), current);
         assert!(peers.forget(current));
@@ -719,8 +811,14 @@ mod scoped_exclusion_tests {
         static REGION: StartupRegion<4096> = StartupRegion::new();
         let memory = REGION.claim().require_fixture();
         let peers = PeerMetadata::new_in(&memory, 2).require_fixture();
-        let a = PeerRef { peer: 1, incarnation: 7 };
-        let b = PeerRef { peer: 2, incarnation: 9 };
+        let a = PeerRef {
+            peer: 1,
+            incarnation: 7,
+        };
+        let b = PeerRef {
+            peer: 2,
+            incarnation: 9,
+        };
         assert_eq!(peers.single_peer(), PeerRef::UNKNOWN);
         peers.admit(a).require_fixture();
         assert_eq!(peers.single_peer(), a);
@@ -736,15 +834,28 @@ mod scoped_exclusion_tests {
     #[test]
     fn loss_matches_full_peer_and_current_armed_tenure() {
         let call = CallMetadata::new();
-        let current = PeerRef { peer: 42, incarnation: 8 };
+        let current = PeerRef {
+            peer: 42,
+            incarnation: 8,
+        };
         let armed = with_phase(19 << 8, ARMED);
         call.reserve(1, 2, 100, current);
         call.set_state(armed);
-        for loss in [PeerRef::UNKNOWN,
-            PeerRef { incarnation: 0, ..current },
-            PeerRef { incarnation: 7, ..current },
-            PeerRef { peer: 43, ..current }]
-        {
+        for loss in [
+            PeerRef::UNKNOWN,
+            PeerRef {
+                incarnation: 0,
+                ..current
+            },
+            PeerRef {
+                incarnation: 7,
+                ..current
+            },
+            PeerRef {
+                peer: 43,
+                ..current
+            },
+        ] {
             assert!(!call.fail_peer(loss));
             assert_eq!(call.state(), armed);
         }
@@ -752,7 +863,10 @@ mod scoped_exclusion_tests {
         assert_eq!(call.state(), with_phase(armed, PEER_LOST));
         assert!(!call.fail_peer(current));
         // Reuse the metadata for a new tenure before a delayed older report.
-        let newer = PeerRef { incarnation: 9, ..current };
+        let newer = PeerRef {
+            incarnation: 9,
+            ..current
+        };
         call.reserve(3, 4, 200, newer);
         let next = with_phase(20 << 8, ARMED);
         call.set_state(next);
@@ -769,7 +883,10 @@ mod scoped_exclusion_tests {
         let call = CallMetadata::new();
         call.reserve(1, 2, 100, PeerRef::UNKNOWN);
         call.arm();
-        assert!(!call.fail_peer(PeerRef { peer: 42, incarnation: 8 }));
+        assert!(!call.fail_peer(PeerRef {
+            peer: 42,
+            incarnation: 8
+        }));
         assert_eq!(phase(call.state()), ARMED);
         assert!(!call.fail_due(99));
         assert!(call.fail_due(100));
@@ -780,25 +897,49 @@ mod scoped_exclusion_tests {
     // [utest->req~ssr-peer-rpc-ends~1]
     #[test]
     fn g2_restart_matches_full_peer_and_leaves_unknown_calls_pending() {
-        let a = PeerRef { peer: u64::MAX - 1, incarnation: (1_u64 << 62) + 7 };
-        let newer = PeerRef { incarnation: a.incarnation + 1, ..a };
-        for reserved in [a, PeerRef::UNKNOWN, PeerRef { peer: 17, ..a },
-            PeerRef { incarnation: 0, ..a }, PeerRef { peer: 0, ..a }]
-        {
+        let a = PeerRef {
+            peer: u64::MAX - 1,
+            incarnation: (1_u64 << 62) + 7,
+        };
+        let newer = PeerRef {
+            incarnation: a.incarnation + 1,
+            ..a
+        };
+        for reserved in [
+            a,
+            PeerRef::UNKNOWN,
+            PeerRef { peer: 17, ..a },
+            PeerRef {
+                incarnation: 0,
+                ..a
+            },
+            PeerRef { peer: 0, ..a },
+        ] {
             let call = CallMetadata::new();
             let armed = with_phase(27 << 8, ARMED);
             call.reserve(u64::MAX, 1 << 63, u64::MAX, reserved);
             call.set_state(armed);
-            for event in [PeerRef::UNKNOWN, PeerRef { incarnation: 0, ..a },
-                PeerRef { peer: 0, ..a }, a,
-                PeerRef { incarnation: a.incarnation - 1, ..a }]
-            {
+            for event in [
+                PeerRef::UNKNOWN,
+                PeerRef {
+                    incarnation: 0,
+                    ..a
+                },
+                PeerRef { peer: 0, ..a },
+                a,
+                PeerRef {
+                    incarnation: a.incarnation - 1,
+                    ..a
+                },
+            ] {
                 assert!(!call.fail_older(event));
                 assert_eq!(call.state(), armed);
             }
             assert_eq!(call.fail_older(newer), reserved == a);
-            assert_eq!(call.state(), with_phase(armed,
-                if reserved == a { PEER_RESTARTED } else { ARMED }));
+            assert_eq!(
+                call.state(),
+                with_phase(armed, if reserved == a { PEER_RESTARTED } else { ARMED })
+            );
             assert!(!call.fail_older(newer));
             if reserved != a {
                 assert!(!call.fail_due(u64::MAX - 1));
@@ -812,15 +953,30 @@ mod scoped_exclusion_tests {
     #[test]
     fn g2_response_claim_checks_full_peer_before_changing_phase() {
         let call = CallMetadata::new();
-        let a = PeerRef { peer: u64::MAX - 1, incarnation: 1 << 61 };
+        let a = PeerRef {
+            peer: u64::MAX - 1,
+            incarnation: 1 << 61,
+        };
         let armed = with_phase(37 << 8, ARMED);
         call.reserve(u64::MAX, 1 << 63, 100, a);
         call.set_state(armed);
-        for response in [PeerRef::UNKNOWN, PeerRef { peer: 0, ..a },
-            PeerRef { incarnation: 0, ..a }, PeerRef { peer: 5, ..a },
-            PeerRef { incarnation: a.incarnation - 1, ..a },
-            PeerRef { incarnation: a.incarnation + 1, ..a }]
-        {
+        for response in [
+            PeerRef::UNKNOWN,
+            PeerRef { peer: 0, ..a },
+            PeerRef {
+                incarnation: 0,
+                ..a
+            },
+            PeerRef { peer: 5, ..a },
+            PeerRef {
+                incarnation: a.incarnation - 1,
+                ..a
+            },
+            PeerRef {
+                incarnation: a.incarnation + 1,
+                ..a
+            },
+        ] {
             assert_eq!(call.begin_delivery(u64::MAX, 1 << 63, response), None);
             assert_eq!(call.state(), armed);
         }
@@ -828,22 +984,36 @@ mod scoped_exclusion_tests {
         assert_eq!(call.begin_delivery(u64::MAX, (1 << 63) + 1, a), None);
         assert_eq!(call.begin_delivery(u64::MAX, 1 << 63, a), Some(armed));
         assert_eq!(call.state(), with_phase(armed, DELIVERING));
-        assert!(!call.fail_older(PeerRef { incarnation: a.incarnation + 1, ..a }));
+        assert!(!call.fail_older(PeerRef {
+            incarnation: a.incarnation + 1,
+            ..a
+        }));
         assert_eq!(call.begin_delivery(u64::MAX, 1 << 63, a), None);
     }
 
     // [utest->req~ssr-peer-rpc-ends~1]
     #[test]
     fn g2_unbound_response_uses_correlation_without_creating_recovery_authority() {
-        for reserved in [PeerRef::UNKNOWN, PeerRef { peer: 7, incarnation: 0 },
-            PeerRef { peer: 0, incarnation: 9 }]
-        {
+        for reserved in [
+            PeerRef::UNKNOWN,
+            PeerRef {
+                peer: 7,
+                incarnation: 0,
+            },
+            PeerRef {
+                peer: 0,
+                incarnation: 9,
+            },
+        ] {
             let call = CallMetadata::new();
             call.reserve(1, 2, 100, reserved);
             call.arm();
             let m = call.snapshot();
             assert_eq!((m.peer, m.incarnation), (0, 0));
-            let response = PeerRef { peer: 7, incarnation: 9 };
+            let response = PeerRef {
+                peer: 7,
+                incarnation: 9,
+            };
             assert!(!call.fail_peer(response));
             assert!(!call.fail_older(response));
             assert_eq!(call.begin_delivery(1, 3, response), None);
@@ -862,16 +1032,27 @@ mod scoped_exclusion_tests {
         static REGION: StartupRegion<4096> = StartupRegion::new();
         let memory = REGION.claim().require_fixture();
         let peers = PeerMetadata::new_in(&memory, 1).require_fixture();
-        let current = PeerRef { peer: 41, incarnation: 8 };
-        let unrelated = PeerRef { peer: 42, incarnation: 1 };
+        let current = PeerRef {
+            peer: 41,
+            incarnation: 8,
+        };
+        let unrelated = PeerRef {
+            peer: 42,
+            incarnation: 1,
+        };
         assert_eq!(peers.admit(current), Ok(PeerAdmission::Current));
         assert!(peers.forget(current));
         assert_eq!(peers.admit(unrelated), Ok(PeerAdmission::Current));
         assert!(!peers.forget(current)); // delayed loss must not erase unrelated row
         assert_eq!(peers.single_peer(), unrelated);
         assert!(peers.forget(unrelated));
-        assert_eq!(peers.admit(PeerRef { incarnation: 7, ..current }),
-            Err(ReceiveError::StalePeer));
+        assert_eq!(
+            peers.admit(PeerRef {
+                incarnation: 7,
+                ..current
+            }),
+            Err(ReceiveError::StalePeer)
+        );
         assert_eq!(peers.admit(current), Err(ReceiveError::StalePeer));
     }
 
@@ -894,7 +1075,10 @@ mod scoped_exclusion_tests {
                 copied.send(v).require_fixture();
                 wait.recv().require_fixture();
             });
-            assert_eq!(copy.recv_timeout(Duration::from_secs(2)).require_fixture(), 42);
+            assert_eq!(
+                copy.recv_timeout(Duration::from_secs(2)).require_fixture(),
+                42
+            );
             peers.forget(a);
             assert_eq!(
                 peers.admit(PeerRef {
@@ -969,7 +1153,15 @@ mod scoped_exclusion_tests {
         thread::scope(|s| {
             let writer = s.spawn(|| {
                 for n in 1..1000_u64 {
-                    call.reserve(n, !n, n.rotate_left(37), PeerRef { peer: n, incarnation: n ^ u64::MAX });
+                    call.reserve(
+                        n,
+                        !n,
+                        n.rotate_left(37),
+                        PeerRef {
+                            peer: n,
+                            incarnation: n ^ u64::MAX,
+                        },
+                    );
                     call.arm();
                 }
             });
@@ -984,12 +1176,41 @@ mod scoped_exclusion_tests {
             }
             writer.join().require_fixture();
         });
-        call.reserve(u64::MAX, 1 << 62, u64::MAX, PeerRef { peer: 9, incarnation: 1 << 60 });
+        call.reserve(
+            u64::MAX,
+            1 << 62,
+            u64::MAX,
+            PeerRef {
+                peer: 9,
+                incarnation: 1 << 60,
+            },
+        );
         call.arm();
         assert!(!call.fail_due(u64::MAX - 1));
-        assert!(!call.fail_older(PeerRef { peer: 9, incarnation: 1 << 60 }));
-        assert!(call.begin_delivery(u64::MAX, 0, PeerRef { peer: 9, incarnation: 1 << 60 }).is_none());
-        assert!(call.begin_delivery(u64::MAX, 1 << 62, PeerRef { peer: 9, incarnation: 1 << 60 }).is_some());
+        assert!(!call.fail_older(PeerRef {
+            peer: 9,
+            incarnation: 1 << 60
+        }));
+        assert!(call
+            .begin_delivery(
+                u64::MAX,
+                0,
+                PeerRef {
+                    peer: 9,
+                    incarnation: 1 << 60
+                }
+            )
+            .is_none());
+        assert!(call
+            .begin_delivery(
+                u64::MAX,
+                1 << 62,
+                PeerRef {
+                    peer: 9,
+                    incarnation: 1 << 60
+                }
+            )
+            .is_some());
         assert!(!call.fail_due(u64::MAX));
         assert!(!call.fail_all());
         assert_eq!(phase(call.snapshot().state), DELIVERING);

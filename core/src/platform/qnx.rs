@@ -28,9 +28,9 @@
 //! waiter sleeps (the condition variable releases it), so waiters on one address
 //! cannot block wakes on another.
 
+use crate::platform::atomic::{AtomicU32, Ordering};
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_long, c_void};
-use crate::platform::atomic::{AtomicU32, Ordering};
 
 use super::{Monotonic, Platform, PlatformError, PlatformInit, PlatformOp, WaitResult};
 

@@ -178,10 +178,16 @@ mod tests {
         let accounting = memory.accounting();
         // The first request adds header/chain alignment slack to the minimum.
         assert_eq!(accounting.regions, 1);
-        assert!(accounting.capacity >= DEFAULT_REGION_BYTES, "{accounting:?}");
+        assert!(
+            accounting.capacity >= DEFAULT_REGION_BYTES,
+            "{accounting:?}"
+        );
         assert!(after.issued_bytes - before.issued_bytes >= accounting.capacity);
         assert!(accounting.overhead > 0);
-        assert_eq!(accounting.used, accounting.overhead, "only SDK bookkeeping so far");
+        assert_eq!(
+            accounting.used, accounting.overhead,
+            "only SDK bookkeeping so far"
+        );
     }
 
     #[test]
@@ -207,7 +213,9 @@ mod tests {
         assert_eq!(second, &[29; 64]);
         let first_start = first.as_ptr() as usize;
         let second_start = second.as_ptr() as usize;
-        assert!(first_start + first.len() <= second_start || second_start + second.len() <= first_start);
+        assert!(
+            first_start + first.len() <= second_start || second_start + second.len() <= first_start
+        );
         first[0] = 41;
         assert_eq!(second, &[29; 64]);
     }

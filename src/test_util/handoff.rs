@@ -28,10 +28,10 @@
 //! once when created, so a first lock on a pthread target cannot land on a runtime
 //! path.
 
-use up_rust_core::transport::{HandoffFailure, SendReport};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use up_rust_core::transport::{HandoffFailure, SendReport};
 
 use up_rust_core::transport::binding::{
     BindingRefusal, BindingRoute, BindingSetup, Capabilities, Flow, HandoffRuntime, InboundFrame,
@@ -585,7 +585,10 @@ fn enqueue(
             // The sender is refused until the receiver drains (`ready`).
             Overflow::Wait { .. } => {
                 shared.leave_medium();
-                return Err(HandoffFailure::after(SendRefusal::Busy, SendReport::exact(0, u64::from(dropped.is_some()))));
+                return Err(HandoffFailure::after(
+                    SendRefusal::Busy,
+                    SendReport::exact(0, u64::from(dropped.is_some())),
+                ));
             }
         }
     }
@@ -593,7 +596,10 @@ fn enqueue(
     // unless a receive holds it at this moment.
     let Some(index) = queue.free.pop() else {
         shared.leave_medium();
-        return Err(HandoffFailure::after(SendRefusal::Busy, SendReport::exact(0, u64::from(dropped.is_some()))));
+        return Err(HandoffFailure::after(
+            SendRefusal::Busy,
+            SendReport::exact(0, u64::from(dropped.is_some())),
+        ));
     };
     let total = frame.metadata.len().saturating_add(frame.payload.len());
     let Some(buffer) = queue
@@ -603,7 +609,10 @@ fn enqueue(
     else {
         queue.free.push(index);
         shared.leave_medium();
-        return Err(HandoffFailure::after(SendRefusal::TooLarge, SendReport::exact(0, u64::from(dropped.is_some()))));
+        return Err(HandoffFailure::after(
+            SendRefusal::TooLarge,
+            SendReport::exact(0, u64::from(dropped.is_some())),
+        ));
     };
     let (head, mut rest) = buffer.split_at_mut(frame.metadata.len());
     head.copy_from_slice(frame.metadata);
@@ -648,15 +657,24 @@ impl RunningParticipant {
 
 impl HandoffRuntime for RunningParticipant {
     fn receive_bounded(
-        &self, route: crate::two_mode::BindingRoute, budget: &crate::two_mode::ReceiveBudget,
+        &self,
+        route: crate::two_mode::BindingRoute,
+        budget: &crate::two_mode::ReceiveBudget,
         sink: &mut dyn FnMut(crate::two_mode::InboundFrame<'_>) -> crate::two_mode::Flow,
     ) -> usize {
         self.receive_limited(route, Some(budget), sink)
     }
 
-    fn send(&self, _route: BindingRoute, frame: OutgoingFrame<'_>) -> Result<SendReport, HandoffFailure> {
+    fn send(
+        &self,
+        _route: BindingRoute,
+        frame: OutgoingFrame<'_>,
+    ) -> Result<SendReport, HandoffFailure> {
         if let Some((code, detail)) = self.fail_sends {
-            return Err(HandoffFailure::before_send(SendRefusal::Failed { code, detail }));
+            return Err(HandoffFailure::before_send(SendRefusal::Failed {
+                code,
+                detail,
+            }));
         }
         if !self.participant.alive.load(Ordering::SeqCst) {
             // A dead process's frames go nowhere; the sender does not find out.
@@ -665,14 +683,18 @@ impl HandoffRuntime for RunningParticipant {
         let mut report = SendReport::default();
         for entry in lock(&self.shared.rx).iter() {
             if entry.participant != self.participant.peer_id && route_matches(entry, &frame) {
-                let dropped = enqueue(self.shared, self.participant, entry, &frame)
-                    .map_err(|failure| {
+                let dropped =
+                    enqueue(self.shared, self.participant, entry, &frame).map_err(|failure| {
                         let mut prefix = report;
                         prefix.append(failure.report.unwrap_or_else(SendReport::unknown));
                         HandoffFailure::after(failure.refusal, prefix)
                     })?;
-                if dropped.is_some() { report.discarded_full(); }
-                if dropped != Some(Overflow::DropNewest) { report.accepted(); }
+                if dropped.is_some() {
+                    report.discarded_full();
+                }
+                if dropped != Some(Overflow::DropNewest) {
+                    report.accepted();
+                }
                 if let Some(owner) = self.shared_find(entry.participant) {
                     if let Some(port) = owner.port.get() {
                         // The route's policy ran in this queue: the SDK counts it.

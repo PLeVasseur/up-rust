@@ -297,8 +297,14 @@ impl BindingSetup for Gated {
 
 impl LendingRuntime for GatedRunning {
     // Explicit single-attempt adapter, justified by this retained implementation.
-    fn receive_bounded(&self, route: up_rust::two_mode::BindingRoute, budget: &up_rust::two_mode::ReceiveBudget) -> Option<Self::Rx> {
-        if !budget.try_take() { return None; }
+    fn receive_bounded(
+        &self,
+        route: up_rust::two_mode::BindingRoute,
+        budget: &up_rust::two_mode::ReceiveBudget,
+    ) -> Option<Self::Rx> {
+        if !budget.try_take() {
+            return None;
+        }
         self.receive(route)
     }
 

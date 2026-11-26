@@ -396,7 +396,11 @@ fn a_new_registration_replaces_the_previous_waker() {
     ));
     roles.publisher.publish(&door(1)).unwrap();
     // The binding's report recorded the wake (R5-01); the delivery runs it here.
-    assert_eq!(second.wakes.load(Ordering::SeqCst), 0, "a report runs no hook");
+    assert_eq!(
+        second.wakes.load(Ordering::SeqCst),
+        0,
+        "a report runs no hook"
+    );
     assert!(roles.server_rt.deliver_deferred_wakes() >= 1);
     assert_eq!(first.wakes.load(Ordering::SeqCst), 0, "replaced");
     assert_eq!(second.wakes.load(Ordering::SeqCst), 1);
@@ -453,7 +457,8 @@ async fn a_serialized_call_beside_a_native_route_is_woken_by_the_delivery_tick()
         native_subscriber.activate(&a_rt).unwrap();
     let client = client.activate(&a_rt).unwrap();
     let server = server.activate(&b_rt).unwrap();
-    let native_publisher: Publisher<NativeDoor, InPlace> = native_publisher.activate(&b_rt).unwrap();
+    let native_publisher: Publisher<NativeDoor, InPlace> =
+        native_publisher.activate(&b_rt).unwrap();
     // The server's transport ticks throughout; the client's does not, yet.
     let _b_ticks = Ticks::on(&[b_rt]);
 

@@ -30,7 +30,11 @@
 //! frame a report delivers is decoded at its take, never inside the report.
 
 // Auto-discovered: gated on the features the native routes need.
-#![cfg(all(feature = "test-util", feature = "zero-copy-transport", feature = "native-identity"))]
+#![cfg(all(
+    feature = "test-util",
+    feature = "zero-copy-transport",
+    feature = "native-identity"
+))]
 #![allow(clippy::indexing_slicing, clippy::wildcard_enum_match_arm)]
 
 use std::cell::{Cell, RefCell};
@@ -646,7 +650,11 @@ impl ReportingRunning {
         self.inner.receive(route.binding)
     }
 
-    fn after_receive(&self, route: BindingRoute, frame: Option<LendFrame>) -> Option<ReportingFrame> {
+    fn after_receive(
+        &self,
+        route: BindingRoute,
+        frame: Option<LendFrame>,
+    ) -> Option<ReportingFrame> {
         let native = is_native(self.peer, route);
         if native && take_trigger(self.peer, Point::Receive) {
             let pulled = self.pull_serialized_response();
@@ -697,7 +705,11 @@ impl LendingRuntime for ReportingRunning {
         self.after_receive(route, frame)
     }
 
-    fn receive_bounded(&self, route: BindingRoute, budget: &ReceiveBudget) -> Option<ReportingFrame> {
+    fn receive_bounded(
+        &self,
+        route: BindingRoute,
+        budget: &ReceiveBudget,
+    ) -> Option<ReportingFrame> {
         let _call = BindingCall::enter();
         let frame = self.inner.receive_bounded(route, budget);
         self.after_receive(route, frame)
@@ -796,10 +808,11 @@ fn reports_from_inside_native_work_run_no_caller_code_until_the_explicit_deliver
         .ttl(TTL)
         .build()
         .expect("a native client");
-        let native_subscriber = Subscriber::<NativeDoor>::on(&a, entity("door", 3).get_resource_uri(0x8001))
-            .wire(NativeWire::new(native_agreement()))
-            .build()
-            .expect("a native subscriber");
+        let native_subscriber =
+            Subscriber::<NativeDoor>::on(&a, entity("door", 3).get_resource_uri(0x8001))
+                .wire(NativeWire::new(native_agreement()))
+                .build()
+                .expect("a native subscriber");
         let native_publisher = Publisher::<NativeDoor>::on(&a, &entity("door", 8), 0x8002_u16)
             .wire(NativeWire::new(native_agreement()))
             .build()
@@ -839,10 +852,11 @@ fn reports_from_inside_native_work_run_no_caller_code_until_the_explicit_deliver
             .wire(NativeWire::new(native_agreement()))
             .build()
             .expect("a native publisher");
-        let b_subscriber = Subscriber::<NativeDoor>::on(&b, entity("door", 8).get_resource_uri(0x8002))
-            .wire(NativeWire::new(native_agreement()))
-            .build()
-            .expect("a native subscriber");
+        let b_subscriber =
+            Subscriber::<NativeDoor>::on(&b, entity("door", 8).get_resource_uri(0x8002))
+                .wire(NativeWire::new(native_agreement()))
+                .build()
+                .expect("a native subscriber");
         let server = RpcServer::<DoorState, DoorState>::on(&b, &entity("door", 2), METHOD)
             .wire(DoorWire)
             .clients(std::slice::from_ref(&caller(1)))
@@ -887,7 +901,10 @@ fn reports_from_inside_native_work_run_no_caller_code_until_the_explicit_deliver
 
         // The separate owning call: its response decoded into an owning value.
         let mut second = owning_client.invoke(&note("request")).expect("a slot");
-        let request = owning_server.try_recv().expect("receive").expect("the owning request");
+        let request = owning_server
+            .try_recv()
+            .expect("receive")
+            .expect("the owning request");
         request.respond(&note("owned")).expect("respond");
         {
             let reply = second.try_response().expect("poll").expect("its response");
@@ -903,7 +920,10 @@ fn reports_from_inside_native_work_run_no_caller_code_until_the_explicit_deliver
         // call is never answered.
         let mut first = client.invoke(&door(1, 0)).expect("a slot");
         let third = client.invoke(&door(3, 0)).expect("a slot");
-        let request = server.try_recv().expect("receive").expect("the first request");
+        let request = server
+            .try_recv()
+            .expect("receive")
+            .expect("the first request");
         assert_eq!(request.id, 1, "{case}");
         request.respond(&door(101, 1)).expect("respond");
         let other = b_client.invoke(&door(7, 0)).expect("B's slot");
@@ -956,8 +976,13 @@ fn reports_from_inside_native_work_run_no_caller_code_until_the_explicit_deliver
             }
             Op::NativePoll => {
                 let mut call = native_call.expect("the native call");
-                let (polled, report) = observe(Scope::Enrolled, || call.try_response().map(|reply| reply.is_some()));
-                assert!(matches!(polled, Ok(false)), "{case}: no native response arrived");
+                let (polled, report) = observe(Scope::Enrolled, || {
+                    call.try_response().map(|reply| reply.is_some())
+                });
+                assert!(
+                    matches!(polled, Ok(false)),
+                    "{case}: no native response arrived"
+                );
                 drop(call);
                 Some(report)
             }
@@ -979,7 +1004,10 @@ fn reports_from_inside_native_work_run_no_caller_code_until_the_explicit_deliver
         };
         set_op(Op::Idle);
 
-        assert!(REPORTS.with(Cell::get) >= 5, "{case}: the binding reported from inside the call");
+        assert!(
+            REPORTS.with(Cell::get) >= 5,
+            "{case}: the binding reported from inside the call"
+        );
         assert_eq!(
             HOOKS_AT_REPORT.with(Cell::get),
             Some(0),
@@ -1005,37 +1033,88 @@ fn reports_from_inside_native_work_run_no_caller_code_until_the_explicit_deliver
                 "{case}: the reports used no heap"
             ),
         }
-        assert_eq!(hook_runs(), 0, "{case}: no hook ran inside the native operation");
+        assert_eq!(
+            hook_runs(),
+            0,
+            "{case}: no hook ran inside the native operation"
+        );
         assert!(SECOND.with(|slot| slot.borrow().is_some()), "{case}");
-        assert!(a_runtime.deferred_wakes_pending(), "{case}: A's requests are recorded");
-        assert!(b_runtime.deferred_wakes_pending(), "{case}: B's request is recorded");
+        assert!(
+            a_runtime.deferred_wakes_pending(),
+            "{case}: A's requests are recorded"
+        );
+        assert!(
+            b_runtime.deferred_wakes_pending(),
+            "{case}: B's request is recorded"
+        );
 
         // The explicit delivery: A's requests run here, in its caller's context.
         set_op(Op::Deliver(A));
         let (delivered, report) = observe(Scope::Enrolled, || a_runtime.deliver_deferred_wakes());
         set_op(Op::Idle);
         RUNTIME.with(|runtime| runtime.set(None));
-        assert!(delivered >= 1, "{case}: the delivery consumed the recorded requests");
+        assert!(
+            delivered >= 1,
+            "{case}: the delivery consumed the recorded requests"
+        );
         let in_delivery = Some(Seen {
             op: Op::Deliver(A),
             in_binding: false,
         });
-        assert_eq!(count(&ENDING_RUNS), 1, "{case}: the first call's hook ran once");
-        assert_eq!(last_seen(&ENDING_SEEN), in_delivery, "{case}: ... in A's delivery");
-        assert_eq!(count(&THIRD_RUNS), 1, "{case}: the third call's request ran once, reentry or not");
+        assert_eq!(
+            count(&ENDING_RUNS),
+            1,
+            "{case}: the first call's hook ran once"
+        );
+        assert_eq!(
+            last_seen(&ENDING_SEEN),
+            in_delivery,
+            "{case}: ... in A's delivery"
+        );
+        assert_eq!(
+            count(&THIRD_RUNS),
+            1,
+            "{case}: the third call's request ran once, reentry or not"
+        );
         assert_eq!(last_seen(&THIRD_SEEN), in_delivery, "{case}");
-        assert!(NESTED.with(Cell::get).is_some(), "{case}: the hook reentered the delivery");
-        assert!(SECOND.with(|slot| slot.borrow().is_none()), "{case}: the hook ended the owning call");
-        assert_eq!(count(&NOTE_DROPS), notes_before + 1, "{case}: its owning value was destroyed once");
-        assert_eq!(last_seen(&NOTE_DROP_SEEN), in_delivery, "{case}: ... in A's delivery");
-        assert_eq!(count(&SECOND_CLEARS), 1, "{case}: its registration was cleared once");
-        assert_eq!(last_seen(&SECOND_CLEAR_SEEN), in_delivery, "{case}: ... in A's delivery");
+        assert!(
+            NESTED.with(Cell::get).is_some(),
+            "{case}: the hook reentered the delivery"
+        );
+        assert!(
+            SECOND.with(|slot| slot.borrow().is_none()),
+            "{case}: the hook ended the owning call"
+        );
+        assert_eq!(
+            count(&NOTE_DROPS),
+            notes_before + 1,
+            "{case}: its owning value was destroyed once"
+        );
+        assert_eq!(
+            last_seen(&NOTE_DROP_SEEN),
+            in_delivery,
+            "{case}: ... in A's delivery"
+        );
+        assert_eq!(
+            count(&SECOND_CLEARS),
+            1,
+            "{case}: its registration was cleared once"
+        );
+        assert_eq!(
+            last_seen(&SECOND_CLEAR_SEEN),
+            in_delivery,
+            "{case}: ... in A's delivery"
+        );
         let counts = report.counts();
         assert!(
             counts.allocations >= 1 && counts.deallocations >= 2,
             "{case}: the hook's heap use and the owning value's free belong to the delivery: {report}"
         );
-        assert_eq!(count(&OTHER_RUNS), 0, "{case}: B's request waits for B's delivery");
+        assert_eq!(
+            count(&OTHER_RUNS),
+            0,
+            "{case}: B's request waits for B's delivery"
+        );
 
         set_op(Op::Deliver(B));
         assert!(b_runtime.deliver_deferred_wakes() >= 1, "{case}");
@@ -1049,12 +1128,19 @@ fn reports_from_inside_native_work_run_no_caller_code_until_the_explicit_deliver
             }),
             "{case}: ... in B's delivery"
         );
-        assert_eq!(a_runtime.deliver_deferred_wakes(), 0, "{case}: each request ran once");
+        assert_eq!(
+            a_runtime.deliver_deferred_wakes(),
+            0,
+            "{case}: each request ran once"
+        );
         assert_eq!(b_runtime.deliver_deferred_wakes(), 0, "{case}");
 
         // The response the report delivered is the first call's own to take.
         set_op(Op::OwnTake);
-        let reply = first.try_response().expect("poll").expect("the delivered response");
+        let reply = first
+            .try_response()
+            .expect("poll")
+            .expect("the delivered response");
         assert_eq!(*reply, door(101, 1), "{case}");
         drop(reply);
         set_op(Op::Idle);
@@ -1087,10 +1173,11 @@ fn a_native_routes_own_wake_and_clear_record_and_run_no_hook() {
     .ttl(TTL)
     .build()
     .expect("a native client");
-    let native_subscriber = Subscriber::<NativeDoor>::on(&a, entity("door", 3).get_resource_uri(0x8001))
-        .wire(NativeWire::new(native_agreement()))
-        .build()
-        .expect("a native subscriber");
+    let native_subscriber =
+        Subscriber::<NativeDoor>::on(&a, entity("door", 3).get_resource_uri(0x8001))
+            .wire(NativeWire::new(native_agreement()))
+            .build()
+            .expect("a native subscriber");
     let client = RpcClient::<DoorState, DoorState>::on(
         &a,
         &entity("door", 1),
@@ -1135,7 +1222,9 @@ fn a_native_routes_own_wake_and_clear_record_and_run_no_hook() {
         .__wake()
         .expect("the native call's waker cell")
         .install_hook(native_call_hook);
-    native_subscriber.__route_wake().install_hook(native_route_hook);
+    native_subscriber
+        .__route_wake()
+        .install_hook(native_route_hook);
     let call = client.invoke(&door(2, 0)).expect("a slot");
     call.__wake()
         .expect("the serialized call's waker cell")
@@ -1143,11 +1232,17 @@ fn a_native_routes_own_wake_and_clear_record_and_run_no_hook() {
 
     // B answers both calls and publishes: each send reports to A's routes.
     set_op(Op::Send);
-    let request = native_server.try_recv().expect("receive").expect("the native request");
+    let request = native_server
+        .try_recv()
+        .expect("receive")
+        .expect("the native request");
     request
         .respond_in_place(|init| init.into_initializer().id(101).open(1).finish())
         .expect("respond");
-    let request = server.try_recv().expect("receive").expect("the serialized request");
+    let request = server
+        .try_recv()
+        .expect("receive")
+        .expect("the serialized request");
     request.respond(&door(102, 1)).expect("respond");
     publisher
         .publish_in_place(|init| init.into_initializer().id(103).open(1).finish())
@@ -1155,18 +1250,38 @@ fn a_native_routes_own_wake_and_clear_record_and_run_no_hook() {
     set_op(Op::Idle);
     assert_eq!(count(&NATIVE_CALL_WAKES), 0, "B's reports ran no hook");
     assert_eq!(count(&NATIVE_ROUTE_WAKES), 0, "B's reports ran no hook");
-    assert!(a_runtime.deferred_wakes_pending(), "they recorded the requests");
+    assert!(
+        a_runtime.deferred_wakes_pending(),
+        "they recorded the requests"
+    );
 
     // The native routes' own operations record and run no hook.
     set_op(Op::OwnTake);
     {
-        let reply = native_call.try_response().expect("poll").expect("the native response");
-        assert_eq!(*reply.payload().expect("in place"), NativeDoor { id: 101, open: 1 });
+        let reply = native_call
+            .try_response()
+            .expect("poll")
+            .expect("the native response");
+        assert_eq!(
+            *reply.payload().expect("in place"),
+            NativeDoor { id: 101, open: 1 }
+        );
     }
-    let lease = native_subscriber.try_recv().expect("receive").expect("the native frame");
+    let lease = native_subscriber
+        .try_recv()
+        .expect("receive")
+        .expect("the native frame");
     set_op(Op::Idle);
-    assert_eq!(count(&NATIVE_CALL_WAKES), 0, "the native call's own poll ran no hook");
-    assert_eq!(count(&NATIVE_ROUTE_WAKES), 0, "the native receive ran no hook");
+    assert_eq!(
+        count(&NATIVE_CALL_WAKES),
+        0,
+        "the native call's own poll ran no hook"
+    );
+    assert_eq!(
+        count(&NATIVE_ROUTE_WAKES),
+        0,
+        "the native receive ran no hook"
+    );
 
     // The explicit delivery runs each recorded (coalesced) request once.
     set_op(Op::Deliver(A));
@@ -1176,24 +1291,55 @@ fn a_native_routes_own_wake_and_clear_record_and_run_no_hook() {
         op: Op::Deliver(A),
         in_binding: false,
     });
-    assert_eq!(count(&NATIVE_CALL_WAKES), 1, "the native call's request ran once");
-    assert_eq!(last_seen(&NATIVE_CALL_SEEN), in_delivery, "... in the delivery");
-    assert_eq!(count(&NATIVE_ROUTE_WAKES), 1, "the native route's request ran once");
-    assert_eq!(last_seen(&NATIVE_ROUTE_SEEN), in_delivery, "... in the delivery");
+    assert_eq!(
+        count(&NATIVE_CALL_WAKES),
+        1,
+        "the native call's request ran once"
+    );
+    assert_eq!(
+        last_seen(&NATIVE_CALL_SEEN),
+        in_delivery,
+        "... in the delivery"
+    );
+    assert_eq!(
+        count(&NATIVE_ROUTE_WAKES),
+        1,
+        "the native route's request ran once"
+    );
+    assert_eq!(
+        last_seen(&NATIVE_ROUTE_SEEN),
+        in_delivery,
+        "... in the delivery"
+    );
     assert_eq!(a_runtime.deliver_deferred_wakes(), 0, "nothing ran twice");
 
     // Releases. The adapter's own clear runs in its caller's context; the SDK's
     // release of a native call runs no hook; a serialized call's release clears
     // inline, on its own path.
     set_op(Op::OwnDrop);
-    native_call.__wake().expect("the native call's waker cell").clear();
-    assert_eq!(count(&NATIVE_CALL_CLEARS), 1, "the adapter's own clear ran its hook");
+    native_call
+        .__wake()
+        .expect("the native call's waker cell")
+        .clear();
+    assert_eq!(
+        count(&NATIVE_CALL_CLEARS),
+        1,
+        "the adapter's own clear ran its hook"
+    );
     drop(native_call);
-    assert_eq!(count(&NATIVE_CALL_CLEARS), 1, "the SDK's native release ran no hook");
+    assert_eq!(
+        count(&NATIVE_CALL_CLEARS),
+        1,
+        "the SDK's native release ran no hook"
+    );
     drop(lease);
     drop(call);
     set_op(Op::Idle);
-    assert_eq!(count(&SERIAL_CALL_CLEARS), 1, "the serialized release cleared inline");
+    assert_eq!(
+        count(&SERIAL_CALL_CLEARS),
+        1,
+        "the serialized release cleared inline"
+    );
     assert_eq!(
         last_seen(&SERIAL_CALL_CLEAR_SEEN),
         Some(Seen {
@@ -1202,7 +1348,11 @@ fn a_native_routes_own_wake_and_clear_record_and_run_no_hook() {
         }),
         "... on the owner's own path"
     );
-    assert_eq!(count(&NATIVE_CALL_WAKES), 1, "no later wake reached the native hook");
+    assert_eq!(
+        count(&NATIVE_CALL_WAKES),
+        1,
+        "no later wake reached the native hook"
+    );
     assert_eq!(a_runtime.deliver_deferred_wakes(), 0);
 }
 
@@ -1229,7 +1379,11 @@ fn an_encoded_frame_reported_inside_a_send_is_decoded_at_its_take() {
         .expect("publisher");
     let subscriber = Subscriber::<Note>::on(&b, entity("door", 9).get_resource_uri(0x8003))
         .wire(NoteWire)
-        .qos(Qos::DEFAULT.with_depth(1).with_overflow(Overflow::DropOldest))
+        .qos(
+            Qos::DEFAULT
+                .with_depth(1)
+                .with_overflow(Overflow::DropOldest),
+        )
         .max_held(2)
         .build()
         .expect("subscriber");
@@ -1248,7 +1402,11 @@ fn an_encoded_frame_reported_inside_a_send_is_decoded_at_its_take() {
     assert_eq!(count(&DECODES), 0, "the report ran no decode");
     assert_eq!(count(&ROUTE_WAKES), 0, "the report ran no hook");
     assert!(b_runtime.deferred_wakes_pending(), "it recorded the wake");
-    assert_eq!(subscriber.counters().carried, before.carried + 1, "the frame was accepted");
+    assert_eq!(
+        subscriber.counters().carried,
+        before.carried + 1,
+        "the frame was accepted"
+    );
 
     set_op(Op::OwnTake);
     let lease = subscriber.try_recv().expect("receive").expect("the note");
@@ -1265,20 +1423,37 @@ fn an_encoded_frame_reported_inside_a_send_is_decoded_at_its_take() {
     );
     let drops = count(&NOTE_DROPS);
     drop(lease);
-    assert_eq!(count(&NOTE_DROPS), drops + 1, "the lease's drop destroyed its value once");
+    assert_eq!(
+        count(&NOTE_DROPS),
+        drops + 1,
+        "the lease's drop destroyed its value once"
+    );
 
     // DropOldest evicts a parked frame: no decode, no value destructor.
     set_op(Op::Send);
     publisher.publish(&notes[1]).expect("publish");
     publisher.publish(&notes[2]).expect("publish");
     set_op(Op::Idle);
-    assert_eq!(subscriber.counters().dropped_oldest, before.dropped_oldest + 1);
+    assert_eq!(
+        subscriber.counters().dropped_oldest,
+        before.dropped_oldest + 1
+    );
     assert_eq!(count(&DECODES), 1, "the evicted frame was never decoded");
-    assert_eq!(count(&NOTE_DROPS), drops + 1, "its eviction destroyed no value");
+    assert_eq!(
+        count(&NOTE_DROPS),
+        drops + 1,
+        "its eviction destroyed no value"
+    );
     set_op(Op::OwnTake);
-    let lease = subscriber.try_recv().expect("receive").expect("the newest note");
+    let lease = subscriber
+        .try_recv()
+        .expect("receive")
+        .expect("the newest note");
     set_op(Op::Idle);
-    assert_eq!(lease.bytes, b"three", "the slot's value was intact for the next decode");
+    assert_eq!(
+        lease.bytes, b"three",
+        "the slot's value was intact for the next decode"
+    );
     assert_eq!(count(&DECODES), 2);
     drop(lease);
 
@@ -1288,21 +1463,40 @@ fn an_encoded_frame_reported_inside_a_send_is_decoded_at_its_take() {
     publisher.publish(&notes[3]).expect("publish");
     set_op(Op::Idle);
     assert_eq!(count(&DECODES), 2, "no decode inside the send");
-    assert_eq!(subscriber.counters().refused, refused, "nothing refused yet");
+    assert_eq!(
+        subscriber.counters().refused,
+        refused,
+        "nothing refused yet"
+    );
     set_op(Op::OwnTake);
     let taken = subscriber.try_recv().expect("receive");
     set_op(Op::Idle);
-    assert!(taken.is_none(), "the undecodable frame is skipped at the take");
+    assert!(
+        taken.is_none(),
+        "the undecodable frame is skipped at the take"
+    );
     assert_eq!(count(&DECODES), 3, "it was decoded there");
-    assert_eq!(subscriber.counters().refused, refused + 1, "and refused there");
-    assert_eq!(count(&ROUTE_WAKES_IN_SEND), 0, "no report inside a send ran the route's hook");
+    assert_eq!(
+        subscriber.counters().refused,
+        refused + 1,
+        "and refused there"
+    );
+    assert_eq!(
+        count(&ROUTE_WAKES_IN_SEND),
+        0,
+        "no report inside a send ran the route's hook"
+    );
     // The route's own takes may wake it inline (its own path); the reports'
     // requests stay recorded for the explicit delivery, which runs them once.
     let own = count(&ROUTE_WAKES);
     set_op(Op::Deliver(B));
     assert!(b_runtime.deliver_deferred_wakes() >= 1);
     set_op(Op::Idle);
-    assert_eq!(count(&ROUTE_WAKES), own + 1, "the explicit delivery ran the recorded request once");
+    assert_eq!(
+        count(&ROUTE_WAKES),
+        own + 1,
+        "the explicit delivery ran the recorded request once"
+    );
     assert_eq!(b_runtime.deliver_deferred_wakes(), 0);
     drop(notes);
 }
@@ -1330,7 +1524,10 @@ impl Drop for Tracked {
         match self.origin {
             Origin::Seed => {
                 let _ = SEED_DROPS.try_with(|drops| drops.set(drops.get() + 1));
-                if PANIC_SEED_DROP.try_with(|armed| armed.replace(false)).unwrap_or(false) {
+                if PANIC_SEED_DROP
+                    .try_with(|armed| armed.replace(false))
+                    .unwrap_or(false)
+                {
                     panic!("the old value's destructor unwinds once");
                 }
             }
@@ -1442,28 +1639,55 @@ fn a_decode_that_unwinds_at_the_take_cleans_its_installed_replacement_once() {
     };
 
     PANIC_SEED_DROP.with(|armed| armed.set(true));
-    publisher.publish(&input).expect("the push report runs no decode");
-    assert_eq!(SEED_DROPS.with(Cell::get), 0, "nothing decoded inside the send");
+    publisher
+        .publish(&input)
+        .expect("the push report runs no decode");
+    assert_eq!(
+        SEED_DROPS.with(Cell::get),
+        0,
+        "nothing decoded inside the send"
+    );
     let refused = subscriber.counters().refused;
     let taken = catch_unwind(AssertUnwindSafe(|| {
-        subscriber.try_recv().map(|message| message.map(|value| value.value))
+        subscriber
+            .try_recv()
+            .map(|message| message.map(|value| value.value))
     }));
     assert!(taken.is_err(), "the decode unwinds at the take");
-    assert_eq!(SEED_DROPS.with(Cell::get), 1, "the old seed was destroyed once");
+    assert_eq!(
+        SEED_DROPS.with(Cell::get),
+        1,
+        "the old seed was destroyed once"
+    );
     assert_eq!(
         REPLACEMENT_DROPS.with(Cell::get),
         1,
         "the installed replacement was destroyed once, by the take's cleanup"
     );
-    assert_eq!(subscriber.counters().refused, refused + 1, "the frame is refused");
-    assert!(subscriber.try_recv().expect("receive").is_none(), "no partial value");
+    assert_eq!(
+        subscriber.counters().refused,
+        refused + 1,
+        "the frame is refused"
+    );
+    assert!(
+        subscriber.try_recv().expect("receive").is_none(),
+        "no partial value"
+    );
 
     publisher.publish(&input).expect("publish");
     let received = subscriber.try_recv().expect("receive").expect("the value");
     assert_eq!((received.origin, received.value), (Origin::Replacement, 42));
-    assert_eq!(SEED_DROPS.with(Cell::get), 2, "a new seed was made and replaced");
+    assert_eq!(
+        SEED_DROPS.with(Cell::get),
+        2,
+        "a new seed was made and replaced"
+    );
     drop(received);
-    assert_eq!(REPLACEMENT_DROPS.with(Cell::get), 2, "the lease drop destroyed its value once");
+    assert_eq!(
+        REPLACEMENT_DROPS.with(Cell::get),
+        2,
+        "the lease drop destroyed its value once"
+    );
 }
 
 // ------------------------------------------------------- RES-1: reentry from caller code
@@ -1499,13 +1723,27 @@ thread_local! {
 }
 
 fn reset_reentry() {
-    for cell in [&FILL_HOOKS, &FILL_NESTED, &FILL_NOTE_DROPS, &FILL_DECODES, &FILL_CLEARS] {
+    for cell in [
+        &FILL_HOOKS,
+        &FILL_NESTED,
+        &FILL_NOTE_DROPS,
+        &FILL_DECODES,
+        &FILL_CLEARS,
+    ] {
         cell.with(|value| value.set(None));
     }
-    for cell in [&BINDING_NESTED, &BINDING_NESTED_HOOKS, &BINDING_NESTED_NOTE_DROPS] {
+    for cell in [
+        &BINDING_NESTED,
+        &BINDING_NESTED_HOOKS,
+        &BINDING_NESTED_NOTE_DROPS,
+    ] {
         cell.with(|value| value.set(None));
     }
-    for cell in [&FILL_HEAP_CLEAN, &FILL_NESTED_SEND, &BINDING_NESTED_HEAP_CLEAN] {
+    for cell in [
+        &FILL_HEAP_CLEAN,
+        &FILL_NESTED_SEND,
+        &BINDING_NESTED_HEAP_CLEAN,
+    ] {
         cell.with(|value| value.set(None));
     }
     DELIVER_FROM_BINDING.with(|armed| armed.set(false));
@@ -1619,7 +1857,10 @@ fn reentry_world() -> Reentry {
 /// A separate owning call: its response decoded into a heap-owning `Note`, its
 /// clear hook recording where its owner finished.
 fn owning_call(world: &Reentry, text: &str) -> Call<Note> {
-    let mut call = world.owning_client.invoke(&note("request")).expect("a slot");
+    let mut call = world
+        .owning_client
+        .invoke(&note("request"))
+        .expect("a slot");
     let request = world
         .owning_server
         .try_recv()
@@ -1640,11 +1881,17 @@ fn owning_call(world: &Reentry, text: &str) -> Call<Note> {
 /// `hook` installed after everything recorded by setup was delivered.
 fn answered_call(world: &Reentry, id: u32, hook: fn(&RouteWake, WakeEvent)) -> Call<DoorState> {
     let call = world.client.invoke(&door(id, 0)).expect("a slot");
-    let request = world.server.try_recv().expect("receive").expect("the request");
+    let request = world
+        .server
+        .try_recv()
+        .expect("receive")
+        .expect("the request");
     request.respond(&door(id + 100, 1)).expect("respond");
     let _ = world.a_runtime.deliver_deferred_wakes();
     let _ = world.b_runtime.deliver_deferred_wakes();
-    call.__wake().expect("the call's waker cell").install_hook(hook);
+    call.__wake()
+        .expect("the call's waker cell")
+        .install_hook(hook);
     call
 }
 
@@ -1676,15 +1923,28 @@ fn res1_an_in_place_fill_reentering_the_explicit_delivery_runs_no_hook_inside_th
     SECOND.with(|slot| *slot.borrow_mut() = Some(owning_call(&world, "owned")));
     let first = answered_call(&world, 1, ending_hook);
     let other = world.b_client.invoke(&door(7, 0)).expect("B's slot");
-    let request = world.a_server.try_recv().expect("receive").expect("B's request");
+    let request = world
+        .a_server
+        .try_recv()
+        .expect("receive")
+        .expect("B's request");
     request.respond(&door(107, 1)).expect("respond");
     let _ = world.a_runtime.deliver_deferred_wakes();
     let _ = world.b_runtime.deliver_deferred_wakes();
-    other.__wake().expect("B's call's waker cell").install_hook(other_hook);
+    other
+        .__wake()
+        .expect("B's call's waker cell")
+        .install_hook(other_hook);
     record_readable(A);
     record_readable(B);
-    assert!(world.a_runtime.deferred_wakes_pending(), "A's request is recorded");
-    assert!(world.b_runtime.deferred_wakes_pending(), "B's request is recorded");
+    assert!(
+        world.a_runtime.deferred_wakes_pending(),
+        "A's request is recorded"
+    );
+    assert!(
+        world.b_runtime.deferred_wakes_pending(),
+        "B's request is recorded"
+    );
     let notes_before = count(&NOTE_DROPS);
     let (a_runtime, b_runtime, b_publisher) = (world.a_runtime, world.b_runtime, world.b_publisher);
 
@@ -1709,29 +1969,43 @@ fn res1_an_in_place_fill_reentering_the_explicit_delivery_runs_no_hook_inside_th
     set_op(Op::Idle);
 
     let mut violations = Vec::new();
-    violation(&mut violations, FILL_HOOKS.with(Cell::get) != Some(0), || {
-        format!(
-            "hooks ran inside the native send: {:?} (first's hook at {:?}, B's at {:?})",
-            FILL_HOOKS.with(Cell::get),
-            last_seen(&ENDING_SEEN),
-            last_seen(&OTHER_SEEN)
-        )
-    });
-    violation(&mut violations, FILL_NOTE_DROPS.with(Cell::get) != Some(notes_before), || {
-        format!(
-            "an owned value was destroyed inside the native send (at {:?})",
-            last_seen(&NOTE_DROP_SEEN)
-        )
-    });
-    violation(&mut violations, FILL_HEAP_CLEAN.with(Cell::get) != Some(true), || {
-        "the nested SDK calls used the heap inside the native send".to_owned()
-    });
-    violation(&mut violations, SECOND.with(|slot| slot.borrow().is_none()), || {
-        "the owning call was ended inside the native send".to_owned()
-    });
-    violation(&mut violations, FILL_NESTED_SEND.with(Cell::get) != Some(true), || {
-        "a nested native send of the other transport was refused".to_owned()
-    });
+    violation(
+        &mut violations,
+        FILL_HOOKS.with(Cell::get) != Some(0),
+        || {
+            format!(
+                "hooks ran inside the native send: {:?} (first's hook at {:?}, B's at {:?})",
+                FILL_HOOKS.with(Cell::get),
+                last_seen(&ENDING_SEEN),
+                last_seen(&OTHER_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        FILL_NOTE_DROPS.with(Cell::get) != Some(notes_before),
+        || {
+            format!(
+                "an owned value was destroyed inside the native send (at {:?})",
+                last_seen(&NOTE_DROP_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        FILL_HEAP_CLEAN.with(Cell::get) != Some(true),
+        || "the nested SDK calls used the heap inside the native send".to_owned(),
+    );
+    violation(
+        &mut violations,
+        SECOND.with(|slot| slot.borrow().is_none()),
+        || "the owning call was ended inside the native send".to_owned(),
+    );
+    violation(
+        &mut violations,
+        FILL_NESTED_SEND.with(Cell::get) != Some(true),
+        || "a nested native send of the other transport was refused".to_owned(),
+    );
     assert!(
         violations.is_empty(),
         "RES-1 boundary (nested delivery returned {:?}):\n{}",
@@ -1747,11 +2021,33 @@ fn res1_an_in_place_fill_reentering_the_explicit_delivery_runs_no_hook_inside_th
     assert!(b_runtime.deliver_deferred_wakes() >= 1);
     set_op(Op::Idle);
     assert_eq!(count(&ENDING_RUNS), 1, "first's hook ran once");
-    assert_eq!(last_seen(&ENDING_SEEN), Some(Seen { op: Op::Deliver(A), in_binding: false }));
+    assert_eq!(
+        last_seen(&ENDING_SEEN),
+        Some(Seen {
+            op: Op::Deliver(A),
+            in_binding: false
+        })
+    );
     assert_eq!(count(&OTHER_RUNS), 1, "B's call's hook ran once");
-    assert_eq!(last_seen(&OTHER_SEEN), Some(Seen { op: Op::Deliver(B), in_binding: false }));
-    assert_eq!(count(&NOTE_DROPS), notes_before + 1, "the owning value was destroyed once");
-    assert_eq!(last_seen(&NOTE_DROP_SEEN), Some(Seen { op: Op::Deliver(A), in_binding: false }));
+    assert_eq!(
+        last_seen(&OTHER_SEEN),
+        Some(Seen {
+            op: Op::Deliver(B),
+            in_binding: false
+        })
+    );
+    assert_eq!(
+        count(&NOTE_DROPS),
+        notes_before + 1,
+        "the owning value was destroyed once"
+    );
+    assert_eq!(
+        last_seen(&NOTE_DROP_SEEN),
+        Some(Seen {
+            op: Op::Deliver(A),
+            in_binding: false
+        })
+    );
     drop(first);
     drop(other);
 }
@@ -1782,24 +2078,37 @@ fn res1_a_binding_reentering_the_explicit_delivery_runs_no_hook_inside_its_nativ
     DELIVER_FROM_BINDING.with(|armed| armed.set(false));
     RUNTIME.with(|runtime| runtime.set(None));
 
-    assert!(REPORTS.with(Cell::get) >= 5, "the binding reported from inside its call");
+    assert!(
+        REPORTS.with(Cell::get) >= 5,
+        "the binding reported from inside its call"
+    );
     let mut violations = Vec::new();
-    violation(&mut violations, BINDING_NESTED_HOOKS.with(Cell::get) != Some(0), || {
-        format!(
-            "hooks ran inside the binding call: {:?} (at {:?})",
-            BINDING_NESTED_HOOKS.with(Cell::get),
-            last_seen(&ENDING_SEEN)
-        )
-    });
-    violation(&mut violations, BINDING_NESTED_NOTE_DROPS.with(Cell::get) != Some(0), || {
-        format!(
-            "an owned value was destroyed inside the binding call (at {:?})",
-            last_seen(&NOTE_DROP_SEEN)
-        )
-    });
-    violation(&mut violations, BINDING_NESTED_HEAP_CLEAN.with(Cell::get) != Some(true), || {
-        "the nested delivery used the heap inside the binding call".to_owned()
-    });
+    violation(
+        &mut violations,
+        BINDING_NESTED_HOOKS.with(Cell::get) != Some(0),
+        || {
+            format!(
+                "hooks ran inside the binding call: {:?} (at {:?})",
+                BINDING_NESTED_HOOKS.with(Cell::get),
+                last_seen(&ENDING_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        BINDING_NESTED_NOTE_DROPS.with(Cell::get) != Some(0),
+        || {
+            format!(
+                "an owned value was destroyed inside the binding call (at {:?})",
+                last_seen(&NOTE_DROP_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        BINDING_NESTED_HEAP_CLEAN.with(Cell::get) != Some(true),
+        || "the nested delivery used the heap inside the binding call".to_owned(),
+    );
     assert!(
         violations.is_empty(),
         "RES-1 boundary (nested delivery returned {:?}):\n{}",
@@ -1811,8 +2120,18 @@ fn res1_a_binding_reentering_the_explicit_delivery_runs_no_hook_inside_its_nativ
     assert!(world.a_runtime.deliver_deferred_wakes() >= 1);
     set_op(Op::Idle);
     assert_eq!(count(&ENDING_RUNS), 1, "first's hook ran once");
-    assert_eq!(last_seen(&ENDING_SEEN), Some(Seen { op: Op::Deliver(A), in_binding: false }));
-    assert_eq!(count(&NOTE_DROPS), notes_before + 1, "the owning value was destroyed once");
+    assert_eq!(
+        last_seen(&ENDING_SEEN),
+        Some(Seen {
+            op: Op::Deliver(A),
+            in_binding: false
+        })
+    );
+    assert_eq!(
+        count(&NOTE_DROPS),
+        notes_before + 1,
+        "the owning value was destroyed once"
+    );
     let reply = {
         let mut first = first;
         set_op(Op::OwnTake);
@@ -1820,7 +2139,11 @@ fn res1_a_binding_reentering_the_explicit_delivery_runs_no_hook_inside_its_nativ
         set_op(Op::Idle);
         value
     };
-    assert_eq!(reply, Some(door(101, 1)), "the reported response is the call's own to take");
+    assert_eq!(
+        reply,
+        Some(door(101, 1)),
+        "the reported response is the call's own to take"
+    );
 }
 
 /// RES-1, the public cell edges: the fill wakes one call's cell and clears
@@ -1857,27 +2180,58 @@ fn res1_an_in_place_fill_waking_or_clearing_a_cell_runs_no_hook_inside_the_nativ
     set_op(Op::Idle);
 
     let mut violations = Vec::new();
-    violation(&mut violations, FILL_HOOKS.with(Cell::get) != Some(0), || {
-        format!("the wake hook ran inside the native send (at {:?})", last_seen(&THIRD_SEEN))
-    });
-    violation(&mut violations, FILL_CLEARS.with(Cell::get) != Some(0), || {
-        format!(
-            "the clear hook ran inside the native send (at {:?})",
-            last_seen(&SERIAL_CALL_CLEAR_SEEN)
-        )
-    });
-    violation(&mut violations, FILL_HEAP_CLEAN.with(Cell::get) != Some(true), || {
-        "the cell calls used the heap inside the native send".to_owned()
-    });
-    assert!(violations.is_empty(), "RES-1 boundary:\n{}", violations.join("\n"));
+    violation(
+        &mut violations,
+        FILL_HOOKS.with(Cell::get) != Some(0),
+        || {
+            format!(
+                "the wake hook ran inside the native send (at {:?})",
+                last_seen(&THIRD_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        FILL_CLEARS.with(Cell::get) != Some(0),
+        || {
+            format!(
+                "the clear hook ran inside the native send (at {:?})",
+                last_seen(&SERIAL_CALL_CLEAR_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        FILL_HEAP_CLEAN.with(Cell::get) != Some(true),
+        || "the cell calls used the heap inside the native send".to_owned(),
+    );
+    assert!(
+        violations.is_empty(),
+        "RES-1 boundary:\n{}",
+        violations.join("\n")
+    );
 
     // The wake is not lost: the explicit delivery runs it once, outside.
     set_op(Op::Deliver(A));
     assert!(world.a_runtime.deliver_deferred_wakes() >= 1);
     set_op(Op::Idle);
-    assert_eq!(count(&THIRD_RUNS), wakes_before + 1, "the recorded wake ran once");
-    assert_eq!(last_seen(&THIRD_SEEN), Some(Seen { op: Op::Deliver(A), in_binding: false }));
-    assert_eq!(count(&SERIAL_CALL_CLEARS), clears_before, "the clear left no deferred hook behind");
+    assert_eq!(
+        count(&THIRD_RUNS),
+        wakes_before + 1,
+        "the recorded wake ran once"
+    );
+    assert_eq!(
+        last_seen(&THIRD_SEEN),
+        Some(Seen {
+            op: Op::Deliver(A),
+            in_binding: false
+        })
+    );
+    assert_eq!(
+        count(&SERIAL_CALL_CLEARS),
+        clears_before,
+        "the clear left no deferred hook behind"
+    );
     drop(third);
     drop(fifth);
 }
@@ -1909,28 +2263,64 @@ fn res1_an_in_place_fill_dropping_an_owning_call_ends_no_value_inside_the_native
     set_op(Op::Idle);
 
     let mut violations = Vec::new();
-    violation(&mut violations, FILL_NOTE_DROPS.with(Cell::get) != Some(notes_before), || {
-        format!("the owned value was destroyed inside the native send (at {:?})", last_seen(&NOTE_DROP_SEEN))
-    });
-    violation(&mut violations, FILL_CLEARS.with(Cell::get) != Some(0), || {
-        format!("the clear hook ran inside the native send (at {:?})", last_seen(&SECOND_CLEAR_SEEN))
-    });
-    violation(&mut violations, FILL_HEAP_CLEAN.with(Cell::get) != Some(true), || {
-        "the drop used the heap inside the native send".to_owned()
-    });
-    assert!(violations.is_empty(), "RES-1 boundary:\n{}", violations.join("\n"));
+    violation(
+        &mut violations,
+        FILL_NOTE_DROPS.with(Cell::get) != Some(notes_before),
+        || {
+            format!(
+                "the owned value was destroyed inside the native send (at {:?})",
+                last_seen(&NOTE_DROP_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        FILL_CLEARS.with(Cell::get) != Some(0),
+        || {
+            format!(
+                "the clear hook ran inside the native send (at {:?})",
+                last_seen(&SECOND_CLEAR_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        FILL_HEAP_CLEAN.with(Cell::get) != Some(true),
+        || "the drop used the heap inside the native send".to_owned(),
+    );
+    assert!(
+        violations.is_empty(),
+        "RES-1 boundary:\n{}",
+        violations.join("\n")
+    );
 
     // The route's next own operation, outside native work, finishes the end.
     let request = note("next");
     set_op(Op::OwnTake);
     let next = world.owning_client.invoke(&request).expect("a slot");
     set_op(Op::Idle);
-    assert_eq!(count(&NOTE_DROPS), notes_before + 1, "the owned value was destroyed once");
-    assert_eq!(last_seen(&NOTE_DROP_SEEN), Some(Seen { op: Op::OwnTake, in_binding: false }));
-    assert_eq!(count(&SECOND_CLEARS), 1, "its registration was cleared once");
+    assert_eq!(
+        count(&NOTE_DROPS),
+        notes_before + 1,
+        "the owned value was destroyed once"
+    );
+    assert_eq!(
+        last_seen(&NOTE_DROP_SEEN),
+        Some(Seen {
+            op: Op::OwnTake,
+            in_binding: false
+        })
+    );
+    assert_eq!(
+        count(&SECOND_CLEARS),
+        1,
+        "its registration was cleared once"
+    );
     // The next call may reuse the freed slot, whose cell still carries the
     // owning call's hook: give it one that counts no clear before it ends.
-    next.__wake().expect("the next call's cell").install_hook(third_hook);
+    next.__wake()
+        .expect("the next call's cell")
+        .install_hook(third_hook);
     drop(next);
     drop(request);
     assert_eq!(count(&SECOND_CLEARS), 1, "and never again");
@@ -1945,7 +2335,10 @@ fn res1_an_in_place_fill_polling_an_owning_call_decodes_nothing_inside_the_nativ
     reset();
     reset_reentry();
     let world = reentry_world();
-    let mut fourth = world.owning_client.invoke(&note("request")).expect("a slot");
+    let mut fourth = world
+        .owning_client
+        .invoke(&note("request"))
+        .expect("a slot");
     let request = world
         .owning_server
         .try_recv()
@@ -1958,8 +2351,9 @@ fn res1_an_in_place_fill_polling_an_owning_call_decodes_nothing_inside_the_nativ
     world
         .native_publisher
         .publish_in_place(|init| {
-            let (_, report) =
-                observe(Scope::Enrolled, || fourth.try_response().map(|reply| reply.is_some()));
+            let (_, report) = observe(Scope::Enrolled, || {
+                fourth.try_response().map(|reply| reply.is_some())
+            });
             FILL_HEAP_CLEAN.with(|value| value.set(Some(report.is_clean())));
             FILL_DECODES.with(|value| value.set(Some(count(&DECODES))));
             init.into_initializer().id(8).open(0).finish()
@@ -1968,13 +2362,26 @@ fn res1_an_in_place_fill_polling_an_owning_call_decodes_nothing_inside_the_nativ
     set_op(Op::Idle);
 
     let mut violations = Vec::new();
-    violation(&mut violations, FILL_DECODES.with(Cell::get) != Some(decodes_before), || {
-        format!("a value was decoded inside the native send (at {:?})", last_seen(&DECODE_SEEN))
-    });
-    violation(&mut violations, FILL_HEAP_CLEAN.with(Cell::get) != Some(true), || {
-        "the nested poll used the heap inside the native send".to_owned()
-    });
-    assert!(violations.is_empty(), "RES-1 boundary:\n{}", violations.join("\n"));
+    violation(
+        &mut violations,
+        FILL_DECODES.with(Cell::get) != Some(decodes_before),
+        || {
+            format!(
+                "a value was decoded inside the native send (at {:?})",
+                last_seen(&DECODE_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        FILL_HEAP_CLEAN.with(Cell::get) != Some(true),
+        || "the nested poll used the heap inside the native send".to_owned(),
+    );
+    assert!(
+        violations.is_empty(),
+        "RES-1 boundary:\n{}",
+        violations.join("\n")
+    );
 
     set_op(Op::OwnTake);
     let text = fourth
@@ -1982,8 +2389,18 @@ fn res1_an_in_place_fill_polling_an_owning_call_decodes_nothing_inside_the_nativ
         .expect("poll")
         .map(|reply| reply.bytes.clone());
     set_op(Op::Idle);
-    assert_eq!(text.as_deref(), Some(&b"answer"[..]), "the response is still the call's to take");
-    assert_eq!(last_seen(&DECODE_SEEN), Some(Seen { op: Op::OwnTake, in_binding: false }));
+    assert_eq!(
+        text.as_deref(),
+        Some(&b"answer"[..]),
+        "the response is still the call's to take"
+    );
+    assert_eq!(
+        last_seen(&DECODE_SEEN),
+        Some(Seen {
+            op: Op::OwnTake,
+            in_binding: false
+        })
+    );
 }
 
 /// RES-1's progress control: while a native send on another thread is
@@ -2020,12 +2437,28 @@ fn res1_independent_thread_delivery_progresses_while_a_native_send_is_suspended(
     let delivered = world.a_runtime.deliver_deferred_wakes();
     set_op(Op::Idle);
     let _ = release.send(());
-    assert!(sender.join().expect("the sender thread"), "the native send completed");
+    assert!(
+        sender.join().expect("the sender thread"),
+        "the native send completed"
+    );
 
-    assert!(delivered >= 1, "the independent delivery ran while the native send was suspended");
+    assert!(
+        delivered >= 1,
+        "the independent delivery ran while the native send was suspended"
+    );
     assert_eq!(count(&ENDING_RUNS), 1, "first's hook ran once, here");
-    assert_eq!(last_seen(&ENDING_SEEN), Some(Seen { op: Op::Deliver(A), in_binding: false }));
-    assert_eq!(count(&NOTE_DROPS), notes_before + 1, "the owning value ended here, once");
+    assert_eq!(
+        last_seen(&ENDING_SEEN),
+        Some(Seen {
+            op: Op::Deliver(A),
+            in_binding: false
+        })
+    );
+    assert_eq!(
+        count(&NOTE_DROPS),
+        notes_before + 1,
+        "the owning value ended here, once"
+    );
     drop(first);
 }
 
@@ -2044,8 +2477,16 @@ fn res1_an_in_place_fill_ending_serialized_requests_destroys_nothing_until_the_r
     let first_call = world.owning_client.invoke(&one).expect("a slot");
     let second_call = world.owning_client.invoke(&two).expect("a slot");
     let mut requests = vec![
-        world.owning_server.try_recv().expect("receive").expect("the first request"),
-        world.owning_server.try_recv().expect("receive").expect("the second request"),
+        world
+            .owning_server
+            .try_recv()
+            .expect("receive")
+            .expect("the first request"),
+        world
+            .owning_server
+            .try_recv()
+            .expect("receive")
+            .expect("the second request"),
     ];
     let notes_before = count(&NOTE_DROPS);
 
@@ -2062,27 +2503,54 @@ fn res1_an_in_place_fill_ending_serialized_requests_destroys_nothing_until_the_r
     set_op(Op::Idle);
 
     let mut violations = Vec::new();
-    violation(&mut violations, FILL_NOTE_DROPS.with(Cell::get) != Some(notes_before), || {
-        format!("a request's owned value was destroyed inside the native send (at {:?})", last_seen(&NOTE_DROP_SEEN))
-    });
-    violation(&mut violations, FILL_HEAP_CLEAN.with(Cell::get) != Some(true), || {
-        "ending the requests used the heap inside the native send".to_owned()
-    });
-    assert!(violations.is_empty(), "RES-1 boundary:\n{}", violations.join("\n"));
+    violation(
+        &mut violations,
+        FILL_NOTE_DROPS.with(Cell::get) != Some(notes_before),
+        || {
+            format!(
+                "a request's owned value was destroyed inside the native send (at {:?})",
+                last_seen(&NOTE_DROP_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        FILL_HEAP_CLEAN.with(Cell::get) != Some(true),
+        || "ending the requests used the heap inside the native send".to_owned(),
+    );
+    assert!(
+        violations.is_empty(),
+        "RES-1 boundary:\n{}",
+        violations.join("\n")
+    );
 
     set_op(Op::Deliver(A));
     let _ = world.a_runtime.deliver_deferred_wakes();
     set_op(Op::Deliver(B));
     let _ = world.b_runtime.deliver_deferred_wakes();
     set_op(Op::Idle);
-    assert_eq!(count(&NOTE_DROPS), notes_before, "no explicit delivery ends a due request");
+    assert_eq!(
+        count(&NOTE_DROPS),
+        notes_before,
+        "no explicit delivery ends a due request"
+    );
 
     set_op(Op::OwnTake);
     let next = world.owning_server.try_recv().expect("receive");
     set_op(Op::Idle);
     assert!(next.is_none(), "no third request");
-    assert_eq!(count(&NOTE_DROPS), notes_before + 2, "both request values destroyed, once each");
-    assert_eq!(last_seen(&NOTE_DROP_SEEN), Some(Seen { op: Op::OwnTake, in_binding: false }));
+    assert_eq!(
+        count(&NOTE_DROPS),
+        notes_before + 2,
+        "both request values destroyed, once each"
+    );
+    assert_eq!(
+        last_seen(&NOTE_DROP_SEEN),
+        Some(Seen {
+            op: Op::OwnTake,
+            in_binding: false
+        })
+    );
     drop((first_call, second_call, one, two));
 }
 
@@ -2099,7 +2567,13 @@ fn res1_an_in_place_fill_responding_on_a_serialized_route_is_refused_and_ends_no
     let world = reentry_world();
     let ask = note("request");
     let mut call = world.owning_client.invoke(&ask).expect("a slot");
-    let mut request = Some(world.owning_server.try_recv().expect("receive").expect("the request"));
+    let mut request = Some(
+        world
+            .owning_server
+            .try_recv()
+            .expect("receive")
+            .expect("the request"),
+    );
     let answer = note("answer");
     let notes_before = count(&NOTE_DROPS);
     let mut refused = None;
@@ -2108,8 +2582,9 @@ fn res1_an_in_place_fill_responding_on_a_serialized_route_is_refused_and_ends_no
     world
         .native_publisher
         .publish_in_place(|init| {
-            let (outcome, report) =
-                observe(Scope::Enrolled, || request.take().map(|request| request.respond(&answer)));
+            let (outcome, report) = observe(Scope::Enrolled, || {
+                request.take().map(|request| request.respond(&answer))
+            });
             refused = outcome;
             FILL_HEAP_CLEAN.with(|value| value.set(Some(report.is_clean())));
             FILL_NOTE_DROPS.with(|value| value.set(Some(count(&NOTE_DROPS))));
@@ -2119,23 +2594,51 @@ fn res1_an_in_place_fill_responding_on_a_serialized_route_is_refused_and_ends_no
     set_op(Op::Idle);
 
     let mut violations = Vec::new();
-    violation(&mut violations, !matches!(refused, Some(Err(SendError::InsideNativeWork))), || {
-        format!("the nested respond was not refused by name: {refused:?}")
-    });
-    violation(&mut violations, FILL_NOTE_DROPS.with(Cell::get) != Some(notes_before), || {
-        format!("the consumed request's value was destroyed inside the native send (at {:?})", last_seen(&NOTE_DROP_SEEN))
-    });
-    violation(&mut violations, FILL_HEAP_CLEAN.with(Cell::get) != Some(true), || {
-        "the refused respond used the heap inside the native send".to_owned()
-    });
-    assert!(violations.is_empty(), "RES-1 boundary:\n{}", violations.join("\n"));
+    violation(
+        &mut violations,
+        !matches!(refused, Some(Err(SendError::InsideNativeWork))),
+        || format!("the nested respond was not refused by name: {refused:?}"),
+    );
+    violation(
+        &mut violations,
+        FILL_NOTE_DROPS.with(Cell::get) != Some(notes_before),
+        || {
+            format!(
+                "the consumed request's value was destroyed inside the native send (at {:?})",
+                last_seen(&NOTE_DROP_SEEN)
+            )
+        },
+    );
+    violation(
+        &mut violations,
+        FILL_HEAP_CLEAN.with(Cell::get) != Some(true),
+        || "the refused respond used the heap inside the native send".to_owned(),
+    );
+    assert!(
+        violations.is_empty(),
+        "RES-1 boundary:\n{}",
+        violations.join("\n")
+    );
 
-    assert!(call.try_response().expect("poll").is_none(), "the refused response was never sent");
+    assert!(
+        call.try_response().expect("poll").is_none(),
+        "the refused response was never sent"
+    );
     set_op(Op::OwnTake);
     assert!(world.owning_server.try_recv().expect("receive").is_none());
     set_op(Op::Idle);
-    assert_eq!(count(&NOTE_DROPS), notes_before + 1, "the consumed request's value, once");
-    assert_eq!(last_seen(&NOTE_DROP_SEEN), Some(Seen { op: Op::OwnTake, in_binding: false }));
+    assert_eq!(
+        count(&NOTE_DROPS),
+        notes_before + 1,
+        "the consumed request's value, once"
+    );
+    assert_eq!(
+        last_seen(&NOTE_DROP_SEEN),
+        Some(Seen {
+            op: Op::OwnTake,
+            in_binding: false
+        })
+    );
     drop((call, ask, answer));
 }
 
@@ -2194,10 +2697,26 @@ fn res1_a_hook_starting_a_native_send_delivers_nothing_from_its_fill() {
     HOOK_PUBLISHER.with(|slot| *slot.borrow_mut() = None);
 
     assert!(delivered >= 1);
-    assert_eq!(HOOK_SENT.with(Cell::get), Some(true), "the hook's native send completed");
-    assert_eq!(HOOK_NESTED.with(Cell::get), Some(0), "the fill's delivery ran nothing");
-    assert_eq!(count(&THIRD_RUNS), third_before + 1, "the other request ran exactly once");
-    assert_eq!(world.a_runtime.deliver_deferred_wakes(), 0, "nothing was left or repeated");
+    assert_eq!(
+        HOOK_SENT.with(Cell::get),
+        Some(true),
+        "the hook's native send completed"
+    );
+    assert_eq!(
+        HOOK_NESTED.with(Cell::get),
+        Some(0),
+        "the fill's delivery ran nothing"
+    );
+    assert_eq!(
+        count(&THIRD_RUNS),
+        third_before + 1,
+        "the other request ran exactly once"
+    );
+    assert_eq!(
+        world.a_runtime.deliver_deferred_wakes(),
+        0,
+        "nothing was left or repeated"
+    );
     drop((first, third));
 }
 
@@ -2226,7 +2745,11 @@ fn res1_wakes_recorded_inside_native_work_coalesce_and_run_once() {
     set_op(Op::Deliver(A));
     assert!(world.a_runtime.deliver_deferred_wakes() >= 1);
     set_op(Op::Idle);
-    assert_eq!(count(&THIRD_RUNS), before + 1, "three wakes, one request, one run");
+    assert_eq!(
+        count(&THIRD_RUNS),
+        before + 1,
+        "three wakes, one request, one run"
+    );
     assert_eq!(world.a_runtime.deliver_deferred_wakes(), 0, "nothing left");
     drop(third);
 }

@@ -10,7 +10,6 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 extern crate std;
 
-use crate::test_support::FixtureResult as _;
 use super::*;
 use crate::communication::{
     two_mode::{NotificationListener, Notifier, Publisher, RpcClient, RpcServer, Subscriber},
@@ -18,6 +17,7 @@ use crate::communication::{
 };
 use crate::memory::StartupRegion;
 use crate::platform::{Monotonic, Platform, PlatformError, PlatformInit, WaitResult};
+use crate::test_support::FixtureResult as _;
 use crate::transport::binding::{
     BindingRefusal, BindingRoute, BindingSetup, Capabilities, PreparedRoute, RouteDeclaration,
     RouteKind, RuntimePort,
@@ -46,23 +46,29 @@ const ALL: [ValueGuarantee; 4] = ALL_VALUE_GUARANTEES;
 
 /// A provider that refuses at exhaustion and never waits, but whose release
 /// may wait for its lock.
-static LOCKED_RELEASE: ResourcePolicy = ResourcePolicy::undeclared("test provider: locked release", "test")
-    .with_requests(RequestLimits::layout_only())
-    .with_exhaustion(Exhaustion::Refused)
-    .with_acquisition(Waiting::Never)
-    .with_release(ReleaseWaiting::MayWait { dependency: "the provider's release lock", finite_deadline: false })
-    .with_failure(Failure::Never);
+static LOCKED_RELEASE: ResourcePolicy =
+    ResourcePolicy::undeclared("test provider: locked release", "test")
+        .with_requests(RequestLimits::layout_only())
+        .with_exhaustion(Exhaustion::Refused)
+        .with_acquisition(Waiting::Never)
+        .with_release(ReleaseWaiting::MayWait {
+            dependency: "the provider's release lock",
+            finite_deadline: false,
+        })
+        .with_failure(Failure::Never);
 
 /// The converse: acquisition waits, release never does.
-static LOCKED_ACQUISITION: ResourcePolicy = ResourcePolicy::undeclared("test provider: locked acquisition", "test")
-    .with_exhaustion(Exhaustion::Refused)
-    .with_acquisition(Waiting::MayWait("the provider's acquisition lock"))
-    .with_release(ReleaseWaiting::Never)
-    .with_failure(Failure::Never);
+static LOCKED_ACQUISITION: ResourcePolicy =
+    ResourcePolicy::undeclared("test provider: locked acquisition", "test")
+        .with_exhaustion(Exhaustion::Refused)
+        .with_acquisition(Waiting::MayWait("the provider's acquisition lock"))
+        .with_release(ReleaseWaiting::Never)
+        .with_failure(Failure::Never);
 
 /// An allocator that may end the process on exhaustion; everything else unknown.
-static ABORTING: ResourcePolicy = ResourcePolicy::undeclared("test provider: aborting", "not inspected")
-    .with_exhaustion(Exhaustion::EndsProcess);
+static ABORTING: ResourcePolicy =
+    ResourcePolicy::undeclared("test provider: aborting", "not inspected")
+        .with_exhaustion(Exhaustion::EndsProcess);
 
 /// Each provider states its wait on its own side: the locked release
 /// contradicts non-waiting release only, the locked acquisition non-waiting
@@ -70,15 +76,31 @@ static ABORTING: ResourcePolicy = ResourcePolicy::undeclared("test provider: abo
 /// established.
 #[test]
 fn provider_policies_state_each_wait_on_its_own_side() {
-    assert_eq!(LOCKED_RELEASE.state(ValueGuarantee::NonWaitingRelease),
-        GuaranteeState::Contradicted("the provider's release lock"));
-    assert_eq!(LOCKED_RELEASE.state(ValueGuarantee::NonWaitingAcquisition), GuaranteeState::Declared);
-    assert_eq!(LOCKED_ACQUISITION.state(ValueGuarantee::NonWaitingAcquisition),
-        GuaranteeState::Contradicted("the provider's acquisition lock"));
-    assert_eq!(LOCKED_ACQUISITION.state(ValueGuarantee::NonWaitingRelease), GuaranteeState::Declared);
+    assert_eq!(
+        LOCKED_RELEASE.state(ValueGuarantee::NonWaitingRelease),
+        GuaranteeState::Contradicted("the provider's release lock")
+    );
+    assert_eq!(
+        LOCKED_RELEASE.state(ValueGuarantee::NonWaitingAcquisition),
+        GuaranteeState::Declared
+    );
+    assert_eq!(
+        LOCKED_ACQUISITION.state(ValueGuarantee::NonWaitingAcquisition),
+        GuaranteeState::Contradicted("the provider's acquisition lock")
+    );
+    assert_eq!(
+        LOCKED_ACQUISITION.state(ValueGuarantee::NonWaitingRelease),
+        GuaranteeState::Declared
+    );
     for policy in [&LOCKED_RELEASE, &LOCKED_ACQUISITION] {
-        assert_eq!(policy.state(ValueGuarantee::NoPanicDestruction), GuaranteeState::Declared);
-        assert_eq!(policy.state(ValueGuarantee::RecoverableAllocation), GuaranteeState::Declared);
+        assert_eq!(
+            policy.state(ValueGuarantee::NoPanicDestruction),
+            GuaranteeState::Declared
+        );
+        assert_eq!(
+            policy.state(ValueGuarantee::RecoverableAllocation),
+            GuaranteeState::Declared
+        );
     }
 }
 
@@ -96,10 +118,22 @@ static DECODE_THROUGH_LOCKED_RELEASE: ResourcePolicy =
 static COUNTING_DESCRIBES: AtomicUsize = AtomicUsize::new(0);
 static OTHER_DESCRIBES: AtomicUsize = AtomicUsize::new(0);
 
-fn info(name: &'static str, id: WireIdentity, encode: RuntimeHeap, decode: RuntimeHeap) -> WireInfo {
-    WireInfo::new(name, id, FAMILY_ID, WirePayloadIdentity::serialized(ENCODING), encode, decode)
-        .max_encoded_len(4)
-        .exact()
+fn info(
+    name: &'static str,
+    id: WireIdentity,
+    encode: RuntimeHeap,
+    decode: RuntimeHeap,
+) -> WireInfo {
+    WireInfo::new(
+        name,
+        id,
+        FAMILY_ID,
+        WirePayloadIdentity::serialized(ENCODING),
+        encode,
+        decode,
+    )
+    .max_encoded_len(4)
+    .exact()
 }
 
 macro_rules! u32_wire {
@@ -120,7 +154,12 @@ macro_rules! u32_wire {
             fn init_slot<'s>(&self, slot: StartupSlot<'s, u32>) -> Ready<'s, u32> {
                 slot.write(0)
             }
-            fn decode(&self, _: PayloadEncoding, bytes: &[u8], into: &mut u32) -> Result<(), WireError> {
+            fn decode(
+                &self,
+                _: PayloadEncoding,
+                bytes: &[u8],
+                into: &mut u32,
+            ) -> Result<(), WireError> {
                 *into = u32::from_le_bytes(bytes.try_into().map_err(|_| WireError::InvalidBits)?);
                 Ok(())
             }
@@ -131,7 +170,15 @@ macro_rules! u32_wire {
     };
 }
 
-u32_wire!(Counting, COUNTING_DESCRIBES, "test.counting", 11, RuntimeHeap::None, RuntimeHeap::None, None);
+u32_wire!(
+    Counting,
+    COUNTING_DESCRIBES,
+    "test.counting",
+    11,
+    RuntimeHeap::None,
+    RuntimeHeap::None,
+    None
+);
 u32_wire!(
     AllocatesThroughLockedRelease,
     OTHER_DESCRIBES,
@@ -141,7 +188,15 @@ u32_wire!(
     RuntimeHeap::Allocates("test decode allocates"),
     Some(&DECODE_THROUGH_LOCKED_RELEASE)
 );
-u32_wire!(HeapFree, OTHER_DESCRIBES, "test.heap-free", 13, RuntimeHeap::None, RuntimeHeap::None, None);
+u32_wire!(
+    HeapFree,
+    OTHER_DESCRIBES,
+    "test.heap-free",
+    13,
+    RuntimeHeap::None,
+    RuntimeHeap::None,
+    None
+);
 u32_wire!(
     AllocatesUndeclared,
     OTHER_DESCRIBES,
@@ -179,7 +234,12 @@ struct OwningWire {
 const OWNING_ID: WireIdentity = WireIdentity::new("test.owning", 16);
 impl Wire<Owning> for OwningWire {
     fn describe(&self) -> WireInfo {
-        info("test.owning", OWNING_ID, RuntimeHeap::Allocates("owning"), RuntimeHeap::Allocates("owning"))
+        info(
+            "test.owning",
+            OWNING_ID,
+            RuntimeHeap::Allocates("owning"),
+            RuntimeHeap::Allocates("owning"),
+        )
     }
     fn encode(&self, value: &Owning, out: &mut PayloadWriter<'_>) -> Result<(), WireError> {
         out.put(&value.0.to_le_bytes())
@@ -214,7 +274,12 @@ impl Drop for DropProbeWire {
 }
 impl Wire<u32> for DropProbeWire {
     fn describe(&self) -> WireInfo {
-        info("test.drop-probe", WireIdentity::new("test.drop-probe", 17), RuntimeHeap::None, RuntimeHeap::None)
+        info(
+            "test.drop-probe",
+            WireIdentity::new("test.drop-probe", 17),
+            RuntimeHeap::None,
+            RuntimeHeap::None,
+        )
     }
     fn encode(&self, value: &u32, out: &mut PayloadWriter<'_>) -> Result<(), WireError> {
         out.put(&value.to_le_bytes())
@@ -240,9 +305,13 @@ impl BindingSetup for DeclaringHandoff {
         "declaring-handoff"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities::new(Envelope::NativeWholeFrame, &[Envelope::NativeWholeFrame], 1 << 20)
-            .with_per_message_encoding(true)
-            .with_truncate_payload(true)
+        Capabilities::new(
+            Envelope::NativeWholeFrame,
+            &[Envelope::NativeWholeFrame],
+            1 << 20,
+        )
+        .with_per_message_encoding(true)
+        .with_truncate_payload(true)
     }
     fn qos_support(&self, _: RouteKind) -> QosSupport {
         QosSupport::new()
@@ -264,7 +333,9 @@ static INLINE_NEVER: BindingResources = BindingResources::new(FrameRelease::Inli
     wait: PolicyFact::Stated(Waiting::Never),
     failure: PolicyFact::Stated(Failure::Never),
 });
-static DEFERRED: BindingResources = BindingResources::new(FrameRelease::Deferred { dependency: "the port lock" });
+static DEFERRED: BindingResources = BindingResources::new(FrameRelease::Deferred {
+    dependency: "the port lock",
+});
 
 // ---------------------------------------------------------------- tests
 
@@ -296,16 +367,24 @@ fn every_role_family_refuses_a_route_scope_requirement_before_taking_anything() 
             .try_build()
             .err()
             .require_fixture();
-        assert!(refused_by_configuration(refused.error(), guarantee), "{:?}", refused.error());
-        assert_eq!(refused.disposition(), crate::transport::SetupDisposition::RETURNED);
+        assert!(
+            refused_by_configuration(refused.error(), guarantee),
+            "{:?}",
+            refused.error()
+        );
+        assert_eq!(
+            refused.disposition(),
+            crate::transport::SetupDisposition::RETURNED
+        );
         assert!(refused.into_builder().is_some());
 
-        let refused = Notifier::<u32>::on(&setup, &TestUri(1), 0x8002_u16, TestUri(2).get_source_uri())
-            .wire(Counting)
-            .require_route_guarantee(guarantee)
-            .try_build()
-            .err()
-            .require_fixture();
+        let refused =
+            Notifier::<u32>::on(&setup, &TestUri(1), 0x8002_u16, TestUri(2).get_source_uri())
+                .wire(Counting)
+                .require_route_guarantee(guarantee)
+                .try_build()
+                .err()
+                .require_fixture();
         assert!(refused_by_configuration(refused.error(), guarantee));
         assert!(refused.into_builder().is_some());
 
@@ -318,21 +397,23 @@ fn every_role_family_refuses_a_route_scope_requirement_before_taking_anything() 
         assert!(refused_by_configuration(refused.error(), guarantee));
         assert!(refused.into_builder().is_some());
 
-        let refused = NotificationListener::<u32>::on(&setup, TestUri(2).get_source_uri(), &TestUri(1))
-            .wire(Counting)
-            .require_route_guarantee(guarantee)
-            .try_build()
-            .err()
-            .require_fixture();
+        let refused =
+            NotificationListener::<u32>::on(&setup, TestUri(2).get_source_uri(), &TestUri(1))
+                .wire(Counting)
+                .require_route_guarantee(guarantee)
+                .try_build()
+                .err()
+                .require_fixture();
         assert!(refused_by_configuration(refused.error(), guarantee));
         assert!(refused.into_builder().is_some());
 
-        let refused = RpcClient::<u32, u32>::on(&setup, &TestUri(1), TestUri(2).get_resource_uri(1))
-            .wire(Counting)
-            .require_route_guarantee(guarantee)
-            .try_build()
-            .err()
-            .require_fixture();
+        let refused =
+            RpcClient::<u32, u32>::on(&setup, &TestUri(1), TestUri(2).get_resource_uri(1))
+                .wire(Counting)
+                .require_route_guarantee(guarantee)
+                .try_build()
+                .err()
+                .require_fixture();
         assert!(refused_by_configuration(refused.error(), guarantee));
         assert!(refused.into_builder().is_some());
 
@@ -345,7 +426,11 @@ fn every_role_family_refuses_a_route_scope_requirement_before_taking_anything() 
         assert!(refused_by_configuration(refused.error(), guarantee));
         assert!(refused.into_builder().is_some());
     }
-    assert_eq!(COUNTING_DESCRIBES.load(SeqCst), before, "no wire's describe ran: refused before caller code");
+    assert_eq!(
+        COUNTING_DESCRIBES.load(SeqCst),
+        before,
+        "no wire's describe ran: refused before caller code"
+    );
     // Ordinary routes are still admitted on the same setup, and it enters runtime.
     let _publisher = Publisher::<u32>::on(&setup, &TestUri(1), 0x8001_u16)
         .wire(TestWire { fail_encode: false })
@@ -376,40 +461,85 @@ fn contributors_keep_each_wire_binding_provider_and_the_configuration() {
     let runtime = setup.enter_runtime().require_fixture();
     let report = runtime.routes().first().copied().require_fixture();
     let states = |g| report.contributors(g).collect::<std::vec::Vec<_>>();
-    let wire = |name| Contributor::Wire { wire: name, direction: WireDirection::Decode };
+    let wire = |name| Contributor::Wire {
+        wire: name,
+        direction: WireDirection::Decode,
+    };
 
     let release = states(ValueGuarantee::NonWaitingRelease);
     let contributors: std::vec::Vec<_> = release.iter().map(|state| state.contributor).collect();
-    assert_eq!(contributors, std::vec![
-        Contributor::Values,
-        wire("test.locked-release"),
-        wire("test.heap-free"),
-        Contributor::Binding,
-        Contributor::Provider { domain: Some("test provider: locked release") },
-        Contributor::Configuration,
-    ]);
+    assert_eq!(
+        contributors,
+        std::vec![
+            Contributor::Values,
+            wire("test.locked-release"),
+            wire("test.heap-free"),
+            Contributor::Binding,
+            Contributor::Provider {
+                domain: Some("test provider: locked release")
+            },
+            Contributor::Configuration,
+        ]
+    );
     // `u32` has no drop glue: the values contributor alone is established.
-    assert_eq!(release[0].state, GuaranteeState::Established(GuaranteeBasis::NoDropGlue));
-    assert_eq!(release[1].state, GuaranteeState::Declared, "the wire's own release never waits");
-    assert_eq!(release[2].state, GuaranteeState::Declared, "heap-free: nothing to release");
-    assert_eq!(release[3].state, GuaranteeState::Unestablished, "the binding declared no release");
-    assert_eq!(release[4].state, GuaranteeState::Contradicted("the provider's release lock"));
+    assert_eq!(
+        release[0].state,
+        GuaranteeState::Established(GuaranteeBasis::NoDropGlue)
+    );
+    assert_eq!(
+        release[1].state,
+        GuaranteeState::Declared,
+        "the wire's own release never waits"
+    );
+    assert_eq!(
+        release[2].state,
+        GuaranteeState::Declared,
+        "heap-free: nothing to release"
+    );
+    assert_eq!(
+        release[3].state,
+        GuaranteeState::Unestablished,
+        "the binding declared no release"
+    );
+    assert_eq!(
+        release[4].state,
+        GuaranteeState::Contradicted("the provider's release lock")
+    );
     assert_eq!(release[5].state, GuaranteeState::Unestablished);
     let whole = report.route_guarantee(ValueGuarantee::NonWaitingRelease);
-    assert_eq!(whole.state, GuaranteeState::Contradicted("the provider's release lock"));
-    assert_eq!(whole.blocking.map(|state| state.contributor),
-        Some(Contributor::Provider { domain: Some("test provider: locked release") }));
+    assert_eq!(
+        whole.state,
+        GuaranteeState::Contradicted("the provider's release lock")
+    );
+    assert_eq!(
+        whole.blocking.map(|state| state.contributor),
+        Some(Contributor::Provider {
+            domain: Some("test provider: locked release")
+        })
+    );
     assert!(!whole.required && !whole.established() && !whole.admitted());
 
     // Acquisition is independent of release: the same provider never waits to acquire.
     let acquisition = states(ValueGuarantee::NonWaitingAcquisition);
-    assert_eq!(acquisition[0].state, GuaranteeState::Unestablished, "R2-01 value scope");
+    assert_eq!(
+        acquisition[0].state,
+        GuaranteeState::Unestablished,
+        "R2-01 value scope"
+    );
     assert_eq!(acquisition[1].state, GuaranteeState::Declared);
-    assert_eq!(acquisition[2].state, GuaranteeState::Unestablished, "heap-free states no acquisition");
+    assert_eq!(
+        acquisition[2].state,
+        GuaranteeState::Unestablished,
+        "heap-free states no acquisition"
+    );
     assert_eq!(acquisition[4].state, GuaranteeState::Declared);
     // Narrow value facts stay narrow: the value scope reports Established...
-    assert_eq!(report.allocation.guarantee(ValueGuarantee::NoPanicDestruction),
-        GuaranteeState::Established(GuaranteeBasis::NoDropGlue));
+    assert_eq!(
+        report
+            .allocation
+            .guarantee(ValueGuarantee::NoPanicDestruction),
+        GuaranteeState::Established(GuaranteeBasis::NoDropGlue)
+    );
     // ...while the whole route is not established for any guarantee.
     for guarantee in ALL {
         let whole = report.route_guarantee(guarantee);
@@ -417,17 +547,40 @@ fn contributors_keep_each_wire_binding_provider_and_the_configuration() {
         assert!(whole.blocking.is_some());
     }
     // Per-wire value-scope view (PAIR-03).
-    assert_eq!(report.allocation.wire_value_guarantee(0, ValueGuarantee::NonWaitingRelease),
-        Some(GuaranteeState::Established(GuaranteeBasis::NoDropGlue)));
-    assert_eq!(report.allocation.wire_value_guarantee(2, ValueGuarantee::NonWaitingRelease), None);
+    assert_eq!(
+        report
+            .allocation
+            .wire_value_guarantee(0, ValueGuarantee::NonWaitingRelease),
+        Some(GuaranteeState::Established(GuaranteeBasis::NoDropGlue))
+    );
+    assert_eq!(
+        report
+            .allocation
+            .wire_value_guarantee(2, ValueGuarantee::NonWaitingRelease),
+        None
+    );
     // Startup composition keeps the unknowns and contradictions.
     let summary = runtime.guarantee_summary();
     assert_eq!(summary.routes, 1);
     assert_eq!(summary.undeclared_bindings, 1);
     assert_eq!(summary.unnamed_providers, 0);
-    let release_counts = summary.counts.iter().find(|c| c.guarantee == ValueGuarantee::NonWaitingRelease).copied().require_fixture();
-    assert_eq!((release_counts.route_contradicted, release_counts.route_established), (1, 0));
-    assert_eq!((release_counts.route_required, release_counts.value_required), (0, 0));
+    let release_counts = summary
+        .counts
+        .iter()
+        .find(|c| c.guarantee == ValueGuarantee::NonWaitingRelease)
+        .copied()
+        .require_fixture();
+    assert_eq!(
+        (
+            release_counts.route_contradicted,
+            release_counts.route_established
+        ),
+        (1, 0)
+    );
+    assert_eq!(
+        (release_counts.route_required, release_counts.value_required),
+        (0, 0)
+    );
 }
 
 /// A send route owns no decoded value, yet its wires, binding, providers and
@@ -446,16 +599,38 @@ fn a_send_route_owning_no_values_still_reaches_its_contributors() {
     let runtime = setup.enter_runtime().require_fixture();
     let report = runtime.routes().first().copied().require_fixture();
     assert_eq!(report.allocation.direction, WireDirection::Encode);
-    let exhaustion: std::vec::Vec<_> = report.contributors(ValueGuarantee::RecoverableAllocation).collect();
+    let exhaustion: std::vec::Vec<_> = report
+        .contributors(ValueGuarantee::RecoverableAllocation)
+        .collect();
     assert_eq!(exhaustion[0].contributor, Contributor::Values);
-    assert_eq!(exhaustion[0].state, GuaranteeState::Established(GuaranteeBasis::NoDecodedValues));
-    assert_eq!(exhaustion[1].contributor, Contributor::Wire { wire: "test.undeclared", direction: WireDirection::Encode });
+    assert_eq!(
+        exhaustion[0].state,
+        GuaranteeState::Established(GuaranteeBasis::NoDecodedValues)
+    );
+    assert_eq!(
+        exhaustion[1].contributor,
+        Contributor::Wire {
+            wire: "test.undeclared",
+            direction: WireDirection::Encode
+        }
+    );
     assert_eq!(exhaustion[1].state, GuaranteeState::Unestablished);
-    assert_eq!(exhaustion[2].state, GuaranteeState::Contradicted("exhaustion can end the process"));
-    assert!(exhaustion.iter().any(|state| state.contributor == Contributor::Provider { domain: None }));
-    assert!(exhaustion.iter().any(|state| state.contributor == Contributor::Provider { domain: Some("test provider: aborting") }));
+    assert_eq!(
+        exhaustion[2].state,
+        GuaranteeState::Contradicted("exhaustion can end the process")
+    );
+    assert!(exhaustion
+        .iter()
+        .any(|state| state.contributor == Contributor::Provider { domain: None }));
+    assert!(exhaustion.iter().any(|state| state.contributor
+        == Contributor::Provider {
+            domain: Some("test provider: aborting")
+        }));
     let whole = report.route_guarantee(ValueGuarantee::RecoverableAllocation);
-    assert_eq!(whole.state, GuaranteeState::Contradicted("exhaustion can end the process"));
+    assert_eq!(
+        whole.state,
+        GuaranteeState::Contradicted("exhaustion can end the process")
+    );
     assert_eq!(runtime.guarantee_summary().unnamed_providers, 1);
     // Ordinary use requires nothing, so nothing was refused for these facts.
     assert!(!whole.required);
@@ -469,7 +644,14 @@ fn a_send_route_owning_no_values_still_reaches_its_contributors() {
 fn binding_release_declarations_are_reported_and_a_deferred_return_is_refused() {
     static DECLARED: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
     let memory = DECLARED.claim().require_fixture();
-    let setup = TransportSetup::handoff_on(&memory, &CLOCK, DeclaringHandoff { resources: &INLINE_NEVER }).require_fixture();
+    let setup = TransportSetup::handoff_on(
+        &memory,
+        &CLOCK,
+        DeclaringHandoff {
+            resources: &INLINE_NEVER,
+        },
+    )
+    .require_fixture();
     let _sub = Subscriber::<u32>::on(&setup, TestUri(2).get_resource_uri(0x8001))
         .wire(TestWire { fail_encode: false })
         .build()
@@ -477,27 +659,48 @@ fn binding_release_declarations_are_reported_and_a_deferred_return_is_refused() 
     let runtime = setup.enter_runtime().require_fixture();
     let report = runtime.routes().first().copied().require_fixture();
     assert_eq!(report.binding_resources, Some(&INLINE_NEVER));
-    let binding = report.contributors(ValueGuarantee::NonWaitingRelease)
-        .find(|state| state.contributor == Contributor::Binding).require_fixture();
+    let binding = report
+        .contributors(ValueGuarantee::NonWaitingRelease)
+        .find(|state| state.contributor == Contributor::Binding)
+        .require_fixture();
     assert_eq!(binding.state, GuaranteeState::Declared);
     assert_eq!(runtime.guarantee_summary().undeclared_bindings, 0);
 
     static DEFERRING: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
     let memory = DEFERRING.claim().require_fixture();
-    let setup = TransportSetup::handoff_on(&memory, &CLOCK, DeclaringHandoff { resources: &DEFERRED }).require_fixture();
+    let setup = TransportSetup::handoff_on(
+        &memory,
+        &CLOCK,
+        DeclaringHandoff {
+            resources: &DEFERRED,
+        },
+    )
+    .require_fixture();
     let refused = Subscriber::<u32>::on(&setup, TestUri(2).get_resource_uri(0x8001))
         .wire(TestWire { fail_encode: false })
         .try_build()
         .err()
         .require_fixture();
-    assert!(matches!(refused.error(), StartupError::BindingReleaseRefused { binding: "declaring-handoff", .. }),
-        "{:?}", refused.error());
+    assert!(
+        matches!(
+            refused.error(),
+            StartupError::BindingReleaseRefused {
+                binding: "declaring-handoff",
+                ..
+            }
+        ),
+        "{:?}",
+        refused.error()
+    );
     let disposition = refused.disposition();
     assert_eq!(disposition.input, InputDisposition::Retained);
     assert!(disposition.binding_prepared && !disposition.values_destroyed);
     assert_eq!(disposition.setup, SetupUsability::MustDiscard);
     assert!(refused.into_builder().is_none());
-    assert!(setup.enter_runtime().is_err(), "a prepared binding route has no rollback");
+    assert!(
+        setup.enter_runtime().is_err(),
+        "a prepared binding route has no rollback"
+    );
 }
 
 /// PAIR-05: value-scope refusals come before the wire is taken, with the
@@ -507,9 +710,27 @@ fn value_scope_refusals_return_the_builder_and_keep_the_setup_usable() {
     static REGION: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
     let setup = setup_in(&REGION);
     for (wire, expected) in [
-        (OwningWire { declare: None, wrong_type: false }, GuaranteeState::Unestablished),
-        (OwningWire { declare: Some(ReleaseWait::CannotWait), wrong_type: false }, GuaranteeState::Declared),
-        (OwningWire { declare: Some(ReleaseWait::MayWait { dependency: "lock" }), wrong_type: false }, GuaranteeState::Contradicted("lock")),
+        (
+            OwningWire {
+                declare: None,
+                wrong_type: false,
+            },
+            GuaranteeState::Unestablished,
+        ),
+        (
+            OwningWire {
+                declare: Some(ReleaseWait::CannotWait),
+                wrong_type: false,
+            },
+            GuaranteeState::Declared,
+        ),
+        (
+            OwningWire {
+                declare: Some(ReleaseWait::MayWait { dependency: "lock" }),
+                wrong_type: false,
+            },
+            GuaranteeState::Contradicted("lock"),
+        ),
     ] {
         let refused = Subscriber::<Owning>::on(&setup, TestUri(2).get_resource_uri(0x8001))
             .wire(wire)
@@ -517,21 +738,36 @@ fn value_scope_refusals_return_the_builder_and_keep_the_setup_usable() {
             .try_build()
             .err()
             .require_fixture();
-        assert!(matches!(refused.error(), StartupError::ValueGuaranteeRefused { state, .. } if *state == expected),
-            "{:?}", refused.error());
-        assert_eq!(refused.disposition(), crate::transport::SetupDisposition::RETURNED);
+        assert!(
+            matches!(refused.error(), StartupError::ValueGuaranteeRefused { state, .. } if *state == expected),
+            "{:?}",
+            refused.error()
+        );
+        assert_eq!(
+            refused.disposition(),
+            crate::transport::SetupDisposition::RETURNED
+        );
         assert!(refused.into_builder().is_some());
     }
     let invalid = Subscriber::<Owning>::on(&setup, TestUri(2).get_resource_uri(0x8001))
-        .wire(OwningWire { declare: Some(ReleaseWait::CannotWait), wrong_type: true })
+        .wire(OwningWire {
+            declare: Some(ReleaseWait::CannotWait),
+            wrong_type: true,
+        })
         .try_build()
         .err()
         .require_fixture();
-    assert!(matches!(invalid.error(), StartupError::CleanupDeclarationInvalid { .. }));
+    assert!(matches!(
+        invalid.error(),
+        StartupError::CleanupDeclarationInvalid { .. }
+    ));
     assert!(invalid.into_builder().is_some());
     // An ordinary owning subscriber is admitted on the same setup, which still enters runtime.
     let _owning = Subscriber::<Owning>::on(&setup, TestUri(2).get_resource_uri(0x8002))
-        .wire(OwningWire { declare: None, wrong_type: false })
+        .wire(OwningWire {
+            declare: None,
+            wrong_type: false,
+        })
         .build()
         .require_fixture();
     assert!(setup.enter_runtime().is_ok());
@@ -564,8 +800,16 @@ fn a_by_value_refusal_records_destruction_only_after_the_destructor_completed() 
     // No earlier record: an aborted attempt leaves none.
     let drops = PROBE_DROPS.load(SeqCst);
     unwinding_by_value_build(&setup, 0x8003);
-    assert_eq!(PROBE_DROPS.load(SeqCst), drops + 1, "the destructor ran once and unwound");
-    assert_eq!(setup.last_refusal(), None, "the aborted attempt published nothing");
+    assert_eq!(
+        PROBE_DROPS.load(SeqCst),
+        drops + 1,
+        "the destructor ran once and unwound"
+    );
+    assert_eq!(
+        setup.last_refusal(),
+        None,
+        "the aborted attempt published nothing"
+    );
 
     // A completed by-value refusal.
     let drops = PROBE_DROPS.load(SeqCst);
@@ -574,7 +818,11 @@ fn a_by_value_refusal_records_destruction_only_after_the_destructor_completed() 
         .require_route_guarantee(ValueGuarantee::NoPanicDestruction)
         .build();
     assert!(refused.is_err());
-    assert_eq!(PROBE_DROPS.load(SeqCst), drops + 1, "the wire was destroyed once");
+    assert_eq!(
+        PROBE_DROPS.load(SeqCst),
+        drops + 1,
+        "the wire was destroyed once"
+    );
     let record = setup.last_refusal().require_fixture();
     assert_eq!(record.input, InputDisposition::Destroyed);
     assert!(!record.binding_prepared && !record.values_destroyed);
@@ -582,8 +830,11 @@ fn a_by_value_refusal_records_destruction_only_after_the_destructor_completed() 
 
     // The aborted attempt after it: the completed record stays, unchanged.
     unwinding_by_value_build(&setup, 0x8002);
-    assert_eq!(setup.last_refusal(), Some(record),
-        "the previous completed refusal is kept; the aborted attempt is not described");
+    assert_eq!(
+        setup.last_refusal(),
+        Some(record),
+        "the previous completed refusal is kept; the aborted attempt is not described"
+    );
 
     // A completed `try_build` refusal, then another aborted attempt: still
     // exactly the completed one, with its builder returned and not destroyed.
@@ -608,7 +859,11 @@ fn a_by_value_refusal_records_destruction_only_after_the_destructor_completed() 
 fn a_late_refusal_after_seeding_reports_destroyed_values() {
     struct RefuseReceive;
     impl SetupCheck for RefuseReceive {
-        fn route(&self, _: &TransportView<'_>, route: &crate::transport::RouteView) -> Result<(), StartupError> {
+        fn route(
+            &self,
+            _: &TransportView<'_>,
+            route: &crate::transport::RouteView,
+        ) -> Result<(), StartupError> {
             if route.report.allocation.direction == WireDirection::Decode {
                 Err(StartupError::InvalidConfig("late receive refusal"))
             } else {
@@ -622,15 +877,26 @@ fn a_late_refusal_after_seeding_reports_destroyed_values() {
     static REFUSE: RefuseReceive = RefuseReceive;
     static REGION: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
     let memory = REGION.claim().require_fixture();
-    let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).require_fixture().strict(&REFUSE);
+    let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff)
+        .require_fixture()
+        .strict(&REFUSE);
     let drops = OWNING_DROPS.load(SeqCst);
     let refused = Subscriber::<Owning>::on(&setup, TestUri(2).get_resource_uri(0x8001))
-        .wire(OwningWire { declare: None, wrong_type: false })
+        .wire(OwningWire {
+            declare: None,
+            wrong_type: false,
+        })
         .try_build()
         .err()
         .require_fixture();
-    assert!(matches!(refused.error(), StartupError::InvalidConfig("late receive refusal")));
-    assert!(OWNING_DROPS.load(SeqCst) > drops, "the seeded values were destroyed");
+    assert!(matches!(
+        refused.error(),
+        StartupError::InvalidConfig("late receive refusal")
+    ));
+    assert!(
+        OWNING_DROPS.load(SeqCst) > drops,
+        "the seeded values were destroyed"
+    );
     let disposition = refused.disposition();
     assert_eq!(disposition.input, InputDisposition::Retained);
     assert!(disposition.binding_prepared && disposition.values_destroyed);
@@ -683,7 +949,12 @@ impl Drop for UnwindingWire {
 }
 impl Wire<u32> for UnwindingWire {
     fn describe(&self) -> WireInfo {
-        info("test.unwinding", WireIdentity::new("test.unwinding", 19), RuntimeHeap::None, RuntimeHeap::None)
+        info(
+            "test.unwinding",
+            WireIdentity::new("test.unwinding", 19),
+            RuntimeHeap::None,
+            RuntimeHeap::None,
+        )
     }
     fn encode(&self, value: &u32, out: &mut PayloadWriter<'_>) -> Result<(), WireError> {
         out.put(&value.to_le_bytes())
@@ -748,10 +1019,16 @@ impl BindingSetup for ReenteringHandoff {
         "reentering-handoff"
     }
     fn capabilities(&self) -> Capabilities {
-        DeclaringHandoff { resources: &DEFERRED }.capabilities()
+        DeclaringHandoff {
+            resources: &DEFERRED,
+        }
+        .capabilities()
     }
     fn qos_support(&self, kind: RouteKind) -> QosSupport {
-        DeclaringHandoff { resources: &DEFERRED }.qos_support(kind)
+        DeclaringHandoff {
+            resources: &DEFERRED,
+        }
+        .qos_support(kind)
     }
     fn prepare_route(&mut self, _: &RouteDeclaration<'_>) -> Result<PreparedRoute, BindingRefusal> {
         reenter(IN_BINDING.with(|cell| cell.replace(Reentry::None)));
@@ -790,7 +1067,12 @@ impl Wire<Reentrant> for ReentrantWire {
         reenter(IN_SEEDING.with(|cell| cell.replace(Reentry::None)));
         slot.write(Reentrant(0))
     }
-    fn decode(&self, _: PayloadEncoding, bytes: &[u8], into: &mut Reentrant) -> Result<(), WireError> {
+    fn decode(
+        &self,
+        _: PayloadEncoding,
+        bytes: &[u8],
+        into: &mut Reentrant,
+    ) -> Result<(), WireError> {
         into.0 = u32::from_le_bytes(bytes.try_into().map_err(|_| WireError::InvalidBits)?);
         Ok(())
     }
@@ -800,7 +1082,11 @@ impl Wire<Reentrant> for ReentrantWire {
 /// preparation and seeding.
 struct RefuseDecode;
 impl SetupCheck for RefuseDecode {
-    fn route(&self, _: &TransportView<'_>, route: &crate::transport::RouteView) -> Result<(), StartupError> {
+    fn route(
+        &self,
+        _: &TransportView<'_>,
+        route: &crate::transport::RouteView,
+    ) -> Result<(), StartupError> {
         if route.report.allocation.direction == WireDirection::Decode {
             Err(StartupError::InvalidConfig("late receive refusal"))
         } else {
@@ -864,9 +1150,13 @@ impl Wire<Owning> for CarrierDeclaringWire {
 fn a_nested_attempt_in_a_binding_callback_keeps_the_outer_attempts_facts() {
     static EARLY: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
     static UNWINDING: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
-    for (region, action) in [(&EARLY, Reentry::EarlyRefusal), (&UNWINDING, Reentry::Unwinding)] {
+    for (region, action) in [
+        (&EARLY, Reentry::EarlyRefusal),
+        (&UNWINDING, Reentry::Unwinding),
+    ] {
         let memory = region.claim().require_fixture();
-        let setup = TransportSetup::handoff_on(&memory, &CLOCK, ReenteringHandoff).require_fixture();
+        let setup =
+            TransportSetup::handoff_on(&memory, &CLOCK, ReenteringHandoff).require_fixture();
         REENTRY_SETUP.with(|cell| *cell.borrow_mut() = Some(setup));
         INNER.with(|inner| inner.set(None));
         IN_SEEDING.with(|cell| cell.set(Reentry::None));
@@ -881,37 +1171,74 @@ fn a_nested_attempt_in_a_binding_callback_keeps_the_outer_attempts_facts() {
                 .err()
                 .require_fixture();
             assert!(
-                matches!(refused.error(), StartupError::BindingReleaseRefused { binding: "reentering-handoff", .. }),
+                matches!(
+                    refused.error(),
+                    StartupError::BindingReleaseRefused {
+                        binding: "reentering-handoff",
+                        ..
+                    }
+                ),
                 "{action:?}: {:?}",
                 refused.error()
             );
             let outer = refused.disposition();
-            assert!(refused.into_builder().is_none(), "the wire was placed before preparation");
+            assert!(
+                refused.into_builder().is_none(),
+                "the wire was placed before preparation"
+            );
             (outer, setup.last_refusal())
         });
-        assert_eq!(IN_BINDING.with(core::cell::Cell::get), Reentry::None, "the callback reentered once");
+        assert_eq!(
+            IN_BINDING.with(core::cell::Cell::get),
+            Reentry::None,
+            "the callback reentered once"
+        );
         let (inner_own, inner_last) = INNER.with(core::cell::Cell::get).require_fixture();
         match action {
             Reentry::EarlyRefusal => {
                 let inner = inner_own.require_fixture();
                 assert_eq!(inner.input, InputDisposition::Returned);
-                assert!(!inner.binding_prepared && !inner.values_destroyed, "{inner:?}");
-                assert_eq!(inner.setup, SetupUsability::MustDiscard,
-                    "it completed while the outer binding preparation was unfinished");
+                assert!(
+                    !inner.binding_prepared && !inner.values_destroyed,
+                    "{inner:?}"
+                );
+                assert_eq!(
+                    inner.setup,
+                    SetupUsability::MustDiscard,
+                    "it completed while the outer binding preparation was unfinished"
+                );
                 assert_eq!(inner_last, Some(inner), "published when it completed");
             }
             Reentry::Unwinding | Reentry::None => {
-                assert_eq!(inner_own, None, "the aborted inner attempt completed nothing");
-                assert_eq!(inner_last, None, "and published nothing on this fresh setup");
+                assert_eq!(
+                    inner_own, None,
+                    "the aborted inner attempt completed nothing"
+                );
+                assert_eq!(
+                    inner_last, None,
+                    "and published nothing on this fresh setup"
+                );
             }
         }
         assert_eq!(outer.input, InputDisposition::Retained, "{action:?}");
-        assert!(outer.binding_prepared, "{action:?}: the outer attempt's preparation survived: {outer:?}");
+        assert!(
+            outer.binding_prepared,
+            "{action:?}: the outer attempt's preparation survived: {outer:?}"
+        );
         assert!(!outer.values_destroyed, "{action:?}: {outer:?}");
         assert_eq!(outer.setup, SetupUsability::MustDiscard);
-        assert_eq!(last, Some(outer), "{action:?}: the outer record is the last completed refusal");
-        let setup = REENTRY_SETUP.with(|cell| cell.borrow_mut().take()).require_fixture();
-        assert!(setup.enter_runtime().is_err(), "a prepared binding route has no rollback");
+        assert_eq!(
+            last,
+            Some(outer),
+            "{action:?}: the outer record is the last completed refusal"
+        );
+        let setup = REENTRY_SETUP
+            .with(|cell| cell.borrow_mut().take())
+            .require_fixture();
+        assert!(
+            setup.enter_runtime().is_err(),
+            "a prepared binding route has no rollback"
+        );
     }
 }
 
@@ -924,9 +1251,14 @@ fn a_nested_attempt_in_a_binding_callback_keeps_the_outer_attempts_facts() {
 fn nested_attempts_in_seeding_and_seed_destruction_keep_the_outer_facts() {
     static SEEDING: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
     static DESTRUCTION: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
-    for (region, phase, name) in [(&SEEDING, &IN_SEEDING, "seeding"), (&DESTRUCTION, &IN_DESTRUCTOR, "destruction")] {
+    for (region, phase, name) in [
+        (&SEEDING, &IN_SEEDING, "seeding"),
+        (&DESTRUCTION, &IN_DESTRUCTOR, "destruction"),
+    ] {
         let memory = region.claim().require_fixture();
-        let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).require_fixture().strict(&REFUSE_DECODE);
+        let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff)
+            .require_fixture()
+            .strict(&REFUSE_DECODE);
         REENTRY_SETUP.with(|cell| *cell.borrow_mut() = Some(setup));
         INNER.with(|inner| inner.set(None));
         IN_BINDING.with(|cell| cell.set(Reentry::None));
@@ -942,25 +1274,64 @@ fn nested_attempts_in_seeding_and_seed_destruction_keep_the_outer_facts() {
                 .try_build()
                 .err()
                 .require_fixture();
-            assert!(matches!(refused.error(), StartupError::InvalidConfig("late receive refusal")),
-                "{name}: {:?}", refused.error());
+            assert!(
+                matches!(
+                    refused.error(),
+                    StartupError::InvalidConfig("late receive refusal")
+                ),
+                "{name}: {:?}",
+                refused.error()
+            );
             (refused.disposition(), setup.last_refusal())
         });
-        assert!(REENTRANT_DROPS.load(SeqCst) > drops, "{name}: the seeded values were destroyed");
-        assert_eq!(phase.with(core::cell::Cell::get), Reentry::None, "{name}: the callback reentered once");
+        assert!(
+            REENTRANT_DROPS.load(SeqCst) > drops,
+            "{name}: the seeded values were destroyed"
+        );
+        assert_eq!(
+            phase.with(core::cell::Cell::get),
+            Reentry::None,
+            "{name}: the callback reentered once"
+        );
         let (inner_own, inner_last) = INNER.with(core::cell::Cell::get).require_fixture();
         let inner = inner_own.require_fixture();
         assert_eq!(inner.input, InputDisposition::Returned, "{name}");
-        assert!(!inner.binding_prepared && !inner.values_destroyed, "{name}: {inner:?}");
-        assert_eq!(inner.setup, SetupUsability::MustDiscard, "{name}: the outer preparation was unfinished");
-        assert_eq!(inner_last, Some(inner), "{name}: published when it completed");
+        assert!(
+            !inner.binding_prepared && !inner.values_destroyed,
+            "{name}: {inner:?}"
+        );
+        assert_eq!(
+            inner.setup,
+            SetupUsability::MustDiscard,
+            "{name}: the outer preparation was unfinished"
+        );
+        assert_eq!(
+            inner_last,
+            Some(inner),
+            "{name}: published when it completed"
+        );
         assert_eq!(outer.input, InputDisposition::Retained, "{name}");
-        assert!(outer.binding_prepared, "{name}: the outer preparation survived: {outer:?}");
-        assert!(outer.values_destroyed, "{name}: the outer seed destruction survived: {outer:?}");
+        assert!(
+            outer.binding_prepared,
+            "{name}: the outer preparation survived: {outer:?}"
+        );
+        assert!(
+            outer.values_destroyed,
+            "{name}: the outer seed destruction survived: {outer:?}"
+        );
         assert_eq!(outer.setup, SetupUsability::MustDiscard, "{name}");
-        assert_eq!(last, Some(outer), "{name}: the outer record is the last completed refusal");
-        let setup = REENTRY_SETUP.with(|cell| cell.borrow_mut().take()).require_fixture();
-        assert!(setup.enter_runtime().is_err(), "{name}: a prepared binding route has no rollback");
+        assert_eq!(
+            last,
+            Some(outer),
+            "{name}: the outer record is the last completed refusal"
+        );
+        let setup = REENTRY_SETUP
+            .with(|cell| cell.borrow_mut().take())
+            .require_fixture();
+        assert!(
+            setup.enter_runtime().is_err(),
+            "{name}: a prepared binding route has no rollback"
+        );
     }
 }
 
@@ -983,18 +1354,38 @@ fn a_carrier_leg_declared_inside_a_role_attempt_is_an_attempt_of_its_own() {
             .try_build()
             .err()
             .require_fixture();
-        assert!(matches!(refused.error(), StartupError::ValueGuaranteeRefused { .. }), "{:?}", refused.error());
+        assert!(
+            matches!(refused.error(), StartupError::ValueGuaranteeRefused { .. }),
+            "{:?}",
+            refused.error()
+        );
         let disposition = refused.disposition();
         assert_eq!(setup.last_refusal(), Some(disposition));
-        assert!(refused.into_builder().is_some(), "refused before the wire was taken");
+        assert!(
+            refused.into_builder().is_some(),
+            "refused before the wire was taken"
+        );
         disposition
     });
-    assert_eq!(CARRIER_LEGS.with(core::cell::Cell::get), 2, "both legs were declared inside the role attempt");
-    assert_eq!(disposition, SetupDisposition::RETURNED,
-        "the carrier legs' preparations belong to their own attempts, not the role's");
-    let setup = REENTRY_SETUP.with(|cell| cell.borrow_mut().take()).require_fixture();
+    assert_eq!(
+        CARRIER_LEGS.with(core::cell::Cell::get),
+        2,
+        "both legs were declared inside the role attempt"
+    );
+    assert_eq!(
+        disposition,
+        SetupDisposition::RETURNED,
+        "the carrier legs' preparations belong to their own attempts, not the role's"
+    );
+    let setup = REENTRY_SETUP
+        .with(|cell| cell.borrow_mut().take())
+        .require_fixture();
     let runtime = setup.enter_runtime().require_fixture();
-    assert_eq!(runtime.routes().len(), 2, "both carrier legs are installed; the role is not");
+    assert_eq!(
+        runtime.routes().len(),
+        2,
+        "both carrier legs are installed; the role is not"
+    );
 }
 
 /// R4-03: an ordinary retry is an attempt of its own: a successful retry
@@ -1005,7 +1396,10 @@ fn a_retry_after_a_refusal_is_an_attempt_of_its_own() {
     static REGION: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
     let setup = setup_in(&REGION);
     let first = Subscriber::<Owning>::on(&setup, TestUri(2).get_resource_uri(0x8001))
-        .wire(OwningWire { declare: None, wrong_type: false })
+        .wire(OwningWire {
+            declare: None,
+            wrong_type: false,
+        })
         .require_value_guarantee(ValueGuarantee::NonWaitingRelease)
         .try_build()
         .err()
@@ -1014,10 +1408,17 @@ fn a_retry_after_a_refusal_is_an_attempt_of_its_own() {
     assert_eq!(first, SetupDisposition::RETURNED);
     // The same route without the requirement: prepared, seeded and committed.
     let _owning = Subscriber::<Owning>::on(&setup, TestUri(2).get_resource_uri(0x8001))
-        .wire(OwningWire { declare: None, wrong_type: false })
+        .wire(OwningWire {
+            declare: None,
+            wrong_type: false,
+        })
         .build()
         .require_fixture();
-    assert_eq!(setup.last_refusal(), Some(first), "a successful attempt publishes nothing");
+    assert_eq!(
+        setup.last_refusal(),
+        Some(first),
+        "a successful attempt publishes nothing"
+    );
     let later = Subscriber::<u32>::on(&setup, TestUri(2).get_resource_uri(0x8002))
         .wire(HeapFree)
         .require_route_guarantee(ValueGuarantee::NoPanicDestruction)
@@ -1025,7 +1426,11 @@ fn a_retry_after_a_refusal_is_an_attempt_of_its_own() {
         .err()
         .require_fixture()
         .disposition();
-    assert_eq!(later, SetupDisposition::RETURNED, "none of the retry's preparation or seeds");
+    assert_eq!(
+        later,
+        SetupDisposition::RETURNED,
+        "none of the retry's preparation or seeds"
+    );
     assert_eq!(setup.last_refusal(), Some(later));
     let runtime = setup.enter_runtime().require_fixture();
     assert_eq!(runtime.routes().len(), 1);
@@ -1039,40 +1444,67 @@ fn every_role_family_publishes_its_refusal_when_the_attempt_completes() {
     static REGION: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
     let setup = setup_in(&REGION);
     let guarantee = ValueGuarantee::NoPanicDestruction;
-    let destroyed = SetupDisposition { input: InputDisposition::Destroyed, ..SetupDisposition::RETURNED };
+    let destroyed = SetupDisposition {
+        input: InputDisposition::Destroyed,
+        ..SetupDisposition::RETURNED
+    };
     macro_rules! both_forms {
         ($builder:expr) => {{
             let returned = $builder.try_build().err().require_fixture().disposition();
             assert_eq!(returned, SetupDisposition::RETURNED);
-            assert_eq!(setup.last_refusal(), Some(SetupDisposition::RETURNED), "try_build published");
+            assert_eq!(
+                setup.last_refusal(),
+                Some(SetupDisposition::RETURNED),
+                "try_build published"
+            );
             assert!($builder.build().is_err());
-            assert_eq!(setup.last_refusal(), Some(destroyed), "build published after the destructor");
+            assert_eq!(
+                setup.last_refusal(),
+                Some(destroyed),
+                "build published after the destructor"
+            );
         }};
     }
-    both_forms!(Publisher::<u32>::on(&setup, &TestUri(1), 0x8001_u16).wire(HeapFree).require_route_guarantee(guarantee));
-    both_forms!(Notifier::<u32>::on(&setup, &TestUri(1), 0x8002_u16, TestUri(2).get_source_uri())
+    both_forms!(Publisher::<u32>::on(&setup, &TestUri(1), 0x8001_u16)
         .wire(HeapFree)
         .require_route_guarantee(guarantee));
-    both_forms!(Subscriber::<u32>::on(&setup, TestUri(2).get_resource_uri(0x8001))
+    both_forms!(
+        Notifier::<u32>::on(&setup, &TestUri(1), 0x8002_u16, TestUri(2).get_source_uri())
+            .wire(HeapFree)
+            .require_route_guarantee(guarantee)
+    );
+    both_forms!(
+        Subscriber::<u32>::on(&setup, TestUri(2).get_resource_uri(0x8001))
+            .wire(HeapFree)
+            .require_route_guarantee(guarantee)
+    );
+    both_forms!(
+        NotificationListener::<u32>::on(&setup, TestUri(2).get_source_uri(), &TestUri(1))
+            .wire(HeapFree)
+            .require_route_guarantee(guarantee)
+    );
+    both_forms!(
+        RpcClient::<u32, u32>::on(&setup, &TestUri(1), TestUri(2).get_resource_uri(1))
+            .wire(HeapFree)
+            .require_route_guarantee(guarantee)
+    );
+    both_forms!(RpcServer::<u32, u32>::on(&setup, &TestUri(2), 1_u16)
         .wire(HeapFree)
         .require_route_guarantee(guarantee));
-    both_forms!(NotificationListener::<u32>::on(&setup, TestUri(2).get_source_uri(), &TestUri(1))
-        .wire(HeapFree)
-        .require_route_guarantee(guarantee));
-    both_forms!(RpcClient::<u32, u32>::on(&setup, &TestUri(1), TestUri(2).get_resource_uri(1))
-        .wire(HeapFree)
-        .require_route_guarantee(guarantee));
-    both_forms!(RpcServer::<u32, u32>::on(&setup, &TestUri(2), 1_u16).wire(HeapFree).require_route_guarantee(guarantee));
     assert!(setup.enter_runtime().is_ok(), "no attempt took anything");
 }
 
 // ------------------------------------------------- R4-04: provider chains
 
-static CHAIN_Q_WAITS: ResourcePolicy = ResourcePolicy::undeclared("test chain: Q waits on release", "test")
-    .with_exhaustion(Exhaustion::Refused)
-    .with_acquisition(Waiting::Never)
-    .with_release(ReleaseWaiting::MayWait { dependency: "Q's release lock", finite_deadline: false })
-    .with_failure(Failure::Never);
+static CHAIN_Q_WAITS: ResourcePolicy =
+    ResourcePolicy::undeclared("test chain: Q waits on release", "test")
+        .with_exhaustion(Exhaustion::Refused)
+        .with_acquisition(Waiting::Never)
+        .with_release(ReleaseWaiting::MayWait {
+            dependency: "Q's release lock",
+            finite_deadline: false,
+        })
+        .with_failure(Failure::Never);
 static CHAIN_P: ResourcePolicy = ResourcePolicy::undeclared("test chain: P", "test")
     .with_exhaustion(Exhaustion::Refused)
     .with_acquisition(Waiting::Never)
@@ -1091,37 +1523,88 @@ static CHAIN_W2: ResourcePolicy = ResourcePolicy::undeclared("test chain: W2 dec
     .with_release(ReleaseWaiting::Never)
     .with_failure(Failure::Never)
     .through(&CHAIN_P);
-static CHAIN_Q_UNKNOWN: ResourcePolicy = ResourcePolicy::undeclared("test chain: Q unknown", "Q states nothing");
-static CHAIN_P_UNKNOWN: ResourcePolicy = ResourcePolicy::undeclared("test chain: P over unknown", "test")
-    .with_exhaustion(Exhaustion::Refused)
-    .with_acquisition(Waiting::Never)
-    .with_release(ReleaseWaiting::Never)
-    .with_failure(Failure::Never)
-    .through(&CHAIN_Q_UNKNOWN);
-static CHAIN_W_UNKNOWN: ResourcePolicy = ResourcePolicy::undeclared("test chain: W over unknown", "test")
-    .with_exhaustion(Exhaustion::Refused)
-    .with_acquisition(Waiting::Never)
-    .with_release(ReleaseWaiting::Never)
-    .with_failure(Failure::Never)
-    .through(&CHAIN_P_UNKNOWN);
+static CHAIN_Q_UNKNOWN: ResourcePolicy =
+    ResourcePolicy::undeclared("test chain: Q unknown", "Q states nothing");
+static CHAIN_P_UNKNOWN: ResourcePolicy =
+    ResourcePolicy::undeclared("test chain: P over unknown", "test")
+        .with_exhaustion(Exhaustion::Refused)
+        .with_acquisition(Waiting::Never)
+        .with_release(ReleaseWaiting::Never)
+        .with_failure(Failure::Never)
+        .through(&CHAIN_Q_UNKNOWN);
+static CHAIN_W_UNKNOWN: ResourcePolicy =
+    ResourcePolicy::undeclared("test chain: W over unknown", "test")
+        .with_exhaustion(Exhaustion::Refused)
+        .with_acquisition(Waiting::Never)
+        .with_release(ReleaseWaiting::Never)
+        .with_failure(Failure::Never)
+        .through(&CHAIN_P_UNKNOWN);
 static SHARED_A: ResourcePolicy = ResourcePolicy::undeclared("test chain: one domain", "test")
     .with_release(ReleaseWaiting::Never);
 static SHARED_B: ResourcePolicy = ResourcePolicy::undeclared("test chain: one domain", "test")
-    .with_release(ReleaseWaiting::MayWait { dependency: "B's release lock", finite_deadline: false });
-static W_SHARED_A: ResourcePolicy = ResourcePolicy::undeclared("test chain: wire through A", "test").through(&SHARED_A);
-static W_SHARED_B: ResourcePolicy = ResourcePolicy::undeclared("test chain: wire through B", "test").through(&SHARED_B);
+    .with_release(ReleaseWaiting::MayWait {
+        dependency: "B's release lock",
+        finite_deadline: false,
+    });
+static W_SHARED_A: ResourcePolicy =
+    ResourcePolicy::undeclared("test chain: wire through A", "test").through(&SHARED_A);
+static W_SHARED_B: ResourcePolicy =
+    ResourcePolicy::undeclared("test chain: wire through B", "test").through(&SHARED_B);
 static HEAP_FREE_LINKING: ResourcePolicy =
     ResourcePolicy::undeclared("test chain: heap-free wire", "test").through(&LOCKED_RELEASE);
-static CYCLE_A: ResourcePolicy = ResourcePolicy::undeclared("test chain: cycle A", "test").through(&CYCLE_B);
-static CYCLE_B: ResourcePolicy = ResourcePolicy::undeclared("test chain: cycle B", "test").through(&CYCLE_A);
-static SELF_LINKED: ResourcePolicy = ResourcePolicy::undeclared("test chain: self", "test").through(&SELF_LINKED);
+static CYCLE_A: ResourcePolicy =
+    ResourcePolicy::undeclared("test chain: cycle A", "test").through(&CYCLE_B);
+static CYCLE_B: ResourcePolicy =
+    ResourcePolicy::undeclared("test chain: cycle B", "test").through(&CYCLE_A);
+static SELF_LINKED: ResourcePolicy =
+    ResourcePolicy::undeclared("test chain: self", "test").through(&SELF_LINKED);
 
 const ALLOC: RuntimeHeap = RuntimeHeap::Allocates("test chain decode allocates");
-u32_wire!(ChainWaits, OTHER_DESCRIBES, "test.chain-waits", 21, ALLOC, ALLOC, Some(&CHAIN_W));
-u32_wire!(ChainWaitsAgain, OTHER_DESCRIBES, "test.chain-waits-again", 22, ALLOC, ALLOC, Some(&CHAIN_W2));
-u32_wire!(ChainUnknown, OTHER_DESCRIBES, "test.chain-unknown", 23, ALLOC, ALLOC, Some(&CHAIN_W_UNKNOWN));
-u32_wire!(SharedDomainA, OTHER_DESCRIBES, "test.shared-a", 24, ALLOC, ALLOC, Some(&W_SHARED_A));
-u32_wire!(SharedDomainB, OTHER_DESCRIBES, "test.shared-b", 25, ALLOC, ALLOC, Some(&W_SHARED_B));
+u32_wire!(
+    ChainWaits,
+    OTHER_DESCRIBES,
+    "test.chain-waits",
+    21,
+    ALLOC,
+    ALLOC,
+    Some(&CHAIN_W)
+);
+u32_wire!(
+    ChainWaitsAgain,
+    OTHER_DESCRIBES,
+    "test.chain-waits-again",
+    22,
+    ALLOC,
+    ALLOC,
+    Some(&CHAIN_W2)
+);
+u32_wire!(
+    ChainUnknown,
+    OTHER_DESCRIBES,
+    "test.chain-unknown",
+    23,
+    ALLOC,
+    ALLOC,
+    Some(&CHAIN_W_UNKNOWN)
+);
+u32_wire!(
+    SharedDomainA,
+    OTHER_DESCRIBES,
+    "test.shared-a",
+    24,
+    ALLOC,
+    ALLOC,
+    Some(&W_SHARED_A)
+);
+u32_wire!(
+    SharedDomainB,
+    OTHER_DESCRIBES,
+    "test.shared-b",
+    25,
+    ALLOC,
+    ALLOC,
+    Some(&W_SHARED_B)
+);
 u32_wire!(
     HeapFreeLinked,
     OTHER_DESCRIBES,
@@ -1131,8 +1614,24 @@ u32_wire!(
     RuntimeHeap::None,
     Some(&HEAP_FREE_LINKING)
 );
-u32_wire!(Cyclic, OTHER_DESCRIBES, "test.cyclic", 27, ALLOC, ALLOC, Some(&CYCLE_A));
-u32_wire!(SelfLinked, OTHER_DESCRIBES, "test.self-linked", 28, ALLOC, ALLOC, Some(&SELF_LINKED));
+u32_wire!(
+    Cyclic,
+    OTHER_DESCRIBES,
+    "test.cyclic",
+    27,
+    ALLOC,
+    ALLOC,
+    Some(&CYCLE_A)
+);
+u32_wire!(
+    SelfLinked,
+    OTHER_DESCRIBES,
+    "test.self-linked",
+    28,
+    ALLOC,
+    ALLOC,
+    Some(&SELF_LINKED)
+);
 
 /// R4-04 (PAIR-03): every provider a route's wires and binding reach through
 /// provider links is reported, to the end of each chain, once per provider
@@ -1172,7 +1671,13 @@ fn provider_chains_are_reported_to_their_end_once_per_provider() {
             .find(|report| {
                 report
                     .contributors(ValueGuarantee::NonWaitingRelease)
-                    .any(|state| state.contributor == Contributor::Wire { wire, direction: WireDirection::Decode })
+                    .any(|state| {
+                        state.contributor
+                            == Contributor::Wire {
+                                wire,
+                                direction: WireDirection::Decode,
+                            }
+                    })
             })
             .require_fixture()
     };
@@ -1189,40 +1694,104 @@ fn provider_chains_are_reported_to_their_end_once_per_provider() {
             .collect::<std::vec::Vec<_>>()
     };
     let first = route_of("test.chain-waits");
-    assert_eq!(providers(first), std::vec![
-        (Some("test chain: P"), GuaranteeState::Declared, None),
-        (Some("test chain: Q waits on release"), GuaranteeState::Contradicted("Q's release lock"), None),
-    ]);
+    assert_eq!(
+        providers(first),
+        std::vec![
+            (Some("test chain: P"), GuaranteeState::Declared, None),
+            (
+                Some("test chain: Q waits on release"),
+                GuaranteeState::Contradicted("Q's release lock"),
+                None
+            ),
+        ]
+    );
     let whole = first.route_guarantee(ValueGuarantee::NonWaitingRelease);
-    assert_eq!(whole.state, GuaranteeState::Contradicted("Q's release lock"));
-    assert_eq!(whole.blocking.map(|state| state.contributor),
-        Some(Contributor::Provider { domain: Some("test chain: Q waits on release") }));
+    assert_eq!(
+        whole.state,
+        GuaranteeState::Contradicted("Q's release lock")
+    );
+    assert_eq!(
+        whole.blocking.map(|state| state.contributor),
+        Some(Contributor::Provider {
+            domain: Some("test chain: Q waits on release")
+        })
+    );
 
     let second = route_of("test.chain-unknown");
-    assert_eq!(providers(second), std::vec![
-        (Some("test chain: P over unknown"), GuaranteeState::Declared, None),
-        (Some("test chain: Q unknown"), GuaranteeState::Unestablished, Some("Q states nothing")),
-        (Some("test chain: one domain"), GuaranteeState::Declared, None),
-        (Some("test chain: one domain"), GuaranteeState::Contradicted("B's release lock"), None),
-    ]);
+    assert_eq!(
+        providers(second),
+        std::vec![
+            (
+                Some("test chain: P over unknown"),
+                GuaranteeState::Declared,
+                None
+            ),
+            (
+                Some("test chain: Q unknown"),
+                GuaranteeState::Unestablished,
+                Some("Q states nothing")
+            ),
+            (
+                Some("test chain: one domain"),
+                GuaranteeState::Declared,
+                None
+            ),
+            (
+                Some("test chain: one domain"),
+                GuaranteeState::Contradicted("B's release lock"),
+                None
+            ),
+        ]
+    );
     let unknown = second
         .contributors(ValueGuarantee::NonWaitingRelease)
-        .find(|state| state.contributor == Contributor::Provider { domain: Some("test chain: Q unknown") })
+        .find(|state| {
+            state.contributor
+                == Contributor::Provider {
+                    domain: Some("test chain: Q unknown"),
+                }
+        })
         .require_fixture();
-    assert_eq!(unknown.missing, Some("Q states nothing"), "the unknown two links away names what is missing");
+    assert_eq!(
+        unknown.missing,
+        Some("Q states nothing"),
+        "the unknown two links away names what is missing"
+    );
 
     let third = route_of("test.heap-free-linked");
-    assert_eq!(providers(third), std::vec![
-        (Some("test provider: locked release"), GuaranteeState::Contradicted("the provider's release lock"), None),
-        (Some("test chain: cycle B"), GuaranteeState::Unestablished, Some("test")),
-        (Some("test chain: cycle A"), GuaranteeState::Unestablished, Some("test")),
-        (Some("test chain: self"), GuaranteeState::Unestablished, Some("test")),
-    ]);
+    assert_eq!(
+        providers(third),
+        std::vec![
+            (
+                Some("test provider: locked release"),
+                GuaranteeState::Contradicted("the provider's release lock"),
+                None
+            ),
+            (
+                Some("test chain: cycle B"),
+                GuaranteeState::Unestablished,
+                Some("test")
+            ),
+            (
+                Some("test chain: cycle A"),
+                GuaranteeState::Unestablished,
+                Some("test")
+            ),
+            (
+                Some("test chain: self"),
+                GuaranteeState::Unestablished,
+                Some("test")
+            ),
+        ]
+    );
     // Every traversal ends, for every guarantee: bounded here rather than
     // trusted, so a regression fails instead of hanging the harness.
     for report in routes {
         for guarantee in ALL {
-            assert!(report.contributors(guarantee).take(64).count() < 64, "{guarantee:?}");
+            assert!(
+                report.contributors(guarantee).take(64).count() < 64,
+                "{guarantee:?}"
+            );
         }
     }
     let summary = runtime.guarantee_summary();
@@ -1232,7 +1801,10 @@ fn provider_chains_are_reported_to_their_end_once_per_provider() {
         .find(|count| count.guarantee == ValueGuarantee::NonWaitingRelease)
         .copied()
         .require_fixture();
-    assert_eq!(release.route_contradicted, 3, "each route's chain reaches a waiting release");
+    assert_eq!(
+        release.route_contradicted, 3,
+        "each route's chain reaches a waiting release"
+    );
     assert_eq!(summary.unnamed_providers, 0);
 }
 
@@ -1281,18 +1853,29 @@ impl BindingSetup for ReceiveDeclaring {
         "receive-declaring-handoff"
     }
     fn capabilities(&self) -> Capabilities {
-        DeclaringHandoff { resources: self.resources }.capabilities()
+        DeclaringHandoff {
+            resources: self.resources,
+        }
+        .capabilities()
     }
     fn qos_support(&self, kind: RouteKind) -> QosSupport {
-        DeclaringHandoff { resources: self.resources }.qos_support(kind)
+        DeclaringHandoff {
+            resources: self.resources,
+        }
+        .qos_support(kind)
     }
-    fn prepare_route(&mut self, route: &RouteDeclaration<'_>) -> Result<PreparedRoute, BindingRefusal> {
+    fn prepare_route(
+        &mut self,
+        route: &RouteDeclaration<'_>,
+    ) -> Result<PreparedRoute, BindingRefusal> {
         let prepared = PreparedRoute::new(BindingRoute(0), RuntimeHeap::None);
-        Ok(if route.direction == crate::transport::RouteDirection::Receive {
-            prepared.with_resources(self.resources)
-        } else {
-            prepared
-        })
+        Ok(
+            if route.direction == crate::transport::RouteDirection::Receive {
+                prepared.with_resources(self.resources)
+            } else {
+                prepared
+            },
+        )
     }
     fn into_running(self, _: RuntimePort) -> Result<NullHandoff, BindingRefusal> {
         Ok(NullHandoff)
@@ -1319,8 +1902,17 @@ static RELEASE_MAY_PANIC: BindingResources = BindingResources::new(FrameRelease:
 #[test]
 fn a_mixed_route_is_bound_by_the_native_release_rule() {
     fn refusal_reason(error: &StartupError) -> Option<&'static str> {
-        if let StartupError::BindingReleaseRefused { binding: "receive-declaring-handoff", route, reason } = error {
-            assert_eq!(route.direction, crate::transport::RouteDirection::Receive, "{error:?}");
+        if let StartupError::BindingReleaseRefused {
+            binding: "receive-declaring-handoff",
+            route,
+            reason,
+        } = error
+        {
+            assert_eq!(
+                route.direction,
+                crate::transport::RouteDirection::Receive,
+                "{error:?}"
+            );
             Some(*reason)
         } else {
             None
@@ -1331,37 +1923,63 @@ fn a_mixed_route_is_bound_by_the_native_release_rule() {
     static WAITING_SUBSCRIBER: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
     static SERIALIZED_CLIENT: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
     // The mixed RPC client's response route: the route the pump serves.
-    for (region, resources, word) in
-        [(&WAITING_CLIENT, &RELEASE_WAITS, "wait"), (&PANICKING_CLIENT, &RELEASE_MAY_PANIC, "panic")]
-    {
+    for (region, resources, word) in [
+        (&WAITING_CLIENT, &RELEASE_WAITS, "wait"),
+        (&PANICKING_CLIENT, &RELEASE_MAY_PANIC, "panic"),
+    ] {
         let memory = region.claim().require_fixture();
-        let setup = TransportSetup::handoff_on(&memory, &CLOCK, ReceiveDeclaring { resources }).require_fixture();
-        let refused = RpcClient::<u32, u32>::on(&setup, &TestUri(1), TestUri(2).get_resource_uri(1))
-            .wire(TokenClaiming)
-            .try_build()
-            .err()
+        let setup = TransportSetup::handoff_on(&memory, &CLOCK, ReceiveDeclaring { resources })
             .require_fixture();
+        let refused =
+            RpcClient::<u32, u32>::on(&setup, &TestUri(1), TestUri(2).get_resource_uri(1))
+                .wire(TokenClaiming)
+                .try_build()
+                .err()
+                .require_fixture();
         let reason = refusal_reason(refused.error()).require_fixture();
-        assert!(reason.contains("mixed") && reason.contains(word), "{reason}");
+        assert!(
+            reason.contains("mixed") && reason.contains(word),
+            "{reason}"
+        );
         let disposition = refused.disposition();
         assert!(disposition.binding_prepared, "{disposition:?}");
         assert_eq!(disposition.setup, SetupUsability::MustDiscard);
-        assert!(setup.enter_runtime().is_err(), "a prepared binding route has no rollback");
+        assert!(
+            setup.enter_runtime().is_err(),
+            "a prepared binding route has no rollback"
+        );
     }
     // A mixed receive route of another role, refused alike.
     let memory = WAITING_SUBSCRIBER.claim().require_fixture();
-    let setup = TransportSetup::handoff_on(&memory, &CLOCK, ReceiveDeclaring { resources: &RELEASE_WAITS }).require_fixture();
+    let setup = TransportSetup::handoff_on(
+        &memory,
+        &CLOCK,
+        ReceiveDeclaring {
+            resources: &RELEASE_WAITS,
+        },
+    )
+    .require_fixture();
     let refused = Subscriber::<u32>::on(&setup, TestUri(2).get_resource_uri(0x8001))
         .wire(TokenClaiming)
         .try_build()
         .err()
         .require_fixture();
     let reason = refusal_reason(refused.error()).require_fixture();
-    assert!(reason.contains("mixed") && reason.contains("wait"), "{reason}");
+    assert!(
+        reason.contains("mixed") && reason.contains("wait"),
+        "{reason}"
+    );
     // The same declaration on an ordinary serialized response route is
     // admitted, and the report shows the binding contradicting the release.
     let memory = SERIALIZED_CLIENT.claim().require_fixture();
-    let setup = TransportSetup::handoff_on(&memory, &CLOCK, ReceiveDeclaring { resources: &RELEASE_WAITS }).require_fixture();
+    let setup = TransportSetup::handoff_on(
+        &memory,
+        &CLOCK,
+        ReceiveDeclaring {
+            resources: &RELEASE_WAITS,
+        },
+    )
+    .require_fixture();
     let _client = RpcClient::<u32, u32>::on(&setup, &TestUri(1), TestUri(2).get_resource_uri(1))
         .wire(HeapFree)
         .build()
@@ -1374,8 +1992,14 @@ fn a_mixed_route_is_bound_by_the_native_release_rule() {
         .require_fixture();
     assert!(!response.native_payload);
     let release = response.route_guarantee(ValueGuarantee::NonWaitingRelease);
-    assert_eq!(release.state, GuaranteeState::Contradicted("the binding's release lock"));
-    assert_eq!(release.blocking.map(|state| state.contributor), Some(Contributor::Binding));
+    assert_eq!(
+        release.state,
+        GuaranteeState::Contradicted("the binding's release lock")
+    );
+    assert_eq!(
+        release.blocking.map(|state| state.contributor),
+        Some(Contributor::Binding)
+    );
 }
 
 // -------------------------------------------------- hooks and expiry
@@ -1453,7 +2077,10 @@ fn an_expiry_hook_that_ends_another_call_runs_only_in_delivery() {
     let mut first = client.invoke(&1).require_fixture();
     let second = client.invoke(&2).require_fixture();
     first.__wake().require_fixture().install_hook(ending_hook);
-    second.__wake().require_fixture().install_hook(observing_hook);
+    second
+        .__wake()
+        .require_fixture()
+        .install_hook(observing_hook);
     SECOND_CALL.with(|slot| *slot.borrow_mut() = Some(second));
     HOOK_RAN.store(0, SeqCst);
     SECOND_CLEARED.store(0, SeqCst);
@@ -1463,18 +2090,29 @@ fn an_expiry_hook_that_ends_another_call_runs_only_in_delivery() {
     let pass = crate::transport::deadline_service::service_pass(runtime.core, 0);
     assert!(pass.completed_items >= 2);
     assert_eq!(HOOK_RAN.load(SeqCst), 0, "no hook inside the service pass");
-    assert_eq!(SECOND_CLEARED.load(SeqCst), 0, "the second call was not ended inside the pass");
+    assert_eq!(
+        SECOND_CLEARED.load(SeqCst),
+        0,
+        "the second call was not ended inside the pass"
+    );
     assert!(SECOND_CALL.with(|slot| slot.borrow().is_some()));
 
     // Delivery runs each recorded request once: the first call's hook ends the second call.
     let delivered = runtime.deliver_deferred_wakes();
     assert!(delivered >= 1);
     assert_eq!(HOOK_RAN.load(SeqCst), 1);
-    assert_eq!(SECOND_CLEARED.load(SeqCst), 1, "the second call ended in delivery");
+    assert_eq!(
+        SECOND_CLEARED.load(SeqCst),
+        1,
+        "the second call ended in delivery"
+    );
     assert!(SECOND_CALL.with(|slot| slot.borrow().is_none()));
     assert_eq!(runtime.deliver_deferred_wakes(), 0);
     // The outcome recorded before any hook stands.
-    assert!(matches!(first.try_response(), Err(crate::transport::CallError::TimedOut)));
+    assert!(matches!(
+        first.try_response(),
+        Err(crate::transport::CallError::TimedOut)
+    ));
 
     // The public manual service delivers what its own pass recorded.
     let third = client.invoke(&3).require_fixture();
@@ -1494,8 +2132,14 @@ fn setup_memory_reports_its_provider_policy() {
     let memory = REGION.claim().require_fixture();
     let policy = memory.resource_policy();
     assert!(core::ptr::eq(policy, &crate::memory::FIXED_MEMORY_POLICY));
-    assert_eq!(policy.state(ValueGuarantee::NonWaitingAcquisition), GuaranteeState::Declared);
-    assert_eq!(policy.state(ValueGuarantee::RecoverableAllocation), GuaranteeState::Declared);
+    assert_eq!(
+        policy.state(ValueGuarantee::NonWaitingAcquisition),
+        GuaranteeState::Declared
+    );
+    assert_eq!(
+        policy.state(ValueGuarantee::RecoverableAllocation),
+        GuaranteeState::Declared
+    );
 
     struct Silent;
     impl crate::memory::RegionSource for Silent {
@@ -1508,7 +2152,11 @@ fn setup_memory_reports_its_provider_policy() {
     let sourced = crate::memory::StartupMemory::from_source(&SILENT, 512).require_fixture();
     let unknown = sourced.resource_policy();
     for guarantee in ALL {
-        assert_eq!(unknown.state(guarantee), GuaranteeState::Unestablished, "{guarantee:?}");
+        assert_eq!(
+            unknown.state(guarantee),
+            GuaranteeState::Unestablished,
+            "{guarantee:?}"
+        );
     }
     // A cyclic provider chain is harmless: equality compares the linked
     // provider by address and `Debug` prints only its domain, so neither

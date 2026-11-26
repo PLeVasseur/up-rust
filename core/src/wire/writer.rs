@@ -196,11 +196,17 @@ mod initialization_regressions {
             writer.put(&[11, 12])?;
             assert!(matches!(
                 writer.put(&[21, 22, 23]),
-                Err(WireError::BufferTooSmall { needed: 3, available: 2 })
+                Err(WireError::BufferTooSmall {
+                    needed: 3,
+                    available: 2
+                })
             ));
             assert!(matches!(
                 writer.zeroed(3),
-                Err(WireError::BufferTooSmall { needed: 3, available: 2 })
+                Err(WireError::BufferTooSmall {
+                    needed: 3,
+                    available: 2
+                })
             ));
             assert_eq!(writer.written(), 2);
             assert_eq!(writer.remaining(), 2);
@@ -221,7 +227,10 @@ mod initialization_regressions {
             writer.put(&[21, 22, 23])?;
             assert!(matches!(
                 writer.reserve(usize::MAX),
-                Err(WireError::BufferTooSmall { needed: usize::MAX, available: 1 })
+                Err(WireError::BufferTooSmall {
+                    needed: usize::MAX,
+                    available: 1
+                })
             ));
             assert_eq!(writer.written(), 3);
             assert_eq!(writer.remaining(), 1);
@@ -242,7 +251,10 @@ mod initialization_regressions {
             assert_eq!(writer.as_written(), &[31, 32, 33, 0]);
             assert!(matches!(
                 writer.patch(range, &[41, 42]),
-                Err(WireError::BufferTooSmall { needed: 2, available: 1 })
+                Err(WireError::BufferTooSmall {
+                    needed: 2,
+                    available: 1
+                })
             ));
             assert_eq!(writer.written(), 4);
             assert_eq!(writer.as_written(), &[31, 32, 33, 0]);
@@ -260,7 +272,10 @@ mod initialization_regressions {
             writer.put(&[])?;
             assert!(matches!(
                 writer.put(&[1]),
-                Err(WireError::BufferTooSmall { needed: 1, available: 0 })
+                Err(WireError::BufferTooSmall {
+                    needed: 1,
+                    available: 0
+                })
             ));
             assert_eq!(writer.written(), 0);
             assert!(writer.as_written().is_empty());
@@ -269,4 +284,3 @@ mod initialization_regressions {
         Ok(())
     }
 }
-

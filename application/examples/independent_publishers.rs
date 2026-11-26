@@ -7,8 +7,8 @@
 #![allow(unexpected_cfgs)]
 
 #[allow(dead_code, unused_imports)]
-#[path = "../../examples/support/independent_schema.rs"]
-mod schema;
-#[allow(dead_code, unused_imports)]
 #[path = "../../examples/support/independent_apps.rs"]
 mod apps;
+#[allow(dead_code, unused_imports)]
+#[path = "../../examples/support/independent_schema.rs"]
+mod schema;

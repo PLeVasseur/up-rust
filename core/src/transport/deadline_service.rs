@@ -3,15 +3,17 @@
 //! Source only: PlatformInit must supply and qualify the prepared executor.
 
 use super::deadline_monitor::WaitRequest;
-use super::metadata::CoherentDeadline as DeadlineMonitor;
-use super::deadline_timing::{self as timing, ArmedDeadline, DeadlineConfiguration,
-    DeadlineTimingReport, ServiceRoute, TimingGap};
+use super::deadline_timing::{
+    self as timing, ArmedDeadline, DeadlineConfiguration, DeadlineTimingReport, ServiceRoute,
+    TimingGap,
+};
 use super::error::StartupError;
 use super::inbound::InboundDispatch;
+use super::metadata::CoherentDeadline as DeadlineMonitor;
 use super::mode::RuntimeCore;
 use crate::memory::{FixedVec, StartupMemory};
-use crate::platform::{Monotonic, Platform, PlatformInit};
 use crate::platform::atomic::Ordering;
+use crate::platform::{Monotonic, Platform, PlatformInit};
 use crate::signal::{SignalWait, WaitToken};
 
 /// SDK-created view of the exact setup. No public constructor: safe platform
@@ -32,16 +34,23 @@ pub struct DeadlineServiceRequest {
 
 impl core::fmt::Debug for DeadlineServiceRequest {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DeadlineServiceRequest").field("binding", &self.binding_name)
-            .field("version", &self.binding_version).field("routes", &self.routes).finish_non_exhaustive()
+        f.debug_struct("DeadlineServiceRequest")
+            .field("binding", &self.binding_name)
+            .field("version", &self.binding_version)
+            .field("routes", &self.routes)
+            .finish_non_exhaustive()
     }
 }
 impl DeadlineServiceRequest {
     pub(crate) fn same_request(&self, other: &Self) -> bool {
-        core::ptr::eq(self.shared, other.shared) && core::ptr::eq(self.tx, other.tx)
-            && core::ptr::eq(self.rx, other.rx) && core::ptr::eq(self.reports, other.reports)
-            && self.binding_name == other.binding_name && self.binding_version == other.binding_version
-            && self.routes == other.routes && self.configuration.identity == other.configuration.identity
+        core::ptr::eq(self.shared, other.shared)
+            && core::ptr::eq(self.tx, other.tx)
+            && core::ptr::eq(self.rx, other.rx)
+            && core::ptr::eq(self.reports, other.reports)
+            && self.binding_name == other.binding_name
+            && self.binding_version == other.binding_version
+            && self.routes == other.routes
+            && self.configuration.identity == other.configuration.identity
             && self.configuration.arrivals == other.configuration.arrivals
             && self.configuration.requested_j_ns == other.configuration.requested_j_ns
     }
@@ -60,18 +69,32 @@ pub struct PreparedDeadlineService {
 
 impl core::fmt::Debug for PreparedDeadlineService {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("PreparedDeadlineService").finish_non_exhaustive()
+        f.debug_struct("PreparedDeadlineService")
+            .finish_non_exhaustive()
     }
 }
 
 impl PreparedDeadlineService {
-    #[cfg(any(all(target_os = "macos", target_pointer_width = "64"),
-        all(target_os = "linux", target_env = "gnu", target_pointer_width = "64",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")),
-        up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))]
-    pub(crate) fn prepare_native(memory: &StartupMemory, native: &'static crate::platform::Native,
-        request: DeadlineServiceRequest) -> Result<Self, StartupError>
-    {
+    #[cfg(any(
+        all(target_os = "macos", target_pointer_width = "64"),
+        all(
+            target_os = "linux",
+            target_env = "gnu",
+            target_pointer_width = "64",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        ),
+        up_rust_native32_model = "cortex-m7-an500",
+        up_rust_native32_model = "riscv32-sifive-e"
+    ))]
+    pub(crate) fn prepare_native(
+        memory: &StartupMemory,
+        native: &'static crate::platform::Native,
+        request: DeadlineServiceRequest,
+    ) -> Result<Self, StartupError> {
         // Correlation only: the independent deployment observer must authenticate
         // the actual platform/artifacts. No safe trait string establishes that.
         // Native::runtime copies its one SDK-owned canonical trait-object value;
@@ -79,13 +102,15 @@ impl PreparedDeadlineService {
         if !core::ptr::eq(request.shared.platform, native.runtime()) {
             return Err(timing::startup_error(TimingGap::WorkerRequestMismatch));
         }
-        let worker = crate::platform::prepared::prepare(memory, native, &request.shared.deadline_signal)?;
+        let worker =
+            crate::platform::prepared::prepare(memory, native, &request.shared.deadline_signal)?;
         Ok(Self { request, worker })
     }
 
     fn refuse(&mut self, gap: TimingGap) -> StartupError {
         let cleanup_code = match self.worker.cancel() {
-            Err(TimingGap::WorkerCleanupFailed(code)) => Some(code), _ => None,
+            Err(TimingGap::WorkerCleanupFailed(code)) => Some(code),
+            _ => None,
         };
         StartupError::DeadlineTiming { gap, cleanup_code }
     }
@@ -93,26 +118,35 @@ impl PreparedDeadlineService {
     pub(crate) fn activate(&mut self, entry: DeadlineServiceEntry) -> Result<(), TimingGap> {
         if !core::ptr::eq(self.request.shared, entry.core.shared)
             || !core::ptr::eq(self.request.rx, entry.core.rx)
-            || !core::ptr::eq(self.request.tx, entry.core.tx) {
+            || !core::ptr::eq(self.request.tx, entry.core.tx)
+        {
             return Err(TimingGap::WorkerRequestMismatch);
         }
         self.worker.activate(entry)
     }
-    pub(crate) fn commit(&mut self) { self.worker.commit(); }
+    pub(crate) fn commit(&mut self) {
+        self.worker.commit();
+    }
 }
 
 /// This guard never leaves SDK initialization; unlike the public opaque value,
 /// it is authorized to join an unactivated worker on error/unwind. Its Drop is
 /// resource cleanup only: all referenced memory is independently permanent.
-pub(crate) struct StartupWorker { service: PreparedDeadlineService }
+pub(crate) struct StartupWorker {
+    service: PreparedDeadlineService,
+}
 impl StartupWorker {
     pub(crate) fn activate(&mut self, entry: DeadlineServiceEntry) -> Result<(), TimingGap> {
         self.service.activate(entry)
     }
-    pub(crate) fn commit(&mut self) { self.service.commit(); }
+    pub(crate) fn commit(&mut self) {
+        self.service.commit();
+    }
 }
 impl Drop for StartupWorker {
-    fn drop(&mut self) { let _ = self.service.worker.cancel(); }
+    fn drop(&mut self) {
+        let _ = self.service.worker.cancel();
+    }
 }
 
 /// A concrete SDK entrypoint retained by a setup-created backend worker.
@@ -124,13 +158,18 @@ pub struct DeadlineServiceEntry {
 
 impl core::fmt::Debug for DeadlineServiceEntry {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DeadlineServiceEntry").finish_non_exhaustive()
+        f.debug_struct("DeadlineServiceEntry")
+            .finish_non_exhaustive()
     }
 }
 
 impl DeadlineServiceEntry {
-    pub(crate) fn new(core: &'static RuntimeCore) -> Self { Self { core } }
-    pub(crate) fn core(&self) -> &'static RuntimeCore { self.core }
+    pub(crate) fn new(core: &'static RuntimeCore) -> Self {
+        Self { core }
+    }
+    pub(crate) fn core(&self) -> &'static RuntimeCore {
+        self.core
+    }
 
     /// Runs without a user waiter, receiver, counter reader or application tick.
     /// Only initialization failure cancellation ends this entry; no runtime
@@ -141,10 +180,12 @@ impl DeadlineServiceEntry {
         let signal = &core.shared.deadline_signal;
         let mut previous = core.activation_sample_ns;
         loop {
-            let Some(cycle) = cycle(core, previous) else { return; };
+            let Some(cycle) = cycle(core, previous) else {
+                return;
+            };
             previous = cycle.oldest_sample_ns;
             match cycle.next {
-                WaitRequest::ServiceNow => {},
+                WaitRequest::ServiceNow => {}
                 WaitRequest::Until(due) => {
                     let _ = signal.wait_on(platform, cycle.token, Some(Monotonic(due)));
                 }
@@ -182,15 +223,20 @@ pub(crate) fn cycle(core: &'static RuntimeCore, previous: u64) -> Option<Service
 /// on a transport with no native receive route); none is delivered from
 /// interrupt context or on an interrupted thread's stack (R4-01).
 /// `INTERRUPT` remains a compile-time flag for the interrupt driver's callers.
-pub(crate) fn cycle_in<const INTERRUPT: bool>(core: &'static RuntimeCore, previous: u64)
-    -> Option<ServiceCycle>
-{
-    if core.shared.deadline_cancelled.load(Ordering::Acquire) { return None; }
+pub(crate) fn cycle_in<const INTERRUPT: bool>(
+    core: &'static RuntimeCore,
+    previous: u64,
+) -> Option<ServiceCycle> {
+    if core.shared.deadline_cancelled.load(Ordering::Acquire) {
+        return None;
+    }
     // Snapshot before the entire pass: a rearm during either scan must prevent
     // the host driver from sleeping on the stale plan. MCU kicks are sticky.
     let token = core.shared.deadline_signal.token();
     let receipt = service_pass_in::<INTERRUPT>(core, previous);
-    if core.shared.deadline_cancelled.load(Ordering::Acquire) { return None; }
+    if core.shared.deadline_cancelled.load(Ordering::Acquire) {
+        return None;
+    }
     let sampled = core.shared.platform.now().0;
     Some(ServiceCycle {
         oldest_sample_ns: receipt.oldest_sample_ns,
@@ -216,7 +262,10 @@ pub(crate) fn service_pass(core: &'static RuntimeCore, previous: u64) -> Complet
     service_pass_in::<false>(core, previous)
 }
 
-fn service_pass_in<const INTERRUPT: bool>(core: &'static RuntimeCore, previous: u64) -> CompletedPass {
+fn service_pass_in<const INTERRUPT: bool>(
+    core: &'static RuntimeCore,
+    previous: u64,
+) -> CompletedPass {
     let platform = core.shared.platform;
     let started = platform.now().0;
     let mut oldest = None::<u64>;
@@ -242,31 +291,42 @@ fn service_pass_in<const INTERRUPT: bool>(core: &'static RuntimeCore, previous: 
 }
 
 pub(crate) fn plan(
-    core: &'static RuntimeCore, previous: u64, sampled: u64, caller_deadline: u64,
+    core: &'static RuntimeCore,
+    previous: u64,
+    sampled: u64,
+    caller_deadline: u64,
 ) -> WaitRequest {
     let mut due = caller_deadline;
     for route in core.rx {
         // Scan time, RPC inspection and concurrent changes are charged to J;
         // this fresh sample does not replace the completed-pass baseline.
         let now = core.shared.platform.now().0;
-        if now < sampled || now < previous { return WaitRequest::ServiceNow; }
+        if now < sampled || now < previous {
+            return WaitRequest::ServiceNow;
+        }
         if let Some(schedule) = route.deadline_schedule(previous, now) {
             match schedule.wait_request(now, due) {
                 WaitRequest::ServiceNow => return WaitRequest::ServiceNow,
                 WaitRequest::Until(next) => due = due.min(next),
             }
         }
-        if let Some(rpc) = route.rpc_deadline() { due = due.min(rpc.0); }
+        if let Some(rpc) = route.rpc_deadline() {
+            due = due.min(rpc.0);
+        }
     }
     if due <= core.shared.platform.now().0 {
         WaitRequest::ServiceNow
-    } else { WaitRequest::Until(due) }
+    } else {
+        WaitRequest::Until(due)
+    }
 }
 
 /// Absolute caller deadline is computed exactly once. The ORIGINAL token is
 /// preserved even after an internal timeout; a racing notification remains real.
 pub(crate) fn wait(
-    core: &'static RuntimeCore, token: WaitToken, timeout: core::time::Duration,
+    core: &'static RuntimeCore,
+    token: WaitToken,
+    timeout: core::time::Duration,
 ) -> SignalWait {
     let platform = core.shared.platform;
     let signal = core.shared.signal();
@@ -280,7 +340,9 @@ pub(crate) fn wait(
         let receipt = service_pass(core, previous);
         previous = receipt.oldest_sample_ns;
         // Notification precedence also covers zero budget and timeout/service races.
-        if let Some(outcome) = signal.inspect(token) { return outcome; }
+        if let Some(outcome) = signal.inspect(token) {
+            return outcome;
+        }
         let now = platform.now().0;
         if now >= caller_deadline {
             // Recheck at the return boundary, matching Signal's timeout semantics.
@@ -295,7 +357,7 @@ pub(crate) fn wait(
                         let _ = service_pass(core, previous);
                         return SignalWait::Notified;
                     }
-                    SignalWait::TimedOut => {}, // internal expiry is not a public timeout
+                    SignalWait::TimedOut => {} // internal expiry is not a public timeout
                 }
             }
         }
@@ -317,8 +379,17 @@ pub(crate) fn prepare_and_arm(
     tx: &'static [&'static super::mode::TxRoute],
     reports: &'static [super::report::RouteReport],
 ) -> Result<(Option<StartupWorker>, u64), StartupError> {
-    let prepared = PreparedTiming::prepare(memory, init, rx, *configuration, binding_name,
-        binding_version, shared, tx, reports)?;
+    let prepared = PreparedTiming::prepare(
+        memory,
+        init,
+        rx,
+        *configuration,
+        binding_name,
+        binding_version,
+        shared,
+        tx,
+        reports,
+    )?;
     prepared.arm(shared.platform)
 }
 
@@ -333,20 +404,33 @@ fn service_routes(
     let mut actual = memory.fixed_vec::<ServiceRoute>(rx.len())?;
     for route in rx {
         let report = route.report();
-        let d = report.qos.deadline.duration().map(|v| u64::try_from(v.as_nanos()))
-            .transpose().map_err(|_| timing::startup_error(TimingGap::InvalidDeadline))?;
+        let d = report
+            .qos
+            .deadline
+            .duration()
+            .map(|v| u64::try_from(v.as_nanos()))
+            .transpose()
+            .map_err(|_| timing::startup_error(TimingGap::InvalidDeadline))?;
         let mut matches = config.arrivals.iter().filter(|a| a.route == route.id());
         let arrival = matches.next().copied();
         if matches.next().is_some() {
             return Err(timing::startup_error(TimingGap::RouteConfigurationMismatch));
         }
-        actual.push(ServiceRoute { route: route.id(), deadline_ns: d, arrival,
-            rpc_slots: route.rpc_capacity(), slots: report.slots,
-            slot_len: report.slot_len, depth: report.qos.depth })?;
+        actual.push(ServiceRoute {
+            route: route.id(),
+            deadline_ns: d,
+            arrival,
+            rpc_slots: route.rpc_capacity(),
+            slots: report.slots,
+            slot_len: report.slot_len,
+            depth: report.qos.depth,
+        })?;
     }
     let actual = actual.into_static_slice();
     // Validate every exact monitor domain before invoking external setup code.
-    for route in actual { let _ = timing::monitor_config(route).map_err(timing::startup_error)?; }
+    for route in actual {
+        let _ = timing::monitor_config(route).map_err(timing::startup_error)?;
+    }
     Ok(actual)
 }
 
@@ -362,15 +446,24 @@ fn place_monitors(
     pending: &mut FixedVec<PendingMonitor>,
 ) -> Result<(), StartupError> {
     for (route, input) in rx.iter().zip(actual) {
-        if let Some(monitor_config) = timing::monitor_config(input).map_err(timing::startup_error)? {
+        if let Some(monitor_config) =
+            timing::monitor_config(input).map_err(timing::startup_error)?
+        {
             let mut report = DeadlineTimingReport::qualified(monitor_config, j)
                 .map_err(timing::startup_error)?;
             report.requested_j_ns = requested_j_ns;
             let value = memory.place(ArmedDeadline {
                 monitor: DeadlineMonitor::try_new(monitor_config, 0).ok_or(
-                    StartupError::InvalidConfig("deadline PAL requires lock-free host wide atomics supported by this CPU"))?, report,
+                    StartupError::InvalidConfig(
+                        "deadline PAL requires lock-free host wide atomics supported by this CPU",
+                    ),
+                )?,
+                report,
             })?;
-            pending.push(PendingMonitor { route: *route, value })?;
+            pending.push(PendingMonitor {
+                route: *route,
+                value,
+            })?;
         }
     }
     Ok(())
@@ -401,23 +494,44 @@ impl PreparedTiming {
         tx: &'static [&'static super::mode::TxRoute],
         reports: &'static [super::report::RouteReport],
     ) -> Result<Self, StartupError> {
-        let monitored = rx.iter().any(|r| r.common().qos.deadline.duration().is_some());
+        let monitored = rx
+            .iter()
+            .any(|r| r.common().qos.deadline.duration().is_some());
         let mut pending = memory.fixed_vec::<PendingMonitor>(rx.len())?;
-        if !monitored { return Ok(Self { worker: None, pending }); }
-        let config = configuration.ok_or_else(|| timing::startup_error(TimingGap::ConfigurationMissing))?;
+        if !monitored {
+            return Ok(Self {
+                worker: None,
+                pending,
+            });
+        }
+        let config =
+            configuration.ok_or_else(|| timing::startup_error(TimingGap::ConfigurationMissing))?;
         // Each setup loop runs in its own out-of-line frame (same order, same
         // refusals), so route reports and armed values never share this frame
         // with the external preparation call below.
         let actual = service_routes(memory, rx, &config)?;
-        let request = DeadlineServiceRequest { configuration: config, routes: actual,
-            binding_name, binding_version, shared, tx, rx, reports };
-        let mut worker = StartupWorker { service: init.prepare_deadline_service(memory, request)? };
+        let request = DeadlineServiceRequest {
+            configuration: config,
+            routes: actual,
+            binding_name,
+            binding_version,
+            shared,
+            tx,
+            rx,
+            reports,
+        };
+        let mut worker = StartupWorker {
+            service: init.prepare_deadline_service(memory, request)?,
+        };
         let j = match timing::qualify_prepared(&request, &worker.service) {
             Ok(j) => j,
             Err(gap) => return Err(worker.service.refuse(gap)),
         };
         place_monitors(memory, rx, actual, config.requested_j_ns, j, &mut pending)?;
-        Ok(Self { worker: Some(worker), pending })
+        Ok(Self {
+            worker: Some(worker),
+            pending,
+        })
     }
 
     /// Consumes setup-only exclusive owners; no shared-to-mutable cast or live
@@ -429,15 +543,20 @@ impl PreparedTiming {
     /// but does not invalidate published references. Clock callback work is part
     /// of activation/J and R61 qualification; memory safety alone does not prove
     /// no allocation, no panic, timely activation or service progress.
-    pub(crate) fn arm(self, platform: &dyn Platform)
-        -> Result<(Option<StartupWorker>, u64), StartupError>
-    {
+    pub(crate) fn arm(
+        self,
+        platform: &dyn Platform,
+    ) -> Result<(Option<StartupWorker>, u64), StartupError> {
         let mut oldest = None::<u64>;
         for pending in self.pending {
             let sample = platform.now().0;
             pending.value.monitor.arm(sample);
             oldest = Some(oldest.map_or(sample, |old| old.min(sample)));
-            pending.route.common().monitor.publish(pending.value)
+            pending
+                .route
+                .common()
+                .monitor
+                .publish(pending.value)
                 .map_err(timing::startup_error)?;
         }
         Ok((self.worker, oldest.unwrap_or_else(|| platform.now().0)))

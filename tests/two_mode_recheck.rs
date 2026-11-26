@@ -271,7 +271,6 @@ fn try_recv_stopping_at_its_bound_wakes_waiters() {
     );
 }
 
-
 /// Exact loss has observable outcomes; stale/unknown/wrong-peer events cannot
 /// fail a call without an authenticated destination; observed peers are insufficient.
 // [utest->req~ssr-peer-stale-rejected~1]
@@ -309,23 +308,38 @@ fn peer_loss_outcome_preserves_newer_call_and_rejects_unknown_identity() {
     port.peer_restarted(route, peer(100, 8));
     let mut current = client.invoke(&2).unwrap();
     for lost in [peer(100, 7), peer(101, 8)] {
-        assert_eq!(port.report_peer_lost(route, lost), PeerLossOutcome::Applied {
-            peer_removed: false, calls_failed: 0,
-        });
+        assert_eq!(
+            port.report_peer_lost(route, lost),
+            PeerLossOutcome::Applied {
+                peer_removed: false,
+                calls_failed: 0,
+            }
+        );
         assert!(current.try_response().unwrap().is_none());
     }
-    assert_eq!(port.report_peer_lost(route, peer(100, 0)), PeerLossOutcome::Unidentified);
+    assert_eq!(
+        port.report_peer_lost(route, peer(100, 0)),
+        PeerLossOutcome::Unidentified
+    );
     assert!(current.try_response().unwrap().is_none());
-    assert_eq!(port.report_peer_lost(route, peer(100, 8)), PeerLossOutcome::Applied {
-        peer_removed: true, calls_failed: 0,
-    });
+    assert_eq!(
+        port.report_peer_lost(route, peer(100, 8)),
+        PeerLossOutcome::Applied {
+            peer_removed: true,
+            calls_failed: 0,
+        }
+    );
     assert!(current.try_response().unwrap().is_none());
     clock.advance_ms(31_000);
     assert!(matches!(current.try_response(), Err(CallError::TimedOut)));
     drop(current);
     let mut unknown = client.invoke(&3).unwrap();
-    assert_eq!(port.report_peer_lost(route, peer(100, 8)), PeerLossOutcome::Applied {
-        peer_removed: false, calls_failed: 0,
-    });
+    assert_eq!(
+        port.report_peer_lost(route, peer(100, 8)),
+        PeerLossOutcome::Applied {
+            peer_removed: false,
+            calls_failed: 0,
+        }
+    );
     assert!(unknown.try_response().unwrap().is_none());
 }

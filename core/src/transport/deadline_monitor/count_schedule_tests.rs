@@ -1,8 +1,8 @@
 //! NEW fixtures only: UNCOMPILED / UNRUN. No hardware timing evidence.
+use super::count_schedule::{CountSchedule, WaitRequest};
+use super::*;
 #[cfg(test)]
 use crate::test_support::FixtureResult as _;
-use super::*;
-use super::count_schedule::{CountSchedule, WaitRequest};
 use crate::transport::report::Counters;
 
 fn make(deadline: u64, latency: u64, now: u64) -> DeadlineMonitor {
@@ -14,10 +14,17 @@ fn make(deadline: u64, latency: u64, now: u64) -> DeadlineMonitor {
 #[test]
 fn earliest_count_preempts_long_maintenance_wait() {
     let m = make(1024, 0, 0);
-    assert_eq!(m.count_schedule(0, 1), CountSchedule::Events {
-        first_eligible_ns: Some(1025), maintenance_ns: u128::from(PAST_OFFSET),
-    });
-    assert_eq!(m.count_schedule(0, 1).wait_request(1, u64::MAX), WaitRequest::Until(1025));
+    assert_eq!(
+        m.count_schedule(0, 1),
+        CountSchedule::Events {
+            first_eligible_ns: Some(1025),
+            maintenance_ns: u128::from(PAST_OFFSET),
+        }
+    );
+    assert_eq!(
+        m.count_schedule(0, 1).wait_request(1, u64::MAX),
+        WaitRequest::Until(1025)
+    );
 }
 
 // [utest->req~ssr-qos-deadline~3]
@@ -25,7 +32,10 @@ fn earliest_count_preempts_long_maintenance_wait() {
 #[test]
 fn eligibility_uses_ceil_cutoff_and_keeps_resolution() {
     let m = make(10001, 0, 0);
-    assert_eq!(m.count_schedule(0, 0).wait_request(0, u64::MAX), WaitRequest::Until(10016));
+    assert_eq!(
+        m.count_schedule(0, 0).wait_request(0, u64::MAX),
+        WaitRequest::Until(10016)
+    );
     let budget = m.config.count_time_budget();
     assert_eq!(budget.resolution_ns, 16);
     assert_eq!(budget.latest_count_offset_ns, 10017);
@@ -37,10 +47,24 @@ fn eligibility_uses_ceil_cutoff_and_keeps_resolution() {
 #[test]
 fn phase_and_exact_multiple_have_distinct_slack() {
     let at_phase_seven = make(10001, 0, 7);
-    assert_eq!(at_phase_seven.count_schedule(7, 7).wait_request(7, u64::MAX), WaitRequest::Until(10016));
+    assert_eq!(
+        at_phase_seven
+            .count_schedule(7, 7)
+            .wait_request(7, u64::MAX),
+        WaitRequest::Until(10016)
+    );
     let exact = make(10000, 0, 0);
-    assert_eq!(exact.config.count_time_budget().eligibility_to_publication_budget_ns, 8);
-    assert_eq!(exact.count_schedule(0, 0).wait_request(0, u64::MAX), WaitRequest::Until(10008));
+    assert_eq!(
+        exact
+            .config
+            .count_time_budget()
+            .eligibility_to_publication_budget_ns,
+        8
+    );
+    assert_eq!(
+        exact.count_schedule(0, 0).wait_request(0, u64::MAX),
+        WaitRequest::Until(10008)
+    );
 }
 
 // [utest->req~ssr-qos-deadline~3]
@@ -62,9 +86,13 @@ fn counted_route_still_schedules_anchored_maintenance() {
     let m = make(1024, 0, 0);
     let counters = Counters::default();
     assert!(m.check_and_publish(1025, &counters.deadline_missed));
-    assert_eq!(m.count_schedule(1025, 1050), CountSchedule::Events {
-        first_eligible_ns: None, maintenance_ns: 1025 + u128::from(PAST_OFFSET),
-    });
+    assert_eq!(
+        m.count_schedule(1025, 1050),
+        CountSchedule::Events {
+            first_eligible_ns: None,
+            maintenance_ns: 1025 + u128::from(PAST_OFFSET),
+        }
+    );
     assert_eq!(counters.snapshot().deadline_missed, 1);
 }
 
@@ -77,8 +105,14 @@ fn rearm_after_counted_snapshot_requires_arrival_notification() {
     assert!(m.check_and_publish(1025, &counters.deadline_missed));
     let stale = m.count_schedule(1025, 1026);
     assert!(!m.arrival_and_publish(2000, &counters.deadline_missed));
-    assert_eq!(stale.wait_request(2000, u64::MAX), WaitRequest::Until(1025 + u64::from(PAST_OFFSET)));
-    assert_eq!(m.count_schedule(1025, 2000).wait_request(2000, u64::MAX), WaitRequest::Until(3025));
+    assert_eq!(
+        stale.wait_request(2000, u64::MAX),
+        WaitRequest::Until(1025 + u64::from(PAST_OFFSET))
+    );
+    assert_eq!(
+        m.count_schedule(1025, 2000).wait_request(2000, u64::MAX),
+        WaitRequest::Until(3025)
+    );
     // This difference is the obligation for the REAL signal path, not a proof
     // that the old callsites already perform that handshake.
 }
@@ -101,8 +135,11 @@ fn word_newer_than_sample_requests_resample() {
 fn absolute_deadline_crosses_tick_wrap_without_shortening_clock() {
     let start = u64::from(TICK_MASK) - 10;
     let m = make(1024, 0, start);
-    assert_eq!(m.count_schedule(start, start + 1000).wait_request(start + 1000, u64::MAX),
-        WaitRequest::Until(start + 1025));
+    assert_eq!(
+        m.count_schedule(start, start + 1000)
+            .wait_request(start + 1000, u64::MAX),
+        WaitRequest::Until(start + 1025)
+    );
 }
 
 // [utest->req~ssr-qos-deadline~3]
@@ -111,11 +148,17 @@ fn absolute_deadline_crosses_tick_wrap_without_shortening_clock() {
 fn full_clock_edge_retains_exact_unrepresentable_count_event() {
     let start = u64::MAX - 500;
     let m = make(1024, 0, start);
-    assert_eq!(m.count_schedule(start, start), CountSchedule::Events {
-        first_eligible_ns: Some(u128::from(start) + 1025),
-        maintenance_ns: u128::from(start) + u128::from(PAST_OFFSET),
-    });
-    assert_eq!(m.count_schedule(start, start).wait_request(start, u64::MAX), WaitRequest::Until(u64::MAX));
+    assert_eq!(
+        m.count_schedule(start, start),
+        CountSchedule::Events {
+            first_eligible_ns: Some(u128::from(start) + 1025),
+            maintenance_ns: u128::from(start) + u128::from(PAST_OFFSET),
+        }
+    );
+    assert_eq!(
+        m.count_schedule(start, start).wait_request(start, u64::MAX),
+        WaitRequest::Until(u64::MAX)
+    );
 }
 
 // [utest->req~ssr-qos-deadline~3]
@@ -124,11 +167,19 @@ fn full_clock_edge_retains_exact_unrepresentable_count_event() {
 fn largest_threshold_preserves_wide_report_without_wide_atomic() {
     let m = make(u64::MAX, 0, 0);
     let q = 1_u128 << 53;
-    assert_eq!(m.count_schedule(0, 0), CountSchedule::Events {
-        first_eligible_ns: Some(2049 * q), maintenance_ns: 1_u128 << 81,
-    });
-    assert_eq!(m.config.count_time_budget().eligibility_to_publication_budget_ns,
-        ((1_u128 << 53) - 1) as u64);
+    assert_eq!(
+        m.count_schedule(0, 0),
+        CountSchedule::Events {
+            first_eligible_ns: Some(2049 * q),
+            maintenance_ns: 1_u128 << 81,
+        }
+    );
+    assert_eq!(
+        m.config
+            .count_time_budget()
+            .eligibility_to_publication_budget_ns,
+        ((1_u128 << 53) - 1) as u64
+    );
 }
 
 // [utest->req~ssr-qos-deadline~3]
@@ -137,8 +188,16 @@ fn largest_threshold_preserves_wide_report_without_wide_atomic() {
 fn positive_latency_preserves_original_bound_and_tail_budget() {
     let m = make(1024, 1, 1);
     assert_eq!(m.config.count_time_budget().latest_count_offset_ns, 1028);
-    assert_eq!(m.config.count_time_budget().eligibility_to_publication_budget_ns, 1);
-    assert_eq!(m.count_schedule(1, 1).wait_request(1, u64::MAX), WaitRequest::Until(1027));
+    assert_eq!(
+        m.config
+            .count_time_budget()
+            .eligibility_to_publication_budget_ns,
+        1
+    );
+    assert_eq!(
+        m.count_schedule(1, 1).wait_request(1, u64::MAX),
+        WaitRequest::Until(1027)
+    );
 }
 
 // [utest->req~ssr-qos-deadline~3]

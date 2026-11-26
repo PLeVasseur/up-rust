@@ -9,7 +9,10 @@ pub(crate) trait FixtureResult {
 impl<T, E: core::fmt::Debug> FixtureResult for Result<T, E> {
     type Value = T;
     #[track_caller]
-    #[expect(clippy::panic, reason = "A failed fixture must fail its test, with the actual error and caller location")]
+    #[expect(
+        clippy::panic,
+        reason = "A failed fixture must fail its test, with the actual error and caller location"
+    )]
     fn require_fixture(self) -> T {
         match self {
             Ok(value) => value,
@@ -21,7 +24,10 @@ impl<T, E: core::fmt::Debug> FixtureResult for Result<T, E> {
 impl<T> FixtureResult for Option<T> {
     type Value = T;
     #[track_caller]
-    #[expect(clippy::panic, reason = "Missing fixture data must fail its test at the caller location")]
+    #[expect(
+        clippy::panic,
+        reason = "Missing fixture data must fail its test at the caller location"
+    )]
     fn require_fixture(self) -> T {
         match self {
             Some(value) => value,

@@ -26,8 +26,18 @@ pub mod startup;
 /// The common SDK transport setup type.
 pub use up_rust_core::transport::TransportSetup;
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "nto", target_os = "qnx"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "nto",
+    target_os = "qnx"
+))]
 mod transport;
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "nto", target_os = "qnx"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "nto",
+    target_os = "qnx"
+))]
 pub use transport::TransportSetupExt;

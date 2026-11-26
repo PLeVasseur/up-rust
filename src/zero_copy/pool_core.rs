@@ -478,15 +478,11 @@ impl PreparedTransportCore for PoolCore {
             return Err(LoanError::SlotTooSmall);
         }
         drop(tables);
-        let slot = self
-            .inner
-            .pool
-            .loan()
-            .map_err(|error| match error {
-                // Only proven exhaustion is reported as PoolExhausted.
-                PoolError::Exhausted => LoanError::PoolExhausted,
-                _ => LoanError::BindingFailed,
-            })?;
+        let slot = self.inner.pool.loan().map_err(|error| match error {
+            // Only proven exhaustion is reported as PoolExhausted.
+            PoolError::Exhausted => LoanError::PoolExhausted,
+            _ => LoanError::BindingFailed,
+        })?;
         debug_assert_eq!(slot.capacity(), self.inner.config.slot_bytes);
         Ok(PoolTx {
             inner: Arc::clone(&self.inner),

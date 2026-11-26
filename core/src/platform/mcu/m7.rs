@@ -39,7 +39,9 @@ unsafe fn write(addr: usize, value: u32) {
 fn barrier() {
     // SAFETY: privileged M7 supports DSB/ISB; no operand or stack access. No
     // nomem/readonly option permits device/ordinary accesses to cross this point.
-    unsafe { core::arch::asm!("dsb sy", "isb sy", options(nostack, preserves_flags)); }
+    unsafe {
+        core::arch::asm!("dsb sy", "isb sy", options(nostack, preserves_flags));
+    }
 }
 /// # Safety
 /// Called once by owned boot with interrupts masked and exclusive timer/clock/
@@ -49,8 +51,12 @@ pub(super) unsafe fn initialize() -> bool {
     // SAFETY: the caller owns the listed aligned fixed device registers before
     // interrupt delivery. Values select timer/clock and NVIC configuration only.
     unsafe {
-        write(CTRL, 0); write(RELOAD, 0); write(STATUS, 1);
-        write(PRESCALE, P); write(PSCNTR, P); write(COUNTER, 0);
+        write(CTRL, 0);
+        write(RELOAD, 0);
+        write(STATUS, 1);
+        write(PRESCALE, P);
+        write(PSCNTR, P);
+        write(COUNTER, 0);
         let p8 = read(NVIC_PRIORITY8);
         write(NVIC_PRIORITY8, (p8 & !0xff) | 0x80);
         let shpr3 = read(SHPR3);
@@ -65,9 +71,12 @@ pub(super) unsafe fn initialize() -> bool {
     // SAFETY: fixed readable registers, no side effect on Rust storage. Readback
     // verifies the selected clock divisor, enables, equal encoded dispatch
     // priorities and an SVCall priority strictly above (numerically below) them.
-    unsafe { read(PRESCALE) == P && read(NVIC_ENABLE) & (1 << 8) != 0
-        && read(NVIC_PRIORITY8) & 0xff == read(SHPR3) >> 16 & 0xff
-        && read(SHPR2) >> 24 < read(SHPR3) >> 16 & 0xff }
+    unsafe {
+        read(PRESCALE) == P
+            && read(NVIC_ENABLE) & (1 << 8) != 0
+            && read(NVIC_PRIORITY8) & 0xff == read(SHPR3) >> 16 & 0xff
+            && read(SHPR2) >> 24 < read(SHPR3) >> 16 & 0xff
+    }
 }
 fn ticks() -> u64 {
     loop {
@@ -79,7 +88,9 @@ fn ticks() -> u64 {
         }
     }
 }
-pub(super) fn now_ns() -> u64 { ticks().saturating_mul(40) }
+pub(super) fn now_ns() -> u64 {
+    ticks().saturating_mul(40)
+}
 pub(super) fn pend() {
     // SAFETY: fixed aligned ICSR supports write-one PendSV set, changes only
     // owned exception pending state; no read-modify-write can erase other kicks.
@@ -89,27 +100,42 @@ pub(super) fn pend() {
 pub(super) fn ack_timer() {
     // SAFETY: owned timer registers; disable and acknowledge only Timer0 at
     // handler entry, never PendSV. All values are defined by CMSDK's register ABI.
-    unsafe { write(CTRL, 0); write(STATUS, 1); }
+    unsafe {
+        write(CTRL, 0);
+        write(STATUS, 1);
+    }
     barrier();
 }
-pub(super) fn ack_software() { /* exception entry consumes this PendSV instance */ }
+pub(super) fn ack_software() { /* exception entry consumes this PendSV instance */
+}
 pub(super) fn arm(due: u64) {
     // SAFETY: owned Timer0, aligned writable control register. Calls are under
     // the global mask; timer programming cannot overlap another programming.
     unsafe { write(CTRL, 0) };
-    if due == u64::MAX { return; }
+    if due == u64::MAX {
+        return;
+    }
     let target = due / 40 + u64::from(due % 40 != 0);
     let delta = target.saturating_sub(ticks());
-    if delta == 0 { pend(); return; }
+    if delta == 0 {
+        pend();
+        return;
+    }
     let value = delta.min(u64::from(u32::MAX)) as u32;
     // SAFETY: nonzero VALUE and zero RELOAD select the reviewed one-shot. No
     // DMA/memory address is supplied; long targets use later timer relays.
-    unsafe { write(RELOAD, 0); write(VALUE, value); write(CTRL, 1 | 8); }
+    unsafe {
+        write(RELOAD, 0);
+        write(VALUE, value);
+        write(CTRL, 1 | 8);
+    }
     barrier();
 }
 pub(super) fn sleep() {
     // SAFETY: owned privileged single-core M7; DSB/WFI use no Rust pointers.
     // PRIMASK remains set; individually enabled pending IRQs can wake WFI. The
     // caller restores its saved PRIMASK immediately after this returns.
-    unsafe { core::arch::asm!("dsb sy", "wfi", options(nostack, preserves_flags)); }
+    unsafe {
+        core::arch::asm!("dsb sy", "wfi", options(nostack, preserves_flags));
+    }
 }
