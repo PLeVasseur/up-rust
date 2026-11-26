@@ -18,10 +18,10 @@
   ],
   "source_content_bytes_recorded_by_owner": 26379715,
   "source_content_bytes_verified_against_manifest": 26379932,
-  "up_spec_commit": "3ba9fdf7ccf58bf2ebebcb96401c8305cd84f147",
+  "up_spec_commit": "2a3b177fae9b2ff7a289948cb1b170226b3feac5",
   "up_spec_packaging": "Exact copied tree of the published specification commit; ordinary files, not a submodule. Mirrored as the working baseline of the current-spec alignment programme. This is source availability only, not adoption, whole-source closure, implementation conformance or safety qualification. The paired manual, trace note and implementation trace tags retain their historical baselines pending reconciliation.",
   "up_spec_repository": "https://github.com/PLeVasseur/up-spec",
   "up_spec_branch": "facet/v6-closeout-resources",
-  "up_spec_tree": "9eb3da10d7031ad04cd1443545b81c0fb02dca95",
+  "up_spec_tree": "db28247a03baa3f14128691fcc406b698cd9fd53",
   "up_spec_safety_tree": "ae19cd358dd17d0b6f76bca974b3dafae875c6dc"
 }
