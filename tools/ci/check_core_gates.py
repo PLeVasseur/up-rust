@@ -693,6 +693,24 @@ def hook_violations(source: str) -> list[str]:
         return [f'source applicability refused: {error}']
 
 
+# The undefined symbol a fixture's panic handler calls: a link names it exactly
+# when a panic path survived link-time optimization.
+TRAP = "__up_rust_core_panic_path_survived"
+
+
+def c_name(symbol: str, macho: bool) -> str:
+    """A linked image's symbol as its C name: Mach-O adds one leading underscore to each."""
+    return symbol[1:] if macho and symbol.startswith("_") else symbol
+
+
+def undefined_symbols(linker_output: str, macho: bool) -> set[str]:
+    """The symbols a failed link reports as undefined (ld64, GNU ld or lld wording), as C names."""
+    names = re.findall(r'"([^"]+)", referenced from:', linker_output)
+    names += re.findall(r"undefined reference to [`']([^`']+)'", linker_output)
+    names += re.findall(r"undefined symbol: (\S+)", linker_output)
+    return {c_name(name, macho) for name in names}
+
+
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
     print("+", " ".join(cmd), flush=True)
     global COMMAND_INDEX
@@ -903,7 +921,8 @@ class Gates:
 
     def _check_panic_fixture(self, fixture: str) -> None:
         result, out = self._build_fixture(inject=False, fixture=fixture)
-        if result.returncode != 0:
+        clean_linked = result.returncode == 0
+        if not clean_linked:
             self.fail(f"panic-link[{fixture}]", result.stdout[-2000:] + result.stderr[-4000:])
         else:
             self.ok(f"panic-link[{fixture}]", "no panic path survived link-time optimization (overflow checks on)")
@@ -916,10 +935,23 @@ class Gates:
                 self.ok(f"no-heap-symbols[{fixture}]", "the linked image references no allocator or unwinder")
         result, _ = self._build_fixture(inject=True, fixture=fixture)
         combined = result.stdout + result.stderr
-        if result.returncode == 0 or "__up_rust_core_panic_path_survived" not in combined:
-            self.fail(f"panic-link-control[{fixture}]", "an injected panic path was not caught:\n" + combined[-2000:])
+        # The control shows that the injected path, and nothing else, fails the
+        # link: the same fixture links without it, and the injected link's only
+        # undefined symbol is the trap. Any other cause proves nothing about it.
+        undefined = undefined_symbols(combined, platform.system() == "Darwin")
+        reasons = []
+        if result.returncode == 0:
+            reasons.append("an injected panic path was not caught: the injected link succeeded")
+        elif TRAP not in undefined:
+            reasons.append(f"the injected link failed without naming the trap symbol; undefined symbols read: {sorted(undefined)}")
+        elif undefined != {TRAP}:
+            reasons.append(f"the injected link also fails on {sorted(undefined - {TRAP})}")
+        if not clean_linked:
+            reasons.append(f"panic-link[{fixture}] fails without the injection, so the trap is not shown to be reached through the injected path alone")
+        if reasons:
+            self.fail(f"panic-link-control[{fixture}]", "\n".join(reasons) + "\n" + combined[-2000:])
         else:
-            self.ok(f"panic-link-control[{fixture}]", "an injected panic path fails the link, naming the trap symbol")
+            self.ok(f"panic-link-control[{fixture}]", "an injected panic path fails the link, on the trap symbol alone")
 
     def panic_link(self) -> None:
         self._check_panic_fixture("panic_free")

@@ -23,9 +23,9 @@ use up_rust_core::memory::StartupRegion;
 use up_rust_core::payload::agreement::{NativeAgreement, NativeAgreementEntry};
 use up_rust_core::platform::NATIVE;
 use up_rust_core::transport::binding::{
-    BindingRefusal, BindingRoute, BindingSetup, Capabilities, Flow, HandoffRuntime, InboundFrame,
-    InboundRoute, LendingRuntime, OutgoingFrame, PayloadBytes, PeerRef, PreparedRoute, ReplyToken,
-    RouteDeclaration, RouteKind, RuntimePort, SendRefusal,
+    BindingRefusal, BindingRoute, BindingSetup, Capabilities, Flow, HandoffFailure, HandoffRuntime,
+    InboundFrame, InboundRoute, LendingRuntime, OutgoingFrame, PayloadBytes, PeerRef,
+    PreparedRoute, ReplyToken, RouteDeclaration, RouteKind, RuntimePort, SendRefusal,
 };
 use up_rust_core::transport::carrier::{
     CarriedFrame, CarriedWire, CarrierRoute, EgressRoute, IngressRoute, ParkedFrame,
@@ -238,9 +238,14 @@ impl HandoffRuntime for LoopbackRunning {
         })
     }
 
-    fn send(&self, route: BindingRoute, frame: OutgoingFrame<'_>) -> Result<(), SendRefusal> {
+    fn send(
+        &self,
+        route: BindingRoute,
+        frame: OutgoingFrame<'_>,
+    ) -> Result<SendReport, HandoffFailure> {
+        // Nothing was attempted: exactly zero effects, a plain retryable Busy.
         let Some(inbound) = HANDOFF.route(frame.kind) else {
-            return Err(SendRefusal::Busy);
+            return Err(HandoffFailure::before_send(SendRefusal::Busy));
         };
         let delivered = HANDOFF.port().deliver(
             inbound,
@@ -254,9 +259,13 @@ impl HandoffRuntime for LoopbackRunning {
                 reply: frame.reply,
             },
         );
-        delivered.map_err(|_| SendRefusal::Failed {
-            code: UCode::Internal,
-            detail: "refused",
+        // `deliver` reports acceptance or refusal only, never the receiver's
+        // queue effects: an unknown report, and an unknown refusal prefix.
+        delivered.map(|()| SendReport::unknown()).map_err(|_| {
+            HandoffFailure::unknown(SendRefusal::Failed {
+                code: UCode::Internal,
+                detail: "refused",
+            })
         })
     }
 
