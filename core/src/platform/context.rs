@@ -710,7 +710,7 @@ mod imp {
         use super::super::{ContextBackend, ContextFacility, ContextScope};
 
         #[derive(Clone, Copy)]
-        pub(super) enum Key {}
+        pub(in super::super) enum Key {}
 
         pub(in super::super) const BACKEND: ContextBackend =
             ContextBackend::new("up-rust-core/none", 0, ContextScope::OsThread);

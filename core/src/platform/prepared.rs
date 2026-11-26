@@ -3,7 +3,22 @@
 //! leaks a parked thread and its resources; it cannot invalidate its arguments.
 
 use super::Platform;
-use crate::platform::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering};
+#[cfg(any(
+    test,
+    all(target_os = "macos", target_pointer_width = "64"),
+    all(
+        target_os = "linux",
+        target_env = "gnu",
+        target_pointer_width = "64",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    )
+))]
+use crate::platform::atomic::AtomicBool;
+use crate::platform::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering};
 use crate::transport::mode::RuntimeCore;
 use crate::transport::{DeadlineServiceEntry, TimingGap};
 
@@ -15,6 +30,26 @@ const RETAIN_FOREVER: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkerImplementation {
+    #[cfg_attr(
+        not(any(
+            test,
+            all(target_os = "macos", target_pointer_width = "64"),
+            all(
+                target_os = "linux",
+                target_env = "gnu",
+                target_pointer_width = "64",
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "aarch64",
+                    target_arch = "riscv64"
+                )
+            )
+        )),
+        allow(
+            dead_code,
+            reason = "Catalog vocabulary on every target; only the pthread backend builds it"
+        )
+    )]
     PthreadV1,
 }
 
@@ -56,6 +91,25 @@ pub(crate) enum WorkerObservation {
 /// Closed SDK-owned worker dispatch. No downstream safe implementation can
 /// inject a worker or replace its permanent entry storage.
 pub(crate) enum Worker {
+    #[cfg_attr(
+        not(any(
+            all(target_os = "macos", target_pointer_width = "64"),
+            all(
+                target_os = "linux",
+                target_env = "gnu",
+                target_pointer_width = "64",
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "aarch64",
+                    target_arch = "riscv64"
+                )
+            )
+        )),
+        allow(
+            dead_code,
+            reason = "Shared dispatch names it on every target; only the pthread backend builds it"
+        )
+    )]
     Pthread(PthreadWorker),
     #[cfg(any(
         up_rust_native32_model = "cortex-m7-an500",
@@ -121,10 +175,66 @@ struct Control {
     // RuntimeCore references; they are never replaced or reclaimed.
     core: AtomicPtr<RuntimeCore>,
     command: AtomicU32,
+    #[cfg(any(
+        test,
+        all(target_os = "macos", target_pointer_width = "64"),
+        all(
+            target_os = "linux",
+            target_env = "gnu",
+            target_pointer_width = "64",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        )
+    ))]
     ready: AtomicBool,
+    #[cfg(any(
+        test,
+        all(target_os = "macos", target_pointer_width = "64"),
+        all(
+            target_os = "linux",
+            target_env = "gnu",
+            target_pointer_width = "64",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        )
+    ))]
     init_error: AtomicI32,
     cleanup_error: AtomicI32,
+    #[cfg(any(
+        test,
+        all(target_os = "macos", target_pointer_width = "64"),
+        all(
+            target_os = "linux",
+            target_env = "gnu",
+            target_pointer_width = "64",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        )
+    ))]
     policy: AtomicI32,
+    #[cfg(any(
+        test,
+        all(target_os = "macos", target_pointer_width = "64"),
+        all(
+            target_os = "linux",
+            target_env = "gnu",
+            target_pointer_width = "64",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        )
+    ))]
     priority: AtomicI32,
     // Native constructor supplies the concrete SDK platform, never an open
     // callback supplied by an application. No lifetime is extended here.
@@ -157,6 +267,20 @@ impl WorkerHeapObservation {
 }
 
 impl Control {
+    #[cfg(any(
+        test,
+        all(target_os = "macos", target_pointer_width = "64"),
+        all(
+            target_os = "linux",
+            target_env = "gnu",
+            target_pointer_width = "64",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        )
+    ))]
     fn new(platform: &'static dyn Platform) -> Self {
         Self {
             core: AtomicPtr::new(core::ptr::null_mut()),
