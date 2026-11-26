@@ -197,7 +197,7 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/native-inventory-duplicate.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test native_inventory_duplicate
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/native-path-zero-alloc.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test native_path_zero_alloc -- --test-threads=8
+  python3 tools/ci/run_check.py --log "$log_root/native-path-zero-alloc.log" --timeout 1200 --completion libtest -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test native_path_zero_alloc -- --test-threads=8
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/stable-payload-ui.log" --timeout 1200 --completion trybuild -- cargo +"${toolchain}" test --locked --all-features --test stable_payload_trybuild
@@ -251,7 +251,7 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier.log" --timeout 1200 --completion libtest -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier-no-heap.log" --timeout 1200 --completion command -- cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier_no_heap
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier-no-heap.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier_no_heap
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-binding-contracts.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_binding_contracts
@@ -269,7 +269,7 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == docs ) ]];
   python3 tools/ci/run_check.py --log "$log_root/up-rust-tokio-docs.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-tokio --doc
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/forbid-unsafe-wire.log" --timeout 1200 --completion command -- cargo +"${toolchain}" test --locked -p forbid-unsafe-wire
+  python3 tools/ci/run_check.py --log "$log_root/forbid-unsafe-wire.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked -p forbid-unsafe-wire
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/runtime-heap-coverage.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test runtime_heap_coverage
@@ -461,7 +461,7 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
   python3 tools/ci/run_check.py --log "$log_root/native-inventory-duplicate.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test native_inventory_duplicate
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/native-path-zero-alloc.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test native_path_zero_alloc -- --test-threads=8
+  python3 tools/ci/run_check.py --log "$log_root/native-path-zero-alloc.log" --timeout 1200 --completion libtest -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test native_path_zero_alloc -- --test-threads=8
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/native-tool-cli.log" --timeout 1200 --completion command -- python3 tools/ci/check_native_tool.py --toolchain "${toolchain}"
@@ -506,7 +506,7 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
   python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier.log" --timeout 1200 --completion libtest -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier-no-heap.log" --timeout 1200 --completion command -- cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier_no_heap
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier-no-heap.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier_no_heap
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-binding-contracts.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_binding_contracts
@@ -524,7 +524,7 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == docs ) ]]; th
   python3 tools/ci/run_check.py --log "$log_root/up-rust-tokio-docs.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-tokio --doc
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/forbid-unsafe-wire.log" --timeout 1200 --completion command -- cargo +"${toolchain}" test --locked -p forbid-unsafe-wire
+  python3 tools/ci/run_check.py --log "$log_root/forbid-unsafe-wire.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked -p forbid-unsafe-wire
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/runtime-heap-coverage.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test runtime_heap_coverage

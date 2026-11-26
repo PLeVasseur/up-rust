@@ -304,6 +304,7 @@ checks:
     completion: libtest
     command: [cargo, "+{toolchain}", test, --locked, --all-features, --test, native_inventory_duplicate]
   - name: native-path-zero-alloc
+    test_hooks: true
     group: tests
     roles: [current, msrv]
     timeout: 1200
@@ -415,6 +416,7 @@ checks:
     completion: libtest
     command: [cargo, "+{toolchain}", test, --locked, --all-features, --test, two_mode_carrier]
   - name: two-mode-carrier-no-heap
+    test_hooks: true
     group: tests
     roles: [current, msrv]
     timeout: 1200
@@ -451,6 +453,7 @@ checks:
     completion: libtest
     command: [cargo, "+{toolchain}", test, --locked, -p, up-rust-tokio, --doc]
   - name: forbid-unsafe-wire
+    test_hooks: true
     group: tests
     roles: [current, msrv]
     timeout: 1200
