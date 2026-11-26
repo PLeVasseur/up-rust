@@ -9,7 +9,7 @@ use crate::memory::StartupMemory;
 use crate::platform::{Native, Platform, PlatformInit};
 use crate::transport::error::StartupError;
 use crate::transport::{DeadlineServiceEntry, TimingGap};
-use super::{ClockImplementation, Control, Join, Worker, WorkerImplementation, WorkerObservation,
+use super::{ClockImplementation, Control, Join, PthreadWorker as Worker, WorkerImplementation, PthreadObservation as WorkerObservation,
     ACTIVE, CANCEL_INITIALIZATION, PARKED, RETAIN_FOREVER};
 use crate::platform::atomic::Ordering;
 

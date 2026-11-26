@@ -109,6 +109,58 @@ fn matrix(path:u8){
         assert_eq!(probe.loans.load(Order::Relaxed),1);assert_eq!(probe.returned.load(Order::Relaxed),1);
     }
 }
+/// Binding whose loan refuses with a fixed error (common LoanError repair).
+struct Refusing(LoanError);
+impl LendingRuntime for Refusing {
+    type Tx<'a>=Loan<'a>;type Rx=StaticFrame;
+    fn loan(&self,_:BindingRoute,_:TxFrameLayout)->Result<Loan<'_>,LoanError>{Err(self.0)}
+    fn publish(&self,_:BindingRoute,_:InitializedTx<Loan<'_>>)->Result<SendReport,SendError>{Err(SendError::Delivery)}
+    fn receive(&self,_:BindingRoute)->Option<StaticFrame>{None}
+    fn receive_bounded(&self,_:BindingRoute,_:&ReceiveBudget)->Option<StaticFrame>{None}
+}
+/// Discriminating forwarding control: every core lend path reports the binding's
+/// exact loan category. A mutant that maps BindingFailed to PoolExhausted,
+/// PoolRetired or a route refusal, or that collapses its code, fails here.
+#[test]fn loan_refusal_categories_forward_unchanged_through_every_lend_path(){
+    let region=Box::leak(Box::new(StartupRegion::<262144>::new()));let memory=region.claim().unwrap();
+    let head=Box::leak(Box::new(Head{first:8,second:8,returned:8,action:0,calls:AtomicUsize::new(0)}));
+    let envelopes=Box::leak(Box::new([Envelope::Custom(head)]));
+    let setup=TransportSetup::handoff_on(&memory,&CLOCK,Setup{envelopes}).unwrap();
+    let _publisher=Publisher::<u32>::on(&setup,&TestUri(1),0x8001).wire(TestWire{fail_encode:false}).build().unwrap();
+    let route=setup.inner.borrow().tx.slice()[0];
+    let _runtime=setup.enter_runtime().unwrap();
+    let topic=TestUri(1).get_resource_uri(0x8001);
+    let id=UUID::try_from_wire_pair(0x0000_0000_0000_7000,0x8000_0000_0000_0001).unwrap();
+    for (error,expected,code) in [
+        (LoanError::BindingFailed,SendError::Loan(LoanError::BindingFailed),UCode::Internal),
+        (LoanError::PoolExhausted,SendError::Loan(LoanError::PoolExhausted),UCode::ResourceExhausted),
+        (LoanError::SlotTooSmall,SendError::Loan(LoanError::SlotTooSmall),UCode::ResourceExhausted),
+        // RSR-09: a closed or foreign route is a precondition failure, not capacity.
+        (LoanError::InvalidRoute,SendError::Loan(LoanError::InvalidRoute),UCode::FailedPrecondition),
+        (LoanError::PoolRetired,SendError::PoolRetired,UCode::FailedPrecondition),
+    ] {
+        for path in 0..3_u8 {
+            head.calls.store(0,Order::Relaxed);
+            let parts=TxHeaderParts{kind:UMessageType::Publish,priority:None,id:&id,reqid:None,ttl:None,comm_status:None,permission_level:None,source:&topic,sink:None,token:None,traceparent:None,payload_encoding:Some(crate::transport::tests::ENCODING),native_type_token:None};
+            let binding=Refusing(error);
+            let result=match path {
+                0=>lend_value(&binding,route,ValueFrame{parts,wire:&route.admitted[0],size:EncodedSize::Exact(0),encode:&mut |_|Ok(()),reply:ReplyToken::default()}),
+                1=>lend_encoded(&binding,route,EncodedFrame{parts,wire:Some(&route.admitted[0]),payload:PayloadBytes::one(&[]),reply:ReplyToken::default()}),
+                _=>{
+                    let mut fill = |out: &mut [MaybeUninit<u8>]| { assert!(out.is_empty()); Ok(()) };
+                    // SAFETY: the agreed payload range is empty, so initialization
+                    // and byte-validity obligations are vacuous. The filler checks
+                    // that range and retains no borrow or ownership on any path.
+                    let frame = unsafe { InPlaceFrame::from_checked_fill(parts,&route.admitted[0],0,&mut fill) };
+                    lend_in_place(&binding,route,frame)
+                },
+            };
+            assert_eq!(result.err(),Some(expected),"path {path} error {error:?}");
+            assert_eq!(expected.code(),code);
+        }
+    }
+    assert_ne!(std::format!("{}",LoanError::BindingFailed),std::format!("{}",LoanError::PoolExhausted));
+}
 #[test]fn cpr1_value_lending_refuses_uninitialized_metadata_claims(){matrix(0);}
 #[test]fn cpr1_encoded_lending_refuses_uninitialized_metadata_claims(){matrix(1);}
 #[test]fn cpr1_in_place_lending_refuses_uninitialized_metadata_claims(){matrix(2);}

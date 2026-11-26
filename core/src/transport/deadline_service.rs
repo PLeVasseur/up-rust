@@ -67,7 +67,8 @@ impl core::fmt::Debug for PreparedDeadlineService {
 impl PreparedDeadlineService {
     #[cfg(any(all(target_os = "macos", target_pointer_width = "64"),
         all(target_os = "linux", target_env = "gnu", target_pointer_width = "64",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))))]
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")),
+        up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))]
     pub(crate) fn prepare_native(memory: &StartupMemory, native: &'static crate::platform::Native,
         request: DeadlineServiceRequest) -> Result<Self, StartupError>
     {
@@ -78,7 +79,7 @@ impl PreparedDeadlineService {
         if !core::ptr::eq(request.shared.platform, native.runtime()) {
             return Err(timing::startup_error(TimingGap::WorkerRequestMismatch));
         }
-        let worker = crate::platform::prepared::prepare(memory, native)?;
+        let worker = crate::platform::prepared::prepare(memory, native, &request.shared.deadline_signal)?;
         Ok(Self { request, worker })
     }
 
@@ -140,22 +141,62 @@ impl DeadlineServiceEntry {
         let signal = &core.shared.deadline_signal;
         let mut previous = core.activation_sample_ns;
         loop {
-            if core.shared.deadline_cancelled.load(Ordering::Acquire) { return; }
-            // Snapshot BEFORE service/planning so a rearm/new RPC during either
-            // scan prevents sleep. This signal is separate from public wait tokens.
-            let token = signal.token();
-            let receipt = service_pass(core, previous);
-            previous = receipt.oldest_sample_ns;
-            if core.shared.deadline_cancelled.load(Ordering::Acquire) { return; }
-            let sampled = platform.now().0;
-            match plan(core, previous, sampled, u64::MAX) {
+            let Some(cycle) = cycle(core, previous) else { return; };
+            previous = cycle.oldest_sample_ns;
+            match cycle.next {
                 WaitRequest::ServiceNow => {},
                 WaitRequest::Until(due) => {
-                    let _ = signal.wait_on(platform, token, Some(Monotonic(due)));
+                    let _ = signal.wait_on(platform, cycle.token, Some(Monotonic(due)));
                 }
             }
         }
     }
+}
+
+/// A returning complete service cycle for both pthread and interrupt drivers.
+/// Only `cycle` constructs this value after the full pass and planning return.
+/// The saved cursor is the oldest actual route sample, not the planning time.
+/// This receipt establishes neither physical latency nor a finite J.
+pub(crate) struct ServiceCycle {
+    pub(crate) oldest_sample_ns: u64,
+    pub(crate) token: WaitToken,
+    pub(crate) next: WaitRequest,
+}
+
+/// Run at most one complete pass, without sleeping or retaining a mutable
+/// backend cursor across route/wake callbacks. Cancellation retains permanent
+/// storage and yields no new cursor. An interrupt driver schedules ServiceNow
+/// for a later dispatch rather than looping inside this call.
+pub(crate) fn cycle(core: &'static RuntimeCore, previous: u64) -> Option<ServiceCycle> {
+    cycle_in::<false>(core, previous)
+}
+
+/// `cycle` for an explicit execution context; same pass, plan and token rules.
+/// In both contexts (CALLBACK-002) the pass runs no caller hook: route and call
+/// wake requests are only recorded in SDK-owned state, and only SDK-owned
+/// notification runs. The ordinary (pthread) driver serves every route of the
+/// transport, native ones included, so a hook there would be caller code in
+/// work native routes share. Recorded requests of serialized routes are
+/// delivered later by an operation that does no work for a native route
+/// (`TransportRuntime::deliver_deferred_wakes`, or the end of `wait`/`service`
+/// on a transport with no native receive route); none is delivered from
+/// interrupt context or on an interrupted thread's stack (R4-01).
+/// `INTERRUPT` remains a compile-time flag for the interrupt driver's callers.
+pub(crate) fn cycle_in<const INTERRUPT: bool>(core: &'static RuntimeCore, previous: u64)
+    -> Option<ServiceCycle>
+{
+    if core.shared.deadline_cancelled.load(Ordering::Acquire) { return None; }
+    // Snapshot before the entire pass: a rearm during either scan must prevent
+    // the host driver from sleeping on the stale plan. MCU kicks are sticky.
+    let token = core.shared.deadline_signal.token();
+    let receipt = service_pass_in::<INTERRUPT>(core, previous);
+    if core.shared.deadline_cancelled.load(Ordering::Acquire) { return None; }
+    let sampled = core.shared.platform.now().0;
+    Some(ServiceCycle {
+        oldest_sample_ns: receipt.oldest_sample_ns,
+        token,
+        next: plan(core, receipt.oldest_sample_ns, sampled, u64::MAX),
+    })
 }
 
 /// Only service_pass constructs this receipt after every route, RPC expiry,
@@ -172,6 +213,10 @@ pub(crate) struct CompletedPass {
 }
 
 pub(crate) fn service_pass(core: &'static RuntimeCore, previous: u64) -> CompletedPass {
+    service_pass_in::<false>(core, previous)
+}
+
+fn service_pass_in<const INTERRUPT: bool>(core: &'static RuntimeCore, previous: u64) -> CompletedPass {
     let platform = core.shared.platform;
     let started = platform.now().0;
     let mut oldest = None::<u64>;
@@ -182,7 +227,10 @@ pub(crate) fn service_pass(core: &'static RuntimeCore, previous: u64) -> Complet
         oldest = Some(oldest.map_or(sampled.0, |old| old.min(sampled.0)));
         let completed = route.service(sampled);
         total = total.saturating_add(completed);
-        if completed != 0 { route.wake(); }
+        if completed != 0 {
+            // Recorded, never run here, in either context (CALLBACK-002).
+            route.wake_deferred();
+        }
     }
     // No early return, partial pass, callback or caller can synthesize this record.
     CompletedPass {
@@ -254,6 +302,80 @@ pub(crate) fn wait(
     }
 }
 
+/// Prepares and arms the deadline service for enter_runtime in one out-of-line
+/// frame, so the preparation value and its result never occupy the caller's.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(crate) fn prepare_and_arm(
+    memory: &StartupMemory,
+    init: &'static dyn PlatformInit,
+    rx: &'static [&'static dyn InboundDispatch],
+    configuration: &Option<DeadlineConfiguration>,
+    binding_name: &'static str,
+    binding_version: Option<&'static str>,
+    shared: &'static super::mode::TransportShared,
+    tx: &'static [&'static super::mode::TxRoute],
+    reports: &'static [super::report::RouteReport],
+) -> Result<(Option<StartupWorker>, u64), StartupError> {
+    let prepared = PreparedTiming::prepare(memory, init, rx, *configuration, binding_name,
+        binding_version, shared, tx, reports)?;
+    prepared.arm(shared.platform)
+}
+
+/// Builds and validates the exact service-route roster, before any external
+/// setup code runs. Same order and refusals as the former inline loop.
+#[inline(never)]
+fn service_routes(
+    memory: &StartupMemory,
+    rx: &'static [&'static dyn InboundDispatch],
+    config: &DeadlineConfiguration,
+) -> Result<&'static [ServiceRoute], StartupError> {
+    let mut actual = memory.fixed_vec::<ServiceRoute>(rx.len())?;
+    for route in rx {
+        let report = route.report();
+        let d = report.qos.deadline.duration().map(|v| u64::try_from(v.as_nanos()))
+            .transpose().map_err(|_| timing::startup_error(TimingGap::InvalidDeadline))?;
+        let mut matches = config.arrivals.iter().filter(|a| a.route == route.id());
+        let arrival = matches.next().copied();
+        if matches.next().is_some() {
+            return Err(timing::startup_error(TimingGap::RouteConfigurationMismatch));
+        }
+        actual.push(ServiceRoute { route: route.id(), deadline_ns: d, arrival,
+            rpc_slots: route.rpc_capacity(), slots: report.slots,
+            slot_len: report.slot_len, depth: report.qos.depth })?;
+    }
+    let actual = actual.into_static_slice();
+    // Validate every exact monitor domain before invoking external setup code.
+    for route in actual { let _ = timing::monitor_config(route).map_err(timing::startup_error)?; }
+    Ok(actual)
+}
+
+/// Places every qualified monitor into startup memory and records it as a
+/// pending exclusive owner. Same order and refusals as the former inline loop.
+#[inline(never)]
+fn place_monitors(
+    memory: &StartupMemory,
+    rx: &'static [&'static dyn InboundDispatch],
+    actual: &'static [ServiceRoute],
+    requested_j_ns: Option<u128>,
+    j: timing::ValidatedJ,
+    pending: &mut FixedVec<PendingMonitor>,
+) -> Result<(), StartupError> {
+    for (route, input) in rx.iter().zip(actual) {
+        if let Some(monitor_config) = timing::monitor_config(input).map_err(timing::startup_error)? {
+            let mut report = DeadlineTimingReport::qualified(monitor_config, j)
+                .map_err(timing::startup_error)?;
+            report.requested_j_ns = requested_j_ns;
+            let value = memory.place(ArmedDeadline {
+                monitor: DeadlineMonitor::try_new(monitor_config, 0).ok_or(
+                    StartupError::InvalidConfig("deadline PAL requires lock-free host wide atomics supported by this CPU"))?, report,
+            })?;
+            pending.push(PendingMonitor { route: *route, value })?;
+        }
+    }
+    Ok(())
+}
+
 struct PendingMonitor {
     route: &'static dyn InboundDispatch,
     // Exclusive reference exists only during initialization; never copied/shared.
@@ -283,23 +405,10 @@ impl PreparedTiming {
         let mut pending = memory.fixed_vec::<PendingMonitor>(rx.len())?;
         if !monitored { return Ok(Self { worker: None, pending }); }
         let config = configuration.ok_or_else(|| timing::startup_error(TimingGap::ConfigurationMissing))?;
-        let mut actual = memory.fixed_vec::<ServiceRoute>(rx.len())?;
-        for route in rx {
-            let report = route.report();
-            let d = report.qos.deadline.duration().map(|v| u64::try_from(v.as_nanos()))
-                .transpose().map_err(|_| timing::startup_error(TimingGap::InvalidDeadline))?;
-            let mut matches = config.arrivals.iter().filter(|a| a.route == route.id());
-            let arrival = matches.next().copied();
-            if matches.next().is_some() {
-                return Err(timing::startup_error(TimingGap::RouteConfigurationMismatch));
-            }
-            actual.push(ServiceRoute { route: route.id(), deadline_ns: d, arrival,
-                rpc_slots: route.rpc_capacity(), slots: report.slots,
-                slot_len: report.slot_len, depth: report.qos.depth })?;
-        }
-        let actual = actual.into_static_slice();
-        // Validate every exact monitor domain before invoking external setup code.
-        for route in actual { let _ = timing::monitor_config(route).map_err(timing::startup_error)?; }
+        // Each setup loop runs in its own out-of-line frame (same order, same
+        // refusals), so route reports and armed values never share this frame
+        // with the external preparation call below.
+        let actual = service_routes(memory, rx, &config)?;
         let request = DeadlineServiceRequest { configuration: config, routes: actual,
             binding_name, binding_version, shared, tx, rx, reports };
         let mut worker = StartupWorker { service: init.prepare_deadline_service(memory, request)? };
@@ -307,18 +416,7 @@ impl PreparedTiming {
             Ok(j) => j,
             Err(gap) => return Err(worker.service.refuse(gap)),
         };
-        for (route, input) in rx.iter().zip(actual) {
-            if let Some(monitor_config) = timing::monitor_config(input).map_err(timing::startup_error)? {
-                let mut report = DeadlineTimingReport::qualified(monitor_config, j)
-                    .map_err(timing::startup_error)?;
-                report.requested_j_ns = config.requested_j_ns;
-                let value = memory.place(ArmedDeadline {
-                    monitor: DeadlineMonitor::try_new(monitor_config, 0).ok_or(
-                        StartupError::InvalidConfig("deadline PAL requires lock-free host wide atomics supported by this CPU"))?, report,
-                })?;
-                pending.push(PendingMonitor { route: *route, value })?;
-            }
-        }
+        place_monitors(memory, rx, actual, config.requested_j_ns, j, &mut pending)?;
         Ok(Self { worker: Some(worker), pending })
     }
 

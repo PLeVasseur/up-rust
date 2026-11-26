@@ -24,9 +24,16 @@
 //! been compiled for or run on a real target (see `qnx.rs`).
 
 pub(crate) mod atomic;
+pub mod context;
 pub(crate) mod exclusion;
 pub(crate) mod progress;
 pub(crate) mod prepared;
+
+#[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))]
+#[doc(hidden)]
+pub mod mcu;
+#[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))]
+pub use mcu::Native;
 
 use crate::platform::atomic::AtomicU32;
 
@@ -117,7 +124,9 @@ pub enum PlatformOp {
     target_os = "linux",
     target_os = "macos",
     target_os = "nto",
-    target_os = "qnx"
+    target_os = "qnx",
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
 ))]
 pub static NATIVE: Native = Native;
 

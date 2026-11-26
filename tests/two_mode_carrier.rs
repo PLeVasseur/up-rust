@@ -447,6 +447,13 @@ fn a_carrier_dispatches_ingress_bytes_straight_to_the_egress() {
         Some(SendMode::Direct),
         "a carrier egress has no value slots"
     );
+    // RSR-05: both carrier directions forward frames; neither encodes nor
+    // decodes a value, and the direction is stated, not inferred.
+    for runtime in [&in_rt, &out_rt] {
+        let allocation = runtime.routes()[0].allocation;
+        assert_eq!(allocation.direction, up_rust_core::transport::WireDirection::Forward);
+        assert_eq!(allocation.values, up_rust_core::transport::DecodedValues::NotOwned);
+    }
 
     let frame = scripted_door_frame(&uri, 9);
     let metadata_ptr = frame.metadata.as_ptr() as usize;
@@ -783,10 +790,14 @@ fn r3_4_2_a_handoff_egress_sees_no_capacity_while_its_receiver_holds_every_buffe
     );
     assert!(CAPACITY_PROBE.set((out_rt, egress)).is_ok());
     assert_eq!(subscriber.try_recv().unwrap().expect("frame").id, 1);
+    // R5-01: the receive copies the frame inside the binding's call and runs no
+    // wire code there; the decode runs at the take, after the binding has its
+    // one buffer back, so the probe in `decode` now sees capacity. No caller
+    // code runs while the receive holds that buffer.
     assert_eq!(
         CAPACITY_SEEN.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "no capacity while the receive holds the route's one buffer"
+        2,
+        "the decode runs after the receive has returned the route's one buffer"
     );
     assert!(
         out_rt.has_capacity(egress),

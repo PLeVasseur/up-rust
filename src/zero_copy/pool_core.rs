@@ -482,7 +482,11 @@ impl PreparedTransportCore for PoolCore {
             .inner
             .pool
             .loan()
-            .map_err(|_| LoanError::PoolExhausted)?;
+            .map_err(|error| match error {
+                // Only proven exhaustion is reported as PoolExhausted.
+                PoolError::Exhausted => LoanError::PoolExhausted,
+                _ => LoanError::BindingFailed,
+            })?;
         debug_assert_eq!(slot.capacity(), self.inner.config.slot_bytes);
         Ok(PoolTx {
             inner: Arc::clone(&self.inner),

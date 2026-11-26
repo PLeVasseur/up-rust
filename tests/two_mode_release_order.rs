@@ -276,6 +276,11 @@ struct EncodedRig {
 }
 
 fn encoded_rig() -> EncodedRig {
+    encoded_rig_with(1)
+}
+
+/// As [`encoded_rig`], with a call table of `in_flight` slots.
+fn encoded_rig_with(in_flight: usize) -> EncodedRig {
     let bus = LendingBus::new();
     let a = TransportSetup::lending_in(
         &memory(),
@@ -287,7 +292,7 @@ fn encoded_rig() -> EncodedRig {
     let b = TransportSetup::lending_in(&memory(), bus.participant(2)).expect("setup");
     let client = RpcClient::<DoorState, DoorState>::on(&a, &entity("door", 1), method_uri())
         .wire(DoorWire)
-        .max_in_flight(1)
+        .max_in_flight(in_flight)
         .ttl(TTL)
         .build()
         .expect("client");
@@ -547,9 +552,13 @@ fn an_untaken_response_refuses_a_claim_from_another_thread() {
 }
 
 /// A native response stays in transport memory until its call is dropped, so the
-/// frame is disposed of by the release even though the response was taken.
+/// frame is disposed of by the release even though the response was taken. The
+/// release is native work, so it runs no caller hook (R5-01): the waker cell is
+/// reset without running the hook, and the async layer clears its own
+/// registration from its own context. The slot is still held until the release
+/// has finished.
 #[test]
-fn a_taken_native_response_keeps_the_slot_until_its_frame_and_waker_are_gone() {
+fn a_taken_native_response_keeps_the_slot_until_its_frame_is_gone() {
     let rig = native_rig();
     let call = native_taken_call(&rig);
     install_wake_hook(&call);
@@ -563,13 +572,7 @@ fn a_taken_native_response_keeps_the_slot_until_its_frame_and_waker_are_gone() {
     drop(call);
     let seen = disarm();
 
-    expect_events(
-        &seen,
-        &[
-            (Disposal::FrameDropped, REFUSED),
-            (Disposal::WakerCleared, REFUSED),
-        ],
-    );
+    expect_events(&seen, &[(Disposal::FrameDropped, REFUSED)]);
     assert!(
         kept.borrow().is_empty(),
         "no claim succeeded during the release"
@@ -630,11 +633,16 @@ fn a_call_with_no_response_refuses_a_claim_from_another_thread() {
     Rc::try_unwrap(claimant).ok().expect("one owner").finish();
 }
 
-/// A call dropped while its response is being delivered: the release returns at
-/// once, and the deliverer disposes of the frame and the waker, freeing the slot
-/// only after both. `MetadataReadInDelivery` is what drops the call.
+/// A call dropped while its response is being delivered by the transport-wide
+/// pump: the release returns at once and the pump, a pass that serves more than
+/// one route (CALLBACK-002), leaves the cleanup due instead of running the
+/// frame's destructor or the wake hook. The slot stays held, frame and
+/// registration included, until the route's own next operation (here a
+/// reservation) finishes the cleanup; a claim tried from inside that cleanup
+/// is refused, and the reservation gets the slot only after both disposals.
+/// `MetadataReadInDelivery` is what drops the call.
 #[test]
-fn a_call_dropped_during_delivery_leaves_the_slot_held_until_the_deliverer_is_done() {
+fn a_call_dropped_during_a_shared_delivery_leaves_its_cleanup_due_on_the_slot() {
     let rig = encoded_rig();
     let call = answered_call(&rig);
     install_wake_hook(&call);
@@ -653,8 +661,16 @@ fn a_call_dropped_during_delivery_leaves_the_slot_held_until_the_deliverer_is_do
         observed_claim(client.invoke(&door(3, 0)), &sink)
     });
     assert_eq!(rig.client_runtime.pump(), 1, "the response was delivered");
-    let seen = disarm();
+    let during_pump = EVENTS.with(|log| log.borrow().clone());
+    expect_events(&during_pump, &[(Disposal::MetadataReadInDelivery, Observed::NothingTried)]);
+    let counters = rig.client.response_counters();
+    assert_eq!(counters.carried, 1, "the delivery completed against the abandoned call");
+    assert_eq!(counters.refused, 0, "so the call really was dropped during delivery");
 
+    // The route's own reservation finishes the due cleanup first, then takes
+    // the slot it freed.
+    let next = rig.client.invoke(&door(4, 0));
+    let seen = disarm();
     expect_events(
         &seen,
         &[
@@ -663,30 +679,16 @@ fn a_call_dropped_during_delivery_leaves_the_slot_held_until_the_deliverer_is_do
             (Disposal::WakerCleared, REFUSED),
         ],
     );
-    assert!(
-        kept.borrow().is_empty(),
-        "no claim succeeded during the release"
-    );
-    let counters = rig.client.response_counters();
-    assert_eq!(
-        counters.carried, 1,
-        "the delivery completed against the abandoned call"
-    );
-    assert_eq!(
-        counters.refused, 0,
-        "so the call really was dropped during delivery"
-    );
-    let next = rig.client.invoke(&door(4, 0));
-    assert!(
-        next.is_ok(),
-        "the slot is free once the deliverer has finished"
-    );
+    assert!(kept.borrow().is_empty(), "no claim succeeded during the cleanup");
+    assert!(next.is_ok(), "the slot is free once its cleanup is done");
 }
 
-/// The same hand-off, with the claim tried by another thread while the deliverer
-/// is paused inside each disposal.
+/// The same hand-off, with the claim tried by another thread while the route's
+/// own reservation is paused inside each disposal of the due cleanup. The
+/// other thread is refused both times; once the reservation's call is dropped,
+/// the other thread claims the slot.
 #[test]
-fn a_call_dropped_during_delivery_refuses_a_claim_from_another_thread() {
+fn a_call_dropped_during_a_shared_delivery_refuses_a_claim_from_another_thread() {
     let rig = encoded_rig();
     let call = answered_call(&rig);
     install_wake_hook(&call);
@@ -703,6 +705,7 @@ fn a_call_dropped_during_delivery_refuses_a_claim_from_another_thread() {
         on_disposal.claim()
     });
     assert_eq!(rig.client_runtime.pump(), 1, "the response was delivered");
+    let next = rig.client.invoke(&door(4, 0));
     let seen = disarm();
 
     expect_events(
@@ -713,10 +716,55 @@ fn a_call_dropped_during_delivery_refuses_a_claim_from_another_thread() {
             (Disposal::WakerCleared, REFUSED),
         ],
     );
+    assert!(next.is_ok(), "the route's own reservation took the slot it cleaned");
+    drop(next);
     assert_eq!(
         claimant.claim(),
         Observed::Claimed,
-        "the other thread can claim the slot once the deliverer has finished",
+        "the other thread can claim the slot once that call is dropped",
     );
     Rc::try_unwrap(claimant).ok().expect("one owner").finish();
+}
+
+/// On a route's own pass the deliverer still finishes an abandoned call's
+/// cleanup at once: a call dropped while another call's poll delivers its
+/// response has its frame dropped and waker cleared inside that poll, the slot
+/// held until both, and a claim tried from inside each disposal refused.
+#[test]
+fn a_call_dropped_during_its_routes_own_delivery_is_cleaned_by_the_deliverer() {
+    let rig = encoded_rig_with(2);
+    let call = rig.client.invoke(&door(1, 0)).expect("first slot");
+    let mut other = rig.client.invoke(&door(2, 0)).expect("second slot");
+    let request = rig.server.try_recv().expect("receive").expect("a request");
+    let id = request.id;
+    request.respond(&door(id + 100, 1)).expect("respond");
+    install_wake_hook(&call);
+
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&kept);
+    let client = rig.client;
+    let mut pending_call = Some(call);
+    arm(move |event| {
+        if event == Disposal::MetadataReadInDelivery {
+            drop(pending_call.take().expect("the call"));
+            return Observed::NothingTried;
+        }
+        observed_claim(client.invoke(&door(3, 0)), &sink)
+    });
+    // The other call's poll pulls its own route and delivers the first call's
+    // response: a route-own pass.
+    let polled = other.try_response();
+    let seen = disarm();
+    expect_events(
+        &seen,
+        &[
+            (Disposal::MetadataReadInDelivery, Observed::NothingTried),
+            (Disposal::FrameDropped, REFUSED),
+            (Disposal::WakerCleared, REFUSED),
+        ],
+    );
+    assert!(kept.borrow().is_empty(), "no claim succeeded during the release");
+    assert!(matches!(polled, Ok(None)), "the other call is still outstanding");
+    let next = rig.client.invoke(&door(4, 0));
+    assert!(next.is_ok(), "the slot is free once the deliverer has finished");
 }

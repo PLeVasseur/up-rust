@@ -765,7 +765,9 @@ impl LendingRuntime for RunningLender {
         let mut state = lock(&self.shared.state);
         let index = Self::route_index(&state, self.participant.peer_id, route)
             .ok_or(LoanError::InvalidRoute)?;
-        let tx = state.tx.get_mut(index).ok_or(LoanError::InvalidRoute)?;
+        // The route resolved; a missing table entry is this double's own
+        // inconsistency, not an invalid route (LOANERROR-COMMON).
+        let tx = state.tx.get_mut(index).ok_or(LoanError::BindingFailed)?;
         if layout.metadata_len > tx.metadata_capacity
             || layout.payload_len.unwrap_or(0) > tx.payload_capacity
             || layout.payload_alignment > tx.alignment
@@ -773,10 +775,12 @@ impl LendingRuntime for RunningLender {
             return Err(LoanError::SlotTooSmall);
         }
         let slot_index = tx.free.pop().ok_or(LoanError::PoolExhausted)?;
+        // A free index outside the slot table is the double's own inconsistency
+        // (only proven exhaustion is PoolExhausted; the route is valid).
         let slot = tx
             .slots
             .get_mut(slot_index)
-            .ok_or(LoanError::InvalidRoute)?;
+            .ok_or(LoanError::BindingFailed)?;
         slot.metadata_len = layout.metadata_len;
         slot.payload_len = layout.payload_len;
         slot.published_payload = None;

@@ -25,6 +25,23 @@ pub use up_rust_core::memory;
 /// Fixed startup-region implementation shared by independent providers.
 pub mod fixed;
 
+/// The vocabulary a provider built on this crate uses to declare its own
+/// allocation domain (`req~ssr-heap-declared~3`, PAIR-06), and the guarantee
+/// names a declared policy is read against, re-exported from the core so such
+/// a provider needs no second SDK dependency.
+///
+/// A provider for another target or configuration names its own domain in a
+/// `static` [`ResourcePolicy`](policy::ResourcePolicy) and links the policy
+/// of the allocator it builds on, such as
+/// [`FIXED_STARTUP_ALLOCATOR_POLICY`](fixed::FIXED_STARTUP_ALLOCATOR_POLICY),
+/// with `through`. A wire or binding that allocates through the provider then
+/// links the provider's policy. Every such statement is a declaration and
+/// never evidence: route reports show it as `Declared` at most.
+pub mod policy {
+    pub use up_rust_core::transport::resource::*;
+    pub use up_rust_core::transport::{GuaranteeState, ValueGuarantee};
+}
+
 /// Constructs a vector with fallible initial capacity using the explicit allocator.
 ///
 /// Rust 1.100 stabilizes `Vec::new_in`, while `try_with_capacity_in` is still

@@ -182,6 +182,85 @@ pub enum RuntimeHeap {
     Middleware(&'static RuntimePermit),
 }
 
+/// Whether destroying a decoded value, and releasing what it owns, can wait,
+/// as a [`CleanupDeclaration`] states it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ReleaseWait {
+    /// The declaration states that the destruction takes no lock that can wait
+    /// behind other work and no other blocking step, on every thread that may run it.
+    CannotWait,
+    /// The declaration states that the destruction can wait for the named
+    /// dependency, such as the lock of an allocation domain. Ordinary use admits
+    /// this; it contradicts a requested
+    /// [`ValueGuarantee::NonWaitingRelease`](crate::transport::ValueGuarantee::NonWaitingRelease).
+    MayWait {
+        /// The dependency it can wait for.
+        dependency: &'static str,
+    },
+}
+
+/// A wire maintainer's declaration about destroying each value of one decoded
+/// type and releasing what it owns (`req~ssr-heap-slot-types~2`).
+///
+/// It states that the destruction cannot panic or abort, names the
+/// allocation domain its releases go to, and says whether it can wait. It is
+/// optional: a serialized route admits an owning decoded type, such as one
+/// holding a `String`, `Vec` or nested message, without any declaration, and
+/// destroys each value exactly once with the effects the wire's decode heap
+/// class declares. A supplied declaration is shown in the route report as that
+/// wire's own.
+///
+/// A declaration is a safe value from caller-provided code, not evidence. The
+/// SDK never treats it as proof: it cannot make a requested
+/// [`ValueGuarantee`](crate::transport::ValueGuarantee) established, and no
+/// memory-safety argument relies on it. Setup checks only that it names
+/// exactly the route's decoded type (by `TypeId`) and the wire's identity, and
+/// refuses an inconsistent declaration by name. Acceptance reviews the material
+/// it cites, never its presence (`[conv.anti-gullibility]`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct CleanupDeclaration {
+    type_id: core::any::TypeId,
+    /// The decoded type, for refusals and reports.
+    pub value_type: &'static str,
+    /// The wire whose decoded values the declaration covers.
+    pub wire: WireIdentity,
+    /// The allocation domain the value's releases go to, as the declaration names it.
+    pub provider: &'static str,
+    /// Whether the destruction can wait, and for what, as declared.
+    pub release: ReleaseWait,
+    /// Where the maintainer keeps the supporting material: exact source,
+    /// toolchain, target and configuration. Not verified by the SDK.
+    pub record: &'static str,
+}
+
+impl CleanupDeclaration {
+    /// A declaration for values of `T` decoded through the wire identified by `wire`.
+    #[must_use]
+    pub fn for_type<T: 'static>(
+        wire: WireIdentity,
+        provider: &'static str,
+        release: ReleaseWait,
+        record: &'static str,
+    ) -> Self {
+        Self {
+            type_id: core::any::TypeId::of::<T>(),
+            value_type: core::any::type_name::<T>(),
+            wire,
+            provider,
+            release,
+            record,
+        }
+    }
+
+    /// Whether this declaration names exactly `T`.
+    #[must_use]
+    pub fn covers<T: 'static>(&self) -> bool {
+        self.type_id == core::any::TypeId::of::<T>()
+    }
+}
+
 /// The identity a message type travels under.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WirePayloadIdentity {
@@ -313,7 +392,11 @@ impl WireInfo {
 
     /// Heap class of the full decoded-value lifecycle: init_slot (including
     /// runtime reinitialization), decode/replacement, and destruction on error or
-    /// release. This declaration is not a panic/OOM proof.
+    /// release. A type that owns heap, such as a `String`, declares `Allocates`
+    /// here even if its decode body allocates nothing, because destroying or
+    /// replacing it can free. Drop glue alone neither requires nor rules out
+    /// `None`: a destructor that only updates a counter frees nothing. This
+    /// declaration is not a panic/OOM proof.
     #[must_use]
     pub const fn decode_heap(&self) -> RuntimeHeap {
         self.decode_heap
@@ -359,6 +442,40 @@ pub trait Wire<T>: Send + Sync + 'static {
         bytes: &[u8],
         into: &mut T,
     ) -> Result<(), WireError>;
+
+    /// This wire maintainer's optional [`CleanupDeclaration`] for destroying
+    /// each decoded `T`.
+    ///
+    /// Consulted once at setup, only when `T` has drop glue and the route
+    /// decodes through this wire. The default, `None`, declares nothing, and an
+    /// ordinary serialized route still admits `T`. A declaration must name
+    /// exactly `T` and this wire's identity; an inconsistent one is refused by
+    /// name. No declaration establishes a requested
+    /// [`ValueGuarantee`](crate::transport::ValueGuarantee).
+    fn cleanup_declaration(&self) -> Option<CleanupDeclaration> {
+        None
+    }
+
+    /// This wire maintainer's optional resource and failure policy for the
+    /// wire's own operations in `direction` (`req~ssr-heap-declared~3`):
+    /// encoding, or initializing, decoding and replacing values, and what they
+    /// allocate and release. It names the allocation domain and, with
+    /// [`ResourcePolicy::through`](crate::transport::ResourcePolicy::through),
+    /// the provider policy it allocates through.
+    ///
+    /// Read once at setup for each route that uses this wire in that
+    /// direction, and shown in the route report as the wire's own. The
+    /// default, `None`, declares nothing: every fact is unknown and ordinary
+    /// use is still admitted. A policy is a disclosure, never evidence: it
+    /// cannot make a required guarantee established, and no memory-safety
+    /// argument relies on it.
+    fn resource_policy(
+        &self,
+        direction: crate::transport::WireDirection,
+    ) -> Option<&'static crate::transport::ResourcePolicy> {
+        let _ = direction;
+        None
+    }
 }
 
 /// How a wire carries a message: [`Encoded`] or [`InPlace`]. Sealed.
@@ -401,11 +518,18 @@ pub trait RoleWire<T: 'static, M: WireMode>:
     #[doc(hidden)]
     fn __describe(&self) -> Result<WireInfo, &'static str>;
 
+    /// This wire as a decoder of `T`, before it is placed, so setup can decide
+    /// admission before it takes the wire. `None` for native in-place carriage.
+    #[doc(hidden)]
+    fn __as_wire(&self) -> Option<&dyn Wire<T>>;
+
+    /// Places this wire for the rest of the process, or returns it untouched
+    /// with the refusal. Never destroys it.
     #[doc(hidden)]
     fn __place(
         self,
         memory: &crate::memory::StartupMemory,
-    ) -> Result<RoleWireKind<T>, crate::memory::StartupError>
+    ) -> Result<RoleWireKind<T>, crate::memory::Refused<Self>>
     where
         Self: Sized;
 }
@@ -422,11 +546,18 @@ impl<T: 'static, W: Wire<T>> RoleWire<T, Encoded> for W {
         Ok(self.describe())
     }
 
+    fn __as_wire(&self) -> Option<&dyn Wire<T>> {
+        Some(self)
+    }
+
     fn __place(
         self,
         memory: &crate::memory::StartupMemory,
-    ) -> Result<RoleWireKind<T>, crate::memory::StartupError> {
-        let placed: &'static mut W = memory.place(self)?;
+    ) -> Result<RoleWireKind<T>, crate::memory::Refused<W>> {
+        // The wire value is caller code that may need dropping. `try_place`
+        // returns it untouched on refusal, so this setup step never runs its
+        // destructor (OP-35b); the role builder hands it back to its caller.
+        let placed: &'static mut W = memory.try_place(self)?;
         Ok(RoleWireKind::Encoded(&*placed))
     }
 }
@@ -436,10 +567,14 @@ impl<T: StablePayload> RoleWire<T, InPlace> for NativeWire {
         self.info::<T>()
     }
 
+    fn __as_wire(&self) -> Option<&dyn Wire<T>> {
+        None
+    }
+
     fn __place(
         self,
         _memory: &crate::memory::StartupMemory,
-    ) -> Result<RoleWireKind<T>, crate::memory::StartupError> {
+    ) -> Result<RoleWireKind<T>, crate::memory::Refused<Self>> {
         Ok(RoleWireKind::InPlace)
     }
 }
@@ -471,11 +606,20 @@ pub trait RpcRoleWire<Req: 'static, Resp: 'static, M: WireMode>:
     #[doc(hidden)]
     fn __describe(&self) -> Result<(WireInfo, WireInfo), &'static str>;
 
+    /// This wire as the request and response decoders, before it is placed, so
+    /// setup can decide admission before it takes the wire. `None` for native
+    /// in-place carriage.
+    #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
+    fn __as_wires(&self) -> Option<(&dyn Wire<Req>, &dyn Wire<Resp>)>;
+
+    /// Places this wire for the rest of the process, or returns it untouched
+    /// with the refusal. Never destroys it.
     #[doc(hidden)]
     fn __place(
         self,
         memory: &crate::memory::StartupMemory,
-    ) -> Result<RpcWireKind<Req, Resp>, crate::memory::StartupError>
+    ) -> Result<RpcWireKind<Req, Resp>, crate::memory::Refused<Self>>
     where
         Self: Sized;
 }
@@ -499,11 +643,16 @@ impl<Req: 'static, Resp: 'static, W: Wire<Req> + Wire<Resp>> RpcRoleWire<Req, Re
         Ok((Wire::<Req>::describe(self), Wire::<Resp>::describe(self)))
     }
 
+    fn __as_wires(&self) -> Option<(&dyn Wire<Req>, &dyn Wire<Resp>)> {
+        Some((self, self))
+    }
+
     fn __place(
         self,
         memory: &crate::memory::StartupMemory,
-    ) -> Result<RpcWireKind<Req, Resp>, crate::memory::StartupError> {
-        let placed: &'static W = memory.place(self)?;
+    ) -> Result<RpcWireKind<Req, Resp>, crate::memory::Refused<W>> {
+        // As in `RoleWire::__place`: a refusal returns the wire untouched.
+        let placed: &'static W = memory.try_place(self)?;
         Ok(RpcWireKind::Encoded {
             type_id: core::any::TypeId::of::<W>(),
             request: placed,
@@ -517,10 +666,14 @@ impl<Req: StablePayload, Resp: StablePayload> RpcRoleWire<Req, Resp, InPlace> fo
         Ok((self.info::<Req>()?, self.info::<Resp>()?))
     }
 
+    fn __as_wires(&self) -> Option<(&dyn Wire<Req>, &dyn Wire<Resp>)> {
+        None
+    }
+
     fn __place(
         self,
         _memory: &crate::memory::StartupMemory,
-    ) -> Result<RpcWireKind<Req, Resp>, crate::memory::StartupError> {
+    ) -> Result<RpcWireKind<Req, Resp>, crate::memory::Refused<Self>> {
         Ok(RpcWireKind::InPlace)
     }
 }

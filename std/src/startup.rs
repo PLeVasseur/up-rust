@@ -18,9 +18,11 @@
 //! initialization/runtime boundary; this source does not bypass sealing.
 
 use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use up_rust_core::memory::{
-    FixedVec, FixedVecIter, MemoryReport, RegionSource, StartupError, StartupMemory, StartupRegion,
+    FixedVec, FixedVecIter, MemoryAccounting, MemoryReport, Refused, RegionSource, StartupError,
+    StartupMemory, StartupRegion,
 };
 
 /// Minimum region size: small startup placements share one allocation.
@@ -30,13 +32,86 @@ const DEFAULT_REGION_BYTES: usize = 256 * 1024;
 ///
 /// Allocation failure reported by the global allocator, or capacity overflow,
 /// returns `None`. No backing allocation is reclaimed after a region is issued.
-/// Actual allocator capacity can exceed the returned slice length; those excess
-/// bytes remain retained too. `MemoryReport` counts only regions linked into
-/// the startup-memory chain. It excludes allocations abandoned when concurrent
-/// growth loses the linking race, unused Vec capacity, and allocator overhead;
-/// it is not a report of the allocator's complete physical footprint.
+///
+/// What each figure measures (`req~ssr-memory-computable~3`):
+/// - [`StartupMemory::accounting`] counts the regions linked into one memory:
+///   logical capacity, bytes used and SDK bookkeeping. Core links a region
+///   obtained by a growth that lost a concurrent linking race after the
+///   winner, so such a region is usable, counted capacity, not abandoned.
+/// - [`LeakedHeapRegions::retained`] counts, process-wide, every region this
+///   source issued and the allocation capacity it retains for each, which can
+///   exceed the slice it returned.
+/// - Neither measures the global allocator's own metadata or the physical
+///   footprint; those belong to the allocator and platform.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LeakedHeapRegions;
+
+/// What [`LeakedHeapRegions`] has issued and retains for the life of the
+/// process, counted when each region is issued. Atomic counters read without
+/// allocation; each field is an independent observation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct RetainedHeap {
+    /// Regions issued.
+    pub regions: usize,
+    /// Total length of the slices issued: what a startup memory can link.
+    pub issued_bytes: usize,
+    /// Total capacity of the retained allocations backing them; the
+    /// allocator's own metadata is not included. Once every issue has finished
+    /// counting, this is at least `issued_bytes`. Fields are sampled
+    /// independently, so a read concurrent with an issue can see one figure
+    /// updated before the other, and the relation need not hold for that read.
+    pub retained_bytes: usize,
+}
+
+static ISSUED_REGIONS: AtomicUsize = AtomicUsize::new(0);
+static ISSUED_BYTES: AtomicUsize = AtomicUsize::new(0);
+static RETAINED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Saturating add on a monotone counter; a lost update under contention
+/// retries, it never wraps or panics.
+fn count(counter: &AtomicUsize, amount: usize) {
+    let _ = counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+        Some(value.saturating_add(amount))
+    });
+}
+
+impl LeakedHeapRegions {
+    /// Every region issued so far in this process and the capacity retained for it.
+    #[must_use]
+    pub fn retained(&self) -> RetainedHeap {
+        RetainedHeap {
+            regions: ISSUED_REGIONS.load(Ordering::Acquire),
+            issued_bytes: ISSUED_BYTES.load(Ordering::Acquire),
+            retained_bytes: RETAINED_BYTES.load(Ordering::Acquire),
+        }
+    }
+}
+
+/// The declared policy of [`LeakedHeapRegions`] for setup's requests, as this
+/// crate's source states it (`req~ssr-heap-declared~3`). A request reserves
+/// through the installed global allocator with `Vec::try_reserve_exact`, which
+/// returns a refusal rather than calling the allocation-error handler, and
+/// never frees: every region is retained for the process. Whether that global
+/// allocator itself waits on a lock, or ends the process on exhaustion as
+/// `GlobalAlloc`'s contract permits, depends on which allocator the binary
+/// installs, so both stay unknown. A disclosure, not evidence.
+pub static LEAKED_HEAP_REGIONS_POLICY: up_rust_core::transport::ResourcePolicy = {
+    use up_rust_core::transport::{
+        Contexts, Failure, ReleaseWaiting, RequestLimits, Resizing, ResourcePolicy, Retention,
+    };
+    ResourcePolicy::undeclared(
+        "up-rust-std LeakedHeapRegions: the installed global allocator, retained",
+        "depends on the global allocator the binary installs, which std does not name",
+    )
+    .with_requests(RequestLimits::layout_only())
+    .with_release(ReleaseWaiting::Never)
+    .with_failure(Failure::Never)
+    .with_contexts(Contexts::SetupOnly)
+    .with_retention(Retention::RetainedForever)
+    .with_resizing(Resizing::NotSupported)
+    .with_record("std/src/startup.rs: LeakedHeapRegions::region")
+};
 
 impl RegionSource for LeakedHeapRegions {
     /// # Safety-usable invariant
@@ -56,10 +131,19 @@ impl RegionSource for LeakedHeapRegions {
         for _ in 0..len {
             bytes.push(MaybeUninit::uninit());
         }
+        let retained = bytes.capacity();
         // Vec::leak consumes the sole owner and does not shrink or reallocate
         // (documented since Rust 1.57; this crate's MSRV is 1.88). The element
         // type has no borrowed data, so the returned borrow may be static.
-        Some(bytes.leak())
+        let region = bytes.leak();
+        count(&ISSUED_REGIONS, 1);
+        count(&ISSUED_BYTES, region.len());
+        count(&RETAINED_BYTES, retained);
+        Some(region)
+    }
+
+    fn policy(&'static self) -> Option<&'static up_rust_core::transport::ResourcePolicy> {
+        Some(&LEAKED_HEAP_REGIONS_POLICY)
     }
 }
 
@@ -81,6 +165,24 @@ pub fn heap_startup_memory() -> Result<StartupMemory, StartupError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_counts_every_issued_region_and_core_counts_what_it_linked() {
+        let before = LEAKED_HEAP_REGIONS.retained();
+        let memory = heap_startup_memory().unwrap();
+        let after = LEAKED_HEAP_REGIONS.retained();
+        // Process-wide counters: other tests may issue regions concurrently.
+        assert!(after.regions > before.regions);
+        assert!(after.issued_bytes - before.issued_bytes >= DEFAULT_REGION_BYTES);
+        assert!(after.retained_bytes - before.retained_bytes >= DEFAULT_REGION_BYTES);
+        let accounting = memory.accounting();
+        // The first request adds header/chain alignment slack to the minimum.
+        assert_eq!(accounting.regions, 1);
+        assert!(accounting.capacity >= DEFAULT_REGION_BYTES, "{accounting:?}");
+        assert!(after.issued_bytes - before.issued_bytes >= accounting.capacity);
+        assert!(accounting.overhead > 0);
+        assert_eq!(accounting.used, accounting.overhead, "only SDK bookkeeping so far");
+    }
 
     #[test]
     fn zero_request_returns_the_documented_minimum() {

@@ -35,9 +35,9 @@ use crate::frame::header::{UFrameHeaderError, WrittenHeader};
 use crate::ucode::UCode;
 use crate::wire::WireError;
 
-mod decoded;
-mod deadline_monitor;
-mod deadline_service;
+pub(crate) mod decoded;
+pub(crate) mod deadline_monitor;
+pub(crate) mod deadline_service;
 mod deadline_timing;
 pub use deadline_service::{DeadlineServiceEntry, DeadlineServiceRequest, PreparedDeadlineService};
 pub use deadline_timing::{ArrivalTiming, CounterReadContract, DeadlineConfiguration, DeadlineTimingReport,
@@ -59,6 +59,7 @@ pub mod inbound;
 pub mod mode;
 pub mod qos;
 pub mod report;
+pub mod resource;
 pub mod rpc;
 pub mod slots;
 pub mod pool;
@@ -70,6 +71,15 @@ pub use strict::{RouteView, SetupCheck, TransportView};
 
 #[cfg(test)]
 pub(crate) mod tests;
+/// Unit-fixture-only access for actual worker qualification (lib unit tests
+/// only). No production hook or public timing-admission bypass is exported.
+/// Kept out of `tests.rs`, which core's integration targets also include by
+/// path, where `super::` names their own crate root (TEST-PRE-001).
+#[cfg(test)]
+pub(crate) mod test_access {
+    pub(crate) use super::{deadline_monitor::MonitorConfig, deadline_timing::ArmedDeadline,
+        metadata::CoherentDeadline};
+}
 
 pub use receive_budget::ReceiveBudget;
 pub use binding::{
@@ -84,7 +94,10 @@ pub use envelope::{
     CustomEnvelope, Envelope, NATIVE_ENVELOPE_HEADER_LEN, NATIVE_ENVELOPE_MAGIC,
     NATIVE_ENVELOPE_VERSION,
 };
-pub use error::{CallError, ReceiveError, RouteDirection, RouteName, StartupError};
+pub use error::{
+    BuildRefused, CallError, InputDisposition, ReceiveError, RouteDirection, RouteName,
+    SetupDisposition, SetupRefused, SetupUsability, StartupError,
+};
 pub use frame::{RetainedFrame, RETAINED_FRAME_ALIGN, RETAINED_FRAME_CAPACITY};
 pub use inbound::{Received, TypedInbound};
 pub use mode::{
@@ -94,7 +107,16 @@ pub use mode::{
 pub use qos::{
     check_qos, Deadline, Overflow, Qos, QosRefused, QosSetting, QosSupport, Reliability, SendReport,
 };
-pub use report::{DeadlineReport, RouteCounterDelta, RouteCounters, RouteId, RouteReport, SendMode};
+pub use report::{
+    Contributor, ContributorState, Contributors, DeadlineReport, DecodedValues, GuaranteeBasis,
+    GuaranteeCounts, GuaranteeState, GuaranteeSummary, ProviderPolicy, RouteAllocation,
+    RouteCounterDelta, RouteCounters, RouteGuarantee, RouteId, RouteReport, SendMode,
+    ValueGuarantee, ValueGuarantees, WireDirection, WireHeap,
+};
+pub use resource::{
+    BindingResources, Contexts, Exhaustion, Failure, FrameRelease, PolicyFact, ReleaseWaiting,
+    RequestLimits, ResourcePolicy, Resizing, Retention, Waiting,
+};
 pub use rpc::{Call, CallTable, Reply};
 pub use waiver::{Deviation, DeviationKind, HeapOperation, RuntimePermit, RuntimeWaiver};
 pub use wake::RouteWake;
@@ -210,6 +232,11 @@ pub enum LoanError {
     SlotTooSmall,
     /// The route is closed or belongs to a different core instance.
     InvalidRoute,
+    /// The route and layout are valid, but the binding could not supply storage
+    /// for a binding-specific reason without demonstrating that every slot is
+    /// in use. Not exhaustion (`PoolExhausted`), retirement or a route/layout
+    /// refusal; retrying is not implied to succeed. Maps to `UCode::Internal`.
+    BindingFailed,
 }
 
 impl fmt::Display for LoanError {
@@ -219,6 +246,7 @@ impl fmt::Display for LoanError {
             Self::PoolExhausted => f.write_str("transmit pool is exhausted"),
             Self::SlotTooSmall => f.write_str("transmit slot is too small"),
             Self::InvalidRoute => f.write_str("route is not owned by this core"),
+            Self::BindingFailed => f.write_str("binding could not supply transmit storage"),
         }
     }
 }
@@ -288,6 +316,12 @@ pub enum SendError {
     WireNotAdmitted,
     /// The wall clock could not be read, so the frame's expiry cannot be judged.
     ClockUnavailable,
+    /// Called from caller code that the SDK is running inside native work
+    /// (a binding method, an in-place initializer, a mixed route's wire, a
+    /// frame destructor or a platform call): a serialized or carrier send there
+    /// would do work the native rule forbids (R5-01). Nothing was sent or
+    /// encoded. Send from outside that native operation.
+    InsideNativeWork,
 }
 
 impl SendError {
@@ -314,10 +348,19 @@ impl SendError {
     pub fn code(&self) -> UCode {
         match self {
             Self::PartialHandoff { .. } => self.cause().code(),
-            Self::PoolRetired | Self::Loan(LoanError::PoolRetired) => UCode::FailedPrecondition,
-            Self::SlotsExhausted | Self::Busy | Self::PayloadTooLarge | Self::Loan(_) => {
+            // A closed, foreign or invalid route is a precondition failure, not
+            // exhausted capacity (RSR-09); retrying the same route cannot succeed.
+            Self::PoolRetired
+            | Self::Loan(LoanError::PoolRetired | LoanError::InvalidRoute) => UCode::FailedPrecondition,
+            // Explicit loan variants, no wildcard: a new LoanError variant must
+            // be classified here. SlotTooSmall keeps its capacity meaning.
+            Self::SlotsExhausted
+            | Self::Busy
+            | Self::PayloadTooLarge
+            | Self::Loan(LoanError::PoolExhausted | LoanError::SlotTooSmall) => {
                 UCode::ResourceExhausted
             }
+            Self::Loan(LoanError::BindingFailed) => UCode::Internal,
             Self::Wire(_)
             | Self::EncodingNotAdmitted(_)
             | Self::Header(_)
@@ -333,6 +376,7 @@ impl SendError {
             Self::Rejected { code, .. } => *code,
             Self::TimedOut | Self::Expired | Self::ClockUnavailable => UCode::DeadlineExceeded,
             Self::Delivery | Self::IdGeneration => UCode::Internal,
+            Self::InsideNativeWork => UCode::FailedPrecondition,
         }
     }
 }
@@ -369,6 +413,9 @@ impl fmt::Display for SendError {
             Self::WireNotAdmitted => f.write_str("the wire is not admitted on this route"),
             Self::ClockUnavailable => {
                 f.write_str("the wall clock could not be read, so expiry cannot be judged")
+            }
+            Self::InsideNativeWork => {
+                f.write_str("a serialized or carrier send was refused inside native SDK work")
             }
         }
     }
@@ -518,3 +565,6 @@ impl<T> fmt::Debug for InitializedTx<T> {
         f.debug_struct("InitializedTx").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod deadline_cycle_tests;

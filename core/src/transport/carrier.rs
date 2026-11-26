@@ -77,9 +77,10 @@ use super::binding::{Flow, InboundFrame, PayloadBytes, PeerLossOutcome, PeerRef,
 use super::envelope::{AdmittedWire, Envelope, ParsedFrame};
 use super::error::{ReceiveError, RouteDirection, RouteName, StartupError};
 use super::frame::RetainedFrame;
-use super::inbound::{ByteRange, InboundDispatch, PeerTable, RxCommon};
+use super::inbound::{ByteRange, InboundDispatch, Pass, PeerTable, RxCommon};
 use super::mode::{
-    route_kind, route_name, EncodedFrame, Family, PassthroughFrame, TransportSetup, TxRoute,
+    carries_native_payload, route_kind, route_name, EncodedFrame, Family, PassthroughFrame,
+    TransportSetup, TxRoute,
 };
 use super::qos::{check_qos, Overflow, Qos, SendReport};
 use super::report::{add, Counters, RouteId, RouteReport};
@@ -866,6 +867,10 @@ impl InboundDispatch for CarrierInbound {
     }
 
     fn deliver_retained(&'static self, frame: RetainedFrame) -> Result<(), ReceiveError> {
+        self.deliver_retained_in(frame, Pass::Own)
+    }
+
+    fn deliver_retained_in(&'static self, frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError> {
         // SAFETY: local frame views are used only before the frame moves.
         // claim_for_push's unique raw pool index and C-owner geometry permit store.
         // Store Err completes cleanup before push. Success supplies initialized
@@ -920,7 +925,7 @@ impl InboundDispatch for CarrierInbound {
                     return Err(ReceiveError::SlotsExhausted);
                 }
             }
-            self.common.wake_waiters();
+            self.common.wake_waiters_in(pass);
             Ok(())
         }
     }
@@ -929,7 +934,7 @@ impl InboundDispatch for CarrierInbound {
         self.common.wake_waiters();
     }
 
-    fn peer_lost(&'static self, peer: PeerRef) -> PeerLossOutcome {
+    fn peer_lost(&'static self, peer: PeerRef, _pass: Pass) -> PeerLossOutcome {
         PeerLossOutcome::Applied {
             peer_removed: self.common.peers.forget_exact(peer),
             calls_failed: 0,
@@ -940,10 +945,6 @@ impl InboundDispatch for CarrierInbound {
 
     fn service(&'static self, now: Monotonic) -> usize {
         usize::from(self.common.check_deadline_at(now))
-    }
-
-    fn wake(&'static self) {
-        self.common.wake_waiters();
     }
 
     fn pull_limit(&self) -> usize {
@@ -977,7 +978,7 @@ impl InboundDispatch for CarrierInbound {
     fn pool_lifetime(&self) -> super::LifetimeState { self.free.lifetime() }
 
     fn report(&self) -> RouteReport {
-        self.common.report(self.slots.len(), 0)
+        self.common.report(self.slots.len(), 0, super::report::RouteAllocation::forward())
     }
 
     fn counters(&self) -> &Counters {
@@ -1416,6 +1417,50 @@ fn physical_address<'a>(
 }
 
 impl TransportSetup {
+    /// As [`Self::carrier_ingress`], for a route that requires `required` for
+    /// the whole route (`req~ssr-heap-guarantees~1`): the carried frames, the
+    /// binding's frames and allocation, each provider, the build and contexts.
+    ///
+    /// This revision has no supported configuration package to establish a
+    /// route guarantee, so a non-empty `required` is refused by name
+    /// ([`StartupError::RouteGuaranteeRefused`]) before anything is taken or
+    /// prepared; the setup stays usable. An empty set is exactly
+    /// [`Self::carrier_ingress`]. `CarrierRoute` keeps its fields, so existing
+    /// declarations are unaffected.
+    ///
+    /// # Errors
+    /// As [`Self::carrier_ingress`], and the route-guarantee refusal.
+    pub fn carrier_ingress_requiring(
+        &self,
+        route: &CarrierRoute<'_>,
+        required: super::ValueGuarantees,
+    ) -> Result<IngressRoute, StartupError> {
+        if let Some(error) = super::report::route_guarantee_refusal(required, || {
+            route_name(RouteDirection::Receive, route.kind, route.source_filter, route.sink_filter)
+        }) {
+            return Err(error);
+        }
+        self.carrier_ingress(route)
+    }
+
+    /// As [`Self::carrier_egress`], for a route that requires `required` for
+    /// the whole route; refused as [`Self::carrier_ingress_requiring`] is.
+    ///
+    /// # Errors
+    /// As [`Self::carrier_egress`], and the route-guarantee refusal.
+    pub fn carrier_egress_requiring(
+        &self,
+        route: &CarrierRoute<'_>,
+        required: super::ValueGuarantees,
+    ) -> Result<EgressRoute, StartupError> {
+        if let Some(error) = super::report::route_guarantee_refusal(required, || {
+            route_name(RouteDirection::Send, route.kind, route.source_filter, route.sink_filter)
+        }) {
+            return Err(error);
+        }
+        self.carrier_egress(route)
+    }
+
     /// Declares the receiving leg of a carrier route.
     ///
     /// # Errors
@@ -1423,6 +1468,10 @@ impl TransportSetup {
     /// a lending leg with no physical address, a QoS it cannot honor, or an empty
     /// wire set.
     pub fn carrier_ingress(&self, route: &CarrierRoute<'_>) -> Result<IngressRoute, StartupError> {
+        // An attempt of its own (R4-03): a carrier leg declared from inside a
+        // role build's callback marks only this scope as binding-prepared. A
+        // carrier takes no by-value input and publishes no refusal record.
+        let _attempt = self.begin_attempt();
         let name = route_name(
             RouteDirection::Receive,
             route.kind,
@@ -1461,7 +1510,7 @@ impl TransportSetup {
                 qos: route.qos,
                 native: false,
                 max_peers: route.max_peers,
-            })
+            }, carries_native_payload(false, admission.admitted))
             .map_err(|error| {
                 if let StartupError::Binding { reason, .. } = error {
                     carrier_refusal(self, &name, reason)
@@ -1491,7 +1540,7 @@ impl TransportSetup {
             prepared.heap,
             prepared.deviations,
             self.shared(),
-        );
+        ).with_binding_resources(prepared.resources);
         // A route parks at most `slots - 1` frames, so one slot stays free for the
         // frame being carried; a route of one slot parks the frame it holds.
         let max_parked = slots.saturating_sub(1).max(1);
@@ -1519,6 +1568,8 @@ impl TransportSetup {
     /// a lending leg with no physical address, a QoS it cannot honor, or
     /// `Overflow::Wait`: a carrier worker never blocks.
     pub fn carrier_egress(&self, route: &CarrierRoute<'_>) -> Result<EgressRoute, StartupError> {
+        // An attempt of its own (R4-03), as in `carrier_ingress`.
+        let _attempt = self.begin_attempt();
         let name = route_name(
             RouteDirection::Send,
             route.kind,
@@ -1555,7 +1606,7 @@ impl TransportSetup {
                 qos: route.qos,
                 native: false,
                 max_peers: 0,
-            })
+            }, carries_native_payload(false, admission.admitted))
             .map_err(|error| {
                 if let StartupError::Binding { reason, .. } = error {
                     carrier_refusal(self, &name, reason)
@@ -1587,6 +1638,8 @@ impl TransportSetup {
             envelope: admission.envelope,
             admitted: admission.admitted,
             wire_heap: &[],
+            // Carrier egress forwards frames; it encodes no value (RSR-05).
+            direction: super::mode::TxDirection::Forward,
             value_slots: None,
             scratch,
             max_payload_len: route.max_payload,
@@ -1601,6 +1654,7 @@ impl TransportSetup {
             counters: Counters::default(),
             heap: prepared.heap,
             deviations: prepared.deviations,
+            binding_resources: prepared.resources,
             lending,
             native: false,
             shared: self.shared(),

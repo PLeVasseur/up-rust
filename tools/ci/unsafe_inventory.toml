@@ -110,6 +110,12 @@ reason = "row:startup-region"
 
 [[site]]
 file = "core/src/memory.rs"
+item = "fresh::impl FreshRegion::link_after"
+text = "unsafe { &*existing }"
+reason = "row:startup-region"
+
+[[site]]
+file = "core/src/memory.rs"
 item = "impl FixedVec::as_slice"
 text = "unsafe { core::slice::from_raw_parts(self.slots.as_ptr().cast::<T>(), self.len) }"
 reason = "row:startup-memory"
@@ -140,26 +146,26 @@ reason = "row:startup-region"
 
 [[site]]
 file = "core/src/memory.rs"
-item = "impl StartupMemory::place"
-text = "unsafe { &mut *ptr.cast::<MaybeUninit<T>>() }"
-reason = "row:startup-memory"
-
-[[site]]
-file = "core/src/memory.rs"
-item = "impl StartupMemory::report"
-text = "unsafe { next.as_ref() }"
-reason = "row:startup-memory"
-
-[[site]]
-file = "core/src/memory.rs"
 item = "impl StartupMemory::reserve"
 text = "unsafe { &*current_ptr }"
 reason = "row:startup-memory"
 
 [[site]]
 file = "core/src/memory.rs"
+item = "impl StartupMemory::reserve_slot"
+text = "unsafe { &mut *ptr.cast::<MaybeUninit<T>>() }"
+reason = "row:startup-memory"
+
+[[site]]
+file = "core/src/memory.rs"
 item = "impl StartupMemory::slice"
 text = "unsafe { core::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<T>>(), count) }"
+reason = "row:startup-memory"
+
+[[site]]
+file = "core/src/memory.rs"
+item = "impl StartupMemory::walk"
+text = "unsafe { next.as_ref() }"
 reason = "row:startup-memory"
 
 [[site]]
@@ -1138,7 +1144,7 @@ reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
-item = "impl CallTable::complete_copied"
+item = "impl CallTable::complete_copied_in"
 text = "unsafe { responses.slot_mut(index as u32) }"
 reason = "row:slot-tables"
 
@@ -1234,14 +1240,93 @@ reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
-item = "impl InboundDispatch for ClientResponses::deliver_retained"
+item = "impl ClientResponses::deliver_owned"
 text = "unsafe { &*bytes }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
-item = "impl InboundDispatch for ClientResponses::deliver_retained"
+item = "impl ClientResponses::deliver_owned"
 text = "unsafe { &*frame.metadata_ptr() }"
+reason = "row:slot-tables"
+
+# source4 (requirements-source-reconciliation-4) changed sites.
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::rpc_abandoned_shared_delivery_leaves_cleanup_due_and_own_cleanup_finishes_once"
+text = "unsafe { Call::from_reserved(table, responses, responses.common.shared, index) }"
+reason = "test-only: the test reserved this slot itself and builds its one Call over it, as RpcClient::reserve does"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::rpc_abandoned_shared_delivery_leaves_cleanup_due_and_own_cleanup_finishes_once"
+text = "unsafe { Call::<Scalar, InPlace>::from_reserved(table, responses, responses.common.shared, next) }"
+reason = "test-only: the test reserved this slot itself and builds its one Call over it, as RpcClient::reserve does"
+
+[[site]]
+file = "core/src/transport/decoded.rs"
+item = "initialize_noting"
+text = "unsafe { slot.get_or_init(wire) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound::next_ready"
+text = "unsafe { let budget = super::ReceiveBudget::new(self.pull_bound()); loop { if let Some(index) = self.pop_ready(context) { return Some(index); } if self.free.lifetime() == super::LifetimeState::Retired || self.common.shared.receive_fault(self.common.binding_route).is_some() { return None; } if budget.remaining() == 0 { self.common.wake_waiters(); return None; } if self.common.shared.pump_route_bounded(self.common.binding_route, self, 1, &budget, Pass::Own) == 0 { return self.pop_ready(context); } } }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/route_guarantee_tests.rs"
+item = "impl PlatformInit for SteppingClock"
+text = "unsafe fn prefault(&self, _: *mut u8, _: usize) -> Result<(), PlatformError>"
+reason = "test-only: a test platform's prefault touches no caller memory"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn finish_delivery(&self, index: usize, slot: &CallSlot, state: u64, pass: Pass)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::finish_delivery"
+text = "unsafe { if slot.metadata.compare_state(with_phase(state, DELIVERING), with_phase(state, COMPLETE)).is_ok() { match pass { Pass::Own => slot.wake.wake(), Pass::Shared => slot.wake.defer() } return; } if pass == Pass::Shared { self.due.fetch_add(1, Ordering::AcqRel); if slot.metadata.compare_state(with_phase(state, ABANDONED), with_phase(state, CLEANUP_DUE)).is_ok() { return; } self.due.fetch_sub(1, Ordering::AcqRel); } self.drop_retained(slot); slot.wake.clear(); { self.finish_return(index as u32, slot, state) }; }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn complete_retained(&self, common: &RxCommon, delivering: (usize, u64), frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::complete_retained"
+text = "unsafe { self.finish_delivery(index, slot, state, pass) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::complete_copied_in"
+text = "unsafe { self.finish_delivery(index, slot, state, pass) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl ClientResponses::deliver_owned"
+text = "unsafe { self.table.complete_retained(&self.common, delivering, frame, pass) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::finish_due_cleanup"
+text = "unsafe { (*slot.frame.get()).assume_init_drop() }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::finish_due_cleanup"
+text = "unsafe { self.finish_return(index as u32, slot, releasing) }"
 reason = "row:slot-tables"
 
 [[site]]

@@ -4,6 +4,7 @@
 //! additionally requires the strong ownership anchor and owned vector/trap script.
 //! Automatic host selection does not establish bounded waiting or qualification.
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(up_rust_mcu_service_control)");
     if matches!(std::env::var("TARGET").as_deref(), Ok("aarch64-apple-darwin" | "aarch64-unknown-linux-gnu" | "x86_64-unknown-linux-gnu" | "x86_64-pc-windows-msvc")) {
         build_hpr3_atomic();
     }

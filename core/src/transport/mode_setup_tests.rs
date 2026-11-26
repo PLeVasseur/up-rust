@@ -28,6 +28,12 @@ fn add_rx_capacity_failure_keeps_report_and_dispatch_lengths() {
     let (route, reports, routes) = {
         let mut inner = setup.inner.borrow_mut();
         let route = *inner.rx.slice().first().require_fixture();
+        // A first table reservation holds exactly one entry, so give the report
+        // table a free entry (test-only duplicate report) before filling dispatch.
+        if inner.reports.len() == inner.reports.capacity {
+            let report = *inner.reports.slice().first().require_fixture();
+            inner.reports.push(&setup.memory, report).require_fixture();
+        }
         // Test-only setup geometry: duplicate immutable references fill the
         // dispatch table. No runtime/pool operation is reachable from this setup.
         while inner.rx.len() < inner.rx.capacity {
@@ -55,6 +61,12 @@ fn add_tx_capacity_failure_keeps_report_and_dispatch_lengths() {
     let (route, reports, routes) = {
         let mut inner = setup.inner.borrow_mut();
         let route = *inner.tx.slice().first().require_fixture();
+        // A first table reservation holds exactly one entry, so give the report
+        // table a free entry (test-only duplicate report) before filling dispatch.
+        if inner.reports.len() == inner.reports.capacity {
+            let report = *inner.reports.slice().first().require_fixture();
+            inner.reports.push(&setup.memory, report).require_fixture();
+        }
         // As in the RX control, only the unavailable dispatch-capacity boundary
         // is synthesized. No duplicate route is activated or executed.
         while inner.tx.len() < inner.tx.capacity {
@@ -68,4 +80,183 @@ fn add_tx_capacity_failure_keeps_report_and_dispatch_lengths() {
     let inner = setup.inner.borrow();
     assert_eq!(inner.reports.len(), reports);
     assert_eq!(inner.tx.len(), routes);
+}
+
+// Stack/arena repair: the first reservation holds one entry, growth then
+// doubles with at least 8, and relocation preserves every entry in order.
+#[test]
+fn grow_table_reserves_one_then_eight_and_relocates_in_order() {
+    static REGION: StartupRegion<{ 1 << 16 }> = StartupRegion::new();
+    let memory = REGION.claim().require_fixture();
+    let mut table = GrowTable::<u32>::new();
+    table.push(&memory, 10).require_fixture();
+    assert_eq!((table.len(), table.capacity), (1, 1));
+    for value in 11..=17 {
+        table.push(&memory, value).require_fixture();
+    }
+    assert_eq!((table.len(), table.capacity), (8, 8));
+    table.push(&memory, 18).require_fixture();
+    assert_eq!((table.len(), table.capacity), (9, 16));
+    assert_eq!(table.slice(), &[10, 11, 12, 13, 14, 15, 16, 17, 18]);
+    // A refused growth leaves the entries and capacity unchanged.
+    exhaust(&memory);
+    while table.len() < table.capacity { table.push(&memory, 0).require_fixture(); }
+    let before: [u32; 16] = table.slice().try_into().require_fixture();
+    assert!(table.push(&memory, 99).is_err());
+    assert_eq!(table.slice(), &before);
+    assert_eq!(table.capacity, 16);
+}
+
+// OP-35b: every `Result` refusal of a `try_` setup call hands the caller's
+// binding, builder or wire back untouched, so no destructor runs in setup;
+// the by-value calls drop it as documented ordinary destruction.
+mod setup_ownership {
+    use super::*;
+    use crate::transport::binding::{BindingRefusal, Capabilities, PreparedRoute, RouteKind};
+    use crate::transport::{BindingRoute, BuildRefused, QosSupport, RouteDeclaration, RuntimePort};
+    use crate::wire::{RuntimeHeap, Wire, WireInfo};
+    use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    /// A handoff binding that counts its destruction and can refuse recovery.
+    struct Counted {
+        drops: &'static AtomicUsize,
+        refuse_recovery: bool,
+        recovered: &'static AtomicUsize,
+    }
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, SeqCst);
+        }
+    }
+    impl BindingSetup for Counted {
+        type Running = NullHandoff;
+        fn name(&self) -> &'static str {
+            "counted"
+        }
+        fn capabilities(&self) -> Capabilities {
+            NullHandoff.capabilities()
+        }
+        fn qos_support(&self, kind: RouteKind) -> QosSupport {
+            NullHandoff.qos_support(kind)
+        }
+        fn recover_predecessor(&mut self) -> Result<(), BindingRefusal> {
+            self.recovered.fetch_add(1, SeqCst);
+            if self.refuse_recovery { Err(BindingRefusal("no predecessor")) } else { Ok(()) }
+        }
+        fn prepare_route(&mut self, _: &RouteDeclaration<'_>) -> Result<PreparedRoute, BindingRefusal> {
+            Ok(PreparedRoute::new(BindingRoute(0), RuntimeHeap::None))
+        }
+        fn into_running(self, _: RuntimePort) -> Result<NullHandoff, BindingRefusal> {
+            Ok(NullHandoff)
+        }
+    }
+
+    #[test]
+    fn a_refused_try_handoff_on_returns_the_binding_untouched() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        static RECOVERED: AtomicUsize = AtomicUsize::new(0);
+        // Sealed memory: refused before the binding is touched.
+        static SEALED: StartupRegion<{ 1 << 12 }> = StartupRegion::new();
+        let sealed = SEALED.claim().require_fixture();
+        let (handle, claim) = sealed.share_for_setup().require_fixture();
+        drop(claim);
+        let _ = sealed.seal();
+        let binding = Counted { drops: &DROPS, refuse_recovery: false, recovered: &RECOVERED };
+        let refused = TransportSetup::try_handoff_on(&handle, &CLOCK, binding).err().require_fixture();
+        assert!(matches!(refused.error(), StartupError::Memory(crate::memory::StartupError::RegionSealed)));
+        let binding = refused.into_value();
+        assert_eq!((DROPS.load(SeqCst), RECOVERED.load(SeqCst)), (0, 0), "untouched, not recovered");
+        // Exhausted memory: recovery ran, then every reservation is refused
+        // before the binding is taken.
+        static FULL: StartupRegion<{ 1 << 12 }> = StartupRegion::new();
+        let full = FULL.claim().require_fixture();
+        exhaust(&full);
+        let refused = TransportSetup::try_handoff_on(&full, &CLOCK, binding).err().require_fixture();
+        assert!(matches!(refused.error(), StartupError::Memory(_)), "{refused}");
+        let mut binding = refused.into_value();
+        assert_eq!((DROPS.load(SeqCst), RECOVERED.load(SeqCst)), (0, 1));
+        // A refused recovery returns it too.
+        binding.refuse_recovery = true;
+        static ROOM: StartupRegion<{ 1 << 14 }> = StartupRegion::new();
+        let room = ROOM.claim().require_fixture();
+        let refused = TransportSetup::try_handoff_on(&room, &CLOCK, binding).err().require_fixture();
+        assert!(matches!(refused.error(), StartupError::Binding { binding: "counted", .. }));
+        let mut binding = refused.into_value();
+        assert_eq!(DROPS.load(SeqCst), 0);
+        // The by-value call drops a refused binding: ordinary destruction.
+        assert!(TransportSetup::handoff_on(&room, &CLOCK, binding).is_err());
+        assert_eq!(DROPS.load(SeqCst), 1);
+        binding = Counted { drops: &DROPS, refuse_recovery: false, recovered: &RECOVERED };
+        let setup = TransportSetup::try_handoff_on(&room, &CLOCK, binding).require_fixture();
+        assert_eq!(DROPS.load(SeqCst), 1, "an admitted binding is placed, never dropped");
+        drop(setup);
+    }
+
+    /// A wire too large for the test region, counting its destruction.
+    struct Huge {
+        drops: &'static AtomicUsize,
+        _bulk: [u8; 1 << 13],
+    }
+    impl Drop for Huge {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, SeqCst);
+        }
+    }
+    impl Wire<u32> for Huge {
+        fn describe(&self) -> WireInfo {
+            TestWire { fail_encode: false }.describe()
+        }
+        fn encode(&self, value: &u32, out: &mut crate::wire::PayloadWriter<'_>) -> Result<(), crate::wire::WireError> {
+            TestWire { fail_encode: false }.encode(value, out)
+        }
+        fn init_slot<'s>(&self, slot: crate::wire::StartupSlot<'s, u32>) -> crate::wire::Ready<'s, u32> {
+            slot.write(0)
+        }
+        fn decode(
+            &self,
+            encoding: crate::uattributes::PayloadEncoding,
+            bytes: &[u8],
+            into: &mut u32,
+        ) -> Result<(), crate::wire::WireError> {
+            TestWire { fail_encode: false }.decode(encoding, bytes, into)
+        }
+    }
+
+    #[test]
+    fn a_refused_try_build_and_try_also_wire_return_the_wire_untouched() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        static REGION: StartupRegion<{ 1 << 12 }> = StartupRegion::new();
+        let memory = REGION.claim().require_fixture();
+        let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).require_fixture();
+        let huge = || Huge { drops: &DROPS, _bulk: [0; 1 << 13] };
+        let refused = Subscriber::<u32>::on(&setup, TestUri(1).get_resource_uri(0x8001))
+            .wire(huge())
+            .try_build::<crate::wire::Encoded>()
+            .err()
+            .require_fixture();
+        assert!(matches!(refused.error(), StartupError::Memory(_)));
+        let builder = refused.into_builder().require_fixture();
+        assert_eq!(DROPS.load(SeqCst), 0, "the refused wire came back untouched");
+        drop(builder);
+        assert_eq!(DROPS.load(SeqCst), 1, "its owner drops it, once");
+        let refused = Publisher::<u32>::on(&setup, &TestUri(1), 0x8002)
+            .wire(TestWire { fail_encode: false })
+            .try_also_wire(huge())
+            .err()
+            .require_fixture();
+        let (error, (_builder, wire)) = refused.into_parts();
+        assert!(matches!(error, StartupError::Memory(_)));
+        assert_eq!(DROPS.load(SeqCst), 1);
+        drop(wire);
+        assert_eq!(DROPS.load(SeqCst), 2);
+        // The infallible spelling drops the refused extra wire and defers the
+        // refusal to build.
+        let deferred = Publisher::<u32>::on(&setup, &TestUri(1), 0x8003)
+            .wire(TestWire { fail_encode: false })
+            .also_wire(huge());
+        assert_eq!(DROPS.load(SeqCst), 3);
+        let refused: BuildRefused<_> = deferred.try_build::<crate::wire::Encoded>().err().require_fixture();
+        assert!(matches!(refused.error(), StartupError::InvalidConfig("no startup memory for a wire")));
+        assert!(refused.into_builder().is_some(), "refused before placement");
+    }
 }

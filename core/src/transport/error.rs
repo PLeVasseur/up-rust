@@ -82,6 +82,95 @@ pub enum StartupError {
         /// The wire's named reason.
         wire: &'static str,
     },
+    /// The route required a value guarantee that is not established for its
+    /// decoded values (`req~ssr-heap-slot-types~3`). Ordinary use, without the
+    /// requirement, is unaffected; a declaration or label never establishes a
+    /// guarantee.
+    ///
+    /// Refused before the role takes anything (PAIR-05): before its wire is
+    /// placed, before any binding preparation and before any decoded value
+    /// exists, so a `try_build` returns the builder and its wire and the setup
+    /// stays usable. Already done by then: the wire's `describe`, each wire's
+    /// `cleanup_declaration` for a type with drop glue, and the placement of
+    /// those declarations, which stay in startup memory; an earlier
+    /// `also_wire` keeps its placed wires. A `RegionSource` asked for growth
+    /// and a wire's callbacks may run first; a panic there unwinds.
+    ValueGuaranteeRefused {
+        /// The refused route.
+        route: RouteName,
+        /// The decoded type.
+        value_type: &'static str,
+        /// The required guarantee.
+        guarantee: super::report::ValueGuarantee,
+        /// What is known about it instead.
+        state: super::report::GuaranteeState,
+    },
+    /// A wire's cleanup declaration does not match the route it was asked for:
+    /// it names another decoded type or another wire. Refused before the role
+    /// takes anything, as [`Self::ValueGuaranteeRefused`]. Declarations are
+    /// read and placed in wire order, so this can stop partway with the
+    /// earlier wires' declarations retained in startup memory; an inconsistent
+    /// declaration cannot be reported.
+    CleanupDeclarationInvalid {
+        /// The refused route.
+        route: RouteName,
+        /// The decoded type.
+        value_type: &'static str,
+        /// The wire whose declaration is inconsistent.
+        wire: &'static str,
+        /// What does not match.
+        reason: &'static str,
+    },
+    /// A native or mixed route would decode a type with drop glue. Such routes
+    /// admit only decoded types without drop glue: a sufficient restriction for
+    /// the native no-runtime-heap/free/panic rule, because the SDK cannot
+    /// establish what an arbitrary destructor does. Drop glue is not itself
+    /// heap use. Refused before the role takes anything, and before any
+    /// cleanup declaration is read.
+    NativeValueNeedsDrop {
+        /// The refused route.
+        route: RouteName,
+        /// The decoded type.
+        value_type: &'static str,
+    },
+    /// The route required a guarantee for the whole route
+    /// (`require_route_guarantee`) that is not established for it
+    /// (`req~ssr-heap-guarantees~1`). Names the contributor that blocks it.
+    ///
+    /// A route guarantee is established only by evidence that a supported
+    /// configuration package, or an explicit extension with evidence of its
+    /// own, binds to the message type, every wire and direction, the binding,
+    /// each provider and its dependencies, the build and the contexts. This
+    /// revision has none, so every such request is refused, before the role or
+    /// carrier takes anything: a `try_build` returns the builder and its wire,
+    /// and the setup stays usable. Ordinary use, without the requirement, is
+    /// unaffected.
+    RouteGuaranteeRefused {
+        /// The refused route.
+        route: RouteName,
+        /// The required guarantee.
+        guarantee: super::report::ValueGuarantee,
+        /// The contributor for which it is not established.
+        contributor: super::report::Contributor,
+        /// What is known about it for that contributor.
+        state: super::report::GuaranteeState,
+    },
+    /// The binding declared a frame release that setup cannot admit on this
+    /// route (`req~ssr-binding-frame-drop~5`, `req~ssr-release-lease-drop~4`):
+    /// a deferred return, whose pending cleanup this revision cannot establish
+    /// to be isolated, on any route whatever it requires; or, on a native
+    /// route, a release stated to wait, panic or end the process. An unknown
+    /// fact is reported, not refused. Refused after the binding's `prepare_route`,
+    /// before the route takes any frame or owner; that preparation has no
+    /// rollback, so the setup must then be discarded.
+    BindingReleaseRefused {
+        /// The refused route.
+        route: RouteName,
+        /// The binding.
+        binding: &'static str,
+        /// Why.
+        reason: &'static str,
+    },
     /// A route's middleware needs a waiver that was not given.
     MiddlewareHeapNeedsWaiver {
         /// The refused route.
@@ -116,6 +205,17 @@ pub enum StartupError {
     NativeNeedsLending {
         /// The refused route.
         route: RouteName,
+    },
+    /// A native or mixed route needs an execution-context backend governing
+    /// this SDK instance, so that its native work can refuse nested SDK work
+    /// (R5-01), and none can govern here. An incomplete configuration, refused
+    /// before the binding prepared the route: install a backend
+    /// (`platform::context::install_execution_contexts`) and set up again.
+    ExecutionContextsUnavailable {
+        /// The refused route.
+        route: RouteName,
+        /// Why no backend can govern.
+        reason: &'static str,
     },
     /// The transport does not carry this envelope.
     EnvelopeNotAccepted {
@@ -218,6 +318,26 @@ impl fmt::Display for StartupError {
             Self::RouteNeedsHeapAtRuntime { route, wire } => {
                 write!(f, "route {route}: wire {wire} needs the heap at runtime")
             }
+            Self::ValueGuaranteeRefused { route, value_type, guarantee, state } => write!(
+                f,
+                "route {route}: required {guarantee} for decoded {value_type} is not available: {state}"
+            ),
+            Self::CleanupDeclarationInvalid { route, value_type, wire, reason } => write!(
+                f,
+                "route {route}: wire {wire}'s cleanup declaration for decoded {value_type} is inconsistent: {reason}"
+            ),
+            Self::NativeValueNeedsDrop { route, value_type } => write!(
+                f,
+                "route {route}: decoded {value_type} has drop glue; a native or mixed route admits only \
+                 decoded types without drop glue"
+            ),
+            Self::RouteGuaranteeRefused { route, guarantee, contributor, state } => write!(
+                f,
+                "route {route}: required {guarantee} for the whole route is not established for {contributor}: {state}"
+            ),
+            Self::BindingReleaseRefused { route, binding, reason } => {
+                write!(f, "route {route}: binding {binding}'s frame release is refused: {reason}")
+            }
             Self::MiddlewareHeapNeedsWaiver { route, permit } => write!(
                 f,
                 "route {route}: middleware permit {permit} needs a named waiver; add `.with_waiver(..)`"
@@ -236,6 +356,9 @@ impl fmt::Display for StartupError {
                 f,
                 "route {route}: the role requires lending, and this transport copies at handoff"
             ),
+            Self::ExecutionContextsUnavailable { route, reason } => {
+                write!(f, "native route {route} needs an execution-context backend: {reason}")
+            }
             Self::NativeNeedsLending { route } => {
                 write!(f, "route {route}: native carriage needs a lending transport")
             }
@@ -294,9 +417,16 @@ impl StartupError {
             Self::DeadlineTiming { .. } => UCode::FailedPrecondition,
             Self::DeadlineWorker { .. } => UCode::Internal,
             Self::Memory(_) => UCode::ResourceExhausted,
-            Self::WrongTransport | Self::Strict { .. } => UCode::FailedPrecondition,
+            Self::WrongTransport | Self::Strict { .. } | Self::ExecutionContextsUnavailable { .. } => {
+                UCode::FailedPrecondition
+            }
             Self::Binding { .. } => UCode::Internal,
             Self::RouteNeedsHeapAtRuntime { .. }
+            | Self::ValueGuaranteeRefused { .. }
+            | Self::CleanupDeclarationInvalid { .. }
+            | Self::NativeValueNeedsDrop { .. }
+            | Self::RouteGuaranteeRefused { .. }
+            | Self::BindingReleaseRefused { .. }
             | Self::MiddlewareHeapNeedsWaiver { .. }
             | Self::WaiverRefused { .. }
             | Self::QosNotHonored { .. }
@@ -353,6 +483,11 @@ pub enum ReceiveError {
     MaxHeldExceeded,
     /// A request came from a client outside the deployment's `.clients(..)` list.
     UnknownClient,
+    /// Called from caller code that the SDK is running inside native work: a
+    /// serialized or carrier receive there would pull, decode or end owned
+    /// values, which the native rule forbids (R5-01). Nothing was taken; the
+    /// frames stay queued. Receive from outside that native operation.
+    InsideNativeWork,
 }
 
 impl fmt::Display for ReceiveError {
@@ -381,6 +516,9 @@ impl fmt::Display for ReceiveError {
             }
             Self::MaxHeldExceeded => f.write_str("every lease of this route is in use"),
             Self::UnknownClient => f.write_str("the request came from an undeclared client"),
+            Self::InsideNativeWork => {
+                f.write_str("a serialized or carrier receive was refused inside native SDK work")
+            }
         }
     }
 }
@@ -416,6 +554,11 @@ pub enum CallError {
     UnknownEncoding,
     /// The response was already taken.
     AlreadyTaken,
+    /// Called from caller code that the SDK is running inside native work: a
+    /// serialized call's invoke or poll there would encode, pull or decode,
+    /// which the native rule forbids (R5-01). Nothing was reserved, sent or
+    /// taken; an existing call keeps its response for a later poll.
+    InsideNativeWork,
 }
 
 impl CallError {
@@ -431,7 +574,7 @@ impl CallError {
             Self::PeerRestarted | Self::PeerLost => UCode::Unavailable,
             Self::Rejected(code) => *code,
             Self::Decode(_) | Self::UnknownEncoding => UCode::InvalidArgument,
-            Self::AlreadyTaken => UCode::FailedPrecondition,
+            Self::AlreadyTaken | Self::InsideNativeWork => UCode::FailedPrecondition,
         }
     }
 }
@@ -453,6 +596,9 @@ impl fmt::Display for CallError {
                 f.write_str("the response used an encoding that is not admitted")
             }
             Self::AlreadyTaken => f.write_str("the response was already taken"),
+            Self::InsideNativeWork => {
+                f.write_str("a serialized call operation was refused inside native SDK work")
+            }
         }
     }
 }
@@ -474,4 +620,283 @@ impl From<super::PoolError> for super::SendError {
 }
 impl From<super::PoolError> for CallError {
     fn from(error: super::PoolError) -> Self { match error { super::PoolError::Full => Self::SlotsExhausted, super::PoolError::PoolRetired => Self::PoolRetired } }
+}
+
+/// What happened to an input a refused setup attempt was given
+/// (`req~ssr-mode-init-failure~4`). Exactly one applies; it is the one that
+/// happened, never a possibility.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum InputDisposition {
+    /// Handed back untouched, inside the returned refusal. Not a rollback:
+    /// callbacks into it that ran keep their effects.
+    Returned,
+    /// Kept in startup memory for the rest of the process, never dropped. Not
+    /// returned.
+    Retained,
+    /// Destroyed once by setup on the refusing path, after its destructor (if
+    /// any) ran to completion. A destructor that panicked is not a completed
+    /// destruction: that unwinds, the attempt records nothing, and
+    /// `TransportSetup::last_refusal` keeps describing the previous completed
+    /// refusal.
+    Destroyed,
+}
+
+/// Whether a setup can go on after a refusal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum SetupUsability {
+    /// Further routes and `enter_runtime` remain available.
+    Usable,
+    /// A binding preparation has no rollback: the setup refuses further routes
+    /// and `enter_runtime` ("incomplete route admission"); discard it and start
+    /// a new one.
+    MustDiscard,
+}
+
+/// What one refused setup attempt actually did (PAIR-05): the disposition of
+/// its input, the partial effects it left and whether the setup is usable.
+/// Fixed-size, computed when the attempt completes.
+///
+/// Each record describes exactly one attempt (R4-03). An attempt started from
+/// caller code inside another attempt — a wire, binding, provider or destructor
+/// callback that builds another role on the same setup — has its own facts and
+/// its own record, and never changes the enclosing attempt's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct SetupDisposition {
+    /// The attempt's input: a role's wire (with its builder), or the value a
+    /// `try_` call was given.
+    pub input: InputDisposition,
+    /// Whether the binding's `prepare_route` ran in this attempt. Its effects
+    /// have no rollback.
+    pub binding_prepared: bool,
+    /// Whether this attempt seeded decoded values and then destroyed them, once
+    /// each, on its refusing path. Their destructors ran to completion.
+    pub values_destroyed: bool,
+    /// Whether the setup could go on when the attempt completed, read from the
+    /// setup then, after any caller code the attempt ran. An attempt that
+    /// completes inside another attempt whose binding preparation is still
+    /// unfinished reports [`SetupUsability::MustDiscard`]; that enclosing
+    /// attempt's own completion decides whether the setup stays so.
+    pub setup: SetupUsability,
+}
+
+impl SetupDisposition {
+    /// An attempt that returned its input before taking or preparing anything.
+    pub(crate) const RETURNED: Self = Self {
+        input: InputDisposition::Returned,
+        binding_prepared: false,
+        values_destroyed: false,
+        setup: SetupUsability::Usable,
+    };
+}
+
+/// A refused setup call that hands the caller's input back without running
+/// its destructor.
+///
+/// Returned by the `try_` setup calls ([`TransportSetup::try_lending_on`](super::TransportSetup::try_lending_on),
+/// [`TransportSetup::try_handoff_on`](super::TransportSetup::try_handoff_on),
+/// `LocalTransportSetup::try_new_in` and a role builder's `try_also_wire`).
+/// They reserve every slot before they take ownership, so an ordinary `Result`
+/// refusal never runs the input's destructor and never moves it into startup
+/// memory. Returning it is not a rollback:
+///
+/// - Callbacks into the input that ran before the refusal, such as a
+///   binding's `recover_predecessor` (which takes `&mut self`), `name` and
+///   `capabilities`, or a wire's `describe`, keep whatever effects they had,
+///   including on the returned value itself.
+/// - Startup memory reserved before the refusal stays consumed and is never
+///   reissued; for `try_also_wire` on a receiving role this includes the wire
+///   set, which the returned builder keeps placed.
+/// - A panic in caller or provider code, such as one of those callbacks or a
+///   `RegionSource` asked for growth while slots are reserved, is not a
+///   refusal: it unwinds, and the unwinding frame drops what it holds,
+///   running the input's destructor.
+/// - Once a `TransportSetup` call has taken the binding it no longer refuses,
+///   but it still calls
+///   [`PlatformInit::runtime`](crate::platform::PlatformInit::runtime); a
+///   panic there leaves the binding permanently placed, neither returned nor
+///   destroyed.
+pub struct SetupRefused<V, E = StartupError> {
+    error: E,
+    value: V,
+}
+
+impl<V, E> SetupRefused<V, E> {
+    pub(crate) const fn new(error: E, value: V) -> Self {
+        Self { error, value }
+    }
+
+    /// The refusal.
+    #[must_use]
+    pub fn error(&self) -> &E {
+        &self.error
+    }
+
+    /// Returns the untouched input.
+    #[must_use]
+    pub fn into_value(self) -> V {
+        self.value
+    }
+
+    /// Returns the refusal and the untouched input.
+    #[must_use]
+    pub fn into_parts(self) -> (E, V) {
+        (self.error, self.value)
+    }
+
+    /// Returns the refusal and drops the input here. Dropping runs the input's
+    /// own destructor: ordinary destruction of a caller value, with no bounded
+    /// or no-panic promise from the SDK.
+    #[must_use]
+    pub fn into_error(self) -> E {
+        self.error
+    }
+
+    /// What this attempt did: the input is returned, and nothing was prepared,
+    /// seeded or left unusable. Startup memory reserved before the refusal
+    /// stays consumed, as the type documentation says.
+    #[must_use]
+    pub fn disposition(&self) -> SetupDisposition {
+        SetupDisposition::RETURNED
+    }
+}
+
+impl<V, E: fmt::Debug> fmt::Debug for SetupRefused<V, E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SetupRefused")
+            .field("error", &self.error)
+            .field("value", &core::any::type_name::<V>())
+            .finish()
+    }
+}
+
+impl<V, E: fmt::Display> fmt::Display for SetupRefused<V, E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}; the {} was returned untouched", self.error, core::any::type_name::<V>())
+    }
+}
+
+/// A refused role `try_build`, with what the attempt took
+/// ([`Self::disposition`], PAIR-05).
+///
+/// A refusal before the role's wire is placed returns the builder, wire
+/// included, so no destructor runs: a whole-route requirement
+/// ([`StartupError::RouteGuaranteeRefused`], before any caller code runs), a
+/// deferred `also_wire` refusal, the wire's own description, a value-scope
+/// refusal ([`StartupError::ValueGuaranteeRefused`],
+/// [`StartupError::CleanupDeclarationInvalid`],
+/// [`StartupError::NativeValueNeedsDrop`]) or no startup memory for the wire.
+/// Returning it is not a rollback: the builder keeps what it already placed,
+/// such as a receiving role's wire set and extra wires, and the wire's
+/// `describe` has run.
+///
+/// Once the wire is placed it stays in startup memory for the rest of the
+/// process and is never dropped; a later refusal returns no builder. Its
+/// partial effects stay: consumed startup memory, route identifiers and, once
+/// the binding's `prepare_route` has run, a binding-prepared route with no
+/// rollback, after which the setup refuses further routes and `enter_runtime`
+/// until it is discarded. A binding release the route cannot admit
+/// ([`StartupError::BindingReleaseRefused`]) is such a late refusal. A panic
+/// in a wire, binding or `RegionSource` callback is not a refusal: it
+/// unwinds, and drops the builder and wire only if they were not yet placed.
+pub struct BuildRefused<B> {
+    error: StartupError,
+    builder: Option<B>,
+    disposition: SetupDisposition,
+}
+
+impl<B> BuildRefused<B> {
+    pub(crate) const fn returned(error: StartupError, builder: B) -> Self {
+        Self { error, builder: Some(builder), disposition: SetupDisposition::RETURNED }
+    }
+
+    /// Whether the builder, wire included, comes back with this refusal.
+    pub(crate) fn builder_returned(&self) -> bool {
+        self.builder.is_some()
+    }
+
+    /// The same refusal with the attempt's observed disposition.
+    pub(crate) fn with_disposition(mut self, disposition: SetupDisposition) -> Self {
+        self.disposition = disposition;
+        self
+    }
+
+    /// What this attempt did (PAIR-05): whether the wire came back with the
+    /// builder or stays in startup memory, whether the binding was prepared,
+    /// whether seeded values were destroyed, and whether the setup is usable.
+    #[must_use]
+    pub fn disposition(&self) -> SetupDisposition {
+        self.disposition
+    }
+
+    /// The refusal.
+    #[must_use]
+    pub fn error(&self) -> &StartupError {
+        &self.error
+    }
+
+    /// The returned builder, when the refusal came before the wire was placed.
+    /// It keeps anything it had already placed; see the type documentation.
+    #[must_use]
+    pub fn into_builder(self) -> Option<B> {
+        self.builder
+    }
+
+    /// The refusal and the builder, as [`Self::into_builder`].
+    #[must_use]
+    pub fn into_parts(self) -> (StartupError, Option<B>) {
+        (self.error, self.builder)
+    }
+
+    /// Returns the refusal and drops a returned builder here, running its
+    /// wire's destructor: ordinary destruction, with no bounded or no-panic
+    /// promise from the SDK.
+    #[must_use]
+    pub fn into_error(self) -> StartupError {
+        self.error
+    }
+}
+
+/// The disposition a refusal after the wire was placed starts with, before
+/// the role observes its setup: the wire is retained.
+const RETAINED: SetupDisposition = SetupDisposition {
+    input: InputDisposition::Retained,
+    binding_prepared: false,
+    values_destroyed: false,
+    setup: SetupUsability::Usable,
+};
+
+impl<B> From<StartupError> for BuildRefused<B> {
+    /// A refusal after the wire was placed: no builder comes back.
+    fn from(error: StartupError) -> Self {
+        Self { error, builder: None, disposition: RETAINED }
+    }
+}
+
+impl<B> From<crate::memory::StartupError> for BuildRefused<B> {
+    fn from(error: crate::memory::StartupError) -> Self {
+        Self { error: StartupError::Memory(error), builder: None, disposition: RETAINED }
+    }
+}
+
+impl<B> fmt::Debug for BuildRefused<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BuildRefused")
+            .field("error", &self.error)
+            .field("builder_returned", &self.builder.is_some())
+            .field("disposition", &self.disposition)
+            .finish()
+    }
+}
+
+impl<B> fmt::Display for BuildRefused<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.builder.is_some() {
+            write!(f, "{}; the builder and its wire were returned untouched", self.error)
+        } else {
+            write!(f, "{}; the placed wire stays in startup memory", self.error)
+        }
+    }
 }

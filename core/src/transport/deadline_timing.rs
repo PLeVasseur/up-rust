@@ -189,8 +189,11 @@ static ACCEPTED_TIMING: &[AcceptedTiming] = &[];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ValidatedJ {
     ns: u128,
-    pins: TimingEvidencePins,
-    identity: TimingIdentity,
+    // The matched record is permanent static catalog data. Referencing it keeps
+    // every DeadlineTimingReport/RouteReport/ArmedDeadline small during setup;
+    // derived Eq/Debug still compare and print the referenced values.
+    pins: &'static TimingEvidencePins,
+    identity: &'static TimingIdentity,
     service_owner: &'static str,
     read_contract: CounterReadContract,
 }
@@ -199,9 +202,9 @@ impl ValidatedJ {
     /// Returns the validated service/publication delay J in nanoseconds.
     pub fn nanoseconds(self) -> u128 { self.ns }
     /// Returns the identifiers of the accepted proof artifacts.
-    pub fn evidence(self) -> TimingEvidencePins { self.pins }
+    pub fn evidence(self) -> TimingEvidencePins { *self.pins }
     /// Returns the source, artifact and deployment identity matched by admission.
-    pub fn identity(self) -> TimingIdentity { self.identity }
+    pub fn identity(self) -> TimingIdentity { *self.identity }
     /// Returns the service owner named by the accepted record.
     pub fn service_owner(self) -> &'static str { self.service_owner }
     /// Returns the required qualifying counter-read observation boundary.
@@ -380,12 +383,12 @@ fn validate_observation(request: &super::deadline_service::DeadlineServiceReques
     Ok(())
 }
 
-fn finish_qualification(config: DeadlineConfiguration, record: &AcceptedTiming) -> Result<ValidatedJ, TimingGap> {
+fn finish_qualification(config: DeadlineConfiguration, record: &'static AcceptedTiming) -> Result<ValidatedJ, TimingGap> {
     let complete = record.terms.total().ok_or(TimingGap::ArithmeticOverflow)?;
     if complete > record.j_ns || config.requested_j_ns.is_some_and(|j| j != record.j_ns) {
         return Err(TimingGap::QualificationMissing);
     }
-    Ok(ValidatedJ { ns: record.j_ns, pins: record.pins, identity: record.identity,
+    Ok(ValidatedJ { ns: record.j_ns, pins: &record.pins, identity: &record.identity,
         service_owner: record.service_owner, read_contract: record.read_contract })
 }
 

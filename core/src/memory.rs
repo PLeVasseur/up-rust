@@ -15,7 +15,10 @@
 //!
 //! Objects placed here are never dropped or freed, which is R38 by construction.
 //! Every placement goes through one function, `StartupMemory::reserve`, that
-//! checks bounds, alignment and exclusivity (R42).
+//! checks bounds, alignment and exclusivity (R42). A refused placement destroys
+//! nothing it was given: `StartupMemory::try_place` returns the value untouched,
+//! and `StartupMemory::place` compiles only for types without drop glue
+//! (`req~ssr-mode-init-failure~3`).
 //!
 //! Memory comes from a [`RegionSource`]. The core sources are a [`StartupRegion`]
 //! in a `static` and caller-provided bytes ([`StartupMemory::new`]). `up-rust`
@@ -75,19 +78,137 @@ impl fmt::Display for StartupError {
 
 impl core::error::Error for StartupError {}
 
+/// A refused [`StartupMemory::try_place`], holding the caller's untouched value.
+///
+/// The refusal destroys nothing: the value comes back exactly as it was passed,
+/// so its owner keeps the disposition (`req~ssr-mode-init-failure~3`: setup
+/// returns an untouched value to its owner where it has not established that
+/// destroying it cannot panic or abort and finishes within setup's bound).
+/// Dropping a `Refused` drops the value in the caller's code, as dropping the
+/// value itself would.
+#[must_use = "the refused value is still owned here; dropping this runs its destructor"]
+pub struct Refused<T> {
+    error: StartupError,
+    value: T,
+}
+
+impl<T> Refused<T> {
+    /// Why the placement was refused.
+    #[must_use]
+    pub fn error(&self) -> StartupError {
+        self.error
+    }
+
+    /// Returns the untouched value.
+    #[must_use]
+    pub fn into_value(self) -> T {
+        self.value
+    }
+
+    /// Returns the refusal and the untouched value.
+    #[must_use]
+    pub fn into_parts(self) -> (StartupError, T) {
+        (self.error, self.value)
+    }
+}
+
+impl<T> fmt::Debug for Refused<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The value is not required to be `Debug`; name its type instead.
+        f.debug_struct("Refused")
+            .field("error", &self.error)
+            .field("value", &core::any::type_name::<T>())
+            .finish()
+    }
+}
+
+impl<T> fmt::Display for Refused<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}; the {} value was returned untouched", self.error, core::any::type_name::<T>())
+    }
+}
+
+/// What a [`StartupMemory`] has linked and consumed, split by what each figure
+/// measures (`req~ssr-memory-computable~3`).
+///
+/// Every figure counts bytes inside regions linked into this memory. A region
+/// obtained while a concurrent growth won the linking race is linked after it
+/// and counted here as ordinary capacity; core abandons no region it obtained.
+/// Not measured here, because core cannot observe it: bytes a [`RegionSource`]
+/// keeps outside the slices it returned (excess allocation capacity, allocator
+/// metadata, or a returned slice too small to hold a region header, which is
+/// refused and never linked), and the physical footprint of the backing.
+/// A source that can observe those reports them itself.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct MemoryAccounting {
+    /// Linked regions.
+    pub regions: usize,
+    /// Logical capacity: the total length of the linked regions' slices.
+    pub capacity: usize,
+    /// Bytes consumed: placements, their alignment padding and SDK bookkeeping.
+    pub used: usize,
+    /// SDK bookkeeping inside `used`: each region header with the alignment
+    /// offset before it, and the chain record after the first header with its
+    /// padding.
+    pub overhead: usize,
+}
+
 /// Supplies startup memory on request.
 ///
-/// A region stays in use for the rest of the process. Each call must return
-/// memory that was not handed out before. Returning `None` means "no more
-/// memory", which [`StartupMemory`] reports as [`StartupError::MemoryExhausted`].
-/// The `&'static mut` return type is the exclusivity proof, so implementing this
-/// trait needs no `unsafe`.
+/// A region stays in use for the rest of the process. Returning `None` means
+/// "no more memory", which [`StartupMemory`] reports as
+/// [`StartupError::MemoryExhausted`]. The `&'static mut` return type is the
+/// whole exclusivity proof, so implementing this trait needs no `unsafe`.
+///
+/// Memory safety never depends on a region being new. A region may be bytes
+/// a [`StartupMemory`] issued earlier, for example through
+/// [`StartupMemory::aligned_bytes`], whose exclusive borrow the caller has
+/// since moved to this source, or one of several disjoint parts of one
+/// allocation. The SDK relies only on the borrow: no other live borrow or
+/// capability may access the returned bytes. Such re-supplied bytes count
+/// again in the receiving memory's logical capacity, which is not a physical
+/// footprint.
 pub trait RegionSource: Sync {
     /// Returns a region of at least `min_len` bytes, or `None` if it has none.
     // The result is not reborrowed from `self`: each region is handed out once.
     #[allow(clippy::mut_from_ref)]
     fn region(&'static self, min_len: usize) -> Option<&'static mut [MaybeUninit<u8>]>;
+
+    /// This source's declared resource and failure policy for setup's
+    /// requests (`req~ssr-heap-declared~3`, `req~ssr-mode-init-failure~4`):
+    /// its allocation domain, whether a request can wait or end the process,
+    /// and what it retains. The default, `None`, declares nothing, so
+    /// [`StartupMemory::resource_policy`] reports every fact unknown. A
+    /// disclosure, never evidence; no memory-safety argument relies on it.
+    fn policy(&'static self) -> Option<&'static crate::transport::ResourcePolicy> {
+        None
+    }
 }
+
+/// The policy of fixed startup memory, from a [`StartupRegion`] or
+/// [`StartupMemory::new`], as its source states it: a request runs no caller
+/// code, takes no lock (a lock-free cursor), and is refused at exhaustion;
+/// nothing is ever released, so storage is retained for the process. A
+/// disclosure of this crate's own source, not evidence for any configuration.
+pub static FIXED_MEMORY_POLICY: crate::transport::ResourcePolicy =
+    crate::transport::ResourcePolicy::undeclared("up-rust-core fixed startup memory", "not applicable")
+        .with_requests(crate::transport::RequestLimits::layout_only())
+        .with_exhaustion(crate::transport::Exhaustion::Refused)
+        .with_acquisition(crate::transport::Waiting::Never)
+        .with_release(crate::transport::ReleaseWaiting::Never)
+        .with_failure(crate::transport::Failure::Never)
+        .with_contexts(crate::transport::Contexts::SetupOnly)
+        .with_retention(crate::transport::Retention::RetainedForever)
+        .with_resizing(crate::transport::Resizing::NotSupported)
+        .with_record("core/src/memory.rs: StartupMemory::reserve and RegionHeader::bump");
+
+/// The policy reported for a custom [`RegionSource`] that declares none.
+static UNDECLARED_SOURCE_POLICY: crate::transport::ResourcePolicy =
+    crate::transport::ResourcePolicy::undeclared(
+        "a custom RegionSource",
+        "the RegionSource declares no policy; its region callback is caller code",
+    );
 
 /// Region meant to live in a `static`. Sized at build time, claimed once.
 ///
@@ -172,22 +293,37 @@ impl<const N: usize> RegionSource for StartupRegion<N> {
         }
         self.take()
     }
+
+    /// As one-shot fixed storage: [`FIXED_MEMORY_POLICY`]. Its `region` runs no
+    /// other code and takes no lock; it refuses once claimed.
+    fn policy(&'static self) -> Option<&'static crate::transport::ResourcePolicy> {
+        Some(&FIXED_MEMORY_POLICY)
+    }
 }
 
 /// Bump state of one region, stored at the start of that region.
 #[repr(C)]
 struct RegionHeader {
-    // Safety invariant: M-region: nonnull provenance into one permanent
-    // allocation containing capacity bytes, capacity<=isize::MAX; header bytes
-    // are initialized/aligned and excluded from all issued ranges.
+    // Safety invariant: M-region: nonnull, with provenance for `capacity` bytes
+    // in one live allocation that is never freed; capacity<=isize::MAX. This
+    // header's own bytes lie in that extent, are initialized and aligned, are
+    // accessed only through this header (shared reads and its atomics) and lie
+    // in no range this header issues. No live capability other than this
+    // header and the ranges it issued accesses any byte of the extent. Other
+    // regions may lie in the same allocation, including inside a range issued
+    // earlier whose capability has since been moved away.
     base: *mut MaybeUninit<u8>,
-    // Safety invariant: immutable extent of the same M-region allocation.
+    // Safety invariant: immutable extent of the same M-region.
     capacity: usize,
-    // Safety invariant: <=capacity, monotone; all nonempty issued ranges are
-    // disjoint and below cursor. Reserved memory is never reclaimed or reissued.
+    // Safety invariant: <=capacity, monotone; every nonempty range this header
+    // issued lies below cursor, disjoint from every other range it issued and
+    // from its own bytes. This header never reissues or reclaims a byte below
+    // cursor.
     cursor: AtomicUsize,
-    // Safety invariant: null or a fully initialized immutable permanent header;
-    // nonnull publication uses Release, readers use Acquire before dereference.
+    // Safety invariant: null or a fully initialized permanent header whose
+    // nonatomic fields are immutable. Nonnull publication is from null, once,
+    // with Release; readers use Acquire before dereference. A header is the
+    // `next` of at most one header and is not reachable from itself.
     next: AtomicPtr<RegionHeader>,
 }
 
@@ -201,8 +337,13 @@ impl RegionHeader {
     /// # Safety-usable invariant
     /// Success permanently consumes the input's exclusive storage, initializes
     /// an aligned header within it and establishes M-region. Its cursor starts
-    /// after that header; future bump ranges cannot overlap it. No mutable input
-    /// borrow is retained or exposed independently of the header's allocator.
+    /// after that header; future bump ranges cannot overlap it. Its `next` is
+    /// null. No mutable input borrow is retained or exposed independently of the
+    /// header's allocator. The header's bytes are some of the input's bytes, so
+    /// no other live capability may access them, and its address is that of no
+    /// other header in existence (every other header's bytes are accessed by
+    /// that header, so no live `&mut` input can contain them). Failure writes
+    /// nothing and forms no reference; the input's bytes stay consumed.
     fn place(bytes: &'static mut [MaybeUninit<u8>]) -> Result<&'static RegionHeader, StartupError> {
         let capacity = bytes.len();
         let base = bytes.as_mut_ptr();
@@ -230,8 +371,9 @@ impl RegionHeader {
 
     /// Bumps the cursor for `size` bytes at `align`. `Err` carries the bytes left.
     /// # Safety-usable invariant
-    /// Ok(p) uniquely reserves size bytes in this M-region allocation, disjoint
-    /// from every previous nonempty reservation and header. It preserves original
+    /// Ok(p) uniquely reserves size bytes in this M-region, disjoint from every
+    /// previous nonempty range this header issued and from this header's own
+    /// bytes, and accessible through no other live capability. It preserves original
     /// provenance, is nonnull, and the whole range fits isize without wrapping.
     /// With nonzero power-of-two align, p has that alignment. This conditional
     /// alignment guarantee is not a requirement for safely calling the function.
@@ -267,13 +409,130 @@ impl RegionHeader {
     }
 }
 
+/// The only way a region obtained during growth reaches a chain (RSR-07).
+///
+/// [`FreshRegion`] is a safe capability, not a raw pointer: its sole
+/// constructor places the header in storage it consumes exclusively, and
+/// linking consumes it. Its field is private to this module, so no other code
+/// can name the header, start a walk from it, or link it twice.
+mod fresh {
+    use super::{RegionHeader, StartupError};
+    use crate::platform::atomic::Ordering;
+    use core::mem::MaybeUninit;
+    use core::ptr;
+
+    /// A region header placed in storage this value consumed, linked into no
+    /// chain yet. Neither `Copy` nor `Clone`.
+    pub(super) struct FreshRegion {
+        // Safety invariant: a fully initialized permanent `RegionHeader` whose
+        // M-region invariant holds, in storage consumed exclusively for it; its
+        // `next` is null; no `Chain.first`, `Chain.current` or
+        // `RegionHeader.next` holds its address; and this value is the only
+        // capability that can publish it.
+        header: &'static RegionHeader,
+    }
+
+    impl FreshRegion {
+        /// Places a header at the start of `bytes`, as `RegionHeader::place`.
+        pub(super) fn place(bytes: &'static mut [MaybeUninit<u8>]) -> Result<Self, StartupError> {
+            // Establishes the field invariant (R2-02: from live-capability
+            // separation, not from fresh or disjoint whole allocations):
+            // - TYPE FACT and AXIOM (Reference, aliasing of `&mut`): `bytes` is
+            //   live for the rest of the program, so every access to its bytes
+            //   must derive from it. It is an exclusive capability, not a new
+            //   allocation: it may lie inside another region's extent, inside
+            //   a range issued earlier whose capability was moved into it
+            //   (a transferred or nested region), or beside other disjoint
+            //   parts of one allocation. Nothing below relies on more.
+            // - INVARIANT (RegionHeader.base, M-region): every existing header's
+            //   bytes are accessed through that header for the rest of the
+            //   program and no cursor ever issues them, and POSTCONDITION
+            //   (`reserve`, inductively for every earlier call): each
+            //   still-usable issued range is the sole live capability for its
+            //   bytes. No safe API therefore yields a live `&mut` covering a
+            //   header byte, so `bytes` holds no byte of an existing header or
+            //   of another live capability.
+            // - POSTCONDITION (`RegionHeader::place`): on success a fully
+            //   initialized permanent header with null `next` lies inside
+            //   `bytes`, which it consumed; its address is that of no other
+            //   header in existence.
+            // - LOCAL FACT: the reference is stored only in the new value.
+            //   Chain.first, Chain.current and every RegionHeader.next hold
+            //   addresses of headers that already exist (their invariants),
+            //   so none holds this one; nothing has linked it.
+            // Edge domains: an empty or short `bytes` fails in
+            // `RegionHeader::place` before any write or reference; two growths
+            // in flight hold two simultaneously live inputs, hence disjoint
+            // bytes and distinct headers; a source that reenters this memory
+            // can obtain only issued ranges, sole live capabilities it may
+            // move back here as a region.
+            Ok(Self { header: RegionHeader::place(bytes)? })
+        }
+
+        /// Publishes this region after the last region reachable from `start`,
+        /// consuming the capability.
+        ///
+        /// A region obtained by a growth that lost the race to link after
+        /// `start` is linked after the winner instead of being abandoned, so it
+        /// stays usable capacity and is counted by every report (P04).
+        /// Lock-free: each failed compare-exchange observes a link another
+        /// thread published; there is no finite per-caller step bound.
+        pub(super) fn link_after(self, start: &'static RegionHeader) {
+            let region = ptr::from_ref(self.header).cast_mut();
+            let mut tail = start;
+            loop {
+                match tail.next.compare_exchange(
+                    ptr::null_mut(),
+                    region,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    // RegionHeader.next invariant maintained: set once, only from
+                    // null, to a header that is fully initialized before this
+                    // Release (field invariant above, program order), permanent,
+                    // in bytes no other live capability accesses, and not
+                    // reachable before (field invariant). Unique publication:
+                    // the field is private to this module, `place` is the only
+                    // constructor and each call places a distinct header, the
+                    // type is neither Copy nor Clone, and `self` is consumed
+                    // here. So the header gets exactly one predecessor, its own
+                    // `next` is null, and no cycle forms. A `FreshRegion` that
+                    // is dropped or forgotten instead is never published: its
+                    // header stays unreachable and its bytes stay consumed.
+                    Ok(_) => return,
+                    Err(existing) => {
+                        // SAFETY:
+                        // Operation: `&*existing`, a shared reference to a header.
+                        // Contract: `existing` must be nonnull, aligned and point to
+                        // an initialized `RegionHeader` that is live for `'static`
+                        // and not mutated except through its atomics.
+                        // Evidence: the compare-exchange failed, so `existing` is
+                        // the nonnull current value of `tail.next`. By the
+                        // RegionHeader.next invariant a nonnull link is a fully
+                        // initialized permanent header published with Release,
+                        // and this Acquire failure load synchronizes with it.
+                        // Headers are never freed and their nonatomic fields are
+                        // immutable after placement.
+                        // Postcondition: `tail` advances one link; `self.header`
+                        // is not reachable from it (field invariant), so the walk
+                        // cannot reach the region being linked.
+                        tail = unsafe { &*existing };
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The region list, stored in the first region.
 struct Chain {
     // Safety invariant: nonnull initialized permanent M-region header. Links
     // reachable from first satisfy RegionHeader.next; Acquire precedes raw access.
     first: AtomicPtr<RegionHeader>,
-    // Safety invariant: nonnull initialized permanent M-region header published
-    // with Release; never points into storage issued as an application range.
+    // Safety invariant: nonnull initialized permanent M-region header reachable
+    // from `first`, published with Release. Its bytes are header bytes, which
+    // no live issued capability covers; they may lie inside a range issued
+    // earlier whose capability was moved into a source and consumed as a region.
     current: AtomicPtr<RegionHeader>,
     source: Option<&'static dyn RegionSource>,
     sealed: AtomicBool,
@@ -356,6 +615,14 @@ impl StartupMemory {
     /// Wraps caller-provided memory, such as a linker section. No further memory
     /// can be obtained; a request that does not fit is refused.
     ///
+    /// The bytes may be a range another memory issued earlier, for example
+    /// through [`Self::aligned_bytes`] or [`Self::bytes`], whose exclusive
+    /// borrow the caller moves here: a lawful nested memory. The outer memory
+    /// keeps that range permanently reserved and never reissues it; only this
+    /// memory manages its interior, so ranges issued here overlap that earlier
+    /// range while no two live capabilities overlap. No freshness is required
+    /// of the bytes, here or of a `RegionSource`.
+    ///
     /// # Errors
     /// Returns [`StartupError::MemoryExhausted`] if the bookkeeping does not fit.
     pub fn new(bytes: &'static mut [MaybeUninit<u8>]) -> Result<Self, StartupError> {
@@ -414,6 +681,19 @@ impl StartupMemory {
         })
     }
 
+    /// The resource and failure policy of setup's requests to this memory:
+    /// [`FIXED_MEMORY_POLICY`] for fixed memory, the source's own
+    /// [`RegionSource::policy`] otherwise, or a policy whose every fact is
+    /// unknown when the source declares none. Runs the source's `policy`
+    /// (caller code) for a source-backed memory.
+    #[must_use]
+    pub fn resource_policy(&self) -> &'static crate::transport::ResourcePolicy {
+        match self.chain.source {
+            None => &FIXED_MEMORY_POLICY,
+            Some(source) => source.policy().unwrap_or(&UNDECLARED_SOURCE_POLICY),
+        }
+    }
+
     /// Whether this handle is past initialization: the memory is sealed, or this is
     /// the caller's handle and a transport using the memory has entered runtime.
     fn past_initialization(&self) -> bool {
@@ -426,9 +706,21 @@ impl StartupMemory {
     /// Ok uniquely reserves size bytes in one permanent M-region, with original
     /// provenance, nonnullness, full extent<=isize::MAX and no wrap. With a
     /// nonzero power-of-two align it is aligned accordingly. No initialized T is
-    /// implied. Every nonempty successful range is disjoint from all earlier
-    /// reservations and headers; errors expose no new access. Safe RegionSource
-    /// implementations cannot return overlapping live &'static mut slices.
+    /// implied. A nonempty successful range is accessible through no other live
+    /// capability: it is disjoint from every header's bytes and from every
+    /// range whose capability is still live, of this or any other memory. It
+    /// can overlap a range issued earlier only when that earlier range's
+    /// exclusive capability was later consumed as a region of a memory, by
+    /// any supported constructor: passed to [`Self::new`] (a directly nested
+    /// memory), returned by a `RegionSource` as the first region of
+    /// [`Self::from_source`], or returned by a source as a growth region; the
+    /// new range then lies inside that region or a region nested in it. The
+    /// consumed capability is no longer live and only the receiving memory's
+    /// checked cursor manages that region's interior, so this is logical
+    /// uniqueness among live capabilities, not disjointness from every
+    /// historical range. Errors expose no new access; a region the source
+    /// supplied stays linked. The only caller code run is a custom source's
+    /// `region`, which may panic or reenter this memory; a fixed memory runs none.
     fn reserve(&self, size: usize, align: usize) -> Result<*mut MaybeUninit<u8>, StartupError> {
         let chain = self.chain;
         if self.past_initialization() {
@@ -447,6 +739,23 @@ impl StartupMemory {
                 requested: size,
                 remaining,
             };
+            // A region already linked after `current` (a concurrent growth, or a
+            // region linked after losing a race) is used before the source is
+            // asked again, so no linked capacity is skipped. The chain is finite
+            // and only grows at its tail, so this walk ends.
+            let linked = current.next.load(Ordering::Acquire);
+            if !linked.is_null() {
+                // `linked` was published with Release after initialization
+                // (RegionHeader.next invariant) and read with Acquire, so it
+                // meets Chain.current's invariant.
+                let _ = chain.current.compare_exchange(
+                    current_ptr,
+                    linked,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                continue;
+            }
             let Some(source) = chain.source else {
                 return Err(refused);
             };
@@ -457,55 +766,131 @@ impl StartupMemory {
                 .and_then(|value| value.checked_add(align_of::<RegionHeader>()))
                 .ok_or(refused)?;
             let bytes = source.region(needed).ok_or(refused)?;
-            let next = RegionHeader::place(bytes)?;
-            let next_ptr = ptr::from_ref(next).cast_mut();
-            // Link the region. If another thread linked one first, this region is
-            // abandoned (it stays allocated, like everything here) and the loop
-            // retries against the winner.
-            if current
-                .next
-                .compare_exchange(
-                    ptr::null_mut(),
-                    next_ptr,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                let _ = chain.current.compare_exchange(
-                    current_ptr,
-                    next_ptr,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                );
+            // `RegionSource` promises at least `needed` bytes, but it is safe
+            // caller code. A shorter region is still linked as usable capacity,
+            // and this request is refused, so a source that keeps returning
+            // short regions cannot keep setup looping (`req~ssr-mode-bounded-startup~2`).
+            let short = bytes.len() < needed;
+            fresh::FreshRegion::place(bytes)?.link_after(current);
+            if short {
+                return Err(refused);
             }
         }
     }
 
     /// Moves `value` into startup memory for the rest of the process. It is never dropped.
     ///
+    /// Only for a `T` without drop glue: a refusal then destroys the input with
+    /// no side effect, which is bounded and cannot panic. A `T` that needs
+    /// dropping does not compile here (a post-monomorphization error, reported
+    /// when the instantiation is built); use [`Self::try_place`], which returns
+    /// a refused value untouched, so setup never runs a destructor whose
+    /// behavior it has not established (`req~ssr-mode-init-failure~3`). To
+    /// refuse before taking a value at all, place `MaybeUninit::<T>::uninit()`
+    /// and write the value into the returned slot.
+    ///
+    /// ```compile_fail,E0080
+    /// # use up_rust_core::memory::StartupRegion;
+    /// static REGION: StartupRegion<256> = StartupRegion::new();
+    /// let memory = REGION.claim().unwrap();
+    /// // `String` needs dropping: a refusal here would run its destructor.
+    /// let _ = memory.place(String::from("owned"));
+    /// ```
+    ///
+    /// ```
+    /// # use up_rust_core::memory::StartupRegion;
+    /// static REGION: StartupRegion<256> = StartupRegion::new();
+    /// let memory = REGION.claim().unwrap();
+    /// while memory.bytes(1).is_ok() {} // use up the region
+    /// let refused = memory.try_place(String::from("owned")).unwrap_err();
+    /// assert_eq!(refused.into_value(), "owned"); // nothing was destroyed
+    /// ```
+    ///
     /// # Errors
     /// Returns an error when the memory is sealed or cannot hold `T`.
     /// # Safety-usable invariant
+    /// As [`Self::try_place`]. On error the input, whose type has no drop glue,
+    /// has been destroyed without running any code.
+    pub fn place<T: 'static>(&self, value: T) -> Result<&'static mut T, StartupError> {
+        const {
+            assert!(
+                !core::mem::needs_drop::<T>(),
+                "StartupMemory::place would destroy a refused value that needs dropping; \
+                 use StartupMemory::try_place, which returns it untouched"
+            );
+        }
+        match self.try_place(value) {
+            Ok(placed) => Ok(placed),
+            Err(refused) => {
+                let (error, value) = refused.into_parts();
+                // AXIOM (std `mem::needs_drop`): when it returns false, dropping
+                // a `T` has no side effect. The assertion above makes that hold
+                // for every instantiation that compiles, so this destruction
+                // runs no code: it is bounded and cannot panic.
+                drop(value);
+                Err(error)
+            }
+        }
+    }
+
+    /// Moves `value` into startup memory for the rest of the process, or
+    /// returns it untouched with the refusal. A placed value is never dropped.
+    ///
+    /// The refusal runs no destructor, so it is the placement to use for a
+    /// value that needs dropping: its owner keeps the disposition.
+    ///
+    /// # Errors
+    /// [`Refused`] with [`StartupError::RegionSealed`] once this handle is past
+    /// initialization, or [`StartupError::MemoryExhausted`] when the memory
+    /// cannot hold `T`. A custom [`RegionSource`] asked for growth runs caller
+    /// code; if it panics, the unwind drops `value` as any frame holding it would.
+    /// # Safety-usable invariant
     /// Ok returns the sole initialized T ownership in a permanent, aligned,
     /// write-valid reservation. The input value has moved there, never copied;
-    /// no other reservation overlaps its nonzero extent. Forgetting any owner
-    /// cannot revoke this static allocation.
-    pub fn place<T: 'static>(&self, value: T) -> Result<&'static mut T, StartupError> {
+    /// no other live capability covers its nonzero extent. Forgetting any owner
+    /// cannot revoke this static allocation. Err returns the input unchanged
+    /// and grants no new access to startup memory.
+    pub fn try_place<T: 'static>(&self, value: T) -> Result<&'static mut T, Refused<T>> {
+        match self.reserve_slot::<T>() {
+            Ok(slot) => Ok(slot.write(value)),
+            Err(error) => Err(Refused { error, value }),
+        }
+    }
+
+    /// Reserves one uninitialized permanent slot for a `T`, before any value
+    /// exists, so a caller can refuse before taking what it would have to dispose of.
+    ///
+    /// # Safety-usable invariant
+    /// Ok returns the sole live capability to a permanent, aligned slot for one
+    /// `T`; no other live capability covers its nonzero extent. It holds no
+    /// initialized `T`. Writing a value there never drops a previous one.
+    pub(crate) fn reserve_slot<T: 'static>(&self) -> Result<&'static mut MaybeUninit<T>, StartupError> {
         let ptr = self.reserve(size_of::<T>(), align_of::<T>())?;
-        // SAFETY: `reserve` returned exclusive, aligned, in-bounds storage for one
-        // `T`, valid for `'static` because the region is never reclaimed. `write`
-        // initializes it fully.
-        let slot = unsafe { &mut *ptr.cast::<MaybeUninit<T>>() };
-        Ok(slot.write(value))
+        #[cfg(test)]
+        placement_trace::record::<T>("place", 1, ptr);
+        // SAFETY:
+        // Operation: `&mut *ptr.cast::<MaybeUninit<T>>()`, a unique reference.
+        // Contract: the pointer must be nonnull, aligned for `MaybeUninit<T>`,
+        // dereferenceable for `size_of::<T>()` bytes in one live allocation for
+        // `'static`, and no other access may alias it for that lifetime.
+        // Evidence: `reserve`'s safety-usable invariant gives a unique permanent
+        // reservation of exactly size_of::<T>() bytes with T's alignment (a
+        // nonzero power of two), nonnull with original provenance; startup
+        // memory is never reclaimed, and no other live capability may access
+        // it. (It may overlap a historical range whose capability was moved
+        // into a source and consumed; that capability no longer exists.)
+        // `MaybeUninit<T>` has T's size and alignment (std docs) and is valid
+        // for any bytes, so no initialization is required.
+        Ok(unsafe { &mut *ptr.cast::<MaybeUninit<T>>() })
     }
 
     /// # Safety-usable invariant
     /// Ok returns exclusive static storage for exactly count MaybeUninit<T>
     /// elements, correctly aligned even for ZST/count0. Checked multiplication
     /// and M-region bounds keep byte extent<=isize::MAX in one allocation.
-    /// T values need not be initialized. The mutable slice is the sole capability
-    /// to nonzero bytes; no later reservation reissues them.
+    /// T values need not be initialized. The mutable slice is the sole live
+    /// capability to its nonzero bytes; no reservation reissues them while it
+    /// is live.
     pub(crate) fn slice<T: 'static>(
         &self,
         count: usize,
@@ -516,6 +901,8 @@ impl StartupMemory {
         };
         let bytes = size_of::<T>().checked_mul(count).ok_or(exhausted)?;
         let ptr = self.reserve(bytes, align_of::<T>())?;
+        #[cfg(test)]
+        placement_trace::record::<T>("slice", count, ptr);
         // SAFETY: `reserve` returned exclusive, aligned, in-bounds storage for
         // `count` elements; `MaybeUninit<T>` needs no initialization and the
         // storage lives for `'static`.
@@ -546,6 +933,8 @@ impl StartupMemory {
     {
         if !alignment.is_power_of_two() { return Err(StartupError::InvalidAlignment { alignment }); }
         let pointer = self.reserve(count, alignment)?;
+        #[cfg(test)]
+        placement_trace::record_bytes(count, alignment, pointer);
         // SAFETY: reserve's postcondition gives unique permanent, nonnull aligned
         // storage for count bytes in one allocation, even for count=0. Every
         // byte is a valid MaybeUninit<u8>; no initialized u8 is exposed. The
@@ -624,22 +1013,80 @@ impl StartupMemory {
     }
 
     fn report(&self) -> MemoryReport {
-        let mut report = MemoryReport {
-            used: 0,
-            capacity: 0,
-            regions: 0,
-        };
-        let mut next = self.chain.first.load(Ordering::Acquire);
-        // SAFETY: every link was placed by `RegionHeader::place`, valid for `'static`.
+        let walked = self.walk();
+        MemoryReport {
+            used: walked.used,
+            capacity: walked.capacity,
+            regions: walked.regions,
+        }
+    }
+
+    /// The linked regions' logical capacity, consumption and SDK bookkeeping,
+    /// each named by what it measures. Reads atomics only: no allocation,
+    /// callback or panic. Usable at any time, including after runtime started.
+    ///
+    /// All four figures come from one traversal, so `overhead <= used <=
+    /// capacity` holds for every result, also while other handles place or
+    /// grow concurrently. Under concurrency the result is not a snapshot of one
+    /// instant: each region's consumption is read once as the walk passes it,
+    /// and a region linked after the walk passed the tail is in no figure.
+    #[must_use]
+    pub fn accounting(&self) -> MemoryAccounting {
+        self.walk()
+    }
+
+    /// One walk of the chain computing every accounting figure together (RSR-06).
+    ///
+    /// Per region the figures are related: its bookkeeping (`end - base`
+    /// below) is exactly where its cursor started when the region was placed,
+    /// because the header, and in the first region the chain record, were
+    /// bumped before any application range; the cursor only grows and never
+    /// passes the capacity (RegionHeader.cursor invariant). So overhead <=
+    /// used <= capacity holds per region with the single cursor read taken
+    /// here, and saturating sums, which preserve that order, keep it for the
+    /// totals.
+    fn walk(&self) -> MemoryAccounting {
+        let mut accounting = MemoryAccounting::default();
+        let first = self.chain.first.load(Ordering::Acquire);
+        let chain_end = core::ptr::from_ref(self.chain)
+            .addr()
+            .wrapping_add(size_of::<Chain>());
+        let mut next = first;
+        // SAFETY:
+        // Operation: `<*mut RegionHeader>::as_ref`, which creates `&RegionHeader`
+        // when the pointer is nonnull.
+        // Contract (std `pointer::as_ref`): the pointer is null, or it is aligned,
+        // dereferenceable for a `RegionHeader`, points to an initialized value,
+        // and the referent is not mutated (outside `UnsafeCell`) for the
+        // returned lifetime.
+        // Evidence: `next` is either `Chain.first` (Chain.first invariant:
+        // nonnull initialized permanent header, loaded with Acquire above) or a
+        // value loaded with Acquire from a header's `next` (RegionHeader.next
+        // invariant: null or a fully initialized permanent header published
+        // with Release, which that Acquire load synchronizes with). Headers are
+        // never freed or reissued, and their nonatomic fields are immutable
+        // after placement; only atomics change. Null ends the loop; every link
+        // is published once to an unreachable header (RegionHeader.next), so
+        // the chain is acyclic and the walk reaches null.
+        // Postcondition: none; only shared reads of atomics and immutable
+        // fields follow, and address arithmetic forms no pointer.
         while let Some(region) = unsafe { next.as_ref() } {
-            report.used = report
-                .used
-                .saturating_add(region.cursor.load(Ordering::Acquire));
-            report.capacity = report.capacity.saturating_add(region.capacity);
-            report.regions = report.regions.saturating_add(1);
+            let used = region.cursor.load(Ordering::Acquire);
+            let base = region.base.addr();
+            // The header sits at an aligned offset from `base`; the first region
+            // also holds the chain record right after it.
+            let end = if ptr::eq(next, first) {
+                chain_end
+            } else {
+                ptr::from_ref(region).addr().wrapping_add(size_of::<RegionHeader>())
+            };
+            accounting.regions = accounting.regions.saturating_add(1);
+            accounting.capacity = accounting.capacity.saturating_add(region.capacity);
+            accounting.used = accounting.used.saturating_add(used);
+            accounting.overhead = accounting.overhead.saturating_add(end.wrapping_sub(base));
             next = region.next.load(Ordering::Acquire);
         }
-        report
+        accounting
     }
 
     /// Ends initialization for this memory and reports consumption. Afterward no
@@ -658,7 +1105,8 @@ impl StartupMemory {
 
 /// Fixed-capacity vector over startup memory. Never grows, never frees.
 pub struct FixedVec<T: 'static> {
-    // Safety invariant: exclusive permanent typed allocation; only0..len contains
+    // Safety invariant: the sole live capability to a permanent typed
+    // reservation (not necessarily its own allocation); only0..len contains
     // initialized owned T. Tail is not read/dropped as T. No external ownership
     // aliases the prefix; converting/moving the vector consumes this capability.
     slots: &'static mut [MaybeUninit<T>],
@@ -691,6 +1139,58 @@ impl<T: 'static> FixedVec<T> {
             .ok_or(StartupError::TableFull)?;
         slot.write(value);
         self.len = self.len.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Moves every initialized element of `source`, in order, into this vector's
+    /// uninitialized tail, without materializing any element as a stack temporary.
+    ///
+    /// # Safety-usable invariant
+    /// `Ok` appends exactly `source.len()` elements, bitwise-moved from
+    /// `source`'s initialized prefix; no Clone, Drop, callback or caller code runs.
+    /// `source` and its only capability are consumed, its moved-from cells are
+    /// never read or dropped again, and `self.len` becomes old len plus
+    /// `source.len()`. `Err` returns `source` unchanged and leaves `self` unchanged.
+    pub(crate) fn append_moved(&mut self, source: FixedVec<T>) -> Result<(), FixedVec<T>> {
+        let Some(end) = self.len.checked_add(source.len) else { return Err(source) };
+        let Some(tail) = self.slots.get_mut(self.len..end) else { return Err(source) };
+        let Some(initialized) = source.slots.get(..source.len) else { return Err(source) };
+        // SAFETY:
+        // Operation: `ptr::copy_nonoverlapping::<MaybeUninit<T>>(src, dst, n)`
+        // with src = initialized.as_ptr(), dst = tail.as_mut_ptr(), n = tail.len().
+        // Contract (std `ptr::copy_nonoverlapping`): src valid for reads and dst
+        // valid for writes of n * size_of::<MaybeUninit<T>>() bytes, both properly
+        // aligned, and the two byte ranges do not overlap.
+        // Evidence:
+        // - LOCAL FACT: `initialized` and `tail` come from checked slice `get`/
+        //   `get_mut` calls, so both have exactly `source.len == end - self.len`
+        //   elements (n). TYPE FACT (Reference: slice reference validity): a live
+        //   `&[MaybeUninit<T>]` / `&mut [MaybeUninit<T>]` is non-null, aligned for
+        //   MaybeUninit<T> (same alignment as T), dereferenceable for its whole
+        //   extent within one allocation whose size fits isize, and readable /
+        //   writable respectively, including the zero-length and zero-size cases.
+        // - INVARIANT (FixedVec `slots`): each FixedVec's `slots` is the sole
+        //   live capability to its reservation. `source` is a distinct FixedVec
+        //   owned by value while `self` is exclusively borrowed, so both
+        //   capabilities are live at once and no nonzero byte belongs to both:
+        //   the two ranges are disjoint, even when both reservations lie in one
+        //   region or allocation (no separate allocations are assumed). With a
+        //   zero-size T or n == 0 the ranges are empty. MaybeUninit<T> copies
+        //   need no initialization or validity of the bytes.
+        // - LOCAL FACT: nothing between the checks and the copy mutates either
+        //   vector or runs caller code.
+        // Postcondition: tail[..n] holds bitwise moves of source's initialized
+        // prefix, which by source's prefix invariant are n initialized valid T.
+        // Those source cells are moved-from: `source` is consumed below and, as
+        // FixedVec implements no Drop and nothing reads it again, no T is
+        // duplicated or dropped twice. Source backing stays reserved (not freed).
+        unsafe {
+            core::ptr::copy_nonoverlapping(initialized.as_ptr(), tail.as_mut_ptr(), tail.len());
+        }
+        // Maintains `len`'s invariant: end <= slots.len() (checked get_mut), and the
+        // old prefix plus the n cells just written form the initialized prefix.
+        self.len = end;
+        let _consumed = source;
         Ok(())
     }
 
@@ -780,5 +1280,310 @@ impl<T: 'static> Iterator for FixedVecIter<T> {
         // old cell is no longer owned/read/dropped by this iterator. Typed storage
         // remains live/aligned, including ZST; forget can only leak unread items.
         Some(unsafe { slot.assume_init_read() })
+    }
+}
+
+#[cfg(test)]
+mod append_moved_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::StartupRegion;
+
+    #[test]
+    fn append_moved_moves_in_order_or_refuses_without_change() {
+        static REGION: StartupRegion<4096> = StartupRegion::new();
+        let memory = REGION.claim().unwrap();
+        let mut source = memory.fixed_vec::<[u64; 3]>(3).unwrap();
+        for k in 0..3_u64 { source.push([k, k + 1, k + 2]).unwrap(); }
+        let mut small = memory.fixed_vec::<[u64; 3]>(2).unwrap();
+        // Refusal returns the unchanged source and leaves the destination empty.
+        let source = small.append_moved(source).unwrap_err();
+        assert_eq!((small.len(), source.len()), (0, 3));
+        let mut dest = memory.fixed_vec::<[u64; 3]>(5).unwrap();
+        dest.push([9, 9, 9]).unwrap();
+        dest.append_moved(source).unwrap();
+        assert_eq!(dest.as_slice(), &[[9, 9, 9], [0, 1, 2], [1, 2, 3], [2, 3, 4]]);
+        // Zero-length and zero-size edge domains.
+        let empty = memory.fixed_vec::<[u64; 3]>(0).unwrap();
+        dest.append_moved(empty).unwrap();
+        assert_eq!(dest.len(), 4);
+        let mut units = memory.fixed_vec::<()>(4).unwrap();
+        let mut more = memory.fixed_vec::<()>(3).unwrap();
+        for _ in 0..3 { more.push(()).unwrap(); }
+        units.append_moved(more).unwrap();
+        assert_eq!(units.len(), 3);
+    }
+}
+
+
+#[cfg(test)]
+mod placement_disposition_tests {
+    //! OP-35 / P04 controls: a refused placement returns its value untouched,
+    //! and growth links every region it obtains, so accounting counts it.
+    #![allow(clippy::unwrap_used)]
+    extern crate std;
+    use super::*;
+    use core::sync::atomic::{AtomicUsize as Count, Ordering::SeqCst};
+
+    #[derive(Debug)]
+    struct Counted {
+        drops: &'static Count,
+        tag: u32,
+        _bulk: [u8; 512],
+    }
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_refused_try_place_returns_the_value_untouched_and_runs_no_destructor() {
+        static DROPS: Count = Count::new(0);
+        static REGION: StartupRegion<256> = StartupRegion::new();
+        let memory = REGION.claim().unwrap();
+        let refused = memory
+            .try_place(Counted { drops: &DROPS, tag: 7, _bulk: [0; 512] })
+            .unwrap_err();
+        assert!(matches!(refused.error(), StartupError::MemoryExhausted { .. }), "{refused:?}");
+        assert_eq!(DROPS.load(SeqCst), 0, "the refusal destroyed nothing");
+        let value = refused.into_value();
+        assert_eq!(value.tag, 7);
+        assert_eq!(DROPS.load(SeqCst), 0);
+        drop(value);
+        assert_eq!(DROPS.load(SeqCst), 1, "only the owner's own drop ran");
+    }
+
+    #[test]
+    fn a_sealed_handle_refuses_try_place_with_the_value_returned() {
+        static DROPS: Count = Count::new(0);
+        static REGION: StartupRegion<4096> = StartupRegion::new();
+        let memory = REGION.claim().unwrap();
+        let (setup, _claim) = memory.share_for_setup().unwrap();
+        let _ = memory.seal();
+        let (error, value) = setup
+            .try_place(Counted { drops: &DROPS, tag: 9, _bulk: [0; 512] })
+            .unwrap_err()
+            .into_parts();
+        assert_eq!(error, StartupError::RegionSealed);
+        assert_eq!((value.tag, DROPS.load(SeqCst)), (9, 0));
+        core::mem::forget(value);
+        assert_eq!(DROPS.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn an_accepted_try_place_is_never_dropped() {
+        static DROPS: Count = Count::new(0);
+        static REGION: StartupRegion<4096> = StartupRegion::new();
+        // The placed value outlives the handle that placed it and is never dropped.
+        let placed = {
+            let memory = REGION.claim().unwrap();
+            memory
+                .try_place(Counted { drops: &DROPS, tag: 3, _bulk: [1; 512] })
+                .unwrap()
+        };
+        assert_eq!(placed.tag, 3);
+        assert_eq!(DROPS.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn place_of_a_type_without_drop_glue_still_reports_the_refusal() {
+        static REGION: StartupRegion<256> = StartupRegion::new();
+        let memory = REGION.claim().unwrap();
+        assert!(matches!(
+            memory.place([0_u8; 512]),
+            Err(StartupError::MemoryExhausted { requested: 512, .. })
+        ));
+    }
+
+    #[test]
+    fn accounting_names_bookkeeping_inside_used_capacity() {
+        static REGION: StartupRegion<1024> = StartupRegion::new();
+        let memory = REGION.claim().unwrap();
+        let before = memory.accounting();
+        assert_eq!((before.regions, before.capacity), (1, 1024));
+        assert_eq!(before.used, before.overhead, "nothing placed yet");
+        assert!(before.overhead >= size_of::<RegionHeader>() + size_of::<Chain>());
+        let _ = memory.bytes(10).unwrap();
+        let after = memory.accounting();
+        assert_eq!(after.overhead, before.overhead);
+        assert_eq!(after.used, before.used + 10);
+    }
+
+    // Three fixed regions handed out in order. The second request first grows
+    // the same memory through a setup handle, so the outer growth loses the
+    // race to link after the first region.
+    static R0: StartupRegion<512> = StartupRegion::new();
+    static R1: StartupRegion<1024> = StartupRegion::new();
+    static R2: StartupRegion<2048> = StartupRegion::new();
+    static RACE_CALLS: Count = Count::new(0);
+    static RACER: std::sync::OnceLock<StartupMemory> = std::sync::OnceLock::new();
+    struct RacingSource;
+    impl RegionSource for RacingSource {
+        fn region(&'static self, _min_len: usize) -> Option<&'static mut [MaybeUninit<u8>]> {
+            match RACE_CALLS.fetch_add(1, SeqCst) {
+                0 => R0.take(),
+                1 => {
+                    // A concurrent growth wins the link after the first region.
+                    let _ = RACER.get().unwrap().bytes(700).unwrap();
+                    R1.take()
+                }
+                2 => R2.take(),
+                _ => None,
+            }
+        }
+    }
+    static RACING: RacingSource = RacingSource;
+
+    #[test]
+    fn a_region_that_loses_the_link_race_is_linked_and_counted() {
+        let memory = StartupMemory::from_source(&RACING, 256).unwrap();
+        let (setup, _claim) = memory.share_for_setup().unwrap();
+        let _ = RACER.set(setup);
+        let _ = memory.bytes(600).unwrap();
+        let accounting = memory.accounting();
+        assert_eq!(RACE_CALLS.load(SeqCst), 3);
+        assert_eq!(accounting.regions, 3, "{accounting:?}");
+        assert_eq!(accounting.capacity, 512 + 2048 + 1024, "the race loser is usable capacity");
+        // The loser's capacity is used before the source is asked again.
+        let _ = memory.bytes(900).unwrap();
+        assert_eq!(RACE_CALLS.load(SeqCst), 3);
+    }
+
+    static S0: StartupRegion<512> = StartupRegion::new();
+    static S1: StartupRegion<128> = StartupRegion::new();
+    static SHORT_CALLS: Count = Count::new(0);
+    struct ShortSource;
+    impl RegionSource for ShortSource {
+        fn region(&'static self, _min_len: usize) -> Option<&'static mut [MaybeUninit<u8>]> {
+            match SHORT_CALLS.fetch_add(1, SeqCst) {
+                0 => S0.take(),
+                1 => S1.take(),
+                _ => None,
+            }
+        }
+    }
+    static SHORT: ShortSource = ShortSource;
+
+    #[test]
+    fn a_short_region_is_linked_and_its_request_refused_without_looping() {
+        let memory = StartupMemory::from_source(&SHORT, 256).unwrap();
+        assert!(matches!(memory.bytes(2000), Err(StartupError::MemoryExhausted { .. })));
+        assert_eq!(SHORT_CALLS.load(SeqCst), 2, "one request asked the source once");
+        let accounting = memory.accounting();
+        assert_eq!((accounting.regions, accounting.capacity), (2, 512 + 128));
+    }
+}
+
+
+/// Test-only placement trace for the ARENA-001 exact planner. When a test
+/// starts it on its own thread, every successful typed placement, slice or
+/// aligned byte reservation records its element type, size, alignment, count
+/// and absolute start address. Product and target builds contain none of it.
+#[cfg(test)]
+pub(crate) mod placement_trace {
+    extern crate std;
+    use core::mem::{align_of, size_of, MaybeUninit};
+    use std::cell::RefCell;
+    use std::vec::Vec;
+
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct Entry {
+        pub(crate) kind: &'static str,
+        pub(crate) type_name: &'static str,
+        pub(crate) elem_size: usize,
+        pub(crate) align: usize,
+        pub(crate) count: usize,
+        pub(crate) addr: usize,
+    }
+
+    std::thread_local! {
+        static TRACE: RefCell<Option<Vec<Entry>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn start() {
+        TRACE.with(|t| *t.borrow_mut() = Some(Vec::new()));
+    }
+
+    pub(crate) fn take() -> Vec<Entry> {
+        TRACE.with(|t| t.borrow_mut().take().unwrap_or_default())
+    }
+
+    fn push(entry: Entry) {
+        TRACE.with(|t| {
+            if let Some(v) = t.borrow_mut().as_mut() {
+                v.push(entry);
+            }
+        });
+    }
+
+    pub(super) fn record<T>(kind: &'static str, count: usize, at: *mut MaybeUninit<u8>) {
+        push(Entry { kind, type_name: core::any::type_name::<T>(), elem_size: size_of::<T>(),
+            align: align_of::<T>(), count, addr: at as usize });
+    }
+
+    pub(super) fn record_bytes(count: usize, align: usize, at: *mut MaybeUninit<u8>) {
+        push(Entry { kind: "bytes", type_name: "u8", elem_size: 1, align, count, addr: at as usize });
+    }
+
+    /// Absolute address of a region's first byte (the bump allocator's base).
+    pub(crate) fn region_base<const N: usize>(region: &super::StartupRegion<N>) -> usize {
+        region.bytes.get() as usize
+    }
+}
+
+#[cfg(test)]
+mod accounting_coherence_tests {
+    // RSR-06: the four figures come from one traversal, so their relations
+    // hold for every result while other handles grow the chain concurrently.
+    extern crate std;
+    use super::*;
+    use crate::test_support::FixtureResult as _;
+    use std::sync::atomic::{AtomicBool as StdBool, AtomicUsize as StdUsize, Ordering::SeqCst};
+
+    const REGIONS: usize = 24;
+    static POOL: [StartupRegion<512>; REGIONS] = [const { StartupRegion::new() }; REGIONS];
+    static NEXT: StdUsize = StdUsize::new(0);
+    struct Pool;
+    impl RegionSource for Pool {
+        fn region(&'static self, _min_len: usize) -> Option<&'static mut [MaybeUninit<u8>]> {
+            let index = NEXT.fetch_add(1, SeqCst);
+            POOL.get(index).and_then(StartupRegion::take)
+        }
+    }
+    static POOL_SOURCE: Pool = Pool;
+
+    #[test]
+    fn accounting_relations_hold_under_concurrent_growth() {
+        let memory = StartupMemory::from_source(&POOL_SOURCE, 256).require_fixture();
+        let done = StdBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let (handle, claim) = memory.share_for_setup().require_fixture();
+                scope.spawn(move || {
+                    let _claim = claim;
+                    // Each request forces growth once the current region is full.
+                    while handle.bytes(200).is_ok() {}
+                });
+            }
+            scope.spawn(|| {
+                let mut last = MemoryAccounting::default();
+                while !done.load(SeqCst) {
+                    let now = memory.accounting();
+                    assert!(now.overhead <= now.used && now.used <= now.capacity, "{now:?}");
+                    assert!(now.regions >= last.regions && now.capacity >= last.capacity, "{now:?} {last:?}");
+                    last = now;
+                    std::thread::yield_now();
+                }
+            });
+            while NEXT.load(SeqCst) <= REGIONS {
+                std::thread::yield_now();
+            }
+            done.store(true, SeqCst);
+        });
+        let end = memory.accounting();
+        assert_eq!(end.regions, REGIONS, "every obtained region is linked and counted");
+        assert!(end.overhead <= end.used && end.used <= end.capacity, "{end:?}");
+        let report = memory.seal();
+        assert_eq!((report.used, report.capacity, report.regions), (end.used, end.capacity, end.regions));
     }
 }

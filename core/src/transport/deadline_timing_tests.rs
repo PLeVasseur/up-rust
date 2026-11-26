@@ -17,7 +17,7 @@ const PINS: TimingEvidencePins = TimingEvidencePins {
 // Test-private construction exercises arithmetic only. No catalog entry, backend,
 // physical qualification or production constructor is supplied by this helper.
 fn synthetic_j(ns: u128) -> ValidatedJ {
-    ValidatedJ { ns, pins: PINS, identity: IDENTITY, service_owner: "UNQUALIFIED-TEST",
+    ValidatedJ { ns, pins: &PINS, identity: &IDENTITY, service_owner: "UNQUALIFIED-TEST",
         read_contract: CounterReadContract::OrderedAfterPublication }
 }
 

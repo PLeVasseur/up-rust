@@ -10,7 +10,7 @@ use core::{cell::{Cell, UnsafeCell}, marker::PhantomData, mem::{self, MaybeUnini
 use crate::{memory::{SetupClaim, StartupMemory}, payload::{loan::{borrow_checked, BorrowError}, stable::StablePayload},
     frame::header::HeaderLimits, uri::UUri, uattributes::UMessageType,
     wire::{InPlace, NativeWire, RoleWire, WirePayloadIdentity}};
-use super::{LoanedPayload, PeerRef, ReceiveBudget, PayloadBytes,
+use super::{LoanedPayload, PeerRef, SetupRefused, ReceiveBudget, PayloadBytes,
     envelope::{AdmittedWire, Envelope}, frame::{RETAINED_FRAME_ALIGN, RETAINED_FRAME_CAPACITY}};
 
 /// A fixed-size mechanism refusal; no owned error allocation.
@@ -218,6 +218,9 @@ impl Claim {
 }
 impl Drop for Claim {
     fn drop(&mut self) {
+        // A native owner's release is native work (R5-01): the scope covers
+        // the foreign destructor, which is caller code.
+        let _scope = crate::platform::context::NativeScope::enter();
         if self.slot.initialized.replace(false) {
             // SAFETY: this sole Claim owns the initialized final owner and all
             // safe views ended before its Drop. Flag is cleared before call; if
@@ -248,20 +251,58 @@ pub struct LocalTransportSetup {
 impl LocalTransportSetup {
     /// Reserves fixed owner slots in normal SDK startup memory. Does not activate
     /// traffic or certify any public native route. Held count is not unread depth.
+    ///
+    /// A refusal drops the binding here, running its own destructor: ordinary
+    /// destruction, with no bounded or no-panic promise. [`Self::try_new_in`]
+    /// returns it instead.
     pub fn new_in<S: LocalBindingSetup>(memory: &StartupMemory, binding: S) -> Result<Self, LocalError> {
+        Self::try_new_in(memory, binding).map_err(SetupRefused::into_error)
+    }
+
+    /// As [`Self::new_in`], but every refusal returns the binding without
+    /// running its destructor (OP-35b). All storage is reserved before the
+    /// binding is taken; storage reserved before a refusal stays consumed.
+    /// Caller code runs in the binding's `held_capacity`, first, and in a
+    /// custom `RegionSource` asked for growth while reserving; a panic in
+    /// either is not a refusal and drops the binding as it unwinds.
+    pub fn try_new_in<S: LocalBindingSetup>(memory: &StartupMemory, binding: S) -> Result<Self, SetupRefused<S, LocalError>> {
         let capacity = binding.held_capacity();
-        if capacity == 0 { return Err(LocalError::Refused("zero held-owner capacity")); }
-        let (memory, claim) = memory.share_for_setup()?;
-        let identity = memory.place(Identity(0))?;
-        let mut slots = memory.fixed_vec(capacity)?;
-        for _ in 0..capacity { slots.push(Slot { claimed: Cell::new(false), initialized: Cell::new(false), owner: UnsafeCell::new(MaybeUninit::uninit()) })?; }
-        let setup = memory.place(SetupHolder(Cell::new(Some(binding))))?;
+        if capacity == 0 { return Err(SetupRefused::new(LocalError::Refused("zero held-owner capacity"), binding)); }
+        let (memory, claim) = match memory.share_for_setup() {
+            Ok(shared) => shared,
+            Err(error) => return Err(SetupRefused::new(LocalError::from(error), binding)),
+        };
+        let identity = match memory.place(Identity(0)) {
+            Ok(identity) => identity,
+            Err(error) => return Err(SetupRefused::new(LocalError::from(error), binding)),
+        };
+        let mut slots = match memory.fixed_vec(capacity) {
+            Ok(slots) => slots,
+            Err(error) => return Err(SetupRefused::new(LocalError::from(error), binding)),
+        };
+        for _ in 0..capacity {
+            if let Err(error) = slots.push(Slot { claimed: Cell::new(false), initialized: Cell::new(false), owner: UnsafeCell::new(MaybeUninit::uninit()) }) {
+                return Err(SetupRefused::new(LocalError::from(error), binding));
+            }
+        }
+        let holder = match memory.reserve_slot::<SetupHolder<S>>() {
+            Ok(holder) => holder,
+            Err(error) => return Err(SetupRefused::new(LocalError::from(error), binding)),
+        };
+        // Every reservation succeeded; the binding is taken only now.
+        let setup = holder.write(SetupHolder(Cell::new(Some(binding))));
         Ok(Self { memory, _claim: claim, identity, setup, slots: slots.into_static_slice(), activated: false, _local: PhantomData })
     }
     /// Prepares one checked native EventOnly role. No try_receive until explicit
     /// activation; monitored/QoS routes are not admitted by this mechanism API.
+    ///
+    /// Its take and its owners' release are native work, so an
+    /// execution-context backend must govern this SDK instance (R5-01): the
+    /// built-in one is installed here where the target has it, and otherwise
+    /// the role is refused by name with the reason.
     pub fn native<T: StablePayload>(&self, wire: NativeWire, source: UUri) -> Result<LocalNativeSetup<T>, LocalError> {
         if !T::FIELD_BITS_ALWAYS_VALID || mem::needs_drop::<T>() { return Err(LocalError::Refused("native all-bit-patterns-valid profile required")); }
+        crate::platform::context::admit_native_route().map_err(LocalError::Refused)?;
         let info = <NativeWire as RoleWire<T, InPlace>>::__describe(&wire).map_err(LocalError::Refused)?;
         let admitted = AdmittedWire::admit(&self.memory, Envelope::UFrameFields, info.wire_id, info.payload_family, info.identity)
             .map_err(|_| LocalError::Refused("native envelope preparation"))?;
@@ -316,6 +357,10 @@ impl<T: StablePayload> LocalNativeRole<T> {
     /// Claims a final SDK slot before one bounded underlying attempt. Full makes
     /// zero raw attempts. Validation failure releases only this unpublished owner.
     pub fn try_receive(&self) -> Result<Option<LocalReceived<T>>, LocalError> {
+        // Native work (R5-01): the scope covers the binding's receive and every
+        // owner released on the way, so caller code there cannot reenter
+        // forbidden SDK work.
+        let _scope = crate::platform::context::NativeScope::enter();
         let slot = self.state.slots.iter().find(|s| !s.claimed.replace(true)).ok_or(LocalError::Full)?;
         let mut claim = Claim { slot };
         let budget = ReceiveBudget::new(1);

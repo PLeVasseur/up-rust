@@ -56,6 +56,30 @@ struct Roles {
     client: RpcClient<DoorState, DoorState>,
     server: RpcServer<DoorState, DoorState>,
     client_rt: TransportRuntime,
+    server_rt: TransportRuntime,
+}
+
+/// The delivery tick these futures need (R5-01): binding-reported wakes are
+/// recorded and arrive through `service_loop`. Aborted when the round ends.
+struct Ticks(Vec<tokio::task::JoinHandle<()>>);
+
+impl Ticks {
+    fn on(runtimes: &[TransportRuntime]) -> Self {
+        Self(
+            runtimes
+                .iter()
+                .map(|runtime| tokio::spawn(service_loop(*runtime, Duration::from_millis(1))))
+                .collect(),
+        )
+    }
+}
+
+impl Drop for Ticks {
+    fn drop(&mut self) {
+        for tick in &self.0 {
+            tick.abort();
+        }
+    }
 }
 
 fn roles_on(a: TransportSetup, b: TransportSetup, ttl: Duration, in_flight: usize) -> Roles {
@@ -89,6 +113,7 @@ fn roles_on(a: TransportSetup, b: TransportSetup, ttl: Duration, in_flight: usiz
         client: client.activate(&tx).unwrap(),
         server: server.activate(&rx).unwrap(),
         client_rt: tx,
+        server_rt: rx,
     }
 }
 
@@ -153,6 +178,8 @@ async fn a_native_call_future_completes_in_place() {
     let rx = b.enter_runtime().unwrap();
     let client: RpcClient<NativeDoor, NativeDoor, InPlace> = client.activate(&tx).unwrap();
     let server: RpcServer<NativeDoor, NativeDoor, InPlace> = server.activate(&rx).unwrap();
+    // A native route's wakes arrive only through explicit delivery (R5-01).
+    let _ticks = Ticks::on(&[tx, rx]);
     let serving = tokio::spawn(async move {
         let request = server.recv().await.unwrap();
         let asked = request.payload().unwrap().id;
@@ -171,6 +198,7 @@ async fn a_native_call_future_completes_in_place() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_receive_future_wakes_when_a_frame_arrives() {
     for roles in [handoff_roles(TTL, 4), lending_roles(TTL, 4)] {
+        let _ticks = Ticks::on(&[roles.server_rt]);
         let subscriber = roles.subscriber;
         let waiter = tokio::spawn(async move {
             let frame = subscriber.recv().await.unwrap();
@@ -191,6 +219,7 @@ async fn a_receive_future_wakes_when_a_frame_arrives() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_future_completes_by_response() {
     for roles in [handoff_roles(TTL, 4), lending_roles(TTL, 4)] {
+        let _ticks = Ticks::on(&[roles.client_rt, roles.server_rt]);
         let server = roles.server;
         let serving = tokio::spawn(async move {
             let request = server.recv().await.unwrap();
@@ -234,6 +263,7 @@ async fn concurrent_calls_each_get_their_own_response() {
         (64_u32, TTL)
     };
     for roles in [handoff_roles(ttl, 16), lending_roles(ttl, 16)] {
+        let _ticks = Ticks::on(&[roles.client_rt, roles.server_rt]);
         let started = std::time::Instant::now();
         let server = roles.server;
         let serving = tokio::spawn(async move {
@@ -365,6 +395,117 @@ fn a_new_registration_replaces_the_previous_waker() {
         Poll::Pending
     ));
     roles.publisher.publish(&door(1)).unwrap();
+    // The binding's report recorded the wake (R5-01); the delivery runs it here.
+    assert_eq!(second.wakes.load(Ordering::SeqCst), 0, "a report runs no hook");
+    assert!(roles.server_rt.deliver_deferred_wakes() >= 1);
     assert_eq!(first.wakes.load(Ordering::SeqCst), 0, "replaced");
     assert_eq!(second.wakes.load(Ordering::SeqCst), 1);
+}
+
+/// N5-01, mixed composition: a transport carrying a native subscriber and a
+/// serialized client. The serialized call's response and the native frame are
+/// reported by the binding, which records their wakes (R5-01); only the
+/// delivery in `service_loop` carries them to the futures. Without a tick on
+/// that transport both futures stay pending for the bounded observation (the
+/// call has its own TTL timer, 30 s here; a receive has no timer of its own).
+/// Once the tick runs, both complete. The tick delivers recorded requests in
+/// its own task; that is no qualification of what a native hook may do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_serialized_call_beside_a_native_route_is_woken_by_the_delivery_tick() {
+    let profile = NativeProfile::new(
+        "test",
+        1,
+        PayloadEncoding::private_use(0xF776),
+        [NativeDoor::native_representation()],
+    )
+    .unwrap();
+    let agreement = NativeProfileAgreement::new(Arc::new(profile.clone()), &profile).unwrap();
+    let agreement = native_agreement_table(&agreement);
+    let bus = LendingBus::new();
+    let a = TransportSetup::lending_in(&memory(), bus.participant(1)).unwrap();
+    let b = TransportSetup::lending_in(&memory(), bus.participant(2)).unwrap();
+    let native_topic = entity("door", 3).get_resource_uri(0x8003);
+    let native_subscriber = Subscriber::<NativeDoor>::on(&a, native_topic)
+        .wire(NativeWire::new(agreement))
+        .build()
+        .unwrap();
+    let client = RpcClient::<DoorState, DoorState>::on(
+        &a,
+        &entity("door", 1),
+        entity("door", 2).get_resource_uri(METHOD),
+    )
+    .wire(DoorWire)
+    .ttl(TTL)
+    .build()
+    .unwrap();
+    let server = RpcServer::<DoorState, DoorState>::on(&b, &entity("door", 2), METHOD)
+        .wire(DoorWire)
+        .clients(std::slice::from_ref(&entity("door", 1).get_source_uri()))
+        .build()
+        .unwrap();
+    let native_publisher = Publisher::<NativeDoor>::on(&b, &entity("door", 3), 0x8003)
+        .wire(NativeWire::new(agreement))
+        .build()
+        .unwrap();
+    let a_rt = a.enter_runtime().unwrap();
+    let b_rt = b.enter_runtime().unwrap();
+    let native_subscriber: Subscriber<NativeDoor, InPlace> =
+        native_subscriber.activate(&a_rt).unwrap();
+    let client = client.activate(&a_rt).unwrap();
+    let server = server.activate(&b_rt).unwrap();
+    let native_publisher: Publisher<NativeDoor, InPlace> = native_publisher.activate(&b_rt).unwrap();
+    // The server's transport ticks throughout; the client's does not, yet.
+    let _b_ticks = Ticks::on(&[b_rt]);
+
+    let mut call = tokio::spawn(async move { client.call(&door(41)).await.map(|reply| reply.id) });
+    let mut receive = tokio::spawn(async move {
+        native_subscriber
+            .recv()
+            .await
+            .map(|frame| frame.payload().unwrap().id)
+    });
+    // Both futures register before anything arrives.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let serving = tokio::spawn(async move {
+        let request = server.recv().await.unwrap();
+        let id = request.id;
+        request.respond(&door(id + 1)).unwrap();
+    });
+    tokio::time::timeout(Duration::from_secs(5), serving)
+        .await
+        .expect("the server's transport ticks")
+        .unwrap();
+    native_publisher
+        .publish_in_place(|init| init.into_initializer().id(7).open(1).finish())
+        .unwrap();
+    assert!(
+        a_rt.deferred_wakes_pending(),
+        "the response and the frame recorded their wakes"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut call)
+            .await
+            .is_err(),
+        "without a tick on its transport the call is not woken by the report"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut receive)
+            .await
+            .is_err(),
+        "nor is the native receive"
+    );
+
+    let _a_ticks = Ticks::on(&[a_rt]);
+    let reply = tokio::time::timeout(Duration::from_secs(5), call)
+        .await
+        .expect("the tick delivers the call's wake")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, 42);
+    let id = tokio::time::timeout(Duration::from_secs(5), receive)
+        .await
+        .expect("the tick delivers the receive's wake")
+        .unwrap()
+        .unwrap();
+    assert_eq!(id, 7);
 }

@@ -586,21 +586,44 @@ fn a_type_with_no_drop_glue_passes_the_runtime_check() {
 
 // ---------------------------------------------------------- capability refusals
 
+/// TEST-PRE-001 reconciliation (November 12 runtime-allocation amendment and
+/// the committed startup checks): a SERIALIZED route may allocate at runtime;
+/// its allocation stays documented by the wire's own `WireInfo` heap classes
+/// (or by the decoded type), while `RouteReport::heap` reports only what the
+/// route's middleware does with the heap. Only a native-payload route keeps the
+/// `RouteNeedsHeapAtRuntime` refusal (TxRoute/TypedInbound startup_check and
+/// check_waivers; native refusals are covered by core decoded_tests). The old
+/// expectation (refusal of these serialized routes) predates the amendment.
+/// Original failing receipt: repair2 host-tests/two-mode-contract-final-1.100.0.json.
+fn assert_admitted_serialized_route(runtime: &TransportRuntime, kind: &str, name: &str) {
+    let routes = runtime.routes();
+    assert_eq!(routes.len(), 1, "{routes:?}");
+    let report = &routes[0];
+    assert!(!report.native_payload, "{report:?}");
+    assert!(matches!(report.heap, RuntimeHeap::None), "fixture middleware is heap-free: {report:?}");
+    let route = report.route.to_string();
+    assert!(route.contains(kind) && route.contains(name), "{route}");
+}
+
 #[test]
-fn a_wire_that_allocates_is_refused_at_enter_runtime_naming_the_route() {
+fn a_wire_that_allocates_is_admitted_on_a_serialized_route_naming_the_route() {
+    let info = AllocatingWire.describe();
+    assert!(matches!(info.encode_heap(), RuntimeHeap::Allocates(_)));
+    assert!(matches!(info.decode_heap(), RuntimeHeap::Allocates(_)));
     let bus = LendingBus::new();
     let a = lending(bus, 1);
     let _publisher = Publisher::<DoorState>::on(&a, &entity("door", 1), 0x8001)
         .wire(AllocatingWire)
         .build()
         .unwrap();
-    let refused = a.enter_runtime().unwrap_err();
-    assert!(matches!(
-        refused,
-        StartupError::RouteNeedsHeapAtRuntime { .. }
-    ));
-    assert!(refused.to_string().contains("Publish"), "{refused}");
-    assert!(refused.to_string().contains("door"), "{refused}");
+    let runtime = a.enter_runtime().unwrap();
+    assert_admitted_serialized_route(&runtime, "Publish", "door");
+    // The composed report names the wire's encode-direction class separately
+    // from the binding's middleware class.
+    let allocation = runtime.routes()[0].allocation;
+    assert_eq!(allocation.direction, up_rust_core::transport::WireDirection::Encode);
+    assert!(allocation.wire_allocates(), "{allocation:?}");
+    assert_eq!(allocation.values, up_rust_core::transport::DecodedValues::NotOwned);
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -640,18 +663,355 @@ impl Wire<OwnsHeap> for OwnsHeapWire {
     }
 }
 
+/// PS-01/RSR-03 successor of TEST-PRE-001: a decoded type with drop glue, on a
+/// serialized route whose wire declares a heap-free lifecycle, is admitted for
+/// ordinary use. That declaration is honest here only because this fixture's
+/// `String` stays empty; drop glue alone neither requires nor rules out
+/// `None`. Every value is reported as declared, and no stronger guarantee is
+/// implied. The earlier refusal expectation stays in its own receipts
+/// (requirements-source-reconciliation-1 host-tests).
 #[test]
-fn a_decoded_type_that_owns_heap_is_refused_at_enter_runtime() {
+fn a_drop_bearing_type_with_a_heap_free_declaration_is_admitted_as_declared() {
+    use up_rust_core::transport::{DecodedValues, GuaranteeState, ProviderPolicy, ValueGuarantee};
+    assert!(needs_drop::<OwnsHeap>());
+    let bus = LendingBus::new();
+    let a = lending(bus, 1);
+    let _sub = Subscriber::<OwnsHeap>::on(&a, topic()).wire(OwnsHeapWire).build().unwrap();
+    let runtime = a.enter_runtime().unwrap();
+    assert_admitted_serialized_route(&runtime, "Receive", "Publish");
+    let allocation = runtime.routes()[0].allocation;
+    assert_eq!(allocation.values, DecodedValues::WithDropGlue);
+    assert_eq!(allocation.wires[0].heap, RuntimeHeap::None);
+    assert_eq!(allocation.wires[0].declaration, None);
+    assert_eq!(allocation.provider, ProviderPolicy::Unmodeled);
+    assert_eq!(allocation.guarantee(ValueGuarantee::NoPanicDestruction), GuaranteeState::Unestablished);
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct RecordedOwnsHeapWire;
+
+const RECORDED_OWNS_HEAP_ID: WireIdentity = WireIdentity::new("test.recorded-owns-heap", 0x8B05);
+
+impl Wire<OwnsHeap> for RecordedOwnsHeapWire {
+    fn describe(&self) -> WireInfo {
+        WireInfo::new(
+            "recorded-owns-heap",
+            RECORDED_OWNS_HEAP_ID,
+            WireIdentity::new("test.recorded-owns-heap-family", 0x8B06),
+            WirePayloadIdentity::serialized(PayloadEncoding::private_use(0xF103)),
+            RuntimeHeap::Allocates("String payload"),
+            RuntimeHeap::Allocates("String payload"),
+        )
+        .max_encoded_len(8)
+    }
+
+    fn encode(&self, _value: &OwnsHeap, out: &mut PayloadWriter<'_>) -> Result<(), WireError> {
+        out.put(b"x")
+    }
+
+    fn init_slot<'s>(&self, slot: StartupSlot<'s, OwnsHeap>) -> Ready<'s, OwnsHeap> {
+        slot.write(OwnsHeap::default())
+    }
+
+    fn decode(
+        &self,
+        _encoding: PayloadEncoding,
+        _bytes: &[u8],
+        _into: &mut OwnsHeap,
+    ) -> Result<(), WireError> {
+        Ok(())
+    }
+
+    fn cleanup_declaration(&self) -> Option<up_rust_core::wire::CleanupDeclaration> {
+        Some(up_rust_core::wire::CleanupDeclaration::for_type::<OwnsHeap>(
+            RECORDED_OWNS_HEAP_ID,
+            "process global allocator",
+            up_rust_core::wire::ReleaseWait::CannotWait,
+            "contract-test fixture declaration; not evidence",
+        ))
+    }
+}
+
+/// RSR-02: a wire's declaration is shown as that wire's own and as declared;
+/// it never establishes a requested guarantee, which is refused by name
+/// before any value is taken, while ordinary use of the same wire is admitted.
+#[test]
+fn a_declared_owning_wire_is_admitted_and_its_declaration_establishes_nothing() {
+    use up_rust_core::transport::{GuaranteeState, ValueGuarantee};
     let bus = LendingBus::new();
     let a = lending(bus, 1);
     let _sub = Subscriber::<OwnsHeap>::on(&a, topic())
-        .wire(OwnsHeapWire)
+        .wire(RecordedOwnsHeapWire)
         .build()
         .unwrap();
+    let runtime = a.enter_runtime().unwrap();
+    assert_admitted_serialized_route(&runtime, "Receive", "Publish");
+    let allocation = runtime.routes()[0].allocation;
+    assert_eq!(allocation.direction, up_rust_core::transport::WireDirection::Decode);
+    assert_eq!(allocation.wires.len(), 1, "{allocation:?}");
+    assert_eq!(allocation.wires[0].heap, RuntimeHeap::Allocates("String payload"));
+    assert_eq!(allocation.wires[0].wire, "recorded-owns-heap");
+    assert!(allocation.wires[0]
+        .declaration
+        .is_some_and(|declaration| declaration.covers::<OwnsHeap>() && declaration.wire == RECORDED_OWNS_HEAP_ID));
+    assert_eq!(allocation.guarantee(ValueGuarantee::NoPanicDestruction), GuaranteeState::Declared);
+    let b = lending(bus, 2);
+    let refused = Subscriber::<OwnsHeap>::on(&b, topic())
+        .wire(RecordedOwnsHeapWire)
+        .require_value_guarantee(ValueGuarantee::NoPanicDestruction)
+        .build()
+        .err()
+        .expect("a declaration cannot establish a required guarantee");
     assert!(matches!(
-        a.enter_runtime(),
-        Err(StartupError::RouteNeedsHeapAtRuntime { .. })
-    ));
+        refused,
+        StartupError::ValueGuaranteeRefused {
+            guarantee: ValueGuarantee::NoPanicDestruction,
+            state: GuaranteeState::Declared,
+            ..
+        }
+    ), "{refused}");
+}
+
+/// A nested owned value whose destruction is counted per wire instance.
+#[derive(Debug)]
+struct OwnedNested {
+    label: String,
+    drops: &'static AtomicU32,
+}
+
+impl Drop for OwnedNested {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// An ordinary owning message: heap-backed text, list and boxed nested value.
+#[derive(Debug)]
+struct OwningMessage {
+    text: String,
+    items: Vec<u32>,
+    nested: Box<OwnedNested>,
+}
+
+/// An ordinary owning wire: honest `Allocates` classes, no declaration.
+#[derive(Clone, Copy, Debug)]
+struct OwningWire {
+    drops: &'static AtomicU32,
+}
+
+impl OwningWire {
+    fn message(&self, text: &str, items: &[u32], label: &str) -> OwningMessage {
+        OwningMessage {
+            text: text.to_owned(),
+            items: items.to_vec(),
+            nested: Box::new(OwnedNested { label: label.to_owned(), drops: self.drops }),
+        }
+    }
+}
+
+impl Wire<OwningMessage> for OwningWire {
+    fn describe(&self) -> WireInfo {
+        WireInfo::new(
+            "owning",
+            WireIdentity::new("test.owning", 0x8B07),
+            WireIdentity::new("test.owning-family", 0x8B08),
+            WirePayloadIdentity::serialized(PayloadEncoding::private_use(0xF104)),
+            RuntimeHeap::Allocates("String, Vec and Box fields"),
+            RuntimeHeap::Allocates("String, Vec and Box fields"),
+        )
+        .max_encoded_len(256)
+    }
+
+    fn encode(&self, value: &OwningMessage, out: &mut PayloadWriter<'_>) -> Result<(), WireError> {
+        out.put(value.text.as_bytes())?;
+        out.put(&[0])?;
+        out.put(value.nested.label.as_bytes())?;
+        out.put(&[0])?;
+        for item in &value.items {
+            out.put(&item.to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    // Initialization allocates: each slot starts with owned placeholder fields.
+    fn init_slot<'s>(&self, slot: StartupSlot<'s, OwningMessage>) -> Ready<'s, OwningMessage> {
+        slot.write(self.message("init", &[0], "init"))
+    }
+
+    // Replacement: each assignment drops, and so frees, the previous field.
+    fn decode(
+        &self,
+        _encoding: PayloadEncoding,
+        bytes: &[u8],
+        into: &mut OwningMessage,
+    ) -> Result<(), WireError> {
+        let mut parts = bytes.splitn(3, |byte| *byte == 0);
+        let text = parts.next().ok_or(WireError::Malformed("text"))?;
+        let label = parts.next().ok_or(WireError::Malformed("label"))?;
+        let items = parts.next().unwrap_or(&[]);
+        if items.len() % 4 != 0 {
+            return Err(WireError::Malformed("items"));
+        }
+        let text = std::str::from_utf8(text).map_err(|_| WireError::Malformed("text"))?;
+        let label = std::str::from_utf8(label).map_err(|_| WireError::Malformed("label"))?;
+        into.text = text.to_owned();
+        into.nested = Box::new(OwnedNested { label: label.to_owned(), drops: self.drops });
+        into.items = items
+            .chunks_exact(4)
+            .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+        Ok(())
+    }
+}
+
+/// PS-01: ordinary owning messages (`String`, `Vec`, `Box` of a nested owning
+/// value) are carried through the common API with no declaration and no
+/// stronger guarantee. Their real heap lifecycle is reached: initialization
+/// allocates, decoding replaces and frees, DropOldest eviction and lease drop
+/// destroy each value exactly once.
+#[test]
+fn ordinary_owning_messages_allocate_replace_and_free_through_the_common_api() {
+    use up_rust_core::transport::{DecodedValues, GuaranteeState, ValueGuarantee, ValueGuarantees};
+    static DROPS: AtomicU32 = AtomicU32::new(0);
+    let wire = OwningWire { drops: &DROPS };
+    let bus = InMemoryBus::new(8, 4096);
+    let (a, b) = (handoff(bus, 1), handoff(bus, 2));
+    let publisher = Publisher::<OwningMessage>::on(&a, &entity("door", 1), 0x8001)
+        .wire(wire)
+        .build()
+        .unwrap();
+    let subscriber = Subscriber::<OwningMessage>::on(&b, topic())
+        .wire(wire)
+        .qos(Qos::DEFAULT.with_depth(1).with_overflow(Overflow::DropOldest))
+        .max_held(2)
+        .build()
+        .unwrap();
+    let (tx, rx) = (a.enter_runtime().unwrap(), b.enter_runtime().unwrap());
+    let allocation = rx.routes()[0].allocation;
+    assert_eq!(allocation.values, DecodedValues::WithDropGlue);
+    assert_eq!(allocation.requested, ValueGuarantees::NONE);
+    assert_eq!(allocation.wires[0].declaration, None);
+    assert_eq!(allocation.guarantee(ValueGuarantee::NonWaitingRelease), GuaranteeState::Unestablished);
+    let publisher = publisher.activate(&tx).unwrap();
+    let subscriber = subscriber.activate(&rx).unwrap();
+
+    let start = DROPS.load(Ordering::SeqCst);
+    publisher.publish(&wire.message("first", &[1, 2, 3], "one")).unwrap();
+    let held = subscriber.try_recv().unwrap().unwrap();
+    assert_eq!((held.text.as_str(), held.items.as_slice(), held.nested.label.as_str()), ("first", &[1, 2, 3][..], "one"));
+    let decoded = DROPS.load(Ordering::SeqCst);
+    assert!(decoded > start, "decoding replaced, and freed, the initial nested value");
+
+    // Depth 1, DropOldest: the second frame is evicted by the third, and only
+    // its own value is destroyed, once.
+    publisher.publish(&wire.message("second", &[4], "two")).unwrap();
+    publisher.publish(&wire.message("third", &[5, 6], "three")).unwrap();
+    let next = subscriber.try_recv().unwrap().unwrap();
+    assert_eq!((next.text.as_str(), next.items.as_slice(), next.nested.label.as_str()), ("third", &[5, 6][..], "three"));
+    assert_eq!(held.text, "first", "a held value stays valid while later traffic flows");
+    assert!(subscriber.counters().dropped_oldest >= 1 || subscriber.counters().dropped_newest >= 1);
+
+    let before_release = DROPS.load(Ordering::SeqCst);
+    drop(held);
+    assert_eq!(DROPS.load(Ordering::SeqCst), before_release + 1, "a lease drop destroys its value once");
+    drop(next);
+    assert_eq!(DROPS.load(Ordering::SeqCst), before_release + 2);
+    assert!(subscriber.try_recv().unwrap().is_none());
+    assert_eq!(DROPS.load(Ordering::SeqCst), before_release + 2, "no value is destroyed twice");
+}
+
+/// PS-01 for RPC: owning requests and responses are admitted for ordinary
+/// use. A completed call destroys its decoded response exactly once when the
+/// call ends; cancelling a call before reading destroys at most its own slot
+/// value, once; a required guarantee is refused by name before any value.
+#[test]
+fn ordinary_owning_rpc_values_are_admitted_and_ended_once() {
+    use up_rust_core::transport::{GuaranteeState, ValueGuarantee};
+    static DROPS: AtomicU32 = AtomicU32::new(0);
+    let wire = OwningWire { drops: &DROPS };
+    let bus = InMemoryBus::new(8, 4096);
+    let (a, b) = (handoff(bus, 1), handoff(bus, 2));
+    let method = entity("door", 2).get_resource_uri(METHOD);
+    let refused = RpcClient::<OwningMessage, OwningMessage>::on(&a, &entity("door", 1), method.clone())
+        .wire(wire)
+        .require_value_guarantee(ValueGuarantee::NonWaitingRelease)
+        .build()
+        .err()
+        .expect("no mechanism establishes non-waiting release for owning values");
+    assert!(matches!(
+        refused,
+        StartupError::ValueGuaranteeRefused { state: GuaranteeState::Unestablished, .. }
+    ), "{refused}");
+    let a = handoff(bus, 3);
+    let client = RpcClient::<OwningMessage, OwningMessage>::on(&a, &entity("door", 1), method)
+        .wire(wire)
+        .ttl(TTL)
+        .max_in_flight(2)
+        .build()
+        .unwrap();
+    let server = RpcServer::<OwningMessage, OwningMessage>::on(&b, &entity("door", 2), METHOD)
+        .wire(wire)
+        .build()
+        .unwrap();
+    let (client_rt, server_rt) = (a.enter_runtime().unwrap(), b.enter_runtime().unwrap());
+    let client = client.activate(&client_rt).unwrap();
+    let server = server.activate(&server_rt).unwrap();
+
+    let mut call = client.invoke(&wire.message("ask", &[7], "q")).unwrap();
+    let request = server.try_recv().unwrap().expect("a request");
+    assert_eq!((request.text.as_str(), request.items.as_slice()), ("ask", &[7][..]));
+    request.respond(&wire.message("answer", &[8, 9], "r")).unwrap();
+    {
+        let reply = call.try_response().unwrap().expect("a reply");
+        assert_eq!((reply.text.as_str(), reply.nested.label.as_str()), ("answer", "r"));
+    }
+    let before_end = DROPS.load(Ordering::SeqCst);
+    drop(call);
+    assert_eq!(DROPS.load(Ordering::SeqCst), before_end + 1, "the completed call ends its response once");
+
+    let cancelled = client.invoke(&wire.message("ask again", &[], "q2")).unwrap();
+    let before_cancel = DROPS.load(Ordering::SeqCst);
+    drop(cancelled);
+    assert!(DROPS.load(Ordering::SeqCst) <= before_cancel + 1, "cancellation ends at most its own value");
+    let late = server.try_recv().unwrap().expect("the cancelled request still arrives");
+    assert_eq!(late.text, "ask again");
+}
+
+/// PS-01, expiry end: an owning RPC call that times out ends its slot's
+/// value exactly once when the call is dropped; the service pass that marks
+/// the expiry destroys nothing itself.
+#[test]
+fn an_expired_owning_rpc_call_ends_its_value_once() {
+    static DROPS: AtomicU32 = AtomicU32::new(0);
+    let wire = OwningWire { drops: &DROPS };
+    let clock = TestClock::leak(1_000, 1_700_000_000_000);
+    let bus = InMemoryBus::new(8, 4096);
+    let (a, b) = (handoff_on(bus, 1, clock), handoff_on(bus, 2, clock));
+    let method = entity("door", 2).get_resource_uri(METHOD);
+    let client = RpcClient::<OwningMessage, OwningMessage>::on(&a, &entity("door", 1), method)
+        .wire(wire)
+        .ttl(Duration::from_millis(100))
+        .max_in_flight(1)
+        .build()
+        .unwrap();
+    let server = RpcServer::<OwningMessage, OwningMessage>::on(&b, &entity("door", 2), METHOD)
+        .wire(wire)
+        .build()
+        .unwrap();
+    let (client_rt, server_rt) = (a.enter_runtime().unwrap(), b.enter_runtime().unwrap());
+    let client = client.activate(&client_rt).unwrap();
+    let server = server.activate(&server_rt).unwrap();
+    let mut call = client.invoke(&wire.message("ask", &[1], "q")).unwrap();
+    let held = server.try_recv().unwrap().expect("a request the server never answers");
+    clock.advance_ns(200_000_000);
+    let before_service = DROPS.load(Ordering::SeqCst);
+    client_rt.service();
+    assert_eq!(DROPS.load(Ordering::SeqCst), before_service, "marking expiry destroys nothing");
+    assert!(matches!(call.try_response(), Err(CallError::TimedOut)));
+    let before_end = DROPS.load(Ordering::SeqCst);
+    drop(call);
+    assert_eq!(DROPS.load(Ordering::SeqCst), before_end + 1, "the expired call ends its value once");
+    drop(held);
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -899,6 +1259,29 @@ fn a_route_is_refused_for_capability_only() {
             .also_wire(DoorWire)
             .build(),
         Err(StartupError::DuplicateWireType { .. })
+    ));
+}
+
+/// The primary wire counts toward the existing eight-wire setup capacity.
+/// At capacity duplicate-type checking still runs; above it capacity wins.
+// [impl->req~ssr-mode-init-failure~2]
+#[test]
+fn primary_wire_counts_toward_route_wire_capacity() {
+    let bus = LendingBus::new();
+    let setup = lending(bus, 1);
+    let mut at_limit = Subscriber::<DoorState>::on(&setup, topic()).wire(DoorWire);
+    for _ in 0..7 {
+        at_limit = at_limit.also_wire(LittleDoorWire);
+    }
+    assert!(matches!(at_limit.build(), Err(StartupError::DuplicateWireType { .. })));
+
+    let mut beyond_limit = Subscriber::<DoorState>::on(&setup, topic()).wire(DoorWire);
+    for _ in 0..8 {
+        beyond_limit = beyond_limit.also_wire(LittleDoorWire);
+    }
+    assert!(matches!(
+        beyond_limit.build(),
+        Err(StartupError::InvalidConfig("more than 8 wires on one route"))
     ));
 }
 
@@ -1605,16 +1988,16 @@ fn a_wire_wrapper_states_its_own_heap_class() {
     assert_eq!(info.wire_id.compact_id(), 0x8B09);
     assert_eq!(info.identity, DoorWire.describe().identity);
     // The inner wire's heap-free claim does not carry over to the wrapper.
+    // TEST-PRE-001: on this serialized route the wrapper's declared allocation
+    // (asserted above through its WireInfo) is admitted.
     let bus = LendingBus::new();
     let a = lending(bus, 1);
     let _ = Publisher::<DoorState>::on(&a, &entity("door", 1), 1)
         .wire(BufferingWrapper(DoorWire))
         .build()
         .unwrap();
-    assert!(matches!(
-        a.enter_runtime(),
-        Err(StartupError::RouteNeedsHeapAtRuntime { .. })
-    ));
+    let runtime = a.enter_runtime().unwrap();
+    assert_admitted_serialized_route(&runtime, "Publish", "door");
 }
 
 // -------------------------------------------------- deadlines, TTL and clocks
@@ -1714,27 +2097,33 @@ fn enter_runtime_refuses_a_platform_with_no_wall_clock() {
     ));
 }
 
+/// TEST-PRE-001 reconciliation (current deadline-timing contract): a receive
+/// route with a deadline needs `TransportSetup::with_deadline_configuration`
+/// and a platform deadline-service backend; without the configuration
+/// `PreparedTiming::prepare` refuses before runtime with `ConfigurationMissing`
+/// (no silent, unconfigured monitor). The predecessor body expected a monitor
+/// to run on this unconfigured TestClock platform, which the current contract
+/// refuses; its once-per-gap counting is exercised against a real prepared
+/// service by core's deadline_cycle_tests, not claimed here. Original failing
+/// receipt: repair2 host-tests/two-mode-contract-final-1.100.0.json.
 #[test]
-fn a_silent_publisher_trips_the_deadline_monitor_once_per_gap() {
+fn a_deadline_route_without_timing_configuration_is_refused_before_runtime() {
     let clock = TestClock::leak(1_000, 1_700_000_000_000);
     let bus = LendingBus::new();
     let a = lending_on(bus, 1, clock);
     let b = lending_on(bus, 2, clock);
-    let publisher = publisher_on(&a);
-    let subscriber = subscriber_on(&b, Qos::DEFAULT.with_deadline(Duration::from_millis(10)));
-    let tx = a.enter_runtime().unwrap();
-    let rx = b.enter_runtime().unwrap();
-    let publisher = publisher.activate(&tx).unwrap();
-    let subscriber = subscriber.activate(&rx).unwrap();
-    clock.advance_ns(20_000_000);
-    assert!(subscriber.try_recv().unwrap().is_none());
-    assert!(subscriber.try_recv().unwrap().is_none());
-    assert_eq!(subscriber.counters().deadline_missed, 1, "one per gap");
-    publisher.publish(&door(1, 0)).unwrap();
-    let _ = subscriber.try_recv().unwrap();
-    clock.advance_ns(20_000_000);
-    assert_eq!(rx.service(), 1, "the service tick counts an unpolled route");
-    assert_eq!(subscriber.counters().deadline_missed, 2);
+    let _publisher = publisher_on(&a);
+    let _subscriber = subscriber_on(&b, Qos::DEFAULT.with_deadline(Duration::from_millis(10)));
+    let refused = b.enter_runtime().unwrap_err();
+    assert!(matches!(
+        refused,
+        StartupError::DeadlineTiming {
+            gap: up_rust_core::transport::TimingGap::ConfigurationMissing,
+            cleanup_code: None
+        }
+    ), "{refused:?}");
+    // The same platform admits the undeadlined publisher side.
+    assert!(a.enter_runtime().is_ok());
 }
 
 // ------------------------------------------------------------------------ RPC

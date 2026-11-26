@@ -31,9 +31,19 @@
 //!
 //! This layer is outside the no-heap claim (R45), and its traits exist only on
 //! activated handles. Its futures are named and inline, one waker cell per call
-//! slot in storage `up-rust-core` reserves at setup, cleared when the future
-//! drops. Nothing here spawns a task, opens a channel or boxes a future per
-//! operation.
+//! slot in storage `up-rust-core` reserves at setup, cleared by the future itself
+//! when it completes or drops. Nothing here spawns a task, opens a channel or
+//! boxes a future per operation.
+//!
+//! Wake requests the SDK records instead of running a hook (R5-01) reach these
+//! futures through [`TransportRuntime::deliver_deferred_wakes`], which
+//! [`service_loop`] calls on every tick: every wake a binding reports (a frame's
+//! arrival, readiness, a peer's restart or loss), every wake of a native or
+//! mixed route, and every wake a shared pass records. Spawn one per transport
+//! whose routes these futures await. A serialized route's own-path wakes (one
+//! call's poll completing another, an owner's drop) still run inline. A call
+//! future also ends by its own time-to-live timer; a receive future has no timer
+//! of its own.
 //!
 //! [`AsyncReceive::recv`] allows one waiting task per route. A second concurrent
 //! `recv` on a route replaces the first task's waker, so the first is not woken.
@@ -189,6 +199,22 @@ pin_project! {
         #[pin]
         timer: Option<Sleep>,
     }
+    impl<'a, Req: 'static, Resp: 'static> PinnedDrop for CallFuture<'a, Req, Resp> {
+        fn drop(this: Pin<&mut Self>) {
+            // Clear this future's registration from this layer's own context
+            // before the call ends: the SDK's release of a native call's cell
+            // runs no hook (R5-01).
+            clear_registration(this.project().call.as_ref());
+        }
+    }
+}
+
+/// Clears a call's waker registration, if the call is still held, by running
+/// this layer's hook with `Clear` here, in its own context.
+fn clear_registration<Resp: 'static, M: WireMode>(call: Option<&Call<Resp, M>>) {
+    if let Some(cell) = call.and_then(Call::__wake) {
+        cell.clear();
+    }
 }
 
 impl<Req: 'static, Resp: 'static> fmt::Debug for CallFuture<'_, Req, Resp> {
@@ -215,6 +241,10 @@ impl<Req: 'static, Resp: Send + Sync + 'static> Future for CallFuture<'_, Req, R
         let done = drive(context, wake, this.client.__ttl(), this.timer, || {
             call.try_response().map(|reply| reply.map(drop))
         });
+        if done.is_ready() {
+            // Done: this future's registration goes now, from its own context.
+            clear_registration(this.call.as_ref());
+        }
         match done {
             Poll::Ready(Ok(())) => Poll::Ready(Ok(respond(this.call))),
             Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
@@ -327,6 +357,13 @@ pin_project! {
         #[pin]
         timer: Option<Sleep>,
     }
+    impl<'a, Req: 'static, Resp: 'static, F> PinnedDrop for CallInPlaceFuture<'a, Req, Resp, F> {
+        fn drop(this: Pin<&mut Self>) {
+            // The SDK's release of a native call's cell runs no hook (R5-01):
+            // clear this future's registration here, before the call ends.
+            clear_registration(this.project().call.as_ref());
+        }
+    }
 }
 
 impl<Req: 'static, Resp: 'static, F> fmt::Debug for CallInPlaceFuture<'_, Req, Resp, F> {
@@ -361,6 +398,10 @@ where
         let done = drive(context, wake, this.client.__ttl(), this.timer, || {
             call.try_response().map(|reply| reply.map(drop))
         });
+        if done.is_ready() {
+            // Done: this future's registration goes now, from its own context.
+            clear_registration(this.call.as_ref());
+        }
         match done {
             Poll::Ready(Ok(())) => Poll::Ready(match this.call.take() {
                 Some(call) => Ok(CallInPlaceResponse { call }),
@@ -395,13 +436,29 @@ impl<Resp: StablePayload + Send + Sync> CallInPlaceResponse<Resp> {
     }
 }
 
-/// Applies deadlines forever: the tick a transport needs when nothing polls it.
+/// Applies deadlines and delivers recorded wake requests forever: the tick a
+/// transport needs when nothing polls it.
 ///
-/// Spawn one per transport. Runs [`TransportRuntime::service`] every `period`.
+/// Spawn one per transport. Every `period` it runs [`TransportRuntime::service`],
+/// then [`TransportRuntime::deliver_deferred_wakes`], from this task (R5-01).
+/// The delivery wakes the futures of every route class, on transports with
+/// native routes too (N5-01): every binding-reported wake and every native or
+/// mixed route's wake arrives this way. A hook it runs executes in this task.
+///
+/// A recorded hint is delivered by the first delivery scan of this task that
+/// reaches its route after the hint was recorded. That needs this task to be
+/// scheduled, the tick's `service` to have returned, and every hook that scan
+/// runs before it to have returned. Each of these can take arbitrarily long: a
+/// scheduled task can still be inside `service` or an earlier hook, and a hook
+/// that blocks or never returns stops the rest of the scan, whose requests stay
+/// recorded. So no delivery time is promised, neither one `period` nor any
+/// other finite physical or execution-time bound. A `Recv` has no timer of its
+/// own and waits for that delivery; a call also ends at its own TTL.
 pub async fn service_loop(runtime: TransportRuntime, period: Duration) {
     let mut interval = tokio::time::interval(period);
     loop {
         interval.tick().await;
         let _ = runtime.service();
+        let _ = runtime.deliver_deferred_wakes();
     }
 }

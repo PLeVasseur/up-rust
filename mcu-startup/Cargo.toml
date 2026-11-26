@@ -1,0 +1,25 @@
+[package]
+name = "up-rust-mcu-startup"
+version = "0.10.0-SNAPSHOT"
+edition = "2021"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "SDK-owned startup for the selected uProtocol MCU models."
+repository = "https://github.com/eclipse-uprotocol/up-rust"
+
+[dependencies]
+up-rust-core = { version = "=0.10.0-SNAPSHOT", path = "../core" }
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(up_rust_native32_model, values("cortex-m7-an500", "riscv32-sifive-e"))'] }
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"

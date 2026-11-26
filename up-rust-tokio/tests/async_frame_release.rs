@@ -30,7 +30,7 @@ use up_rust::{
     NativeProfile, NativeProfileAgreement, PayloadEncoding, StablePayloadExt, StaticUriProvider,
     UEntityId,
 };
-use up_rust_tokio::{AsyncCallInPlace, AsyncReceive};
+use up_rust_tokio::{service_loop, AsyncCallInPlace, AsyncReceive};
 
 const METHOD: u16 = 0x0042;
 const TTL: Duration = Duration::from_secs(600);
@@ -73,8 +73,9 @@ type Client = RpcClient<AsyncReleaseDoor, AsyncReleaseDoor, InPlace>;
 type Server = RpcServer<AsyncReleaseDoor, AsyncReleaseDoor, InPlace>;
 
 /// Native RPC with one loan slot on each send route: `max_in_flight(1)` on the
-/// request route and `slots(1)` on the response route. Also the client's runtime.
-fn one_slot_rpc(bus: LendingBus) -> (Client, Server, TransportRuntime) {
+/// request route and `slots(1)` on the response route. Also the client's and the
+/// server's runtimes.
+fn one_slot_rpc(bus: LendingBus) -> (Client, Server, TransportRuntime, TransportRuntime) {
     let agreement = agreement();
     let a = one_slot(bus, 1);
     let b = one_slot(bus, 2);
@@ -99,7 +100,17 @@ fn one_slot_rpc(bus: LendingBus) -> (Client, Server, TransportRuntime) {
         client.activate(&tx).unwrap(),
         server.activate(&rx).unwrap(),
         tx,
+        rx,
     )
+}
+
+/// A native route's wakes arrive only through explicit delivery (R5-01): one
+/// delivery tick per runtime, aborted at the end of the test.
+fn ticks(runtimes: &[TransportRuntime]) -> Vec<tokio::task::JoinHandle<()>> {
+    runtimes
+        .iter()
+        .map(|runtime| tokio::spawn(service_loop(*runtime, Duration::from_millis(1))))
+        .collect()
 }
 
 /// An awaited native response, read in place and dropped, gives its loan back:
@@ -107,7 +118,8 @@ fn one_slot_rpc(bus: LendingBus) -> (Client, Server, TransportRuntime) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_awaited_native_response_dropped_has_its_bytes_reused_by_the_next_call() {
     let bus = LendingBus::new();
-    let (client, server, _client_runtime) = one_slot_rpc(bus);
+    let (client, server, client_runtime, server_runtime) = one_slot_rpc(bus);
+    let ticking = ticks(&[client_runtime, server_runtime]);
     let serving = tokio::spawn(async move {
         for _ in 0..2 {
             let request = server.recv().await.unwrap();
@@ -127,6 +139,7 @@ async fn an_awaited_native_response_dropped_has_its_bytes_reused_by_the_next_cal
         drop(response);
     }
     serving.await.unwrap();
+    ticking.iter().for_each(tokio::task::JoinHandle::abort);
     assert!(bus.frame_drops() >= 4, "every frame went back to the bus");
 }
 
@@ -152,6 +165,7 @@ async fn an_awaited_native_frame_dropped_in_the_task_has_its_bytes_reused() {
     let rx = b.enter_runtime().unwrap();
     let publisher: Publisher<AsyncReleaseDoor, InPlace> = publisher.activate(&tx).unwrap();
     let subscriber: Subscriber<AsyncReleaseDoor, InPlace> = subscriber.activate(&rx).unwrap();
+    let ticking = ticks(&[rx]);
     for id in 1..=2_u32 {
         publisher
             .publish_in_place(|init| init.into_initializer().id(id).open(1).finish())
@@ -166,6 +180,7 @@ async fn an_awaited_native_frame_dropped_in_the_task_has_its_bytes_reused() {
         assert_eq!(frame.payload().unwrap().id, id);
         drop(frame);
     }
+    ticking.iter().for_each(tokio::task::JoinHandle::abort);
     assert_eq!(bus.frame_drops(), 2);
 }
 
@@ -181,7 +196,7 @@ fn a_cancelled_call_future_returns_its_delivered_response() {
         .unwrap();
     let _inside = runtime.enter();
     let bus = LendingBus::new();
-    let (client, server, client_runtime) = one_slot_rpc(bus);
+    let (client, server, client_runtime, _server_runtime) = one_slot_rpc(bus);
     let mut context = Context::from_waker(Waker::noop());
     let delivered;
     {

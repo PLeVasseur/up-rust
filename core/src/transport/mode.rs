@@ -28,6 +28,11 @@ use core::mem::MaybeUninit;
 use crate::platform::atomic::{AtomicBool, AtomicPtr, Ordering};
 use core::time::Duration;
 
+// White-box mechanism image only. Production timing admission is unchanged.
+#[cfg(all(up_rust_mcu_service_control, any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e")))]
+#[path = "mcu_service_control.rs"]
+pub(crate) mod mcu_service_control;
+
 use super::binding::{
     BindingRefusal, BindingRoute, BindingSetup, HandoffFailure, Capabilities, Flow, HandoffRuntime, InboundRoute,
     LendingRuntime, OutgoingFrame, PayloadBytes, PreparedRoute, ReplyToken, RouteDeclaration,
@@ -35,10 +40,10 @@ use super::binding::{
 };
 use super::carrier::{CarriedFrame, CarrierInbound, EgressRoute, IngressRoute};
 use super::envelope::{AdmittedWire, Envelope, PayloadSize};
-use super::error::{RouteDirection, RouteName, StartupError};
+use super::error::{RouteDirection, RouteName, SetupRefused, StartupError};
 use super::frame::RetainedFrame;
 use super::ids::IdGenerator;
-use super::inbound::InboundDispatch;
+use super::inbound::{InboundDispatch, Pass};
 use super::qos::{Qos, QosSupport, SendReport};
 use super::report::{add, Counters, RouteCounters, RouteId, RouteReport, SendMode};
 use super::slots::{as_uninit_mut, SlotPool};
@@ -46,6 +51,7 @@ use super::waiver::RuntimeWaiver;
 use super::{InitializedTx, PreparedTxStorage, ReceiveBudget, ReceiveError, SendError, TxFrameLayout};
 use crate::frame::header::{TxHeaderParts, UFrameHeaderError, WrittenHeader};
 use crate::memory::{FixedVec, SetupClaim, StartupMemory};
+use crate::platform::context::{self, NativeScope};
 use crate::platform::{Monotonic, Platform, PlatformInit};
 use crate::signal::{Signal, SignalWait, WaitToken};
 use crate::uattributes::{UMessageType, UPriority};
@@ -69,7 +75,7 @@ pub(crate) struct TransportShared {
 
 impl TransportShared {
     pub(crate) fn notify_deadline_service(&self) {
-        self.deadline_signal.notify_on(self.platform);
+        self.deadline_signal.notify_service_on(self.platform);
     }
 
     pub(crate) fn cancel_deadline_service(&self) {
@@ -112,15 +118,17 @@ impl TransportShared {
         self.binding.receive_carried(route, sink)
     }
 
-    /// Runs one bounded pull of `route` on behalf of a receive call.
+    /// Runs one bounded pull of `route` on behalf of a receive call, in a pass
+    /// of the given kind.
     pub(crate) fn pump_route(
         &self,
         route: BindingRoute,
         inbound: &'static dyn InboundDispatch,
         limit: usize,
+        pass: Pass,
     ) -> usize {
         let budget = ReceiveBudget::new(limit.min(inbound.pull_limit()));
-        self.pump_route_bounded(route, inbound, limit, &budget)
+        self.pump_route_bounded(route, inbound, limit, &budget, pass)
     }
 
     /// Reuses the outer receive call's allowance; never starts a nested budget.
@@ -130,11 +138,16 @@ impl TransportShared {
         inbound: &'static dyn InboundDispatch,
         limit: usize,
         budget: &ReceiveBudget,
+        pass: Pass,
     ) -> usize {
-        let delivered = self.binding.pump_route(route, inbound, limit, budget);
+        let delivered = self.binding.pump_route(route, inbound, limit, budget, pass);
         if budget.remaining() == 0 {
-            // Exhaustion is not an empty observation. Include RPC call wakers.
-            inbound.readable();
+            // Exhaustion is not an empty observation. Include RPC call wakers:
+            // inline on a route's own pass, recorded in a shared one.
+            match pass {
+                Pass::Own => inbound.readable(),
+                Pass::Shared => inbound.readable_deferred(),
+            }
         }
         delivered
     }
@@ -171,7 +184,10 @@ pub(crate) struct TxRoute {
     pub(crate) envelope: Envelope,
     pub(crate) admitted: &'static [AdmittedWire],
     /// Encode heap class per admitted wire, with the wire's name.
-    pub(crate) wire_heap: &'static [(RuntimeHeap, &'static str)],
+    pub(crate) wire_heap: &'static [super::report::WireHeap],
+    /// What this route does with its payload, stated where it is built: it
+    /// encodes values, or it forwards frames as a carrier's egress.
+    pub(crate) direction: TxDirection,
     /// Startup slots for encoding a value, on a handoff route. `None` on a lending route.
     pub(crate) value_slots: Option<SlotPool>,
     /// Small slots for metadata on the already-encoded path. Never hold a payload.
@@ -191,6 +207,26 @@ pub(crate) struct TxRoute {
     pub(crate) native: bool,
     pub(crate) shared: &'static TransportShared,
     pub(crate) binding: &'static dyn ErasedBinding,
+    /// The binding's per-route release and allocation declaration, from
+    /// `prepare_route`; reported, never relied on.
+    pub(crate) binding_resources: Option<&'static super::BindingResources>,
+}
+
+/// Slots a setup reserves before it takes its binding (OP-35b).
+struct SetupSlots {
+    signal: &'static mut MaybeUninit<Signal>,
+    shared: &'static mut MaybeUninit<TransportShared>,
+    core: &'static mut MaybeUninit<CoreCell>,
+}
+
+/// What a send route does with its payload. Set by the code that builds the
+/// route, so the report never infers it from an empty wire list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TxDirection {
+    /// The route encodes values through its wires.
+    Encode,
+    /// The route forwards already-encoded frames: a carrier's egress.
+    Forward,
 }
 
 impl fmt::Debug for TxRoute {
@@ -288,14 +324,20 @@ impl TxRoute {
             deviations: self.deviations,
             lifetime_policy: self.shared.lifetime_policy(),
             deadline_timing: super::DeadlineTimingReport::pending(None),
+            allocation: match self.direction {
+                TxDirection::Encode => super::RouteAllocation::encode(self.wire_heap),
+                TxDirection::Forward => super::RouteAllocation::forward(),
+            },
+            binding_resources: self.binding_resources,
         }
     }
 
     fn startup_check(&self) -> Result<(), StartupError> {
         let native_payload = self.native
             || self.admitted.iter().any(|wire| wire.native_type_token.is_some());
-        for (heap, name) in self.wire_heap {
-            match heap {
+        for entry in self.wire_heap {
+            let name = entry.wire;
+            match entry.heap {
                 RuntimeHeap::None => {}
                 RuntimeHeap::Allocates(reason) if native_payload => {
                     return Err(StartupError::RouteNeedsHeapAtRuntime {
@@ -757,6 +799,7 @@ pub(crate) trait ErasedBinding: Send + Sync {
         inbound: &'static dyn InboundDispatch,
         limit: usize,
         budget: &ReceiveBudget,
+        pass: Pass,
     ) -> usize;
 }
 
@@ -1036,6 +1079,7 @@ where
         inbound: &'static dyn InboundDispatch,
         limit: usize,
         budget: &ReceiveBudget,
+        pass: Pass,
     ) -> usize {
         let mut pulled = 0_usize;
         while pulled < limit && budget.remaining() != 0 {
@@ -1048,7 +1092,7 @@ where
                 inbound.end_pull_unused();
                 break;
             };
-            let _ = inbound.deliver_retained_pulled(frame);
+            let _ = inbound.deliver_retained_pulled_in(frame, pass);
             pulled = pulled.saturating_add(1);
         }
         pulled
@@ -1327,6 +1371,7 @@ where
         inbound: &'static dyn InboundDispatch,
         limit: usize,
         budget: &ReceiveBudget,
+        pass: Pass,
     ) -> usize {
         let Some(running) = self.running.try_get() else {
             return 0;
@@ -1342,10 +1387,10 @@ where
         let mut room = true;
         running.receive_bounded(route, budget, &mut |frame| {
             if room {
-                let _ = inbound.deliver_pulled(frame);
+                let _ = inbound.deliver_pulled_in(frame, pass);
             } else {
                 // A binding that lends a frame after `Stop`: the usual delivery.
-                let _ = inbound.deliver(frame);
+                let _ = inbound.deliver_in(frame, pass);
             }
             room = false;
             examined = examined.saturating_add(1);
@@ -1538,6 +1583,18 @@ impl TransportRuntime {
         self.core.reports
     }
 
+    /// The startup composition of every route's guarantees (PAIR-03): per
+    /// guarantee, how many routes require it at value or route scope, how many
+    /// are admitted, and each whole-route state, with undeclared bindings and
+    /// unnamed providers counted. Which route required what stays in each
+    /// route's report ([`RouteReport::route_guarantee`],
+    /// [`RouteReport::contributors`]). Reads only the fixed reports: no
+    /// allocation, callback or panic.
+    #[must_use]
+    pub fn guarantee_summary(&self) -> super::GuaranteeSummary {
+        super::GuaranteeSummary::of(self.core.reports)
+    }
+
     /// Independent relaxed counter loads; this does not service a monitor or
     /// produce a cross-field atomic snapshot. A deadline load is a qualifying
     /// next read only under its report's `qualifying_read` contract and evidence.
@@ -1580,9 +1637,38 @@ impl TransportRuntime {
 
     /// Blocks until a frame arrives or a capacity change happens, or `timeout` elapses.
     ///
-    /// Always bounded (R40). A deadline-monitored route's check runs here.
+    /// Always bounded (R40). A deadline-monitored route's check runs here: the
+    /// wait's service passes serve every receive route of the transport, and
+    /// run no caller hook (CALLBACK-002); they record wake requests.
+    ///
+    /// Where no receive route of this transport is native, those passes are
+    /// work no native route shares, so before returning this delivers the
+    /// recorded requests in the caller's context, as
+    /// [`Self::deliver_deferred_wakes`] does. Where a receive route is native,
+    /// the call is work that route shares (`req~ssr-heap-none~3`), and a hook
+    /// could end an owned value inside it (`req~ssr-heap-slot-types~3`): it
+    /// returns with the requests still recorded, for
+    /// [`Self::deliver_deferred_wakes`] to deliver as an operation of its own.
+    ///
+    /// Called inside native SDK work (R5-01), it neither waits nor serves any
+    /// route and returns [`SignalWait::Notified`] at once, a spurious return
+    /// that the caller re-checks as after any wake: waiting there would be a
+    /// forbidden wait, and its passes would be work the native operation shares.
     pub fn wait(&self, token: WaitToken, timeout: Duration) -> SignalWait {
-        super::deadline_service::wait(self.core, token, timeout)
+        if context::inside_native_work() {
+            return SignalWait::Notified;
+        }
+        let native = self.has_native_receive_route();
+        let outcome = {
+            // Work a native route shares, in a scope: caller code reached from
+            // its passes (binding, platform) cannot reenter forbidden work.
+            let _scope = NativeScope::enter_if(native);
+            super::deadline_service::wait(self.core, token, timeout)
+        };
+        if !native {
+            self.deliver_recorded();
+        }
+        outcome
     }
 
     /// Moves the RPC responses pull bindings are holding to their calls, at most a
@@ -1592,9 +1678,45 @@ impl TransportRuntime {
     /// not proof that the native queue is empty.
     ///
     /// A response completes a call that may have nobody polling it: a call
-    /// awaited on another task, woken when its response arrives, or a call
-    /// already dropped, whose late response would otherwise keep its place in the
-    /// binding's queue. A call that is polled pulls its own response.
+    /// awaited on another task, or a call already dropped, whose late response
+    /// would otherwise keep its place in the binding's queue. A call that is
+    /// polled pulls its own response.
+    ///
+    /// This is one pass that serves more than one route (CALLBACK-002,
+    /// `req~ssr-heap-none~3`), so it runs no caller hook and ends no owned
+    /// value inside the pass:
+    ///
+    /// - Where the pass serves a native response route (a native or mixed RPC
+    ///   client's responses), it is work that native route shares
+    ///   (`req~ssr-heap-slot-types~3`), and every effect of every route it
+    ///   touches must meet the native rule: the binding's pull and acquisition,
+    ///   its release of refused frames, the retained owner's reads, and their
+    ///   failures. A serialized route's binding work is not bound by the native
+    ///   rule, and no declaration establishes that it meets it, so such a pass
+    ///   serves native response routes only (R4-02). Each serialized response
+    ///   route is then served by its own operations: each call's poll pulls its
+    ///   own route, and the route's next reservation or poll finishes due
+    ///   cleanup. A response for a call that nobody polls waits in the
+    ///   binding's queue for that route's next pull; this pass gives no wake
+    ///   for it, because a hint given regardless of arrivals would wake idle
+    ///   waiters (`req~ssr-bound-wait~3`); the binding's own readiness report
+    ///   for that route records a wake request for its waiters, which explicit
+    ///   delivery runs (R5-01). Native
+    ///   routes that this pass does not serve (subscribers, servers, senders)
+    ///   do not share it, and a pass that serves no native response route
+    ///   serves every response route.
+    /// - A completion records its call's wake request instead of running the
+    ///   hook, and so does a call failed by a peer's restart. A delivery to a
+    ///   call already dropped does not clean up inside the pass: the slot stays
+    ///   charged, holding its frame and waker registration, until the route's
+    ///   own next operation finishes that cleanup.
+    ///
+    /// After a pass that served no native response route, it delivers the
+    /// recorded hook requests in the caller's context, as
+    /// [`Self::deliver_deferred_wakes`] does; that delivery runs caller hooks
+    /// and no route work. After a pass that served one, it delivers nothing:
+    /// a hook run there would run inside work a native route shares, so the
+    /// requests stay recorded for [`Self::deliver_deferred_wakes`].
     ///
     /// Every other route is left alone. A typed route (a subscriber, a listener,
     /// a server's requests) is read by `try_recv`, which pulls with the route's
@@ -1609,28 +1731,170 @@ impl TransportRuntime {
     /// call-table capacity plus one, including binding-internal rejections. A
     /// flooding peer therefore cannot hold this call. One call is the whole drain: call it once per tick,
     /// not in a loop until it returns 0, which ends only when the peer stops.
+    ///
+    /// Called inside native SDK work (R5-01), it serves no route and returns 0:
+    /// a pass there would be binding work the native operation shares.
     pub fn pump(&self) -> usize {
+        if context::inside_native_work() {
+            return 0;
+        }
+        let serves_native = self.pump_serves_native();
+        // Work a native response route shares, in a scope (R5-01).
+        let scope = NativeScope::enter_if(serves_native);
         let mut delivered = 0_usize;
         for route in self.core.rx {
-            if !route.pumped() {
+            // A pass that serves a native response route touches native
+            // response routes only (R4-02): which routes it serves is decided by
+            // their fixed classes, never by a declaration.
+            if !route.pumped() || (serves_native && !route.carries_native()) {
                 continue;
             }
             delivered = delivered.saturating_add(self.core.shared.pump_route(
                 route.binding_route(),
                 *route,
                 route.pull_limit(),
+                Pass::Shared,
             ));
         }
+        drop(scope);
+        // Same-call delivery only where this call did no work for a native
+        // route (R4-01), and only after the pass has ended; otherwise the
+        // requests stay recorded.
+        if !serves_native {
+            self.deliver_recorded();
+        }
         delivered
+    }
+
+    /// Whether [`Self::pump`] serves a response route that carries native
+    /// payloads, wholly or as a mixed route, which makes the pass work that
+    /// native route shares. A native route the pump never serves does not.
+    fn pump_serves_native(&self) -> bool {
+        self.core.rx.iter().any(|route| route.pumped() && route.carries_native())
+    }
+
+    /// Whether any receive route of this transport carries native payloads,
+    /// wholly or as a mixed route. A service pass, and so [`Self::service`] and
+    /// [`Self::wait`], serves every receive route, so then it is work a native
+    /// route shares. A fixed setup fact: no declaration enters it.
+    fn has_native_receive_route(&self) -> bool {
+        self.core.rx.iter().any(|route| route.carries_native())
     }
 
     /// Completes one whole service pass, including RPC expiry and notifications.
     /// Qualified deadline configurations own an autonomous initialization-created
     /// service; applications need not call this to satisfy the reporting promise.
     /// This manual entry performs useful work but is not timing qualification.
+    ///
+    /// The pass itself runs no caller hook and clears no decoded value
+    /// (CALLBACK-002): it marks calls failed, counts deadline misses and records
+    /// wake requests. It serves every receive route of the transport. Where
+    /// none of them is native, this then delivers the recorded requests in the
+    /// caller's context, as [`Self::deliver_deferred_wakes`] does, after the
+    /// pass and with no route work left in the call. Where one is native, this
+    /// call is work that route shares, and a hook run in it could end an owned
+    /// value there (`req~ssr-heap-slot-types~3`): it delivers nothing, and the
+    /// requests stay recorded for [`Self::deliver_deferred_wakes`].
+    ///
+    /// Called inside native SDK work (R5-01), it does no pass and returns 0.
+    /// The autonomous service never calls this entry point, so a native
+    /// operation does not stall it.
     pub fn service(&self) -> usize {
-        super::deadline_service::service_pass(self.core, self.core.activation_sample_ns)
-            .completed_items
+        if context::inside_native_work() {
+            return 0;
+        }
+        let native = self.has_native_receive_route();
+        let completed = {
+            // Work a native route shares, in a scope (R5-01).
+            let _scope = NativeScope::enter_if(native);
+            super::deadline_service::service_pass(self.core, self.core.activation_sample_ns)
+                .completed_items
+        };
+        if !native {
+            self.deliver_recorded();
+        }
+        completed
+    }
+
+    /// Delivers the hook wake requests the SDK recorded instead of running them
+    /// (CALLBACK-002, R5-01): by the autonomous deadline service, the owned
+    /// interrupt cycle, [`Self::service`], [`Self::wait`], [`Self::pump`], every
+    /// binding report (`RuntimePort`), every own path of a native or mixed
+    /// route, and every cell wake made inside native work. This is an operation
+    /// of its own: it runs caller hooks and nothing else, with no binding call,
+    /// deadline work or cleanup, and no SDK lock or borrow held. In particular
+    /// it finishes no cleanup that native work left due: an owner that ended
+    /// there is finished by a later operation of its own route, outside native
+    /// work.
+    ///
+    /// It delivers every route class: serialized routes' cells and calls, and
+    /// native or mixed routes' cells and calls, whose hooks run nowhere else
+    /// (`RouteWake::wake_route`). This call is not a native operation: a hook it
+    /// runs executes in this call's own context, and whatever the hook does —
+    /// waking a task, or ending a distinct owned call and destroying its decoded
+    /// value — happens in this call. A request that native work recorded can be
+    /// delivered by any caller of this operation, including one on another
+    /// thread while that native operation is still running: no ordering after
+    /// the native operation's return is promised.
+    ///
+    /// It runs hooks in its caller's context, whatever that is. The SDK itself
+    /// calls it only after a pass has ended (`service`, `wait`, `pump`, on a
+    /// transport with no native route), never from native or shared work. An
+    /// asynchronous layer calls it from a task or thread of its own.
+    ///
+    /// Inside native SDK work it does nothing and returns 0 (R5-01, RES-1).
+    /// Caller code that a native operation runs (a binding method, a mixed
+    /// route's wire, an in-place initializer, a frame destructor, a platform
+    /// call) can hold an application handle and call this, for this transport
+    /// or another; on the same execution context it consumes no request and
+    /// runs no hook, so nothing it would run executes inside that native
+    /// operation (`req~ssr-heap-slot-types~3`), and the requests
+    /// stay recorded for a delivery outside it. Whether a call is inside native
+    /// work is its execution context's state (`platform::context`); an
+    /// independent context delivers normally, also while a native operation on
+    /// another context is still running.
+    ///
+    /// Each request runs its route's or call's installed hook at most once; the
+    /// flag is consumed before the hook runs, so a hook that panics, reenters
+    /// this call or never returns cannot make a request run twice, and requests
+    /// it has not reached stay recorded. Requests coalesce like wake hints.
+    /// Returns how many requests it consumed, a request on a cell with no
+    /// installed hook included (that one runs nothing).
+    ///
+    /// [`Self::service`], [`Self::wait`] and [`Self::pump`] also deliver, after
+    /// their pass, where that pass did no work for a native route. On a
+    /// transport with a native route, and wherever reports may record, an
+    /// asynchronous layer that wants these hints calls this itself, for example
+    /// once per service tick; a hint is never needed for correctness (wakes are
+    /// hints). The autonomous service never runs a hook itself. Deadline
+    /// accounting and expiry never wait for this delivery.
+    pub fn deliver_deferred_wakes(&self) -> usize {
+        if context::inside_native_work() {
+            return 0;
+        }
+        self.deliver_recorded()
+    }
+
+    /// The delivery itself, for a caller already known to be outside native
+    /// work: the public entry above, and the end of a pass on a transport with
+    /// no native route, after that pass's scope (if any) has ended.
+    fn deliver_recorded(&self) -> usize {
+        let mut delivered = 0_usize;
+        for route in self.core.rx {
+            // Atomic loads first, so idle routes cost no swap.
+            if route.deferred_wakes_pending() {
+                delivered = delivered.saturating_add(route.run_deferred_wakes());
+            }
+        }
+        delivered
+    }
+
+    /// Whether any route or call of this transport records a wake request that
+    /// [`Self::deliver_deferred_wakes`] would deliver. Atomic loads only: runs no
+    /// hook. A snapshot; a request may be recorded or delivered concurrently.
+    #[must_use]
+    pub fn deferred_wakes_pending(&self) -> bool {
+        self.core.rx.iter().any(|route| route.deferred_wakes_pending())
     }
 
     /// The transport's binding name.
@@ -1647,8 +1911,14 @@ impl TransportRuntime {
     /// receiver's queue, iceoryx2 for one, a full receiver shows only at
     /// [`send`](Self::send), where the route's overflow policy applies, so `true`
     /// here is not a promise. `false` is one: the send would be refused.
+    ///
+    /// Inside native SDK work it answers `false`, which [`Self::send`] keeps:
+    /// a carrier send there is refused (R5-01).
     #[must_use]
     pub fn has_capacity(&self, route: EgressRoute) -> bool {
+        if context::inside_native_work() {
+            return false;
+        }
         route.owner == self.core.id && route.route.binding.has_capacity(route.route)
     }
 
@@ -1665,7 +1935,9 @@ impl TransportRuntime {
     /// before this returns. Only a parked frame kept past `sink` stays out longer.
     ///
     /// # Errors
-    /// [`ReceiveError::UnknownRoute`] if `route` belongs to another transport.
+    /// [`ReceiveError::UnknownRoute`] if `route` belongs to another transport;
+    /// [`ReceiveError::InsideNativeWork`], with nothing taken and `sink` not
+    /// called, from caller code inside native SDK work (R5-01).
     pub fn receive(
         &self,
         route: IngressRoute,
@@ -1673,6 +1945,9 @@ impl TransportRuntime {
     ) -> Result<usize, ReceiveError> {
         if route.owner != self.core.id {
             return Err(ReceiveError::UnknownRoute);
+        }
+        if context::inside_native_work() {
+            return Err(ReceiveError::InsideNativeWork);
         }
         let handed = self.core.shared.receive_carried(route.route, sink);
         // Taking a frame is not an arrival. Binding ingress already reports the
@@ -1693,11 +1968,16 @@ impl TransportRuntime {
     /// [`SendError::Busy`], `SlotsExhausted` or `Loan(PoolExhausted)` when the
     /// egress has no capacity; `Expired` when a parked frame ran out of time. The
     /// frame is borrowed, so a capacity refusal can still [`park`](CarriedFrame::park) it.
+    /// [`SendError::InsideNativeWork`], with nothing sent, from caller code
+    /// inside native SDK work (R5-01).
     pub fn send(
         &self,
         route: EgressRoute,
         frame: &CarriedFrame<'_>,
     ) -> Result<SendReport, SendError> {
+        if context::inside_native_work() {
+            return Err(SendError::InsideNativeWork);
+        }
         if route.owner != self.core.id {
             add(&route.route.counters.refused);
             return Err(SendError::Rejected {
@@ -1775,19 +2055,57 @@ impl<T: 'static + Clone> GrowTable<T> {
     /// and items has exactly that capacity whenever present.
     fn reserve_one(&mut self, memory: &StartupMemory) -> Result<(), StartupError> {
         if self.len() == self.capacity {
-            let capacity = self.capacity.checked_mul(2)
-                .ok_or(StartupError::InvalidConfig("too many route table entries"))?
-                .max(8);
-            let mut next = memory.fixed_vec::<T>(capacity)?;
-            if let Some(items) = self.items.take() {
-                for item in items {
-                    next.push(item)?;
-                }
-            }
-            self.capacity = capacity;
-            self.items = Some(next);
+            self.grow(memory)?;
         }
         Ok(())
+    }
+
+    /// The first reservation holds exactly one entry, so one-route MCU images
+    /// do not reserve unused setup rows; later growth doubles with at least 8.
+    /// Kept out of line so callers' frames never hold the reservation result,
+    /// and entries are relocated in place rather than through stack temporaries.
+    ///
+    /// # Safety-usable invariant
+    /// Success sets capacity to a strictly larger value, with items holding a
+    /// FixedVec of exactly that capacity and the same initialized entries in the
+    /// same order. Refusal leaves items, entries and capacity unchanged.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, memory: &StartupMemory) -> Result<(), StartupError> {
+        let capacity = if self.capacity == 0 {
+            1
+        } else {
+            self.capacity.checked_mul(2)
+                .ok_or(StartupError::InvalidConfig("too many route table entries"))?
+                .max(8)
+        };
+        let mut next = memory.fixed_vec::<T>(capacity)?;
+        if let Some(items) = self.items.take() {
+            // FixedVec::append_moved's safety-usable invariant: Ok moves the whole
+            // initialized prefix without running element code; Err returns it
+            // unchanged. len <= old capacity < capacity, so Err is unexpected, and
+            // the table is restored before reporting it.
+            if let Err(items) = next.append_moved(items) {
+                self.items = Some(items);
+                return Err(StartupError::InvalidConfig("internal: route table relocation"));
+            }
+        }
+        self.capacity = capacity;
+        self.items = Some(next);
+        Ok(())
+    }
+
+    /// Appends into an entry already reserved by reserve_one, with no
+    /// reservation or StartupError result in the caller's frame.
+    ///
+    /// # Safety-usable invariant
+    /// true means value is the new last entry and len increased by one; false
+    /// (no reserved entry) leaves every existing entry, len and capacity unchanged.
+    fn push_reserved(&mut self, value: T) -> bool {
+        match &mut self.items {
+            Some(items) if items.len() < self.capacity => items.push(value).is_ok(),
+            _ => false,
+        }
     }
 
     fn push(&mut self, memory: &StartupMemory, value: T) -> Result<(), StartupError> {
@@ -1941,6 +2259,91 @@ pub struct TransportSetup {
     // restores it on failure after any of its routes has committed.
     incomplete_preparation: Cell<bool>,
     deadline_configuration: Option<super::deadline_timing::DeadlineConfiguration>,
+    // PAIR-05/R4-03: what the innermost running setup attempt did, for the
+    // disposition its refusal reports. Setup-only state, never placed in
+    // startup memory. An `Attempt` scope holds the enclosing attempt's values
+    // while a nested one runs and restores them when it ends, so these cells
+    // always describe exactly one attempt.
+    // `attempt_prepared`: a binding preparation ran in this attempt.
+    // `seeded`: this attempt holds unpublished seeded values, which a refusal
+    // destroys before it returns; installing a route commits them.
+    attempt_prepared: Cell<bool>,
+    seeded: Cell<bool>,
+    // The last role build that completed as a refusal; written only at an
+    // attempt's completion boundary, never by an attempt that unwinds.
+    last_refusal: Cell<Option<super::SetupDisposition>>,
+}
+
+/// What one setup attempt has done so far (PAIR-05): whether a binding
+/// preparation ran, and whether decoded values were seeded and not yet
+/// committed to an installed route.
+#[derive(Clone, Copy, Debug)]
+struct AttemptFacts {
+    prepared: bool,
+    seeded: bool,
+}
+
+/// Whether a route carries native payloads, wholly or as a mixed route: it is
+/// in place (`native`), or one of its admitted wires has a native type token
+/// (R4-02). A fixed setup fact read only from the route's admission, the same
+/// class the route report's `native_payload` and the startup heap check use;
+/// for a receive route it equals `InboundDispatch::carries_native`, which the
+/// transport-wide pump and deferred-wake delivery read.
+pub(crate) fn carries_native_payload(native: bool, admitted: &[AdmittedWire]) -> bool {
+    native || admitted.iter().any(|wire| wire.native_type_token.is_some())
+}
+
+/// One setup attempt's scope (PAIR-05, R4-03), from [`TransportSetup::begin_attempt`].
+///
+/// While it is the innermost attempt, the setup's two attempt cells hold its
+/// own facts. It keeps the enclosing attempt's facts, and puts them back when
+/// it is dropped, by return or by unwind. A `TransportSetup` is not `Sync`, so
+/// a nested attempt can only start from caller code running inside an
+/// enclosing attempt on the same thread and ends before that code returns:
+/// scopes nest strictly, and no attempt reads or erases another's facts. The
+/// scope holds no borrow of setup state, lock or mask across caller code; the
+/// cells are read and written only between callbacks.
+#[must_use]
+pub(crate) struct Attempt<'s> {
+    setup: &'s TransportSetup,
+    enclosing: AttemptFacts,
+}
+
+impl Attempt<'_> {
+    /// This attempt's refusal record with `input`'s disposition: its own facts,
+    /// and the setup's usability read now. Call on the refusing path after every
+    /// guard of the attempt has dropped, so seeded values have been destroyed;
+    /// a caller that runs caller code afterwards reads the usability again
+    /// before publishing.
+    pub(crate) fn refusal(&self, input: super::InputDisposition) -> super::SetupDisposition {
+        super::SetupDisposition {
+            input,
+            binding_prepared: self.setup.attempt_prepared.get(),
+            values_destroyed: self.setup.seeded.get(),
+            setup: self.setup.usability(),
+        }
+    }
+
+    /// Publishes `disposition` as the setup's last completed refusal
+    /// ([`TransportSetup::last_refusal`]). Called only at the attempt's
+    /// completion boundary: after every destructor the disposition reports as
+    /// completed has returned.
+    pub(crate) fn publish(&self, disposition: super::SetupDisposition) {
+        self.setup.last_refusal.set(Some(disposition));
+    }
+
+    /// The setup this attempt runs on.
+    pub(crate) fn setup(&self) -> &TransportSetup {
+        self.setup
+    }
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        // The enclosing attempt (or no attempt) is the innermost one again.
+        self.setup.attempt_prepared.set(self.enclosing.prepared);
+        self.setup.seeded.set(self.enclosing.seeded);
+    }
 }
 
 /// Contains a composite setup failure after its first route has committed.
@@ -2039,6 +2442,10 @@ impl TransportSetup {
 
     /// Wraps a lending binding in startup memory on the given platform.
     ///
+    /// A refusal drops the binding here, running its own destructor: ordinary
+    /// destruction of a caller value, with no bounded or no-panic promise.
+    /// [`Self::try_lending_on`] returns it instead.
+    ///
     /// # Errors
     /// Refuses when memory is exhausted, when it starts no more setups
     /// (`RegionSealed`: sealed, or a transport using it has entered runtime), or when
@@ -2046,8 +2453,41 @@ impl TransportSetup {
     pub fn lending_on<S>(
         memory: &StartupMemory,
         init: &'static dyn PlatformInit,
-        mut binding: S,
+        binding: S,
     ) -> Result<Self, StartupError>
+    where
+        S: BindingSetup,
+        S::Running: LendingRuntime,
+    {
+        Self::try_lending_on(memory, init, binding).map_err(SetupRefused::into_error)
+    }
+
+    /// As [`Self::lending_on`], but every refusal returns the binding without
+    /// running its destructor (`req~ssr-mode-init-failure~3`, OP-35b).
+    ///
+    /// Setup reserves all of its own storage before it takes the binding, so
+    /// no `Result` refusal runs the binding's destructor. Returning it is not a
+    /// rollback. Caller and provider code runs at these points, in order:
+    ///
+    /// 1. the binding's `recover_predecessor`, `name` and `capabilities`, before
+    ///    any storage is reserved; a later refusal keeps whatever they did,
+    ///    including to the returned binding;
+    /// 2. a custom `RegionSource`, if startup memory grows while the four setup
+    ///    slots are reserved; slots reserved before a refusal stay consumed;
+    /// 3. after the binding is placed, and so after the last refusal,
+    ///    `init`'s [`PlatformInit::runtime`].
+    ///
+    /// A panic in steps 1 or 2 is not a refusal: it unwinds and drops the
+    /// binding. A panic in step 3 leaves the binding permanently placed in
+    /// startup memory, never dropped and not returned.
+    ///
+    /// # Errors
+    /// [`SetupRefused`] with the binding, for the refusals of [`Self::lending_on`].
+    pub fn try_lending_on<S>(
+        memory: &StartupMemory,
+        init: &'static dyn PlatformInit,
+        mut binding: S,
+    ) -> Result<Self, SetupRefused<S>>
     where
         S: BindingSetup,
         S::Running: LendingRuntime,
@@ -2055,55 +2495,89 @@ impl TransportSetup {
         // Starting a setup is initialization: the caller's handle refuses it once a
         // transport using this memory has entered runtime, before the binding is
         // touched. Everything this setup needs then goes through its own handle.
-        let (memory, claim) = memory.share_for_setup()?;
-        binding
-            .recover_predecessor()
-            .map_err(|BindingRefusal(reason)| StartupError::Binding {
-                binding: binding.name(),
-                reason,
-            })?;
+        let (memory, claim) = match memory.share_for_setup() {
+            Ok(shared) => shared,
+            Err(error) => return Err(SetupRefused::new(error.into(), binding)),
+        };
+        if let Err(BindingRefusal(reason)) = binding.recover_predecessor() {
+            let error = StartupError::Binding { binding: binding.name(), reason };
+            return Err(SetupRefused::new(error, binding));
+        }
         let name = binding.name();
         let capabilities = binding.capabilities();
-        let cell: &'static LendingCell<S> = memory.place(LendingCell {
+        let (cell, slots) = match Self::reserve_setup::<LendingCell<S>>(&memory) {
+            Ok(reserved) => reserved,
+            Err(error) => return Err(SetupRefused::new(error, binding)),
+        };
+        // Every slot is reserved and nothing below refuses, so the binding is
+        // taken only now.
+        let cell: &'static LendingCell<S> = cell.write(LendingCell {
             setup: SetupCell::new(binding),
             running: RunningCell::new(),
             name,
             capabilities,
-        })?;
-        Self::assemble(memory, claim, init, cell)
+        });
+        Ok(Self::assemble(memory, claim, init, cell, slots))
     }
 
     /// Wraps a handoff binding in startup memory on the given platform.
+    ///
+    /// A refusal drops the binding here, as [`Self::lending_on`] does;
+    /// [`Self::try_handoff_on`] returns it instead.
     ///
     /// # Errors
     /// As [`Self::lending_on`].
     pub fn handoff_on<S>(
         memory: &StartupMemory,
         init: &'static dyn PlatformInit,
-        mut binding: S,
+        binding: S,
     ) -> Result<Self, StartupError>
     where
         S: BindingSetup,
         S::Running: HandoffRuntime,
     {
-        // As in `lending_on`: refused before the binding is touched once this memory
-        // is past initialization, then everything goes through the setup's own handle.
-        let (memory, claim) = memory.share_for_setup()?;
-        binding
-            .recover_predecessor()
-            .map_err(|BindingRefusal(reason)| StartupError::Binding {
-                binding: binding.name(),
-                reason,
-            })?;
+        Self::try_handoff_on(memory, init, binding).map_err(SetupRefused::into_error)
+    }
+
+    /// As [`Self::handoff_on`], but every refusal returns the binding
+    /// without running its destructor, with the callback, provider and panic
+    /// boundary of [`Self::try_lending_on`].
+    ///
+    /// # Errors
+    /// [`SetupRefused`] with the binding, for the refusals of [`Self::lending_on`].
+    pub fn try_handoff_on<S>(
+        memory: &StartupMemory,
+        init: &'static dyn PlatformInit,
+        mut binding: S,
+    ) -> Result<Self, SetupRefused<S>>
+    where
+        S: BindingSetup,
+        S::Running: HandoffRuntime,
+    {
+        // As in `try_lending_on`: refused before the binding is touched once this
+        // memory is past initialization, then everything goes through the setup's
+        // own handle, and the binding is taken only after every reservation.
+        let (memory, claim) = match memory.share_for_setup() {
+            Ok(shared) => shared,
+            Err(error) => return Err(SetupRefused::new(error.into(), binding)),
+        };
+        if let Err(BindingRefusal(reason)) = binding.recover_predecessor() {
+            let error = StartupError::Binding { binding: binding.name(), reason };
+            return Err(SetupRefused::new(error, binding));
+        }
         let name = binding.name();
         let capabilities = binding.capabilities();
-        let cell: &'static HandoffCell<S> = memory.place(HandoffCell {
+        let (cell, slots) = match Self::reserve_setup::<HandoffCell<S>>(&memory) {
+            Ok(reserved) => reserved,
+            Err(error) => return Err(SetupRefused::new(error, binding)),
+        };
+        let cell: &'static HandoffCell<S> = cell.write(HandoffCell {
             setup: SetupCell::new(binding),
             running: RunningCell::new(),
             name,
             capabilities,
-        })?;
-        Self::assemble(memory, claim, init, cell)
+        });
+        Ok(Self::assemble(memory, claim, init, cell, slots))
     }
 
     /// Wraps a lending binding in startup memory on the native platform.
@@ -2114,7 +2588,9 @@ impl TransportSetup {
         target_os = "linux",
         target_os = "macos",
         target_os = "nto",
-        target_os = "qnx"
+        target_os = "qnx",
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
     ))]
     pub fn lending_in<S>(memory: &StartupMemory, binding: S) -> Result<Self, StartupError>
     where
@@ -2122,6 +2598,27 @@ impl TransportSetup {
         S::Running: LendingRuntime,
     {
         Self::lending_on(memory, &crate::platform::NATIVE, binding)
+    }
+
+    /// As [`Self::lending_in`], but every refusal returns the binding
+    /// without running its destructor, as [`Self::try_lending_on`] does.
+    ///
+    /// # Errors
+    /// [`SetupRefused`] with the binding.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "nto",
+        target_os = "qnx",
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
+    ))]
+    pub fn try_lending_in<S>(memory: &StartupMemory, binding: S) -> Result<Self, SetupRefused<S>>
+    where
+        S: BindingSetup,
+        S::Running: LendingRuntime,
+    {
+        Self::try_lending_on(memory, &crate::platform::NATIVE, binding)
     }
 
     /// Wraps a handoff binding in startup memory on the native platform.
@@ -2132,7 +2629,9 @@ impl TransportSetup {
         target_os = "linux",
         target_os = "macos",
         target_os = "nto",
-        target_os = "qnx"
+        target_os = "qnx",
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
     ))]
     pub fn handoff_in<S>(memory: &StartupMemory, binding: S) -> Result<Self, StartupError>
     where
@@ -2142,25 +2641,69 @@ impl TransportSetup {
         Self::handoff_on(memory, &crate::platform::NATIVE, binding)
     }
 
-    /// Builds the setup on its own handle of the shared memory, and its claim.
+    /// As [`Self::handoff_in`], but every refusal returns the binding
+    /// without running its destructor, as [`Self::try_handoff_on`] does.
+    ///
+    /// # Errors
+    /// [`SetupRefused`] with the binding.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "nto",
+        target_os = "qnx",
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
+    ))]
+    pub fn try_handoff_in<S>(memory: &StartupMemory, binding: S) -> Result<Self, SetupRefused<S>>
+    where
+        S: BindingSetup,
+        S::Running: HandoffRuntime,
+    {
+        Self::try_handoff_on(memory, &crate::platform::NATIVE, binding)
+    }
+
+    /// Reserves, before any binding is taken, every slot a setup places: the
+    /// binding's cell, then the default signal, the shared state and the core
+    /// cell, in the order and sizes of the placements they replace.
+    ///
+    /// # Safety-usable invariant
+    /// Ok returns the sole capabilities to four distinct permanent, aligned
+    /// slots holding no initialized value (`reserve_slot`); an error grants no
+    /// access, and slots reserved before it stay unused and are never reissued.
+    fn reserve_setup<C: 'static>(
+        memory: &StartupMemory,
+    ) -> Result<(&'static mut MaybeUninit<C>, SetupSlots), StartupError> {
+        let cell = memory.reserve_slot::<C>()?;
+        let signal = memory.reserve_slot::<Signal>()?;
+        let shared = memory.reserve_slot::<TransportShared>()?;
+        let core = memory.reserve_slot::<CoreCell>()?;
+        Ok((cell, SetupSlots { signal, shared, core }))
+    }
+
+    /// Builds the setup on its own handle of the shared memory, and its claim,
+    /// in slots [`Self::reserve_setup`] reserved. Infallible: every refusal
+    /// happened before the binding was taken. It still runs caller code:
+    /// `init.runtime()`, after the binding is placed. A panic there unwinds
+    /// with the binding permanently placed and never dropped; the claim and
+    /// this setup's memory handle drop normally.
     fn assemble(
         memory: StartupMemory,
         claim: SetupClaim,
         init: &'static dyn PlatformInit,
         binding: &'static dyn ErasedBinding,
-    ) -> Result<Self, StartupError> {
-        let default_signal: &'static mut Signal = memory.place(Signal::new())?;
-        let shared: &'static mut TransportShared = memory.place(TransportShared {
+        slots: SetupSlots,
+    ) -> Self {
+        let default_signal: &'static mut Signal = slots.signal.write(Signal::new());
+        let shared: &'static mut TransportShared = slots.shared.write(TransportShared {
             platform: init.runtime(),
             signal: AtomicPtr::new(core::ptr::from_mut(default_signal)),
             binding,
             lifetime_policy: PublishedLifetimePolicy::new(),
             deadline_signal: Signal::new(),
             deadline_cancelled: AtomicBool::new(false),
-        })?;
-        let core: &'static CoreCell =
-            memory.place(CoreCell(UnsafeCell::new(MaybeUninit::uninit())))?;
-        Ok(Self {
+        });
+        let core: &'static CoreCell = slots.core.write(CoreCell(UnsafeCell::new(MaybeUninit::uninit())));
+        Self {
             id: core.identity(),
             memory,
             _claim: claim,
@@ -2179,7 +2722,65 @@ impl TransportSetup {
             strict: None,
             incomplete_preparation: Cell::new(false),
             deadline_configuration: None,
-        })
+            attempt_prepared: Cell::new(false),
+            seeded: Cell::new(false),
+            last_refusal: Cell::new(None),
+        }
+    }
+
+    /// Starts one setup attempt (PAIR-05, R4-03): a role build, or a carrier
+    /// leg. The returned scope takes the enclosing attempt's own facts out of
+    /// the setup's cells, if an attempt encloses this one (safe reentry from a
+    /// wire, binding, provider or destructor callback), and starts this attempt
+    /// with none; dropping the scope, on return or unwind, puts them back.
+    pub(crate) fn begin_attempt(&self) -> Attempt<'_> {
+        Attempt {
+            setup: self,
+            enclosing: AttemptFacts {
+                prepared: self.attempt_prepared.replace(false),
+                seeded: self.seeded.replace(false),
+            },
+        }
+    }
+
+    /// The cell seeding sets once this attempt has created a decoded value.
+    pub(crate) fn seeded_cell(&self) -> &Cell<bool> {
+        &self.seeded
+    }
+
+    /// The attempt's seeded values now belong to an installed route.
+    pub(crate) fn note_seeds_committed(&self) {
+        self.seeded.set(false);
+    }
+
+    /// Whether the setup can go on, read from its preparation latch now.
+    pub(crate) fn usability(&self) -> super::SetupUsability {
+        if self.incomplete_preparation.get() {
+            super::SetupUsability::MustDiscard
+        } else {
+            super::SetupUsability::Usable
+        }
+    }
+
+    /// What the last role build on this setup that completed as a refusal did
+    /// (PAIR-05), for the by-value `build()` forms whose `StartupError` cannot
+    /// carry it: whether the wire was destroyed (after its destructor
+    /// returned), retained in startup memory or returned, whether that
+    /// attempt prepared the binding, whether it destroyed seeded values, and
+    /// whether the setup could go on when it completed. `try_build` returns
+    /// the same record in its [`BuildRefused`](super::BuildRefused).
+    ///
+    /// A record is written once, when its attempt completes: `try_build` when
+    /// it returns the refusal, `build` only after the destructor of a wire it
+    /// destroys has returned. An attempt that unwinds instead — a panic in a
+    /// wire, binding, provider or `RegionSource` callback, or in a destructor
+    /// setup ran — completes nothing and writes nothing, so this keeps
+    /// describing the previous completed refusal, never the aborted attempt.
+    /// A role build nested inside another's callback is an attempt of its own,
+    /// with its own record. `None` until a role build completes as a refusal.
+    #[must_use]
+    pub fn last_refusal(&self) -> Option<super::SetupDisposition> {
+        self.last_refusal.get()
     }
 
     /// Installs an initialization policy. A late installation still checks every
@@ -2321,18 +2922,78 @@ impl TransportSetup {
         self.shared.platform
     }
 
+    /// Prepares one route with the binding. `native_payload` is the route's
+    /// fixed class from its admission ([`carries_native_payload`]): whether it
+    /// carries native payloads, wholly or as a mixed route.
     pub(crate) fn prepare_route(
         &self,
         declaration: &RouteDeclaration<'_>,
+        native_payload: bool,
     ) -> Result<PreparedRoute, StartupError> {
         self.check_preparation_complete()?;
+        // A native or mixed route's work must be able to refuse nested SDK work
+        // (R5-01): an execution-context backend must govern this SDK instance,
+        // installed here where the target has a built-in one. An incomplete
+        // configuration is refused by name, before the binding prepares the
+        // route and before anything is taken, leaving the setup usable.
+        if native_payload {
+            context::admit_native_route().map_err(|reason| StartupError::ExecutionContextsUnavailable {
+                route: route_name(declaration.direction, declaration.kind, declaration.source, declaration.sink),
+                reason,
+            })?;
+        }
         self.incomplete_preparation.set(true);
-        self.binding
+        self.attempt_prepared.set(true);
+        let prepared = self
+            .binding
             .prepare_route(declaration)
             .map_err(|BindingRefusal(reason)| StartupError::Binding {
                 binding: self.binding.name(),
                 reason,
-            })
+            })?;
+        // Mandatory, whatever the route requires: a deferred return is pending
+        // cleanup, which must be isolated (`req~ssr-release-lease-drop~4`).
+        // This revision cannot establish that isolation, so the route is
+        // refused before it takes any frame or owner. A route that carries
+        // native payloads, in place or as a mixed route, admits no release that
+        // can wait (`req~ssr-heap-none~3`), and none stated to panic or end the
+        // process (no runtime crash on a native path); an unknown fact is
+        // reported, not refused. The class is the one the route report, the
+        // startup heap check, the transport-wide pump and deferred-wake
+        // delivery read (R4-02), not only the in-place flag the binding is
+        // told. The preparation has no rollback: the latch stays set and the
+        // setup must be discarded.
+        if let Some(resources) = prepared.resources {
+            let reason = match resources.release {
+                super::FrameRelease::Deferred { .. } => Some(
+                    "a deferred return is pending cleanup whose isolation this revision cannot establish",
+                ),
+                super::FrameRelease::Inline {
+                    wait: super::PolicyFact::Stated(super::Waiting::MayWait(_)),
+                    ..
+                } if native_payload => Some("a native or mixed route admits no frame release that can wait"),
+                super::FrameRelease::Inline {
+                    failure: super::PolicyFact::Stated(failure),
+                    ..
+                } if native_payload && failure != super::Failure::Never => {
+                    Some("a native or mixed route admits no frame release that can panic or end the process")
+                }
+                super::FrameRelease::Inline { .. } => None,
+            };
+            if let Some(reason) = reason {
+                return Err(StartupError::BindingReleaseRefused {
+                    route: route_name(
+                        declaration.direction,
+                        declaration.kind,
+                        declaration.source,
+                        declaration.sink,
+                    ),
+                    binding: self.binding.name(),
+                    reason,
+                });
+            }
+        }
+        Ok(prepared)
     }
 
     /// Call immediately after the first route commits, before any further
@@ -2381,15 +3042,21 @@ impl TransportSetup {
             .inner
             .try_borrow_mut()
             .map_err(|_| StartupError::InvalidConfig("re-entrant setup"))?;
-        let report = route.report();
         // Reserve both capacities before either logical entry is appended.
         // The exclusive SetupInner borrow excludes reentry/mutation, and these
         // tables hold crate-owned reports/references with no callback on push.
-        // Thus both following pushes have space and cannot require allocation.
+        // By reserve_one's safety-usable invariant both tables now have a free
+        // entry, so both push_reserved calls succeed without allocation and the
+        // report and dispatch lengths stay equal. The report is produced only
+        // after reservation, directly as the appended value.
         inner.reports.reserve_one(&self.memory)?;
         inner.tx.reserve_one(&self.memory)?;
-        inner.reports.push(&self.memory, report)?;
-        inner.tx.push(&self.memory, route)?;
+        if !inner.reports.push_reserved(route.report()) {
+            return Err(StartupError::InvalidConfig("internal: route report reservation"));
+        }
+        if !inner.tx.push_reserved(route) {
+            return Err(StartupError::InvalidConfig("internal: route table reservation"));
+        }
         self.incomplete_preparation.set(false);
         Ok(())
     }
@@ -2399,15 +3066,21 @@ impl TransportSetup {
             .inner
             .try_borrow_mut()
             .map_err(|_| StartupError::InvalidConfig("re-entrant setup"))?;
-        let report = route.report();
         // Reserve both capacities before either logical entry is appended.
         // The exclusive SetupInner borrow excludes reentry/mutation, and these
         // tables hold crate-owned reports/references with no callback on push.
-        // Thus both following pushes have space and cannot require allocation.
+        // By reserve_one's safety-usable invariant both tables now have a free
+        // entry, so both push_reserved calls succeed without allocation and the
+        // report and dispatch lengths stay equal. The report is produced only
+        // after reservation, directly as the appended value.
         inner.reports.reserve_one(&self.memory)?;
         inner.rx.reserve_one(&self.memory)?;
-        inner.reports.push(&self.memory, report)?;
-        inner.rx.push(&self.memory, route)?;
+        if !inner.reports.push_reserved(route.report()) {
+            return Err(StartupError::InvalidConfig("internal: route report reservation"));
+        }
+        if !inner.rx.push_reserved(route) {
+            return Err(StartupError::InvalidConfig("internal: route table reservation"));
+        }
         self.incomplete_preparation.set(false);
         Ok(())
     }
@@ -2468,28 +3141,11 @@ impl TransportSetup {
         Ok(())
     }
 
-    /// Enters runtime mode. Consumes this value.
-    ///
-    /// After this, the caller's handle of this transport's [`StartupMemory`] places
-    /// nothing and starts no setup. Once the last setup still sharing that memory has
-    /// entered runtime, it is sealed for every handle. A refused placement or setup
-    /// asks for no memory.
-    ///
-    /// # Errors
-    /// Names the first route whose wire needs the heap, a route whose
-    /// middleware needs a waiver, or a waiver that is incomplete or unused.
-    /// A binding that fails to start is reported; startup failure is a restart.
-    /// If binding preparation began but route admission did not complete, discard
-    /// and recreate the setup; the binding has no rollback contract.
-    pub fn enter_runtime(self) -> Result<TransportRuntime, StartupError> {
+    /// Every enter_runtime refusal check, in the original order, in one
+    /// out-of-line frame: its diagnostics never share a frame with preparation.
+    #[inline(never)]
+    fn check_runtime_entry(&self) -> Result<(), StartupError> {
         self.check_preparation_complete()?;
-        let binding_name = self.binding.name();
-        let binding_version = self.capabilities().version;
-        let deadline_configuration = self.deadline_configuration;
-        let id = self.id;
-        let shared = self.shared;
-        let binding = self.binding;
-        let core_cell = self.core;
         let inner = self
             .inner
             .try_borrow()
@@ -2504,11 +3160,36 @@ impl TransportSetup {
         }
         drop(inner);
         // UUIDv7 and TTL are defined in wall time: confirm the clock once.
-        if shared.platform.unix_time_ms().is_none() {
+        if self.shared.platform.unix_time_ms().is_none() {
             return Err(StartupError::InvalidConfig(
                 "the wall clock cannot be read during initialization",
             ));
         }
+        Ok(())
+    }
+
+    /// Enters runtime mode. Consumes this value.
+    ///
+    /// After this, the caller's handle of this transport's [`StartupMemory`] places
+    /// nothing and starts no setup. Once the last setup still sharing that memory has
+    /// entered runtime, it is sealed for every handle. A refused placement or setup
+    /// asks for no memory.
+    ///
+    /// # Errors
+    /// Names the first route whose wire needs the heap, a route whose
+    /// middleware needs a waiver, or a waiver that is incomplete or unused.
+    /// A binding that fails to start is reported; startup failure is a restart.
+    /// If binding preparation began but route admission did not complete, discard
+    /// and recreate the setup; the binding has no rollback contract.
+    pub fn enter_runtime(self) -> Result<TransportRuntime, StartupError> {
+        self.check_runtime_entry()?;
+        let binding_name = self.binding.name();
+        // Stored binding capabilities; reading them invokes no binding callback.
+        let binding_version = self.capabilities().version;
+        let id = self.id;
+        let shared = self.shared;
+        let binding = self.binding;
+        let core_cell = self.core;
         let inner = self.inner.into_inner();
         let SetupInner {
             tx,
@@ -2522,20 +3203,11 @@ impl TransportSetup {
         let waivers = waivers.into_static();
         let original_reports = reports.into_static();
         // Reserve the final reports before the first arm as part of setup resources.
-        let mut final_reports = self.memory.fixed_vec::<RouteReport>(original_reports.len())?;
-        let prepared = super::deadline_service::PreparedTiming::prepare(
-            &self.memory, self.init, rx, deadline_configuration, binding_name, binding_version,
-            shared, tx, original_reports)?;
-        let (mut worker, activation_sample_ns) = prepared.arm(shared.platform)?;
-        // Complete reporting from actual armed routes; preserve declaration order.
-        for original in original_reports {
-            let mut report = *original;
-            for route in rx {
-                if route.id() == report.id { report.deadline_timing = route.report().deadline_timing; }
-            }
-            final_reports.push(report)?;
-        }
-        let reports = final_reports.into_static_slice();
+        let final_reports = self.memory.fixed_vec::<RouteReport>(original_reports.len())?;
+        let (mut worker, activation_sample_ns) = super::deadline_service::prepare_and_arm(
+            &self.memory, self.init, rx, &self.deadline_configuration, binding_name,
+            binding_version, shared, tx, original_reports)?;
+        let reports = complete_reports(final_reports, original_reports, rx)?;
         let core: &'static RuntimeCore = {
             // SAFETY: UnsafeCell::get yields the reserved aligned MaybeUninit
             // location. Consuming the sole TransportSetup gives this one writer;
@@ -2578,6 +3250,25 @@ impl TransportSetup {
         self.memory.note_runtime_started();
         Ok(TransportRuntime { core })
     }
+}
+
+/// Completes reporting from the actual armed routes, preserving declaration
+/// order, into the final table reserved before the first arm. Out of line so
+/// the two report temporaries never share enter_runtime's frame.
+#[inline(never)]
+fn complete_reports(
+    mut final_reports: FixedVec<RouteReport>,
+    original_reports: &'static [RouteReport],
+    rx: &'static [&'static dyn InboundDispatch],
+) -> Result<&'static [RouteReport], StartupError> {
+    for original in original_reports {
+        let mut report = *original;
+        for route in rx {
+            if route.id() == report.id { report.deadline_timing = route.report().deadline_timing; }
+        }
+        final_reports.push(report)?;
+    }
+    Ok(final_reports.into_static_slice())
 }
 
 /// A source for a role: a transport setup, or one with a wire default attached.

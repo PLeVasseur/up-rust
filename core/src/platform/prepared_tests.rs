@@ -18,9 +18,9 @@ fn core(memory: &crate::memory::StartupMemory) -> &'static RuntimeCore {
         shared: setup.shared(), tx: &[], rx: &[], waivers: &[], reports: &[] }).unwrap()
 }
 
-fn worker(memory: &crate::memory::StartupMemory) -> Worker {
-    Worker { control: memory.place(Control::new(&CLOCK)).unwrap(), join: None,
-        observation: WorkerObservation { implementation: WorkerImplementation::PthreadV1,
+fn worker(memory: &crate::memory::StartupMemory) -> PthreadWorker {
+    PthreadWorker { control: memory.place(Control::new(&CLOCK)).unwrap(), join: None,
+        observation: PthreadObservation { implementation: WorkerImplementation::PthreadV1,
             clock: ClockImplementation::LinuxMonotonic, stack_bytes: 0,
             scheduler_policy: 0, scheduler_priority: 0 }, activated: false, committed: false }
 }
@@ -85,7 +85,7 @@ fn native_worker_prepares_before_activation_and_joins_on_initialization_cancel()
     // cap. Production stack size is queried from native attributes.
     static REGION: StartupRegion<{ 16 * 1024 * 1024 }> = StartupRegion::new();
     let memory = REGION.claim().unwrap();
-    let mut worker = prepare(&memory, &crate::platform::NATIVE).unwrap();
+    let mut worker = native::prepare(&memory, &crate::platform::NATIVE).unwrap();
     assert!(worker.control.ready.load(Ordering::Acquire));
     assert_eq!(worker.control.command.load(Ordering::Acquire), PARKED);
     assert!(worker.control.core().is_none());

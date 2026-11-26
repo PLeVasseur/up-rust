@@ -155,9 +155,11 @@ fn panic_pushed(_: &mut u32) {
 }
 
 /// R2-4, a push binding. A depth-1 `DropNewest` route; the wire's first `decode`
-/// panics inside a delivery on the binding's thread. The next frame is admitted
-/// and read. At `85dae7d` it was refused, because the panicked frame's depth
-/// stayed reserved.
+/// panics. Since R5-01 a delivery never decodes (a binding report runs no wire
+/// code), so the push parks the frame and the panic comes in the take, inside
+/// `try_recv`. The next frame is admitted and read. At `85dae7d`, where the
+/// decode ran in the delivery, it was refused, because the panicked frame's
+/// depth stayed reserved.
 #[test]
 fn r2_4_a_decode_that_unwinds_on_a_push_costs_its_frame_not_the_route() {
     let clock = Clock::leak(1_000_000_000, WALL);
@@ -179,10 +181,8 @@ fn r2_4_a_decode_that_unwinds_on_a_push_costs_its_frame_not_the_route() {
     let subscriber = subscriber.activate(&rx).unwrap();
     let (port, route) = (shared.port(), shared.route(0));
     PANIC_PUSHED.store(true, Ordering::SeqCst);
-    assert!(
-        catch_unwind(AssertUnwindSafe(|| push(port, route, &topic, 1))).is_err(),
-        "the first decode panics"
-    );
+    assert_eq!(push(port, route, &topic, 1), Ok(()), "the push runs no decode");
+    assert_eq!(read(subscriber), "panicked", "the first decode panics at the take");
     assert_eq!(
         push(port, route, &topic, 2),
         Ok(()),
@@ -208,8 +208,10 @@ fn panic_while_left(_: &mut u32) {
 
 /// R2-4, `DropOldest`, which reserves no depth: a decode that unwinds still holds
 /// a slot. The route has three (depth 1, one lease, one spare). After three panics
-/// in a row the route still takes and delivers a frame. At `85dae7d` it refused
-/// it: all three slots had been lost.
+/// in a row the route still takes and delivers a frame. Since R5-01 each decode
+/// runs at the take (a push only parks the frame), so each pushed frame is taken,
+/// and its decode panics, before the next push. At `85dae7d` the route refused
+/// the fourth frame: all three slots had been lost.
 #[test]
 fn r2_4_decodes_that_unwind_give_their_slots_back() {
     let clock = Clock::leak(1_000_000_000, WALL);
@@ -233,10 +235,8 @@ fn r2_4_decodes_that_unwind_give_their_slots_back() {
     let (port, route) = (shared.port(), shared.route(0));
     PANICS_LEFT.store(3, Ordering::SeqCst);
     for value in 1..=3 {
-        assert!(
-            catch_unwind(AssertUnwindSafe(|| push(port, route, &topic, value))).is_err(),
-            "decode {value} panics"
-        );
+        assert_eq!(push(port, route, &topic, value), Ok(()), "push {value} runs no decode");
+        assert_eq!(read(subscriber), "panicked", "decode {value} panics at the take");
     }
     assert_eq!(
         push(port, route, &topic, 4),

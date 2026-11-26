@@ -13,7 +13,8 @@ use crate::transport::{BindingRoute, InboundFrame, InboundRoute, ReceiveError,
 use crate::transport::DeadlineTimingReport;
 use crate::transport::inbound::{InboundDispatch, RxCommon};
 use crate::transport::report::{Counters, RouteId, RouteReport};
-use crate::transport::tests::{ArmedDeadline, CoherentDeadline, MonitorConfig, TestUri, TestWire};
+use crate::transport::test_access::{ArmedDeadline, CoherentDeadline, MonitorConfig};
+use crate::transport::tests::{TestUri, TestWire};
 
 // The real TypedInbound still performs service, monitor/counter publication and
 // wake. This permanent test observer only publishes completion evidence. It is
@@ -39,7 +40,6 @@ impl InboundDispatch for ObservedRoute {
     fn report(&self) -> RouteReport { self.inner.report() }
     fn counters(&self) -> &Counters { self.inner.counters() }
     fn id(&self) -> RouteId { self.inner.id() }
-    fn wake(&'static self) { self.inner.wake(); }
     fn service(&'static self, now: Monotonic) -> usize {
         if !native_worker_heap_window_active() {
             self.wrong_thread.store(true, Ordering::Relaxed);
@@ -76,7 +76,7 @@ fn wait_for_credit(route: &ObservedRoute, expected: u32) {
 fn native_worker_counts_rearms_and_counts_without_application_service() {
     static REGION: StartupRegion<{ 16 * 1024 * 1024 }> = StartupRegion::new();
     let memory = REGION.claim().unwrap();
-    let mut worker = prepare(&memory, &NATIVE).unwrap();
+    let mut worker = native::prepare(&memory, &NATIVE).unwrap();
     assert!(worker.control.heap.calibrated.load(Ordering::Relaxed));
     assert!(worker.control.core().is_none());
 

@@ -319,7 +319,6 @@ impl LendingRuntime for PushLending {
         None
     }
 }
-// Unit-fixture-only access for actual worker qualification. No production hook
-// or public timing-admission bypass is exported.
-pub(crate) use super::{deadline_monitor::MonitorConfig, deadline_timing::ArmedDeadline,
-    metadata::CoherentDeadline};
+// Unit-fixture-only worker-qualification access moved to transport::test_access
+// (TEST-PRE-001): core integration targets include this file by path, where
+// `super::` is their crate root and these private modules do not exist.

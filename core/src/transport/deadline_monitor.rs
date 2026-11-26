@@ -85,6 +85,8 @@ impl MonitorConfig {
     /// # Safety-usable invariant
     /// Returns the immutable constructor-checked shift in 0..=53. Performs only
     /// a scalar copy; invokes no callback, destructor or metadata operation.
+    // Used by the host wide-CAS backend; the native32 record uses tick_of.
+    #[allow(dead_code)]
     pub(crate) fn tick_shift(self) -> u32 { self.shift }
 
     /// # Safety-usable invariant
@@ -123,6 +125,40 @@ impl MonitorConfig {
 
     fn sample_wait_span_ns(self) -> u64 {
         1_u64.checked_shl(self.shift.saturating_add(28)).unwrap_or(u64::MAX)
+    }
+
+    /// Exact `floor(ns / 2^shift)` for EVERY `u64` input and every stored `u32`
+    /// shift. For a shift of 64 or more the exact quotient of a value below
+    /// `2^64` is 0, which is what the `None` arm returns, so this is the
+    /// mathematical function itself, not a saturation or truncation. Uses only
+    /// the non-panicking std `u64::checked_shr` (PANIC-IRQ-001).
+    ///
+    /// # Safety-usable invariant
+    /// Pure scalar function of copied values: reads no shared state, invokes no
+    /// callback, destructor or metadata operation, and cannot panic.
+    pub(crate) fn tick_of(self, ns: u64) -> u64 {
+        ns.checked_shr(self.shift).unwrap_or(0)
+    }
+
+    /// Exact first count-eligible time `(floor(origin / Q) + C + 1) * Q`,
+    /// `Q = 2^shift`, evaluated in `u128` with non-panicking std checked
+    /// operations. `None` only when that exact value is not representable in
+    /// `u128`. For every value this type can hold (constructor domain: shift in
+    /// 0..=53, C in 1024..=2048, no mutator) the value is below
+    /// `(2^64 + 2^12) * 2^53 < 2^118`, so `None` is unreachable (PROOF.md P-1).
+    pub(crate) fn first_eligible_ns(self, origin_ns: u64) -> Option<u128> {
+        let quantum = 1_u128.checked_shl(self.shift)?;
+        u128::from(self.tick_of(origin_ns))
+            .checked_add(u128::from(self.cutoff_ticks))?
+            .checked_add(1)?
+            .checked_mul(quantum)
+    }
+
+    /// Exact maintenance event `previous + inner span` (the span reported as
+    /// `MonitorReport::inner_wait_from_sample_ns`). Both operands are `u64`, so
+    /// the exact sum is below `2^65` and the checked add is always `Some`.
+    pub(crate) fn maintenance_ns(self, previous_ns: u64) -> Option<u128> {
+        u128::from(previous_ns).checked_add(u128::from(self.sample_wait_span_ns()))
     }
 
     /// Internal wait integration helper, NOT an independently sufficient
@@ -265,3 +301,56 @@ mod counter_publication;
 #[cfg(test)]
 #[path = "deadline_monitor/count_schedule_tests.rs"]
 mod count_schedule_tests;
+
+// PANIC-IRQ-001 discriminating controls for the checked helpers that the
+// native32 CoherentDeadline (compiled only for the MCU targets) now calls.
+#[cfg(test)]
+mod checked_schedule_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::MonitorConfig;
+
+    const DEADLINES: [u64; 11] = [1024, 1025, 2047, 2048, 4095, 5_000_000, 1 << 40,
+        (1 << 63) - 1, 1 << 63, u64::MAX - 1, u64::MAX];
+    const SAMPLES: [u64; 8] = [0, 1, 1023, 1024, 1 << 53, (1 << 63) + 7, u64::MAX - 1, u64::MAX];
+
+    #[test]
+    fn helpers_equal_the_full_width_expressions_over_the_constructor_domain() {
+        let mut checked = 0;
+        for d in DEADLINES {
+            for l in [0, 1, d / 2, d] {
+                let Ok(c) = MonitorConfig::new(d, l) else { continue };
+                let s = c.tick_shift();
+                assert!(s <= 53, "{d} {l} -> shift {s}");
+                assert!((1024..=2048).contains(&c.cutoff_ticks()));
+                let span = c.report().inner_wait_from_sample_ns;
+                for x in SAMPLES {
+                    assert_eq!(c.tick_of(x), x >> s);
+                    let exact = (u128::from(x >> s) + u128::from(c.cutoff_ticks()) + 1) * (1_u128 << s);
+                    assert_eq!(c.first_eligible_ns(x), Some(exact));
+                    assert!(exact < 1_u128 << 118);
+                    assert_eq!(c.maintenance_ns(x), Some(u128::from(x) + u128::from(span)));
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 200, "{checked}");
+    }
+
+    #[test]
+    fn helpers_are_total_outside_the_domain_no_value_can_hold() {
+        // Child-module construction only: no constructor or mutator can produce
+        // these. tick_of stays the exact floor quotient; first_eligible_ns
+        // returns None instead of panicking, never a truncated time.
+        let base = MonitorConfig::new(5_000_000, 0).unwrap();
+        for shift in [54_u32, 63, 64, 127, 128, u32::MAX] {
+            let c = MonitorConfig { shift, ..base };
+            let expect = if shift < 64 { u64::MAX >> shift } else { 0 };
+            assert_eq!(c.tick_of(u64::MAX), expect);
+            if shift >= 128 {
+                assert_eq!(c.first_eligible_ns(u64::MAX), None);
+            }
+        }
+        let c = MonitorConfig { shift: 70, ..base };
+        assert_eq!(c.first_eligible_ns(u64::MAX), Some((u128::from(base.cutoff_ticks()) + 1) << 70));
+    }
+}

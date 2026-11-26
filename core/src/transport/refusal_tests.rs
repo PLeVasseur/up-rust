@@ -115,7 +115,7 @@ fn first4a1_snapshot_report_dispatch_and_refcell_faults_remain_latched() {
                 native: false,
                 max_peers: 1,
             };
-            setup.prepare_route(&declaration).unwrap();
+            setup.prepare_route(&declaration, false).unwrap();
             assert_eq!(counts.preparations.load(Ordering::Relaxed), 3);
             {
                 let mut inner = setup.inner.borrow_mut();
@@ -165,8 +165,13 @@ fn first4a1_snapshot_report_dispatch_and_refcell_faults_remain_latched() {
                 ));
             }
             let after_reports = setup.inner.borrow().reports.len();
-            assert_eq!(after_reports, before_reports + usize::from(stage == 2));
-            assert!(incomplete(&setup.prepare_route(&declaration).unwrap_err()));
+            // TEST-PRE-001: add_rx/add_tx now reserve BOTH the report and the
+            // dispatch table before pushing either (reserve-both contract), so a
+            // dispatch-table refusal (stage 2) no longer leaves a grown report
+            // table. The old `+ usize::from(stage == 2)` expected the superseded
+            // partial-growth behavior; equal lengths is the stricter property.
+            assert_eq!(after_reports, before_reports);
+            assert!(incomplete(&setup.prepare_route(&declaration, false).unwrap_err()));
             assert_eq!(counts.preparations.load(Ordering::Relaxed), 3);
             assert!(incomplete(&setup.enter_runtime().unwrap_err()));
             assert_eq!(counts.starts.load(Ordering::Relaxed), 0);

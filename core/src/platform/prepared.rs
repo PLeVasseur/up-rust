@@ -24,12 +24,51 @@ pub(crate) enum ClockImplementation { DarwinUptimeRaw, LinuxMonotonic }
 
 /// Actual preparation observations, not a certificate for artifacts or timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct WorkerObservation {
+pub(crate) struct PthreadObservation {
     pub(crate) implementation: WorkerImplementation,
     pub(crate) clock: ClockImplementation,
     pub(crate) stack_bytes: usize,
     pub(crate) scheduler_policy: i32,
     pub(crate) scheduler_priority: i32,
+}
+
+/// Backend-specific configuration, observed before runtime admission. MCU
+/// evidence must not impersonate a pthread scheduler or per-thread stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkerObservation {
+    Pthread(PthreadObservation),
+    #[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))]
+    Mcu { board: &'static str, clock_hz: u32, stack_bytes: usize },
+}
+
+/// Closed SDK-owned worker dispatch. No downstream safe implementation can
+/// inject a worker or replace its permanent entry storage.
+pub(crate) enum Worker {
+    Pthread(PthreadWorker),
+    #[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))]
+    Mcu(super::mcu::service::Worker),
+}
+impl Worker {
+    pub(crate) fn observation(&self) -> WorkerObservation {
+        match self { Self::Pthread(worker) => worker.observation(),
+            #[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))] Self::Mcu(worker) => worker.observation(), }
+    }
+    pub(crate) fn platform(&self) -> &'static dyn Platform {
+        match self { Self::Pthread(worker) => worker.platform(),
+            #[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))] Self::Mcu(worker) => worker.platform(), }
+    }
+    pub(crate) fn activate(&mut self, entry: DeadlineServiceEntry) -> Result<(), TimingGap> {
+        match self { Self::Pthread(worker) => worker.activate(entry),
+            #[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))] Self::Mcu(worker) => worker.activate(entry), }
+    }
+    pub(crate) fn commit(&mut self) {
+        match self { Self::Pthread(worker) => worker.commit(),
+            #[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))] Self::Mcu(worker) => worker.commit(), }
+    }
+    pub(crate) fn cancel(&mut self) -> Result<(), TimingGap> {
+        match self { Self::Pthread(worker) => worker.cancel(),
+            #[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))] Self::Mcu(worker) => worker.cancel(), }
+    }
 }
 
 struct Control {
@@ -100,13 +139,13 @@ impl Control {
 /// Sole initialization owner of a pthread handle. No public constructor, Clone,
 /// handle accessor, detach, cancellation syscall, or runtime destructor exists.
 /// The resources referenced by the worker remain permanent even without Drop.
-pub(crate) struct Worker {
+pub(crate) struct PthreadWorker {
     control: &'static Control,
     // Safety invariant: Some is the sole join capability from a successful
     // explicit-JOINABLE pthread_create. No detach/cancel/handle export or other
     // join capability exists; before activation that thread runs only SDK code.
     join: Option<Join>,
-    observation: WorkerObservation,
+    observation: PthreadObservation,
     activated: bool,
     committed: bool,
 }
@@ -123,8 +162,8 @@ enum Join {
     Glibc(core::ffi::c_ulong),
 }
 
-impl Worker {
-    pub(crate) fn observation(&self) -> WorkerObservation { self.observation }
+impl PthreadWorker {
+    pub(crate) fn observation(&self) -> WorkerObservation { WorkerObservation::Pthread(self.observation) }
 
     pub(crate) fn platform(&self) -> &'static dyn Platform { self.control.platform }
 
@@ -169,7 +208,7 @@ impl Worker {
     }
 }
 
-impl Drop for Worker {
+impl Drop for PthreadWorker {
     fn drop(&mut self) {
         // An open PlatformInit can retain or drop an opaque preparation at any
         // time. Drop therefore NEVER joins/exits/frees, even before activation.
@@ -216,8 +255,16 @@ mod native;
 #[cfg(any(all(target_os = "macos", target_pointer_width = "64"),
     all(target_os = "linux", target_env = "gnu", target_pointer_width = "64",
         any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))))]
-pub(crate) use native::prepare;
+pub(crate) fn prepare(memory: &crate::memory::StartupMemory,
+    native: &'static crate::platform::Native, _signal: &'static crate::signal::Signal)
+    -> Result<Worker, crate::transport::error::StartupError>
+{
+    native::prepare(memory, native).map(Worker::Pthread)
+}
 
 #[cfg(test)]
 #[path = "prepared_tests.rs"]
 mod tests;
+
+#[cfg(any(up_rust_native32_model = "cortex-m7-an500", up_rust_native32_model = "riscv32-sifive-e"))]
+pub(crate) fn prepare(memory: &crate::memory::StartupMemory, native: &'static crate::platform::Native, signal: &'static crate::signal::Signal) -> Result<Worker, crate::transport::error::StartupError> { super::mcu::service::prepare(memory, native, signal).map(Worker::Mcu) }

@@ -39,7 +39,7 @@ version = "0.10.0-SNAPSHOT"
 resolver = "2"
 
 [workspace]
-exclude = ["alloc"]
+exclude = ["alloc", "mcu-startup"]
 members = ["application", "core", "macros", "std", "up-rust-tokio", "tools/up-native-profile", "test-fixtures/native-inventory-types", "test-fixtures/native-inventory-export", "test-fixtures/core-consumer", "test-fixtures/forbid-unsafe-wire"]
 
 [features]

@@ -27,6 +27,7 @@
 #![allow(clippy::result_large_err)]
 
 use crate::transport::inbound::InboundDispatch;
+use crate::platform::context::{self, NativeScope};
 use core::any::TypeId;
 use core::fmt;
 use core::marker::PhantomData;
@@ -42,16 +43,17 @@ use crate::transport::binding::{RouteKind, StaticHeader};
 use crate::transport::envelope::AdmittedWire;
 use crate::transport::inbound::{ttl_millis, PeerTable, RxCommon, RxKind, TypedInbound, TypedWire};
 use crate::transport::mode::{
-    deadline_after, route_kind, route_name, EncodedFrame, Family, InPlaceFrame, MessageFields,
-    TransportShared, TxRoute, ValueFrame,
+    carries_native_payload, deadline_after, route_kind, route_name, Attempt, EncodedFrame,
+    Family, InPlaceFrame, MessageFields, TransportShared, TxRoute, ValueFrame,
 };
 use crate::transport::qos::check_qos;
-use crate::transport::report::RouteId;
+use crate::transport::report::{route_guarantee_refusal, RouteId};
 use crate::transport::rpc::{Call, CallTable, ClientResponses};
 use crate::transport::{
     CallError, Envelope, PayloadBytes, PreparedRoute, Qos, ReceiveError, Received, ReplyToken,
     RouteCounters, RouteDeclaration, RouteDirection, RouteName, SendError, SendReport,
-    StartupError, TransportRuntime, TransportSetup, TransportSource,
+    BuildRefused, SetupRefused, StartupError, TransportRuntime, TransportSetup, TransportSource,
+    ValueGuarantee, ValueGuarantees,
 };
 use crate::uattributes::{PayloadEncoding, UMessageType, UPriority};
 use crate::ucode::UCode;
@@ -209,6 +211,10 @@ struct RouteOptions {
     envelope: Option<Envelope>,
     qos: Qos,
     require_lending: bool,
+    /// Value guarantees a receiving route requires; none by default.
+    value_guarantees: ValueGuarantees,
+    /// Guarantees the whole route requires; none by default.
+    route_guarantees: ValueGuarantees,
 }
 
 impl Default for RouteOptions {
@@ -226,8 +232,49 @@ impl Default for RouteOptions {
             envelope: None,
             qos: Qos::DEFAULT,
             require_lending: false,
+            value_guarantees: ValueGuarantees::NONE,
+            route_guarantees: ValueGuarantees::NONE,
         }
     }
+}
+
+/// Completes a refused `try_build` (PAIR-05, R4-03): records this attempt's
+/// own facts and publishes them as the setup's last refusal, at the attempt's
+/// completion boundary, the return of the refusal. Runs on the refusing path
+/// after every guard of the attempt has dropped, so seeded values have been
+/// destroyed by then; an unwinding build never reaches it.
+fn observed<B>(attempt: &Attempt<'_>, refused: BuildRefused<B>) -> BuildRefused<B> {
+    let input = if refused.builder_returned() {
+        crate::transport::InputDisposition::Returned
+    } else {
+        crate::transport::InputDisposition::Retained
+    };
+    let disposition = attempt.refusal(input);
+    attempt.publish(disposition);
+    refused.with_disposition(disposition)
+}
+
+/// Completes a refused by-value `build` (PAIR-05, R4-03). A returned builder
+/// is dropped here, running its wire's destructor as caller code, and only
+/// after that destructor returned is the attempt published, with the wire
+/// `Destroyed` and the setup's usability read again. A destructor that panics
+/// unwinds from here: this attempt publishes nothing, and
+/// `TransportSetup::last_refusal` keeps the previous completed record. A
+/// refusal after the wire was placed publishes it `Retained`. The by-value form
+/// never goes through `try_build`, so no `Returned` record is ever published
+/// for a builder it then destroys.
+fn into_destroyed<B>(attempt: &Attempt<'_>, refused: BuildRefused<B>) -> StartupError {
+    let input = if refused.builder_returned() {
+        crate::transport::InputDisposition::Destroyed
+    } else {
+        crate::transport::InputDisposition::Retained
+    };
+    let facts = attempt.refusal(input);
+    // Drops a returned builder and its wire: the destruction this record
+    // reports as completed.
+    let error = refused.into_error();
+    attempt.publish(crate::transport::SetupDisposition { setup: attempt.setup().usability(), ..facts });
+    error
 }
 
 macro_rules! route_options {
@@ -235,6 +282,7 @@ macro_rules! route_options {
         /// Sets this route's QoS. Refused at setup if the transport cannot honor it.
         /// The default is [`Qos::DEFAULT`].
         #[must_use]
+        #[inline(always)]
         pub fn qos(mut self, qos: Qos) -> Self {
             self.options.qos = qos;
             self
@@ -243,6 +291,7 @@ macro_rules! route_options {
         /// Sets the largest payload in bytes. By default it comes from the
         /// wire; if the wire gives no bound, this setter is required.
         #[must_use]
+        #[inline(always)]
         pub fn max_payload(mut self, bytes: usize) -> Self {
             self.options.max_payload = Some(bytes);
             self
@@ -250,6 +299,7 @@ macro_rules! route_options {
 
         /// Sets the longest access token on this route. The default of 0 refuses tokens.
         #[must_use]
+        #[inline(always)]
         pub fn max_token_len(mut self, bytes: usize) -> Self {
             self.options.max_token = bytes;
             self
@@ -257,6 +307,7 @@ macro_rules! route_options {
 
         /// Allows a traceparent. The default refuses it.
         #[must_use]
+        #[inline(always)]
         pub fn allow_traceparent(mut self, allow: bool) -> Self {
             self.options.allow_traceparent = allow;
             self
@@ -264,8 +315,28 @@ macro_rules! route_options {
 
         /// Overrides the transport's default envelope, if the transport carries it.
         #[must_use]
+        #[inline(always)]
         pub fn envelope(mut self, envelope: Envelope) -> Self {
             self.options.envelope = Some(envelope);
+            self
+        }
+
+        /// Requires a guarantee for the whole route, beyond ordinary
+        /// ownership (`req~ssr-heap-guarantees~1`); repeat to require several.
+        /// It covers every contributor: the message type, each wire and
+        /// direction, the binding, each allocation provider and its
+        /// dependencies, the build, the contexts and setup's own work.
+        ///
+        /// Setup admits it only where a supported configuration package, or
+        /// an explicit extension with evidence of its own, establishes it for
+        /// all of those. This revision has none, so `try_build` refuses such a
+        /// route by name ([`StartupError::RouteGuaranteeRefused`]) before it
+        /// takes anything, returning the builder and its wire. None is required
+        /// by default, and a route that requires none is never refused for one.
+        #[must_use]
+        #[inline(always)]
+        pub fn require_route_guarantee(mut self, guarantee: ValueGuarantee) -> Self {
+            self.options.route_guarantees = self.options.route_guarantees.with(guarantee);
             self
         }
     };
@@ -275,6 +346,7 @@ macro_rules! send_options {
     () => {
         /// Sets the number of startup slots. The default is 4.
         #[must_use]
+        #[inline(always)]
         pub fn slots(mut self, slots: usize) -> Self {
             self.options.slots = slots;
             self
@@ -282,6 +354,7 @@ macro_rules! send_options {
 
         /// Sets this route's priority. The default is carried-only.
         #[must_use]
+        #[inline(always)]
         pub fn priority(mut self, priority: UPriority) -> Self {
             self.options.priority = Some(priority);
             self
@@ -293,6 +366,7 @@ macro_rules! send_options {
         /// [`RouteReport::send_mode`](crate::transport::RouteReport::send_mode)
         /// says which it got.
         #[must_use]
+        #[inline(always)]
         pub fn require_lending(mut self) -> Self {
             self.options.require_lending = true;
             self
@@ -305,6 +379,7 @@ macro_rules! receive_options {
         /// Sets how many received messages the application may hold at once.
         /// The default is 4.
         #[must_use]
+        #[inline(always)]
         pub fn max_held(mut self, held: usize) -> Self {
             self.options.max_held = held;
             self
@@ -312,29 +387,107 @@ macro_rules! receive_options {
 
         /// Sets the most peers this route can track. The default is 8.
         #[must_use]
+        #[inline(always)]
         pub fn max_peers(mut self, peers: usize) -> Self {
             self.options.max_peers = peers;
+            self
+        }
+
+        /// Requires a guarantee about the decoded values this route owns, beyond
+        /// ordinary ownership; repeat to require several. This is the value
+        /// scope only: the destruction of decoded values, not the binding's
+        /// frames, the wires' own operations, the providers or setup, which
+        /// [`Self::require_route_guarantee`] covers. Setup refuses the route by
+        /// name ([`StartupError::ValueGuaranteeRefused`]), before it takes the
+        /// wire, unless the guarantee is established at that scope from a
+        /// checked fact. None is required by default: ordinary owning values,
+        /// such as a `String` or a nested message, need no requirement.
+        #[must_use]
+        #[inline(always)]
+        pub fn require_value_guarantee(mut self, guarantee: ValueGuarantee) -> Self {
+            self.options.value_guarantees = self.options.value_guarantees.with(guarantee);
             self
         }
     };
 }
 
+/// A receive builder's extra-wire set, absent until `.also_wire` first needs
+/// it, so the by-value builder chain moves a pointer instead of a full WireSet.
+/// Only routes that call `.also_wire` place a WireSet in startup memory.
+struct LazyWireSet<T: 'static> {
+    set: Option<&'static mut WireSet<T>>,
+    // Invariant: at most one deferred error is live. While `set` is None it is
+    // held here; placement moves it into the placed set's own error field.
+    error: Option<&'static str>,
+}
+
+impl<T: 'static> LazyWireSet<T> {
+    const fn new() -> Self {
+        Self { set: None, error: None }
+    }
+
+    /// Places the wire set if it is not placed yet. A refusal changes nothing.
+    fn ensure_placed(&mut self, memory: &StartupMemory) -> Result<(), crate::memory::StartupError> {
+        if self.set.is_none() {
+            let placed = memory.place(WireSet::new())?;
+            placed.error = self.error.take();
+            self.set = Some(placed);
+        }
+        Ok(())
+    }
+
+    /// Wires already in the set.
+    fn count(&self) -> usize {
+        self.set.as_deref().map_or(0, |set| set.count)
+    }
+
+    /// Adds a placed wire; the set must already be placed.
+    fn push_placed(&mut self, info: WireInfo, typed: TypedWire<T>) {
+        if let Some(set) = self.set.as_deref_mut() {
+            set.push(info, Some(typed));
+        }
+    }
+
+    /// The extra wires already placed, with their descriptors, in set order.
+    fn placed_entries(&self) -> impl Iterator<Item = (&WireInfo, Option<&dyn Wire<T>>)> {
+        self.set.as_deref().into_iter().flat_map(|set| set.entries())
+    }
+
+    /// The deferred refusal, if any.
+    fn deferred_error(&self) -> Option<&'static str> {
+        self.error.or_else(|| self.set.as_deref().and_then(|set| set.error))
+    }
+
+    fn record_error(&mut self, reason: &'static str) {
+        match self.set.as_deref_mut() {
+            Some(set) => set.error = Some(reason),
+            None => self.error = Some(reason),
+        }
+    }
+}
+
 /// The wires of one route, erased so far as the role can be.
 struct WireSet<T: 'static> {
     infos: [Option<WireInfo>; MAX_ALSO_WIRES + 1],
-    typed: [Option<TypedWire<T>>; MAX_ALSO_WIRES + 1],
+    // Keep the wire descriptor only in `infos`; the placed typed table combines
+    // it with this target once. Both arrays are always reordered together.
+    typed: [Option<(TypeId, &'static dyn Wire<T>)>; MAX_ALSO_WIRES + 1],
     count: usize,
     error: Option<&'static str>,
 }
 
 impl<T: 'static> WireSet<T> {
+    /// The empty set as a constant, so a local is initialized in place rather
+    /// than through by-value array and struct temporaries.
+    const EMPTY: Self = Self {
+        infos: [None; MAX_ALSO_WIRES + 1],
+        typed: [None; MAX_ALSO_WIRES + 1],
+        count: 0,
+        error: None,
+    };
+
     fn new() -> Self {
-        Self {
-            infos: [None; MAX_ALSO_WIRES + 1],
-            typed: [None; MAX_ALSO_WIRES + 1],
-            count: 0,
-            error: None,
-        }
+        Self::EMPTY
     }
 
     fn push(&mut self, info: WireInfo, typed: Option<TypedWire<T>>) {
@@ -343,35 +496,72 @@ impl<T: 'static> WireSet<T> {
             self.typed.get_mut(self.count),
         ) {
             *info_slot = Some(info);
-            *typed_slot = typed;
+            *typed_slot = typed.map(|wire| (wire.type_id, wire.wire));
             self.count = self.count.saturating_add(1);
         } else {
-            self.error = Some("more than 8 wires on one route");
+            self.error = Some(TOO_MANY_WIRES);
         }
     }
 
-    /// This set with `info` first: the wire `.wire(..)` chose is the route's
+    /// Prepends `info` in place: the wire `.wire(..)` chose is the route's
     /// default, ahead of any `.also_wire(..)`, whatever order they were written in.
-    fn with_primary(&self, info: WireInfo, typed: Option<TypedWire<T>>) -> Self {
-        let mut ordered = Self::new();
-        ordered.error = self.error;
-        ordered.push(info, typed);
-        for (info, typed) in self.infos.iter().zip(&self.typed).take(self.count) {
-            if let Some(info) = info {
-                ordered.push(*info, *typed);
-            }
+    fn prepend_primary(&mut self, info: WireInfo, typed: Option<TypedWire<T>>) {
+        if self.count >= self.infos.len() {
+            self.error = Some("more than 8 wires on one route");
+            return;
         }
-        ordered
+        // The unused suffix is None. Rotating both initialized arrays together
+        // preserves each descriptor's typed wire and declaration order without
+        // creating a second full WireSet on the initialization stack.
+        self.infos.rotate_right(1);
+        self.typed.rotate_right(1);
+        if let (Some(info_slot), Some(typed_slot)) =
+            (self.infos.first_mut(), self.typed.first_mut())
+        {
+            *info_slot = Some(info);
+            *typed_slot = typed.map(|wire| (wire.type_id, wire.wire));
+            self.count = self.count.saturating_add(1);
+        }
     }
 
     fn infos(&self) -> impl Iterator<Item = &WireInfo> {
         self.infos.iter().take(self.count).flatten()
     }
 
+    /// Each descriptor with its typed wire, in set order; `None` for a native
+    /// entry, which has no wire to decode with.
+    fn entries(&self) -> impl Iterator<Item = (&WireInfo, Option<&dyn Wire<T>>)> {
+        self.infos.iter().zip(&self.typed).take(self.count).filter_map(|(info, typed)| {
+            info.as_ref().map(|info| (info, typed.map(|(_, wire)| wire as &dyn Wire<T>)))
+        })
+    }
+
+    /// Each wire's descriptor with its declared encode policy, in wire order.
+    /// A native entry has no wire to ask and declares none. Runs each typed
+    /// wire's `resource_policy` (caller code) once.
+    fn infos_with_encode_policy(
+        &self,
+    ) -> impl Iterator<Item = (&WireInfo, Option<&'static crate::transport::ResourcePolicy>)> {
+        self.infos.iter().zip(&self.typed).take(self.count).filter_map(|(info, typed)| {
+            info.as_ref().map(|info| {
+                let policy = typed.and_then(|(_, wire)| {
+                    wire.resource_policy(crate::transport::WireDirection::Encode)
+                });
+                (info, policy)
+            })
+        })
+    }
+
     fn typed_slice(&self, memory: &StartupMemory) -> Result<&'static [TypedWire<T>], StartupError> {
         let mut table: FixedVec<TypedWire<T>> = memory.fixed_vec(self.count)?;
-        for typed in self.typed.iter().take(self.count).flatten() {
-            table.push(*typed)?;
+        for (info, typed) in self.infos.iter().zip(&self.typed).take(self.count) {
+            if let (Some(info), Some((type_id, wire))) = (info, typed) {
+                table.push(TypedWire {
+                    type_id: *type_id,
+                    wire: *wire,
+                    info: *info,
+                })?;
+            }
         }
         Ok(table.into_static_slice())
     }
@@ -381,14 +571,14 @@ impl<T: 'static> WireSet<T> {
             .first()
             .copied()
             .flatten()
-            .map(|typed| typed.wire)
+            .map(|(_, wire)| wire)
     }
 
     /// Two wires of one Rust type would make `publish_using::<W>` ambiguous.
     fn has_duplicate_type(&self) -> bool {
         let mut rest = self.typed.iter().take(self.count).flatten();
         while let Some(wire) = rest.next() {
-            if rest.clone().any(|other| other.type_id == wire.type_id) {
+            if rest.clone().any(|other| other.0 == wire.0) {
                 return true;
             }
         }
@@ -398,6 +588,17 @@ impl<T: 'static> WireSet<T> {
 
 fn map_config(reason: &'static str) -> StartupError {
     StartupError::InvalidConfig(reason)
+}
+
+const TOO_MANY_WIRES: &str = "more than 8 wires on one route";
+
+/// The deferred `also_wire` reason for a refusal, as `build` reports it.
+fn deferred_wire_reason(error: &StartupError) -> &'static str {
+    if let StartupError::InvalidConfig(reason) = error {
+        reason
+    } else {
+        "no startup memory for a wire"
+    }
 }
 
 /// Checks everything a route needs that does not need the binding's say-so.
@@ -523,11 +724,14 @@ struct TxPlan<'a> {
     native: bool,
 }
 
+/// One wire's encode class, name and declared encode policy, in wire order.
+type WireEntry = (RuntimeHeap, &'static str, Option<&'static crate::transport::ResourcePolicy>);
+
 fn build_tx(
     plan: TxPlan<'_>,
     infos: &mut dyn Iterator<Item = &WireInfo>,
     count: usize,
-    wire_heap: &[(RuntimeHeap, &'static str)],
+    wire_heap: &[WireEntry],
 ) -> Result<&'static TxRoute, StartupError> {
     let TxPlan {
         setup,
@@ -571,7 +775,7 @@ fn build_tx(
         qos: options.qos,
         native,
         max_peers: 0,
-    })?;
+    }, carries_native_payload(native, admission.admitted))?;
     let (value_slots, scratch) = if lending {
         (None, None)
     } else {
@@ -589,10 +793,10 @@ fn build_tx(
             )?.with_policy(setup.shared().lifetime_policy())),
         )
     };
-    let mut wire_heaps: FixedVec<(RuntimeHeap, &'static str)> =
+    let mut wire_heaps: FixedVec<crate::transport::WireHeap> =
         memory.fixed_vec(wire_heap.len())?;
-    for item in wire_heap {
-        wire_heaps.push(*item)?;
+    for &(heap, name, policy) in wire_heap {
+        wire_heaps.push(crate::transport::WireHeap::new(heap, name).with_policy(policy))?;
     }
     let name_ref: &'static RouteName = memory.place(name)?;
     let route: &'static TxRoute = memory.place(TxRoute {
@@ -608,6 +812,7 @@ fn build_tx(
         envelope: admission.envelope,
         admitted: admission.admitted,
         wire_heap: wire_heaps.into_static_slice(),
+        direction: crate::transport::mode::TxDirection::Encode,
         value_slots,
         scratch,
         max_payload_len: admission.max_payload,
@@ -623,6 +828,7 @@ fn build_tx(
         counters: crate::transport::report::Counters::default(),
         heap: prepared.heap,
         deviations: prepared.deviations,
+        binding_resources: prepared.resources,
         lending,
         native,
         shared: setup.shared(),
@@ -689,6 +895,21 @@ fn send_with<T: 'static>(
     )
 }
 
+/// The R5-01 boundary at a send's public entry. A native or mixed route's
+/// send is native work: the returned scope covers it, binding and wire code
+/// and every callback included. A serialized route's send would encode and do
+/// serialized binding work, so inside native work it is refused before any of
+/// that, and nothing is consumed or destroyed.
+fn send_boundary(route: &TxRoute) -> Result<Option<NativeScope>, SendError> {
+    if route.native {
+        return Ok(Some(NativeScope::enter()));
+    }
+    if context::inside_native_work() {
+        return Err(SendError::InsideNativeWork);
+    }
+    Ok(None)
+}
+
 /// The send path shared by [`Publisher`] and [`Notifier`].
 struct SendCore<T: 'static> {
     route: &'static TxRoute,
@@ -704,6 +925,7 @@ impl<T> Copy for SendCore<T> {}
 
 impl<T: 'static> SendCore<T> {
     fn try_send(&self, fields: &MessageFields<'_>, value: &T) -> Result<SendReport, SendError> {
+        let _scope = send_boundary(self.route)?;
         let (Some(wire), Some(admitted)) = (self.wires.first(), self.route.admitted.first()) else {
             return Err(SendError::WireNotAdmitted);
         };
@@ -715,6 +937,7 @@ impl<T: 'static> SendCore<T> {
         fields: &MessageFields<'_>,
         value: &T,
     ) -> Result<SendReport, SendError> {
+        let _scope = send_boundary(self.route)?;
         let id = TypeId::of::<W>();
         for (wire, admitted) in self.wires.iter().zip(self.route.admitted) {
             if wire.type_id == id {
@@ -731,6 +954,7 @@ impl<T: 'static> SendCore<T> {
         payload: PayloadBytes<'_>,
     ) -> Result<SendReport, SendError> {
         let route = self.route;
+        let _scope = send_boundary(route)?;
         let admitted = route
             .admitted
             .iter()
@@ -826,6 +1050,7 @@ macro_rules! send_role {
         impl<'a, T: 'static, W> $builder<'a, T, W> {
             /// Chooses this role's wire. Every wire has this spelling (R21).
             #[must_use]
+            #[inline(always)]
             pub fn wire<W2>(self, wire: W2) -> $builder<'a, T, W2> {
                 $builder {
                     setup: self.setup,
@@ -839,10 +1064,38 @@ macro_rules! send_role {
             }
 
             /// Admits one more wire into this route's closed set (R9).
+            ///
+            /// A refusal is reported by `build`. The refused wire is dropped
+            /// here, running its own destructor: ordinary destruction, with no
+            /// bounded or no-panic promise. [`Self::try_also_wire`] returns it.
             #[must_use]
-            pub fn also_wire<W2: Wire<T>>(mut self, wire: W2) -> Self {
+            pub fn also_wire<W2: Wire<T>>(self, wire: W2) -> Self {
+                match self.try_also_wire(wire) {
+                    Ok(builder) => builder,
+                    Err(refused) => {
+                        let (error, (mut builder, wire)) = refused.into_parts();
+                        drop(wire);
+                        builder.set.error = Some(deferred_wire_reason(&error));
+                        builder
+                    }
+                }
+            }
+
+            /// As [`Self::also_wire`], but a refusal returns this builder and
+            /// the wire without running a destructor: the route is full, or
+            /// startup memory cannot hold the wire. Its `describe` runs first
+            /// and keeps its effects; a region a `RegionSource` supplied while
+            /// growing stays linked. A panic in `describe` or in that source is
+            /// not a refusal: it unwinds and drops both.
+            ///
+            /// # Errors
+            /// [`SetupRefused`] with the builder and the wire.
+            pub fn try_also_wire<W2: Wire<T>>(mut self, wire: W2) -> Result<Self, SetupRefused<(Self, W2)>> {
+                if self.set.count > MAX_ALSO_WIRES {
+                    return Err(SetupRefused::new(map_config(TOO_MANY_WIRES), (self, wire)));
+                }
                 let info = wire.describe();
-                match self.setup.memory().place(wire) {
+                match self.setup.memory().try_place(wire) {
                     Ok(placed) => {
                         let placed: &'static W2 = placed;
                         self.set.push(
@@ -853,12 +1106,13 @@ macro_rules! send_role {
                                 info,
                             }),
                         );
+                        Ok(self)
                     }
-                    Err(_) => {
-                        self.set.error = Some("no startup memory for a wire");
+                    Err(refused) => {
+                        let (error, wire) = refused.into_parts();
+                        Err(SetupRefused::new(StartupError::Memory(error), (self, wire)))
                     }
                 }
-                self
             }
 
             /// Sets this route's message time-to-live.
@@ -873,12 +1127,63 @@ macro_rules! send_role {
 
             /// Reserves everything this role needs. `M` is inferred from the wire.
             ///
+            /// A refusal before the wire is placed drops this builder and its
+            /// wire here: ordinary destruction, with no bounded or no-panic
+            /// promise; once that destructor has returned,
+            /// [`TransportSetup::last_refusal`] records the wire as destroyed.
+            /// [`Self::try_build`] returns them instead. A refusal after the wire
+            /// is placed keeps the wire in startup memory, never dropped, with
+            /// the partial effects [`BuildRefused`] describes.
+            ///
             /// # Errors
             /// Refuses the route for capability, naming it.
+            #[inline(always)]
             pub fn build<M: WireMode>(self) -> Result<$setup<T, M>, StartupError>
             where
                 W: RoleWire<T, M>,
             {
+                let setup = self.setup;
+                let attempt = setup.begin_attempt();
+                self.try_build_attempt().map_err(|refused| into_destroyed(&attempt, refused))
+            }
+
+            /// As [`Self::build`], but a refusal before the wire is placed
+            /// returns this builder, wire included, without running a
+            /// destructor; not a rollback. [`BuildRefused::disposition`] says
+            /// what this attempt did: wire returned or retained, binding
+            /// prepared, seeded values destroyed, setup usable or to discard.
+            ///
+            /// # Errors
+            /// Refuses the route for capability, naming it.
+            #[inline(always)]
+            pub fn try_build<M: WireMode>(self) -> Result<$setup<T, M>, BuildRefused<Self>>
+            where
+                W: RoleWire<T, M>,
+            {
+                let setup = self.setup;
+                let attempt = setup.begin_attempt();
+                self.try_build_attempt().map_err(|refused| observed(&attempt, refused))
+            }
+
+            #[inline(always)]
+            fn try_build_attempt<M: WireMode>(self) -> Result<$setup<T, M>, BuildRefused<Self>>
+            where
+                W: RoleWire<T, M>,
+            {
+                // A route-scope requirement is decided first, running no caller code.
+                let refusal = route_guarantee_refusal(self.options.route_guarantees, || {
+                    route_name(RouteDirection::Send, Some($kind), &self.source, self.sink.as_ref())
+                });
+                if let Some(error) = refusal {
+                    return Err(BuildRefused::returned(error, self));
+                }
+                if let Some(reason) = self.set.error {
+                    return Err(BuildRefused::returned(map_config(reason), self));
+                }
+                let info = match RoleWire::__describe(&self.wire) {
+                    Ok(info) => info,
+                    Err(reason) => return Err(BuildRefused::returned(map_config(reason), self)),
+                };
                 let Self {
                     setup,
                     source,
@@ -888,18 +1193,26 @@ macro_rules! send_role {
                     options,
                     _message,
                 } = self;
-                if let Some(reason) = set.error {
-                    return Err(map_config(reason));
-                }
                 let kind: UMessageType = $kind;
-                let name = route_name(RouteDirection::Send, Some(kind), &source, sink.as_ref());
                 let memory = setup.memory();
-                let info = RoleWire::__describe(&wire).map_err(map_config)?;
+                // The last refusal that can return the wire: after this the wire
+                // stays in startup memory and is never dropped.
+                let placed_kind = match RoleWire::__place(wire, memory) {
+                    Ok(placed_kind) => placed_kind,
+                    Err(refused) => {
+                        let (error, wire) = refused.into_parts();
+                        return Err(BuildRefused::returned(
+                            StartupError::Memory(error),
+                            Self { setup, source, sink, wire, set, options, _message },
+                        ));
+                    }
+                };
+                let name = route_name(RouteDirection::Send, Some(kind), &source, sink.as_ref());
                 let native;
-                match RoleWire::__place(wire, memory)? {
+                match placed_kind {
                     RoleWireKind::Encoded(placed) => {
                         native = false;
-                        set = set.with_primary(
+                        set.prepend_primary(
                             info,
                             Some(TypedWire {
                                 type_id: TypeId::of::<W>(),
@@ -913,22 +1226,22 @@ macro_rules! send_role {
                         if set.count > 0 {
                             return Err(map_config(
                                 "a native route carries one wire; drop the also_wire",
-                            ));
+                            ).into());
                         }
-                        set = set.with_primary(info, None);
+                        set.prepend_primary(info, None);
                     }
                 }
                 if let Some(reason) = set.error {
-                    return Err(map_config(reason));
+                    return Err(map_config(reason).into());
                 }
                 if set.has_duplicate_type() {
-                    return Err(StartupError::DuplicateWireType { route: name });
+                    return Err(StartupError::DuplicateWireType { route: name }.into());
                 }
                 let wires = set.typed_slice(memory)?;
-                let mut heaps: [(RuntimeHeap, &'static str); MAX_ALSO_WIRES + 1] =
-                    [(RuntimeHeap::None, ""); MAX_ALSO_WIRES + 1];
-                for (slot, info) in heaps.iter_mut().zip(set.infos()) {
-                    *slot = (info.encode_heap(), info.name);
+                let mut heaps: [WireEntry; MAX_ALSO_WIRES + 1] =
+                    [(RuntimeHeap::None, "", None); MAX_ALSO_WIRES + 1];
+                for (slot, (info, policy)) in heaps.iter_mut().zip(set.infos_with_encode_policy()) {
+                    *slot = (info.encode_heap(), info.name, policy);
                 }
                 let count = set.count;
                 let heap_slice = heaps.get(..count).unwrap_or(&[]);
@@ -1075,17 +1388,27 @@ where
     T: StablePayloadInit,
     F: for<'a> FnOnce(InPlaceInit<'a, T>) -> InitializedStablePayload<'a, T>,
 {
+    // Native work (R5-01): the scope covers the ID, the loan, `fill` and the
+    // publish. `fill` is held outside it: declared before the scope, it is
+    // dropped after the scope has ended, so a closure the send refused before
+    // running it ends in the caller's own context, not inside this operation.
+    let mut fill = Some(fill);
+    let _scope = NativeScope::enter();
     let id = route.next_id()?;
-    send_in_place_with::<T, F>(route, &id, &MessageFields::default(), None, fill)
+    send_in_place_with::<T, F>(route, &id, &MessageFields::default(), None, &mut fill)
 }
 
 /// The body of every in-place send: `sink` overrides the route's for a response.
+///
+/// Takes `fill` out of its slot only to run it; on every refusal before that
+/// it leaves the closure in the slot, for the public entry to drop after its
+/// native scope has ended (R5-01).
 fn send_in_place_with<T, F>(
     route: &'static TxRoute,
     id: &UUID,
     fields: &MessageFields<'_>,
     sink: Option<&UUri>,
-    fill: F,
+    fill: &mut Option<F>,
 ) -> Result<SendReport, SendError>
 where
     T: StablePayloadInit,
@@ -1100,16 +1423,19 @@ where
     }
     parts.payload_encoding = Some(admitted.encoding);
     parts.native_type_token = admitted.native_type_token;
-    let mut fill = Some(fill);
     let payload_len = mem::size_of::<T>();
     let mut checked_fill = |storage: &mut [MaybeUninit<u8>]| -> Result<(), SendError> {
+        if fill.is_none() {
+            return Err(SendError::WitnessMismatch);
+        }
+        let start = storage.as_ptr();
+        // The SDK checked the loan's size and alignment for exactly this type;
+        // a refusal here is a binding defect, reported rather than a panic. It
+        // comes before the closure is taken, which then stays in its slot.
+        let initializer = T::init(storage).map_err(|_| SendError::PayloadStorage)?;
         let Some(fill) = fill.take() else {
             return Err(SendError::WitnessMismatch);
         };
-        let start = storage.as_ptr();
-        // The SDK checked the loan's size and alignment for exactly this type;
-        // a refusal here is a binding defect, reported rather than a panic.
-        let initializer = T::init(storage).map_err(|_| SendError::PayloadStorage)?;
         let witness = fill(InPlaceInit { initializer });
         if core::ptr::eq(witness.as_bytes().as_ptr(), start.cast::<u8>())
             && witness.as_bytes().len() == payload_len
@@ -1126,8 +1452,12 @@ where
     // StablePayloadInit trait itself supplies no unsafe premise. checked_fill
     // returns Ok only for this exact loan base/full extent;
     // the higher-ranked initializer cannot retain its borrow, and this closure
-    // neither replaces storage nor schedules deferred mutation. A second call
-    // refuses, and refusal/unwind never reports successful initialization.
+    // neither replaces storage nor schedules deferred mutation. `fill` runs at
+    // most once, and only in an invocation that then checks its witness against
+    // that invocation's own storage: a call after it ran refuses, and a call
+    // refused before it (the initializer's refusal) leaves it unrun. So every Ok
+    // certifies the storage of the invocation that returned it, and
+    // refusal/unwind never reports successful initialization.
     let frame = unsafe {
         InPlaceFrame::from_checked_fill(parts, admitted, payload_len, &mut checked_fill)
     };
@@ -1240,7 +1570,7 @@ macro_rules! receive_role {
             source_filter: UUri,
             sink_filter: Option<UUri>,
             wire: W,
-            set: WireSet<T>,
+            set: LazyWireSet<T>,
             options: RouteOptions,
             _message: PhantomData<fn() -> T>,
         }
@@ -1254,6 +1584,7 @@ macro_rules! receive_role {
         impl<'a, T: 'static, W> $builder<'a, T, W> {
             /// Chooses this role's wire. Every wire has this spelling (R21).
             #[must_use]
+            #[inline(always)]
             pub fn wire<W2>(self, wire: W2) -> $builder<'a, T, W2> {
                 $builder {
                     setup: self.setup,
@@ -1268,26 +1599,63 @@ macro_rules! receive_role {
 
             /// Admits one more wire into this route's closed set (R9). Frames
             /// select among admitted wires by their encoding.
+            ///
+            /// A refusal is reported by `build`. The refused wire is dropped
+            /// here, running its own destructor: ordinary destruction, with no
+            /// bounded or no-panic promise. [`Self::try_also_wire`] returns it.
             #[must_use]
-            pub fn also_wire<W2: Wire<T>>(mut self, wire: W2) -> Self {
+            pub fn also_wire<W2: Wire<T>>(self, wire: W2) -> Self {
+                match self.try_also_wire(wire) {
+                    Ok(builder) => builder,
+                    Err(refused) => {
+                        let (error, (mut builder, wire)) = refused.into_parts();
+                        drop(wire);
+                        builder.set.record_error(deferred_wire_reason(&error));
+                        builder
+                    }
+                }
+            }
+
+            /// As [`Self::also_wire`], but a refusal returns this builder and
+            /// the wire without running a destructor: the route is full, or
+            /// startup memory cannot hold the wire set or the wire. The wire
+            /// set is reserved first and is not rolled back: a builder returned
+            /// after that reservation keeps the set placed in startup memory,
+            /// consumed for the rest of the process. The wire's `describe` runs
+            /// before its own placement and keeps its effects. A panic in
+            /// `describe` or in a `RegionSource` asked for growth is not a
+            /// refusal: it unwinds and drops both.
+            ///
+            /// # Errors
+            /// [`SetupRefused`] with the builder and the wire.
+            pub fn try_also_wire<W2: Wire<T>>(mut self, wire: W2) -> Result<Self, SetupRefused<(Self, W2)>> {
+                let setup: &'a TransportSetup = self.setup;
+                let memory = setup.memory();
+                if let Err(error) = self.set.ensure_placed(memory) {
+                    return Err(SetupRefused::new(StartupError::Memory(error), (self, wire)));
+                }
+                if self.set.count() > MAX_ALSO_WIRES {
+                    return Err(SetupRefused::new(map_config(TOO_MANY_WIRES), (self, wire)));
+                }
                 let info = wire.describe();
-                match self.setup.memory().place(wire) {
+                match memory.try_place(wire) {
                     Ok(placed) => {
                         let placed: &'static W2 = placed;
-                        self.set.push(
+                        self.set.push_placed(
                             info,
-                            Some(TypedWire {
+                            TypedWire {
                                 type_id: TypeId::of::<W2>(),
                                 wire: placed,
                                 info,
-                            }),
+                            },
                         );
+                        Ok(self)
                     }
-                    Err(_) => {
-                        self.set.error = Some("no startup memory for a wire");
+                    Err(refused) => {
+                        let (error, wire) = refused.into_parts();
+                        Err(SetupRefused::new(StartupError::Memory(error), (self, wire)))
                     }
                 }
-                self
             }
 
             route_options!();
@@ -1295,26 +1663,74 @@ macro_rules! receive_role {
 
             /// Reserves everything this role needs. `M` is inferred from the wire.
             ///
+            /// A refusal before the wire is placed drops this builder and its
+            /// wire here: ordinary destruction, with no bounded or no-panic
+            /// promise; once that destructor has returned,
+            /// [`TransportSetup::last_refusal`] records the wire as destroyed.
+            /// [`Self::try_build`] returns them instead. A refusal after the wire
+            /// is placed keeps the wire in startup memory, never dropped, with
+            /// the partial effects [`BuildRefused`] describes.
+            ///
             /// # Errors
             /// Refuses the route for capability, naming it.
+            #[inline(always)]
             pub fn build<M: WireMode>(self) -> Result<$setup<T, M>, StartupError>
             where
                 W: RoleWire<T, M>,
                 T: Send + Sync,
             {
-                build_receive::<T, W, M>(
-                    self.setup,
-                    self.source_filter,
-                    self.sink_filter,
-                    self.wire,
-                    self.set,
-                    self.options,
-                    $kind,
-                )
-                .map(|route| $setup {
-                    transport: self.setup.id(),
-                    route,
-                })
+                let setup = self.setup;
+                let attempt = setup.begin_attempt();
+                self.try_build_attempt().map_err(|refused| into_destroyed(&attempt, refused))
+            }
+
+            /// As [`Self::build`], but a refusal before the wire is placed
+            /// returns this builder, wire included, without running a
+            /// destructor; not a rollback. [`BuildRefused::disposition`] says
+            /// what this attempt did: wire returned or retained, binding
+            /// prepared, seeded values destroyed, setup usable or to discard.
+            ///
+            /// # Errors
+            /// Refuses the route for capability, naming it.
+            #[inline(always)]
+            pub fn try_build<M: WireMode>(self) -> Result<$setup<T, M>, BuildRefused<Self>>
+            where
+                W: RoleWire<T, M>,
+                T: Send + Sync,
+            {
+                let setup = self.setup;
+                let attempt = setup.begin_attempt();
+                self.try_build_attempt().map_err(|refused| observed(&attempt, refused))
+            }
+
+            #[inline(always)]
+            fn try_build_attempt<M: WireMode>(self) -> Result<$setup<T, M>, BuildRefused<Self>>
+            where
+                W: RoleWire<T, M>,
+                T: Send + Sync,
+            {
+                let Self { setup, source_filter, sink_filter, wire, set, options, _message } = self;
+                let parts = ReceiveParts { source_filter, sink_filter, wire, set };
+                match build_receive::<T, W, M>(setup, parts, options, $kind) {
+                    Ok(route) => Ok($setup {
+                        transport: setup.id(),
+                        route,
+                    }),
+                    Err(refused) => match refused.into_parts() {
+                        (error, Some(ReceiveParts { source_filter, sink_filter, wire, set })) => {
+                            Err(BuildRefused::returned(error, Self {
+                                setup,
+                                source_filter,
+                                sink_filter,
+                                wire,
+                                set,
+                                options,
+                                _message: PhantomData,
+                            }))
+                        }
+                        (error, None) => Err(error.into()),
+                    },
+                }
             }
         }
 
@@ -1331,7 +1747,21 @@ macro_rules! receive_role {
         }
 
         impl<T: Send + Sync + 'static, M: WireMode> $name<T, M> {
-            /// Takes the oldest received frame, if any. Non-blocking.
+            /// Takes the oldest received frame, if any. Non-blocking for
+            /// availability: it returns `Ok(None)` rather than wait for a frame
+            /// to arrive. That is not a promise about the whole operation. On
+            /// an encoded route the binding's pull and frame release, and the
+            /// wire's `decode`, any `init_slot` reinitialization and a replaced
+            /// value's destructor run inline; whether they allocate, free,
+            /// wait or panic is their own behavior, reported as the wires'
+            /// declared classes. A value guarantee the route required and
+            /// setup admitted covers only its named decoded-value effect; it
+            /// never establishes that this whole call does not wait. That needs
+            /// the separate route-scope composition of the binding, wires,
+            /// providers, wake hooks and the SDK's own transitions, which this
+            /// revision does not establish. A native route decodes nothing
+            /// here, and its native requirements cover the binding work this
+            /// call causes unconditionally, whatever the route requires.
             ///
             /// # Errors
             /// `MaxHeldExceeded` when every lease is held.
@@ -1379,6 +1809,7 @@ receive_role! {
 
 impl<T: 'static> Subscriber<T> {
     /// Starts declaring a subscriber. `topic` is the remote topic URI.
+    #[inline(always)]
     pub fn on<'a, S: TransportSource>(
         source: &'a S,
         topic: UUri,
@@ -1388,7 +1819,7 @@ impl<T: 'static> Subscriber<T> {
             source_filter: topic,
             sink_filter: None,
             wire: source.default_wire(),
-            set: WireSet::new(),
+            set: LazyWireSet::new(),
             options: RouteOptions::default(),
             _message: PhantomData,
         }
@@ -1397,6 +1828,7 @@ impl<T: 'static> Subscriber<T> {
 
 impl<T: 'static> NotificationListener<T> {
     /// Starts declaring a listener for notifications from `origin` to this entity.
+    #[inline(always)]
     pub fn on<'a, S: TransportSource>(
         source: &'a S,
         origin: UUri,
@@ -1407,7 +1839,7 @@ impl<T: 'static> NotificationListener<T> {
             source_filter: origin,
             sink_filter: Some(uri.get_source_uri()),
             wire: source.default_wire(),
-            set: WireSet::new(),
+            set: LazyWireSet::new(),
             options: RouteOptions::default(),
             _message: PhantomData,
         }
@@ -1417,27 +1849,77 @@ impl<T: 'static> NotificationListener<T> {
 #[allow(clippy::too_many_arguments)]
 fn build_receive<T, W, M>(
     setup: &TransportSetup,
-    source_filter: UUri,
-    sink_filter: Option<UUri>,
-    wire: W,
-    mut set: WireSet<T>,
+    parts: ReceiveParts<T, W>,
     options: RouteOptions,
     kind: UMessageType,
-) -> Result<&'static TypedInbound<T, M>, StartupError>
+) -> Result<&'static TypedInbound<T, M>, BuildRefused<ReceiveParts<T, W>>>
 where
     T: Send + Sync + 'static,
     M: WireMode,
     W: RoleWire<T, M>,
 {
-    if let Some(reason) = set.error {
-        return Err(map_config(reason));
+    // A route-scope requirement is decided before anything else, running no
+    // caller code: this revision cannot establish one (PAIR-02).
+    let refusal = route_guarantee_refusal(options.route_guarantees, || {
+        route_name(RouteDirection::Receive, Some(kind), &parts.source_filter, parts.sink_filter.as_ref())
+    });
+    if let Some(error) = refusal {
+        return Err(BuildRefused::returned(error, parts));
     }
+    // At most one deferred error is live (LazyWireSet's invariant), exactly as
+    // the former single WireSet error field: the last recorded error wins.
+    if let Some(reason) = parts.set.deferred_error() {
+        return Err(BuildRefused::returned(map_config(reason), parts));
+    }
+    let info = match RoleWire::__describe(&parts.wire) {
+        Ok(info) => info,
+        Err(reason) => return Err(BuildRefused::returned(map_config(reason), parts)),
+    };
     let memory = setup.memory();
-    let info = RoleWire::__describe(&wire).map_err(map_config)?;
+    // Decided before the wire is taken (PAIR-05): how the route owns decoded
+    // values, each wire's declaration, and every requested value guarantee.
+    // A refusal here returns the builder and its wire; the setup stays usable.
+    let decision = {
+        let primary = RoleWire::__as_wire(&parts.wire);
+        let encoded = primary.is_some();
+        let native_payload = !encoded
+            || info.identity.native_type_token.is_some()
+            || parts.set.placed_entries().any(|(extra, _)| extra.identity.native_type_token.is_some());
+        crate::transport::decoded::decide_values::<T>(
+            memory,
+            core::iter::once((&info, primary)).chain(parts.set.placed_entries()),
+            encoded,
+            native_payload,
+            options.value_guarantees,
+            || route_name(RouteDirection::Receive, Some(kind), &parts.source_filter, parts.sink_filter.as_ref()),
+        )
+    };
+    let decision = match decision {
+        Ok(decision) => decision,
+        Err(error) => return Err(BuildRefused::returned(error, parts)),
+    };
+    let ReceiveParts { source_filter, sink_filter, wire, set: lazy } = parts;
+    // The last refusal that can return the wire: after this the wire stays in
+    // startup memory and is never dropped.
+    let placed_kind = match RoleWire::__place(wire, memory) {
+        Ok(placed_kind) => placed_kind,
+        Err(refused) => {
+            let (error, wire) = refused.into_parts();
+            return Err(BuildRefused::returned(
+                StartupError::Memory(error),
+                ReceiveParts { source_filter, sink_filter, wire, set: lazy },
+            ));
+        }
+    };
+    let mut local = WireSet::<T>::EMPTY;
+    let set: &mut WireSet<T> = match lazy.set {
+        Some(placed) => placed,
+        None => &mut local,
+    };
     let mut native = None;
-    match RoleWire::__place(wire, memory)? {
+    match placed_kind {
         RoleWireKind::Encoded(placed) => {
-            set = set.with_primary(
+            set.prepend_primary(
                 info,
                 Some(TypedWire {
                     type_id: TypeId::of::<W>(),
@@ -1450,14 +1932,14 @@ where
             if set.count > 0 {
                 return Err(map_config(
                     "a native route carries one wire; drop the also_wire",
-                ));
+                ).into());
             }
             native = Some(native_identity(&info));
-            set = set.with_primary(info, None);
+            set.prepend_primary(info, None);
         }
     }
     if let Some(reason) = set.error {
-        return Err(map_config(reason));
+        return Err(map_config(reason).into());
     }
     if set.has_duplicate_type() {
         return Err(StartupError::DuplicateWireType {
@@ -1467,18 +1949,28 @@ where
                 &source_filter,
                 sink_filter.as_ref(),
             ),
-        });
+        }.into());
     }
     place_receive(
         setup,
         source_filter,
         sink_filter,
-        &set,
+        set,
         options,
         kind,
         native,
         &[],
+        decision,
     )
+    .map_err(BuildRefused::from)
+}
+
+/// What a receive build returns untouched on a refusal before its wire is placed.
+struct ReceiveParts<T: 'static, W> {
+    source_filter: UUri,
+    sink_filter: Option<UUri>,
+    wire: W,
+    set: LazyWireSet<T>,
 }
 
 fn native_identity(info: &WireInfo) -> WirePayloadIdentity {
@@ -1500,11 +1992,64 @@ fn place_receive<T, M>(
     kind: UMessageType,
     native: Option<WirePayloadIdentity>,
     clients: &'static [UUri],
+    decision: crate::transport::decoded::ValueDecision<T>,
 ) -> Result<&'static TypedInbound<T, M>, StartupError>
 where
     T: Send + Sync + 'static,
     M: WireMode,
 {
+    // Admission, binding preparation and placement run in one out-of-line frame,
+    // the strict view check in a sibling frame, and installation from this small
+    // frame. Same order, refusals and seed cleanup as the former single body.
+    let (placed, wires) = prepare_receive::<T, M>(
+        setup, source_filter, sink_filter, set, &options, kind, native, clients, decision,
+    )?;
+    check_placed_receive(setup, &placed, wires, &options, clients)?;
+    placed.install(setup)
+}
+
+/// Strict/setup view check for one placed receive route; its RouteView value
+/// exists only in this frame.
+#[inline(never)]
+fn check_placed_receive<T, M>(
+    setup: &TransportSetup,
+    placed: &crate::transport::inbound::PreparedInbound<T, M>,
+    wires: &'static [WireInfo],
+    options: &RouteOptions,
+    clients: &'static [UUri],
+) -> Result<(), StartupError>
+where
+    T: Send + Sync + 'static,
+    M: WireMode,
+{
+    setup.check_route(crate::transport::RouteView {
+        report: placed.report(),
+        wires,
+        max_peers: options.max_peers,
+        clients,
+        ttl: options.ttl,
+        max_in_flight: 0,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn prepare_receive<T, M>(
+    setup: &TransportSetup,
+    source_filter: UUri,
+    sink_filter: Option<UUri>,
+    set: &WireSet<T>,
+    options: &RouteOptions,
+    kind: UMessageType,
+    native: Option<WirePayloadIdentity>,
+    clients: &'static [UUri],
+    decision: crate::transport::decoded::ValueDecision<T>,
+) -> Result<(crate::transport::inbound::PreparedInbound<T, M>, &'static [WireInfo]), StartupError>
+where
+    T: Send + Sync + 'static,
+    M: WireMode,
+{
+    let options = *options;
     let memory = setup.memory();
     let name = route_name(
         RouteDirection::Receive,
@@ -1546,7 +2091,7 @@ where
         qos: options.qos,
         native: is_native,
         max_peers: options.max_peers,
-    })?;
+    }, carries_native_payload(is_native, admission.admitted))?;
     let peers = PeerTable::new_in(memory, options.max_peers)?;
     let limits = HeaderLimits {
         max_token_len: options.max_token,
@@ -1568,7 +2113,7 @@ where
         prepared.heap,
         prepared.deviations,
         setup.shared(),
-    );
+    ).with_binding_resources(prepared.resources);
     let lending = setup.family() == Family::Lending;
     let frame_len = if lending {
         0
@@ -1601,16 +2146,10 @@ where
         text_len,
         is_native,
         init_wire,
+        decision,
+        setup.seeded_cell(),
     )?;
-    setup.check_route(crate::transport::RouteView {
-        report: prepared_route.report(),
-        wires: admission.infos,
-        max_peers: options.max_peers,
-        clients,
-        ttl: options.ttl,
-        max_in_flight: 0,
-    })?;
-    prepared_route.install(setup)
+    Ok((prepared_route, admission.infos))
 }
 
 /// A received request with its responder. Dropping it returns the request's slot.
@@ -1692,6 +2231,14 @@ impl<Req: 'static, Resp: 'static, M: WireMode> Request<Req, Resp, M> {
     /// `Expired` after the request's time-to-live, counted from its creation;
     /// otherwise the send's refusal.
     pub fn respond_failure(self, code: UCode) -> Result<SendReport, SendError> {
+        // R5-01: refused inside native work on a serialized response route.
+        // The request (a parameter) is then dropped as this call returns, still
+        // inside that native work, so a serialized request's release is left
+        // due (`Received::drop`) and nothing is destroyed there.
+        let _scope = match self.respond_route() {
+            Some(route) => send_boundary(route)?,
+            None => None,
+        };
         self.check_reply_window()?;
         let route = self.respond_route().ok_or(SendError::Rejected {
             code: UCode::NotFound,
@@ -1721,6 +2268,11 @@ impl<Req: 'static, Resp: 'static> Request<Req, Resp, Encoded> {
     /// `Expired` after the request's time-to-live, counted from its creation;
     /// otherwise the send's refusal.
     pub fn respond(self, value: &Resp) -> Result<SendReport, SendError> {
+        // As in `respond_failure` (R5-01).
+        let _scope = match self.respond_route() {
+            Some(route) => send_boundary(route)?,
+            None => None,
+        };
         self.check_reply_window()?;
         let route = self.respond_route().ok_or(SendError::Rejected {
             code: UCode::NotFound,
@@ -1771,6 +2323,10 @@ impl<Req: 'static, Resp: StablePayloadInit> Request<Req, Resp, InPlace> {
     where
         F: for<'a> FnOnce(InPlaceInit<'a, Resp>) -> InitializedStablePayload<'a, Resp>,
     {
+        // Native work (R5-01), as in `publish_in_place`: an unrun `fill`, and
+        // the request (a parameter), end after the scope has ended.
+        let mut fill = Some(fill);
+        let _scope = NativeScope::enter();
         self.check_reply_window()?;
         let route = self.respond_route().ok_or(SendError::Rejected {
             code: UCode::NotFound,
@@ -1778,7 +2334,7 @@ impl<Req: 'static, Resp: StablePayloadInit> Request<Req, Resp, InPlace> {
         })?;
         let id = route.next_id()?;
         let fields = self.response_fields();
-        send_in_place_with::<Resp, F>(route, &id, &fields, Some(&self.source), fill)
+        send_in_place_with::<Resp, F>(route, &id, &fields, Some(&self.source), &mut fill)
     }
 }
 
@@ -1974,7 +2530,42 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
         self
     }
 
+    /// Requires a guarantee for this role's whole routes, request and
+    /// response, beyond ordinary ownership (`req~ssr-heap-guarantees~1`);
+    /// repeat to require several. It covers every contributor: each message
+    /// type, wire and direction, the binding, each allocation provider and its
+    /// dependencies, the build, the contexts and setup's own work. This
+    /// revision has no supported configuration package to establish it, so
+    /// `try_build` refuses the role by name
+    /// ([`StartupError::RouteGuaranteeRefused`]) before it takes anything,
+    /// returning the builder and its wire. None is required by default.
+    #[must_use]
+    pub fn require_route_guarantee(mut self, guarantee: ValueGuarantee) -> Self {
+        self.options.route_guarantees = self.options.route_guarantees.with(guarantee);
+        self
+    }
+
+    /// Requires a guarantee about the decoded values this role owns, beyond
+    /// ordinary ownership; repeat to require several. This is the value scope
+    /// only; [`Self::require_route_guarantee`] covers the whole routes. Setup
+    /// refuses the role by name ([`StartupError::ValueGuaranteeRefused`]),
+    /// before it takes the wire, unless the guarantee is established at value
+    /// scope from a checked fact. None is required by default: ordinary owning
+    /// values, such as a `String` or a nested message, need no requirement.
+    #[must_use]
+    pub fn require_value_guarantee(mut self, guarantee: ValueGuarantee) -> Self {
+        self.options.value_guarantees = self.options.value_guarantees.with(guarantee);
+        self
+    }
+
     /// Reserves everything this server needs.
+    ///
+    /// A refusal before the wire is placed drops this builder and its wire
+    /// here: ordinary destruction, with no bounded or no-panic promise; once
+    /// that destructor has returned, [`TransportSetup::last_refusal`] records
+    /// the wire as destroyed. [`Self::try_build`] returns them instead. A
+    /// refusal after the wire is placed keeps the wire in startup memory,
+    /// never dropped, with the partial effects [`BuildRefused`] describes.
     ///
     /// # Errors
     /// Refuses the route for capability, naming it.
@@ -1984,28 +2575,98 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
         Req: Send + Sync,
         Resp: Send + Sync,
     {
+        let setup = self.setup;
+        let attempt = setup.begin_attempt();
+        self.try_build_attempt().map_err(|refused| into_destroyed(&attempt, refused))
+    }
+
+    /// As [`Self::build`], but a refusal before the wire is placed returns
+    /// this builder, wire included, without running a destructor; not a
+    /// rollback. [`BuildRefused::disposition`] says what this attempt did.
+    ///
+    /// # Errors
+    /// Refuses the route for capability, naming it.
+    pub fn try_build<M: WireMode>(self) -> Result<RpcServerSetup<Req, Resp, M>, BuildRefused<Self>>
+    where
+        W: RpcRoleWire<Req, Resp, M>,
+        Req: Send + Sync,
+        Resp: Send + Sync,
+    {
+        let setup = self.setup;
+        let attempt = setup.begin_attempt();
+        self.try_build_attempt().map_err(|refused| observed(&attempt, refused))
+    }
+
+    fn try_build_attempt<M: WireMode>(self) -> Result<RpcServerSetup<Req, Resp, M>, BuildRefused<Self>>
+    where
+        W: RpcRoleWire<Req, Resp, M>,
+        Req: Send + Sync,
+        Resp: Send + Sync,
+    {
+        // A route-scope requirement is decided first, running no caller code.
+        let refusal = route_guarantee_refusal(self.options.route_guarantees, || {
+            route_name(RouteDirection::Receive, Some(UMessageType::Request), &UUri::any(), Some(&self.method))
+        });
+        if let Some(error) = refusal {
+            return Err(BuildRefused::returned(error, self));
+        }
+        let capabilities = self.setup.capabilities();
+        // An explicit table size must fit the declared clients.
+        if !self.clients.is_empty()
+            && self.options.max_peers_set
+            && self.options.max_peers < self.clients.len()
+        {
+            return Err(BuildRefused::returned(
+                map_config("more clients are declared than .max_peers(..) allows"),
+                self,
+            ));
+        }
+        if capabilities.declared_clients && self.clients.is_empty() {
+            let route = route_name(
+                RouteDirection::Receive,
+                Some(UMessageType::Request),
+                &UUri::any(),
+                Some(&self.method),
+            );
+            return Err(BuildRefused::returned(StartupError::ClientsRequired { route }, self));
+        }
+        let (req_info, resp_info) = match <W as RpcRoleWire<Req, Resp, M>>::__describe(&self.wire) {
+            Ok(infos) => infos,
+            Err(reason) => return Err(BuildRefused::returned(map_config(reason), self)),
+        };
+        // The request values' admission, decided before the wire is taken
+        // (PAIR-05); a refusal returns this builder and the setup stays usable.
+        let decision = {
+            let request_wire = <W as RpcRoleWire<Req, Resp, M>>::__as_wires(&self.wire).map(|(request, _)| request);
+            let encoded = request_wire.is_some();
+            crate::transport::decoded::decide_values::<Req>(
+                self.setup.memory(),
+                core::iter::once((&req_info, request_wire)),
+                encoded,
+                !encoded || req_info.identity.native_type_token.is_some(),
+                self.options.value_guarantees,
+                || route_name(RouteDirection::Receive, Some(UMessageType::Request), &UUri::any(), Some(&self.method)),
+            )
+        };
+        let decision = match decision {
+            Ok(decision) => decision,
+            Err(error) => return Err(BuildRefused::returned(error, self)),
+        };
         let Self {
             setup,
             method,
             wire,
             clients,
-            mut options,
+            options: requested_options,
             response_options,
             _message,
         } = self;
         let memory = setup.memory();
-        let capabilities = setup.capabilities();
+        let mut options = requested_options;
         // The table holds every declared client. An exact list is the size; a
         // list with wildcards can match more peers, so it keeps the default floor.
-        // An explicit size must fit the list.
-        if !clients.is_empty() {
-            if options.max_peers_set {
-                if options.max_peers < clients.len() {
-                    return Err(map_config(
-                        "more clients are declared than .max_peers(..) allows",
-                    ));
-                }
-            } else if clients
+        if !clients.is_empty() && !options.max_peers_set {
+            if clients
                 .iter()
                 .all(|client| client.check_no_wildcards().is_ok())
             {
@@ -2014,22 +2675,27 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
                 options.max_peers = options.max_peers.max(clients.len());
             }
         }
-        if capabilities.declared_clients && clients.is_empty() {
-            return Err(StartupError::ClientsRequired {
-                route: route_name(
-                    RouteDirection::Receive,
-                    Some(UMessageType::Request),
-                    &UUri::any(),
-                    Some(&method),
-                ),
-            });
-        }
-        let (req_info, resp_info) =
-            <W as RpcRoleWire<Req, Resp, M>>::__describe(&wire).map_err(map_config)?;
         // The request side: one route, addressed to this method.
         let mut set: WireSet<Req> = WireSet::new();
+        // The last refusal that can return the wire: after this the wire stays
+        // in startup memory and is never dropped.
+        let placed_kind = match <W as RpcRoleWire<Req, Resp, M>>::__place(wire, memory) {
+            Ok(placed_kind) => placed_kind,
+            Err(refused) => {
+                let (error, wire) = refused.into_parts();
+                return Err(BuildRefused::returned(StartupError::Memory(error), Self {
+                    setup,
+                    method,
+                    wire,
+                    clients,
+                    options: requested_options,
+                    response_options,
+                    _message,
+                }));
+            }
+        };
         let (native_request, resp_typed) =
-            match <W as RpcRoleWire<Req, Resp, M>>::__place(wire, memory)? {
+            match placed_kind {
                 RpcWireKind::Encoded {
                     type_id,
                     request,
@@ -2072,6 +2738,7 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
             UMessageType::Request,
             native_request,
             client_list,
+            decision,
         )?;
         let preparation = setup.guard_composite_preparation();
         // The response side: one route per declared client, or one shared route.
@@ -2090,7 +2757,13 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
         }
         let make_route = |client: Option<&UUri>| -> Result<&'static TxRoute, StartupError> {
             let mut infos = core::iter::once(&resp_info);
-            let heaps = [(resp_info.encode_heap(), resp_info.name)];
+            let heaps = [(
+                resp_info.encode_heap(),
+                resp_info.name,
+                resp_typed.as_ref().and_then(|typed| {
+                    typed.wire.resource_policy(crate::transport::WireDirection::Encode)
+                }),
+            )];
             build_tx(
                 TxPlan {
                     setup,
@@ -2152,7 +2825,15 @@ impl<Req: Send + Sync + 'static, Resp: 'static, M: WireMode> RpcServerSetup<Req,
 }
 
 impl<Req: Send + Sync + 'static, Resp: 'static, M: WireMode> RpcServer<Req, Resp, M> {
-    /// Takes the oldest request, if any. Non-blocking.
+    /// Takes the oldest request, if any. Non-blocking for availability: it
+    /// returns `Ok(None)` rather than wait for a request. As for a
+    /// subscriber's `try_recv`, the binding's pull and, on an encoded route,
+    /// the wire's decode, reinitialization and replaced-value destruction run
+    /// inline with their own behavior. An admitted value guarantee covers
+    /// only its named decoded-value effect and establishes no whole-operation
+    /// no-wait; that needs the separate route-scope composition, which this
+    /// revision does not establish. Native requirements on the binding work
+    /// this call causes hold unconditionally.
     ///
     /// A request from a client outside the deployment's list never reaches this
     /// queue: it is refused and counted (`unknown_client`) on arrival. One call
@@ -2344,7 +3025,42 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
         self
     }
 
+    /// Requires a guarantee for this role's whole routes, request and
+    /// response, beyond ordinary ownership (`req~ssr-heap-guarantees~1`);
+    /// repeat to require several. It covers every contributor: each message
+    /// type, wire and direction, the binding, each allocation provider and its
+    /// dependencies, the build, the contexts and setup's own work. This
+    /// revision has no supported configuration package to establish it, so
+    /// `try_build` refuses the role by name
+    /// ([`StartupError::RouteGuaranteeRefused`]) before it takes anything,
+    /// returning the builder and its wire. None is required by default.
+    #[must_use]
+    pub fn require_route_guarantee(mut self, guarantee: ValueGuarantee) -> Self {
+        self.options.route_guarantees = self.options.route_guarantees.with(guarantee);
+        self
+    }
+
+    /// Requires a guarantee about the decoded values this role owns, beyond
+    /// ordinary ownership; repeat to require several. This is the value scope
+    /// only; [`Self::require_route_guarantee`] covers the whole routes. Setup
+    /// refuses the role by name ([`StartupError::ValueGuaranteeRefused`]),
+    /// before it takes the wire, unless the guarantee is established at value
+    /// scope from a checked fact. None is required by default: ordinary owning
+    /// values, such as a `String` or a nested message, need no requirement.
+    #[must_use]
+    pub fn require_value_guarantee(mut self, guarantee: ValueGuarantee) -> Self {
+        self.options.value_guarantees = self.options.value_guarantees.with(guarantee);
+        self
+    }
+
     /// Reserves everything this client needs.
+    ///
+    /// A refusal before the wire is placed drops this builder and its wire
+    /// here: ordinary destruction, with no bounded or no-panic promise; once
+    /// that destructor has returned, [`TransportSetup::last_refusal`] records
+    /// the wire as destroyed. [`Self::try_build`] returns them instead. A
+    /// refusal after the wire is placed keeps the wire in startup memory,
+    /// never dropped, with the partial effects [`BuildRefused`] describes.
     ///
     /// # Errors
     /// Refuses the route for capability, naming it.
@@ -2354,22 +3070,97 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
         Req: Send + Sync,
         Resp: Send + Sync,
     {
+        let setup = self.setup;
+        let attempt = setup.begin_attempt();
+        self.try_build_attempt().map_err(|refused| into_destroyed(&attempt, refused))
+    }
+
+    /// As [`Self::build`], but a refusal before the wire is placed returns
+    /// this builder, wire included, without running a destructor; not a
+    /// rollback. [`BuildRefused::disposition`] says what this attempt did.
+    ///
+    /// # Errors
+    /// Refuses the route for capability, naming it.
+    pub fn try_build<M: WireMode>(self) -> Result<RpcClientSetup<Req, Resp, M>, BuildRefused<Self>>
+    where
+        W: RpcRoleWire<Req, Resp, M>,
+        Req: Send + Sync,
+        Resp: Send + Sync,
+    {
+        let setup = self.setup;
+        let attempt = setup.begin_attempt();
+        self.try_build_attempt().map_err(|refused| observed(&attempt, refused))
+    }
+
+    fn try_build_attempt<M: WireMode>(self) -> Result<RpcClientSetup<Req, Resp, M>, BuildRefused<Self>>
+    where
+        W: RpcRoleWire<Req, Resp, M>,
+        Req: Send + Sync,
+        Resp: Send + Sync,
+    {
+        // A route-scope requirement is decided first, running no caller code.
+        let refusal = route_guarantee_refusal(self.options.route_guarantees, || {
+            route_name(RouteDirection::Send, Some(UMessageType::Request), &self.client, Some(&self.method))
+        });
+        if let Some(error) = refusal {
+            return Err(BuildRefused::returned(error, self));
+        }
+        let (req_info, resp_info) = match <W as RpcRoleWire<Req, Resp, M>>::__describe(&self.wire) {
+            Ok(infos) => infos,
+            Err(reason) => return Err(BuildRefused::returned(map_config(reason), self)),
+        };
+        // The response values' admission, decided before the wire is taken
+        // (PAIR-05); a refusal returns this builder and the setup stays usable.
+        let decision = {
+            let response_wire = <W as RpcRoleWire<Req, Resp, M>>::__as_wires(&self.wire).map(|(_, response)| response);
+            let encoded = response_wire.is_some();
+            crate::transport::decoded::decide_values::<Resp>(
+                self.setup.memory(),
+                core::iter::once((&resp_info, response_wire)),
+                encoded,
+                resp_info.identity.native_type_token.is_some(),
+                self.options.value_guarantees,
+                || route_name(RouteDirection::Receive, Some(UMessageType::Response), &self.method, Some(&self.client)),
+            )
+        };
+        let decision = match decision {
+            Ok(decision) => decision,
+            Err(error) => return Err(BuildRefused::returned(error, self)),
+        };
         let Self {
             setup,
             client,
             method,
             wire,
-            mut options,
+            options: requested_options,
             max_in_flight,
             max_response,
             ttl,
             _message,
         } = self;
+        let mut options = requested_options;
         let memory = setup.memory();
-        let (req_info, resp_info) =
-            <W as RpcRoleWire<Req, Resp, M>>::__describe(&wire).map_err(map_config)?;
+        // The last refusal that can return the wire: after this the wire stays
+        // in startup memory and is never dropped.
+        let placed_kind = match <W as RpcRoleWire<Req, Resp, M>>::__place(wire, memory) {
+            Ok(placed_kind) => placed_kind,
+            Err(refused) => {
+                let (error, wire) = refused.into_parts();
+                return Err(BuildRefused::returned(StartupError::Memory(error), Self {
+                    setup,
+                    client,
+                    method,
+                    wire,
+                    options: requested_options,
+                    max_in_flight,
+                    max_response,
+                    ttl,
+                    _message,
+                }));
+            }
+        };
         let (native, wires, typed, init_wire) =
-            match <W as RpcRoleWire<Req, Resp, M>>::__place(wire, memory)? {
+            match placed_kind {
                 RpcWireKind::Encoded {
                     type_id,
                     request,
@@ -2399,7 +3190,13 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
         options.ttl = Some(ttl);
         let request = {
             let mut infos = core::iter::once(&req_info);
-            let heaps = [(req_info.encode_heap(), req_info.name)];
+            let heaps = [(
+                req_info.encode_heap(),
+                req_info.name,
+                wires.first().and_then(|typed| {
+                    typed.wire.resource_policy(crate::transport::WireDirection::Encode)
+                }),
+            )];
             build_tx(
                 TxPlan {
                     setup,
@@ -2462,7 +3259,7 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
             qos: response_options.qos,
             native,
             max_peers: response_options.max_peers,
-        })?;
+        }, carries_native_payload(native, admission.admitted))?;
         let peers = PeerTable::new_in(memory, response_options.max_peers)?;
         let name_ref: &'static RouteName = memory.place(name)?;
         let lending = setup.family() == Family::Lending;
@@ -2474,6 +3271,8 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
             typed,
             init_wire,
             setup.shared().lifetime_policy(),
+            decision,
+            setup.seeded_cell(),
         )?;
         let common = RxCommon::new(
             name_ref,
@@ -2491,7 +3290,7 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
             prepared.heap,
             prepared.deviations,
             setup.shared(),
-        );
+        ).with_binding_resources(prepared.resources);
         let prepared_responses = prepared_table.with_responses(memory, common)?;
         setup.check_route(crate::transport::RouteView {
             report: prepared_responses.report(),
@@ -2543,6 +3342,12 @@ impl<Req: 'static, Resp: Send + Sync + 'static> RpcClient<Req, Resp> {
     /// `SlotsExhausted` when no call slot is free, `NotSent` on a send refusal.
     pub fn invoke(&self, request: &Req) -> Result<Call<Resp>, CallError> {
         let route = self.request;
+        // R5-01: a serialized invoke inside native work is refused before a
+        // slot is reserved or anything is encoded; a mixed one is native work.
+        let _scope = match send_boundary(route) {
+            Ok(scope) => scope,
+            Err(_) => return Err(CallError::InsideNativeWork),
+        };
         let id = route.next_id().map_err(CallError::NotSent)?;
         let call = self.reserve(&id)?;
         let (Some(wire), Some(admitted)) = (self.wires.first(), route.admitted.first()) else {
@@ -2568,10 +3373,14 @@ impl<Req: StablePayloadInit, Resp: Send + Sync + 'static> RpcClient<Req, Resp, I
     where
         F: for<'a> FnOnce(InPlaceInit<'a, Req>) -> InitializedStablePayload<'a, Req>,
     {
+        // Native work (R5-01), as in `publish_in_place`: an unrun `fill` ends
+        // after the scope has ended. A refused call (native) is released inside.
+        let mut fill = Some(fill);
+        let _scope = NativeScope::enter();
         let route = self.request;
         let id = route.next_id().map_err(CallError::NotSent)?;
         let call = self.reserve(&id)?;
-        send_in_place_with::<Req, F>(route, &id, &MessageFields::default(), None, fill)
+        send_in_place_with::<Req, F>(route, &id, &MessageFields::default(), None, &mut fill)
             .map_err(CallError::NotSent)?;
         Ok(call)
     }
@@ -3170,4 +3979,5 @@ fn heap_forwarding_observes_all_three_operations() {
     include!("sdk_owned_queue_cases.rs");
     include!("sdk_owned_queue_review_cases.rs");
     include!("rpc_ownership_regressions.rs");
+    include!("native_reentry_cases.rs");
 }

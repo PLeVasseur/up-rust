@@ -496,18 +496,21 @@ fn take_value(message: Received<u32>) -> u32 {
     value
 }
 
-/// On an encoded lending route a retained frame is decoded where it is and goes
-/// back at once, inside delivery or inside `try_recv`; the value outlives it.
+/// On an encoded lending route a retained frame is kept, undecoded, until a
+/// receiver takes it: delivery runs no wire code (R5-01). At the take it is
+/// decoded where it is and goes back at once, inside `try_recv`, whether it was
+/// pushed or pulled; the value outlives it.
 #[test]
-fn a_retained_frame_is_returned_at_delivery_and_its_value_outlives_it() {
+fn a_retained_frame_is_returned_at_its_take_and_its_value_outlives_it() {
     let (shared, sub) = lending_subscriber(4, 4);
     shared
         .port()
         .deliver_frame(shared.route(0), heap(shared, value_frame(1, 7)))
         .unwrap();
-    assert_eq!(dropped(shared), 1, "decoded at delivery, then returned");
+    assert_eq!(dropped(shared), 0, "kept undecoded until it is taken");
     queue(shared, value_frame(2, 8));
     let pushed = sub.try_recv().unwrap().expect("the pushed frame");
+    assert_eq!(dropped(shared), 1, "decoded at its take, then returned");
     assert_eq!(*pushed, 7);
     let pulled = sub.try_recv().unwrap().expect("the pulled frame");
     assert_eq!(
@@ -566,12 +569,14 @@ fn leases_dropped_on_another_thread_while_frames_arrive() {
     }
     let counters = sub.counters();
     assert_eq!(dropped(shared), 3, "every frame went back once");
+    // TEST-PRE-002: `RouteCounters` fault fields are saturating `u32`s; widen
+    // each one, so the conservation sum cannot overflow and compiles.
     assert_eq!(
         u64::from(taken)
-            + counters.dropped_oldest
-            + counters.dropped_newest
-            + counters.slots_exhausted
-            + counters.refused_contention,
+            + u64::from(counters.dropped_oldest)
+            + u64::from(counters.dropped_newest)
+            + u64::from(counters.slots_exhausted)
+            + u64::from(counters.refused_contention),
         3,
         "every frame was taken or counted"
     );

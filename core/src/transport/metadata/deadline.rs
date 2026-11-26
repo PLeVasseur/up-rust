@@ -88,15 +88,17 @@ impl CoherentDeadline {
 
     fn observe(&self, sample: Option<u64>, arrival: bool) -> bool {
         // Compute immutable scalar policy outside the protected reference.
-        let shift = self.config.tick_shift();
-        let cutoff = u64::from(self.config.cutoff_ticks());
+        let config = self.config;
+        let cutoff = u64::from(config.cutoff_ticks());
         // SAFETY: Leaf::apply requires a crate-controlled, non-reentrant closure
         // returning only owned copied metadata. This nested closure reads/writes
         // only scalar fields of Record, matches a copied Option<u64>, and calls
-        // core integer checked_add. It performs no callback, nested leaf access,
-        // destructor, handoff or reference escape. shift is constructor-bounded
-        // to 0..=53; subtraction is dominated by next_tick > origin_tick. No
-        // intermediate record can be observed before apply ends its borrow.
+        // core integer checked_add plus MonitorConfig::tick_of on a copied
+        // config (safety-usable invariant: pure scalar, no callback/state/panic).
+        // It performs no callback, nested leaf access, destructor, handoff or
+        // reference escape. tick_of is the exact total floor shift (no shift
+        // overflow edge); subtraction is dominated by next_tick > origin_tick.
+        // No intermediate record can be observed before apply ends its borrow.
         unsafe {
             self.state.apply(|record| {
                 let Some(sampled_ns) = sample else {
@@ -106,8 +108,8 @@ impl CoherentDeadline {
                 if sampled_ns <= record.origin_ns {
                     return false;
                 }
-                let next_tick = sampled_ns >> shift;
-                let origin_tick = record.origin_ns >> shift;
+                let next_tick = config.tick_of(sampled_ns);
+                let origin_tick = config.tick_of(record.origin_ns);
                 let due = !record.counted
                     && next_tick > origin_tick
                     && next_tick - origin_tick > cutoff;
@@ -156,21 +158,26 @@ impl CoherentDeadline {
         if sampled_ns < previous_ns || sampled_ns < record.origin_ns {
             return CountSchedule::Recheck;
         }
-        let shift = self.config.tick_shift();
-        let quantum = 1_u128 << shift;
+        let config = self.config;
+        // Exact full-width values via non-panicking checked std arithmetic
+        // (PANIC-IRQ-001). PROOF.md P-1 shows both are Some for every
+        // constructor-produced MonitorConfig and every u64 input; the None arm
+        // returns the existing conservative resample outcome, never a
+        // fabricated, saturated or truncated eligibility/maintenance time.
+        // Retain the existing service cadence. Full-width origin eliminates
+        // modular-refresh aliasing but supplies no autonomous-service bound.
+        let Some(maintenance_ns) = config.maintenance_ns(previous_ns) else {
+            return CountSchedule::Recheck;
+        };
         let first_eligible_ns = if record.counted {
             None
         } else {
-            Some((u128::from(record.origin_ns >> shift)
-                + u128::from(self.config.cutoff_ticks()) + 1) * quantum)
+            match config.first_eligible_ns(record.origin_ns) {
+                Some(first) => Some(first),
+                None => return CountSchedule::Recheck,
+            }
         };
-        CountSchedule::Events {
-            first_eligible_ns,
-            // Retain the existing service cadence. Full-width origin eliminates
-            // modular-refresh aliasing but supplies no autonomous-service bound.
-            maintenance_ns: u128::from(previous_ns)
-                + u128::from(self.config.report().inner_wait_from_sample_ns),
-        }
+        CountSchedule::Events { first_eligible_ns, maintenance_ns }
     }
 }
 

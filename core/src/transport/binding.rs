@@ -347,6 +347,16 @@ pub struct PreparedRoute {
     pub heap: RuntimeHeap,
     /// Deviations that actually apply to this route. Empty unless declared by the binding.
     pub deviations: &'static [&'static super::Deviation],
+    /// How the binding releases this route's frames and loans, and the policy
+    /// its own allocation follows here (`req~ssr-binding-frame-drop~5`,
+    /// `req~ssr-heap-declared~3`). `None` leaves both unknown: ordinary use is
+    /// still admitted and the route report shows the binding as undeclared.
+    /// A declaration, never evidence. A binding whose drop hands a retained
+    /// owner to a deferred return must declare it here: setup then refuses the
+    /// route by name, because this revision cannot establish the isolation
+    /// that pending cleanup requires. A native route is also refused by name
+    /// where the declared release can wait, panic or end the process.
+    pub resources: Option<&'static super::BindingResources>,
 }
 
 impl PreparedRoute {
@@ -357,7 +367,15 @@ impl PreparedRoute {
             route,
             heap,
             deviations: &[],
+            resources: None,
         }
+    }
+
+    /// Records the binding's release and allocation declaration for this route.
+    #[must_use]
+    pub const fn with_resources(mut self, resources: &'static super::BindingResources) -> Self {
+        self.resources = Some(resources);
+        self
     }
 
     /// Records the binding's deviations for this particular route.
@@ -673,10 +691,37 @@ pub struct InboundFrame<'a> {
 /// retains its no-heap/free contract. No method blocks. It works during `into_running`,
 /// and `deliver` never reads the running-value cell. A binding keeps this value
 /// for its whole life; dropping it does nothing.
+///
+/// Every report is a notification (R5-01). It updates SDK-owned state (the
+/// route's queue and counters, call metadata, the deadline monitor), records a
+/// wake request for each waiter it concerns and notifies the transport's
+/// SDK-owned signal. It runs no wake hook, ends no other owner's value (an
+/// abandoned call's cleanup is left due for the route's own next operation) and
+/// runs no wire's decode (an encoded frame is decoded when a receiver takes it).
+/// The caller code a report can run is limited to two kinds. One is a binding's
+/// frame destructor: for the frame the report hands over, when the SDK refuses
+/// it, or for a queued frame the SDK evicts to make room for it. The other is
+/// the platform's operations: a direct push arrival and `arrival_now` read the
+/// monotonic clock (`Platform::now`), a carrier route's delivery checks TTL
+/// against the wall clock (`Platform::unix_time_ms`), and the signal
+/// notifications can call `Platform::wake_all`. That holds wherever the report
+/// is made: a listener thread, or inside a binding call that an SDK operation
+/// made (`send`, `publish`, `receive`, `receive_bounded`, a frame's or loan's
+/// release), and addressed to this transport's routes or another's. A report
+/// may be made only from a context in which the platform permits those
+/// operations; an interrupt qualifies only on a platform that states it does.
+/// The platform trait does not yet declare per-operation contexts, and its
+/// monotonic read cannot report a failure: both are open interface items, not
+/// established here, and no context beyond a platform's own stated contract is
+/// claimed. Recorded requests run in `TransportRuntime::deliver_deferred_wakes`,
+/// which an asynchronous layer calls from a context of its own.
 #[derive(Clone, Copy)]
 pub struct RuntimePort {
     pub(crate) core: &'static RuntimeCore,
 }
+
+/// The pass every binding report runs in: it records and runs no caller code.
+const REPORT: super::inbound::Pass = super::inbound::Pass::Shared;
 
 impl fmt::Debug for RuntimePort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -730,7 +775,8 @@ impl RuntimePort {
     pub fn deliver_after_arrival(&self, route: InboundRoute, frame: InboundFrame<'_>)
         -> Result<(), ReceiveError>
     {
-        self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?.deliver(frame)
+        let inbound = self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?;
+        inbound.deliver_in(frame, REPORT)
     }
 
     /// Retained counterpart of `deliver_after_arrival`; the original storage owner
@@ -738,8 +784,8 @@ impl RuntimePort {
     pub fn deliver_frame_after_arrival<F: Frame>(&self, route: InboundRoute, frame: F)
         -> Result<(), ReceiveError>
     {
-        self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?
-            .deliver_retained(super::frame::RetainedFrame::new(frame))
+        let inbound = self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?;
+        inbound.deliver_retained_in(super::frame::RetainedFrame::new(frame), REPORT)
     }
 
     /// Delivers a frame from the transport's own thread.
@@ -794,10 +840,11 @@ impl RuntimePort {
     }
 
     /// Signals that a pull route has something to receive. This is a hint only;
-    /// report actual queue arrivals separately through `arrived`.
+    /// report actual queue arrivals separately through `arrived`. It records a
+    /// wake request for the route's waiters, as every report does.
     pub fn readable(&self, route: InboundRoute) {
         if let Some(inbound) = self.core.inbound(route) {
-            inbound.readable();
+            inbound.readable_deferred();
         }
     }
 
@@ -807,7 +854,7 @@ impl RuntimePort {
     /// destination binding, and current RpcClient sends remain UNKNOWN.
     pub fn peer_restarted(&self, route: InboundRoute, peer: PeerRef) {
         if let Some(inbound) = self.core.inbound(route) {
-            inbound.peer_restarted(peer);
+            inbound.peer_restarted(peer, REPORT);
         }
     }
 
@@ -843,7 +890,7 @@ impl RuntimePort {
         if peer.peer == 0 || peer.incarnation == 0 {
             return PeerLossOutcome::Unidentified;
         }
-        inbound.peer_lost(peer)
+        inbound.peer_lost(peer, REPORT)
     }
 }
 

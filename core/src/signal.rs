@@ -25,7 +25,9 @@ use crate::platform::atomic::{AtomicU32, Ordering};
     target_os = "linux",
     target_os = "macos",
     target_os = "nto",
-    target_os = "qnx"
+    target_os = "qnx",
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
 ))]
 use core::time::Duration;
 
@@ -128,6 +130,19 @@ impl Signal {
         }
     }
 
+    /// Private service notification. An interrupt worker never registers as a
+    /// blocking waiter, so its platform kick cannot use the public optimization.
+    pub(crate) fn notify_service_on(&self, platform: &dyn Platform) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        platform.wake_all(&self.epoch);
+    }
+
+    /// Stable word identity for a worker whose enclosing Signal is permanent.
+    /// No new lifetime is manufactured: the returned borrow follows `self`.
+    #[cfg(any(up_rust_native32_model = "cortex-m7-an500",
+        up_rust_native32_model = "riscv32-sifive-e"))]
+    pub(crate) fn service_word(&self) -> &AtomicU32 { &self.epoch }
+
     /// Bumps the epoch and wakes every waiter, making no wake call when there is
     /// none. No heap on any path.
     pub fn notify_on(&self, platform: &dyn Platform) {
@@ -152,7 +167,9 @@ const _: () = assert!(!core::mem::needs_drop::<Signal>());
     target_os = "linux",
     target_os = "macos",
     target_os = "nto",
-    target_os = "qnx"
+    target_os = "qnx",
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
 ))]
 impl Signal {
     /// Blocks until the epoch moves past `token` or `timeout` elapses.

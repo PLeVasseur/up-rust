@@ -173,6 +173,13 @@ fn first4a1_event_only_is_explicit_and_unmonitored() {
 // No concurrent registration in this test. The callback synchronizes access
 // with acquire/release. Clear consumes the registration without a wake.
 static WAKES: AtomicU32 = AtomicU32::new(0);
+// TEST-PRE-003: both tests that install `hook` count into WAKES, so in the
+// default parallel harness one test's wakes reached the other's exact count.
+// They hold this lock for their whole body; assertions are unchanged.
+static WAKES_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn wakes_serial() -> std::sync::MutexGuard<'static, ()> {
+    WAKES_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 fn register(cell: &RouteWake, value: usize) {
     cell.install_hook(hook);
     // SAFETY: this test owns the only protocol and registers with an empty cell.
@@ -213,6 +220,7 @@ fn hook(cell: &RouteWake, event: WakeEvent) {
 // [utest->req~ssr-async-seam~1] method: fault injection, heap observation, Miri
 #[test]
 fn first4a1_seam_storage_register_poll_clear_reuse() {
+    let _serial = wakes_serial();
     let cell = RouteWake::new();
     WAKES.store(0, Ordering::Relaxed);
     assert_no_heap("register, poll, wake, clear, reuse", || {
@@ -242,6 +250,7 @@ fn first4a1_seam_storage_register_poll_clear_reuse() {
 #[cfg(not(up_rust_strict))]
 #[test]
 fn first4a1_receive_seam_poll_and_cancel() {
+    let _serial = wakes_serial();
     let setup = make_setup();
     let receiver = Subscriber::<u32>::on(&setup, TestUri(1).get_resource_uri(0x8001))
         .wire(TestWire { fail_encode: false })

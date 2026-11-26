@@ -38,12 +38,13 @@ use core::marker::PhantomData;
 use core::mem::{self, MaybeUninit};
 use core::ops::Deref;
 use crate::platform::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use crate::platform::context::{self, NativeScope};
 
 use super::binding::{BindingRoute, InboundFrame, PayloadBytes, PeerLossOutcome, PeerRef};
 use super::envelope::ParsedFrame;
 use super::error::{CallError, ReceiveError, StartupError};
 use super::frame::RetainedFrame;
-use super::inbound::{InboundDispatch, PeerAdmission, RxCommon, TypedWire};
+use super::inbound::{InboundDispatch, Pass, PeerAdmission, RxCommon, TypedWire};
 use super::report::{add, Counters, RouteId, RouteReport};
 use super::slots::{ByteSlots, FreeIndices};
 use super::wake::RouteWake;
@@ -68,6 +69,13 @@ pub(super) const ABANDONED: u64 = 8;
 pub(super) const TAKEN: u64 = 9;
 /// The owner is releasing the slot: its frame and waker are still the owner's.
 pub(super) const RELEASING: u64 = 10;
+/// The call's cleanup is due, still charged: a pass serving more than one
+/// route found the call abandoned while it delivered (CALLBACK-002), or its
+/// serialized owner ended inside native work (R5-01). The slot still holds its
+/// retained frame, decoded value and waker registration and stays charged;
+/// only the route's own next operation, outside native work, claims it (to
+/// RELEASING) and finishes the cleanup. No other transition matches it.
+pub(super) const CLEANUP_DUE: u64 = 11;
 pub(super) const PHASE_MASK: u64 = 0xff;
 
 /// The only terminal failures a shared observer may publish from ARMED.
@@ -154,6 +162,16 @@ pub struct CallTable<Resp: 'static> {
     // a successful Reply borrows an initialized slot until that Call is dropped.
     values: &'static [super::decoded::DecodedSlot<Resp>],
     wires: &'static [TypedWire<Resp>],
+    // Setup's value admission for `Resp`, decided before any value was seeded:
+    // every wire's decode class and own declaration, the value class and the
+    // requested guarantees, for the route report.
+    allocation: super::report::RouteAllocation,
+    // A hint, not a safety premise: how many slots are CLEANUP_DUE. Raised
+    // before a slot is published CLEANUP_DUE (and lowered again if that
+    // publication fails), and lowered by whoever claims the slot, so a claimer
+    // that sees the published phase never lowers it below zero, and a scan
+    // skipped on zero can only defer cleanup to a later operation.
+    due: AtomicU32,
 }
 
 // SAFETY: immutable setup geometry bounds every slot/value/response access.
@@ -192,6 +210,13 @@ impl<Resp: Send + Sync + 'static> PreparedCallTable<Resp> {
     pub(crate) fn with_responses(self, memory: &StartupMemory, common: RxCommon)
         -> Result<PreparedClientResponses<Resp>, StartupError>
     {
+        // Every call slot shares its response route's class, fixed here at setup
+        // and before any call can be reserved (R5-01).
+        if common.carries_native() {
+            for slot in self.table.slots {
+                slot.wake.mark_native();
+            }
+        }
         let responses = memory.place(ClientResponses { common, table: self.table })?;
         Ok(PreparedClientResponses { responses, seeds: self.seeds })
     }
@@ -208,7 +233,10 @@ impl<Resp: Send + Sync + 'static> PreparedClientResponses<Resp> {
         -> Result<&'static ClientResponses<Resp>, StartupError>
     {
         setup.add_rx(self.responses)?;
-        if let Some(seeds) = self.seeds { seeds.commit(); }
+        if let Some(seeds) = self.seeds {
+            seeds.commit();
+            setup.note_seeds_committed();
+        }
         Ok(self.responses)
     }
 }
@@ -217,6 +245,7 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// Reserves the table in startup memory. `init_wire` gives every decode slot
     /// its first valid value, through a pointer.
     // [impl->req~ssr-unsafe-wire-untrusted~1]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
         memory: &StartupMemory,
         capacity: usize,
@@ -225,6 +254,29 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         wires: &'static [TypedWire<Resp>],
         init_wire: Option<&'static dyn Wire<Resp>>,
         policy: super::LifetimePolicy,
+        decision: super::decoded::ValueDecision<Resp>,
+        seeded: &core::cell::Cell<bool>,
+    ) -> Result<PreparedCallTable<Resp>, StartupError> {
+        // [impl->req~ssr-heap-slot-types~2] partial: decided before the role
+        // took its wire (`decide_values`, PAIR-05); here only the report's wire
+        // list is placed, before any table storage is reserved or any response
+        // value is seeded.
+        let admitted = super::decoded::place_values::<Resp>(memory, wires, decision)?;
+        Self::prepare_admitted(memory, capacity, max_response_len, retained, wires, init_wire,
+            policy, &admitted, seeded)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_admitted(
+        memory: &StartupMemory,
+        capacity: usize,
+        max_response_len: usize,
+        retained: bool,
+        wires: &'static [TypedWire<Resp>],
+        init_wire: Option<&'static dyn Wire<Resp>>,
+        policy: super::LifetimePolicy,
+        admitted: &super::decoded::AdmittedValues<Resp>,
+        seeded: &core::cell::Cell<bool>,
     ) -> Result<PreparedCallTable<Resp>, StartupError> {
         let free = FreeIndices::new_in(memory, capacity)?.with_policy(policy);
         let mut slots = memory.fixed_vec::<CallSlot>(capacity)?;
@@ -246,7 +298,8 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
             Some(ByteSlots::new_in(memory, capacity, max_response_len)?)
         };
         let seeds = init_wire
-            .map(|wire| super::decoded::initialize(memory, wire, capacity)).transpose()?;
+            .map(|wire| super::decoded::initialize_noting(memory, wire, capacity, admitted, seeded))
+            .transpose()?;
         let values = seeds.as_ref().map_or(&[][..], |seeds| seeds.slots());
         let table = memory.place(Self {
             free,
@@ -255,6 +308,8 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
             max_response_len,
             values,
             wires,
+            allocation: admitted.allocation(),
+            due: AtomicU32::new(0),
         })?;
         Ok(PreparedCallTable { table: &*table, seeds })
     }
@@ -272,8 +327,9 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         init_wire: Option<&'static dyn Wire<Resp>>,
         policy: super::LifetimePolicy,
     ) -> Result<&'static Self, StartupError> {
-        let prepared = Self::prepare(memory, capacity, max_response_len, retained,
-            wires, init_wire, policy)?;
+        let prepared = Self::prepare_admitted(memory, capacity, max_response_len, retained,
+            wires, init_wire, policy, &super::decoded::AdmittedValues::unchecked_for_storage_tests(),
+            &core::cell::Cell::new(false))?;
         if let Some(seeds) = prepared.seeds { seeds.commit(); }
         Ok(prepared.table)
     }
@@ -285,8 +341,34 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// Wakes every waiting call. Bounded by the table.
     pub(crate) fn wake_all(&self) {
         for slot in self.slots {
-            slot.wake.wake();
+            // A slot whose cleanup is due holds an abandoned call's stale
+            // registration: give it no readiness hint. A racing transition can
+            // still let one through, which is a harmless spurious hint.
+            if phase(slot.metadata.state()) != CLEANUP_DUE {
+                slot.wake.wake_route();
+            }
         }
+    }
+
+    /// The recorded form of [`Self::wake_all`], for a shared pass.
+    pub(crate) fn defer_all(&self) {
+        for slot in self.slots {
+            if phase(slot.metadata.state()) != CLEANUP_DUE {
+                slot.wake.defer();
+            }
+        }
+    }
+
+    /// Delivers recorded call wakes, at most once each; returns how many
+    /// requests it consumed.
+    /// Runs caller hooks and nothing else.
+    pub(crate) fn run_deferred_wakes(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.wake.run_deferred()).count()
+    }
+
+    /// Whether any call slot records a deferred wake. Atomic loads only.
+    pub(crate) fn deferred_pending(&self) -> bool {
+        self.slots.iter().any(|slot| slot.wake.deferred_pending())
     }
 
     pub(crate) fn slot_len(&self) -> usize {
@@ -304,6 +386,9 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// observed receive peer is insufficient. UNKNOWN calls retain response/TTL
     /// completion and cannot be failed by a loss/restart event.
     pub(crate) fn reserve(&self, id: &UUID, deadline: Monotonic, peer: PeerRef) -> Result<u32, CallError> {
+        // A reservation is one of the route's own operations: it finishes any
+        // cleanup a shared pass left due, so that capacity comes back here.
+        self.finish_due_cleanup();
         let index = self.free.pop()?;
         // Both tables have the same immutable setup capacity; a pool index is
         // therefore in range. Keep a checked, non-panicking boundary even when
@@ -352,7 +437,7 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     fn try_complete(&self, slot: &CallSlot, state: u64, next: CompletionFailure) -> bool {
         if phase(state) != ARMED { return false; }
         if slot.metadata.compare_state(state, with_phase(state, next.phase())).is_ok() {
-            slot.wake.wake(); // region ended before external wake
+            slot.wake.wake_route(); // region ended before external wake
             true
         } else { false }
     }
@@ -371,13 +456,21 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         earliest.map(Monotonic)
     }
 
-    /// Completes every armed call whose deadline has passed.
+    /// Completes every armed call whose deadline has passed, and records a
+    /// wake request for each in its `RouteWake`.
+    ///
+    /// Called only from a service pass, which serves every route of the
+    /// transport (CALLBACK-002): it changes call metadata and records requests
+    /// with `RouteWake::defer`, running no hook, clearing no decoded value and
+    /// freeing nothing. The terminal outcome is decided and recorded before any
+    /// hook could run. The requests are delivered later in an ordinary context
+    /// that does no route work.
     pub(crate) fn expire(&self, now: Monotonic) -> usize {
         let mut expired = 0_usize;
         for slot in self.slots {
             if slot.metadata.fail_due(now.0) {
                 expired = expired.saturating_add(1);
-                slot.wake.wake();
+                slot.wake.defer();
             }
         }
         expired
@@ -385,9 +478,20 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
 
     /// Fails only bound calls to an older incarnation of this same full peer ID.
     /// Unknown destinations and other peer IDs are unaffected.
-    fn fail_older(&self, peer: PeerRef) {
+    ///
+    /// On a route's own path each failed call is woken as `wake_route` does; in
+    /// a shared pass (the pump admitting a response from a restarted peer, or
+    /// any binding report) its request is recorded instead, so no caller hook
+    /// runs (CALLBACK-002, R4-01, R5-01).
+    /// The failure itself is decided first either way.
+    fn fail_older(&self, peer: PeerRef, pass: Pass) {
         for slot in self.slots {
-            if slot.metadata.fail_older(peer) { slot.wake.wake(); }
+            if slot.metadata.fail_older(peer) {
+                match pass {
+                    Pass::Own => slot.wake.wake_route(),
+                    Pass::Shared => slot.wake.defer(),
+                }
+            }
         }
     }
 
@@ -395,12 +499,16 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// Each slot compares identity and changes phase in one metadata region;
     /// wake callbacks run after that region and never hold its temporary borrow.
     /// A callback/reuse between slots cannot make an old identity match a new one.
-    fn fail_peer(&self, peer: PeerRef) -> usize {
+    /// The wake follows the pass, as in [`Self::fail_older`].
+    fn fail_peer(&self, peer: PeerRef, pass: Pass) -> usize {
         let mut failed = 0_usize;
         for slot in self.slots {
             if slot.metadata.fail_peer(peer) {
                 failed = failed.saturating_add(1);
-                slot.wake.wake();
+                match pass {
+                    Pass::Own => slot.wake.wake_route(),
+                    Pass::Shared => slot.wake.defer(),
+                }
             }
         }
         failed
@@ -427,26 +535,52 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// is exactly slots[index], and all response writes are complete. No borrowed
     /// view survives this call. Consumes the DELIVERING obligation, publishing
     /// COMPLETE or finishing abandoned cleanup before returning the raw pool index.
-    unsafe fn finish_delivery(&self, index: usize, slot: &CallSlot, state: u64) {
+    ///
+    /// In a shared pass (CALLBACK-002) it runs no hook: a completion records
+    /// the call's wake request, and an abandoned call's cleanup is left due on
+    /// the slot for the route's own next operation.
+    unsafe fn finish_delivery(&self, index: usize, slot: &CallSlot, state: u64, pass: Pass) {
         // SAFETY: the caller binds current index/state/slot and unique DELIVERING
         // ownership. No state other than ABANDONED may defeat the COMPLETE comparison for
         // this generation. That failed branch owns complete cleanup; drop_retained
         // and wake.clear finish before finish_return consumes the one pool index.
         // The success branch releases the metadata gate after publishing writes and never returns that index.
+        // The shared branch hands that ownership on: its CAS from this
+        // tenure's ABANDONED to CLEANUP_DUE publishes the slot with frame,
+        // registration and index all still held, after every write here and
+        // with no view kept, so the one later claimer (finish_due_cleanup)
+        // inherits exactly this cleanup. A failed CAS falls back to cleaning here.
         unsafe {
             if slot.metadata.compare_state(with_phase(state, DELIVERING), with_phase(state, COMPLETE))
                 .is_ok()
             {
-                slot.wake.wake();
-            } else {
-                // The call was dropped while delivering; this deliverer finishes its release.
-                self.drop_retained(slot);
-                slot.wake.clear();
-                // SAFETY: finish_delivery's state machine granted sole ABANDONED
-                // completion; retained destruction/wake cleanup above have finished.
-                // Its index/slot pair is from the same checked delivery reservation.
-                { self.finish_return(index as u32, slot, state) };
+                match pass {
+                    Pass::Own => slot.wake.wake_route(),
+                    Pass::Shared => slot.wake.defer(),
+                }
+                return;
             }
+            if pass == Pass::Shared {
+                // Raise the hint first, so a claimer that sees CLEANUP_DUE
+                // never lowers it below zero.
+                self.due.fetch_add(1, Ordering::AcqRel);
+                if slot
+                    .metadata
+                    .compare_state(with_phase(state, ABANDONED), with_phase(state, CLEANUP_DUE))
+                    .is_ok()
+                {
+                    return;
+                }
+                self.due.fetch_sub(1, Ordering::AcqRel);
+            }
+            // The call was dropped while delivering; this deliverer finishes its
+            // release, on the route's own path.
+            self.drop_retained(slot);
+            slot.wake.clear_route();
+            // SAFETY: finish_delivery's state machine granted sole ABANDONED
+            // completion; retained destruction/wake cleanup above have finished.
+            // Its index/slot pair is from the same checked delivery reservation.
+            { self.finish_return(index as u32, slot, state) };
         }
     }
 
@@ -462,8 +596,16 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         );
     }
 
-    /// Stores a copied response for the call whose reservation holds this request ID.
+    /// Stores a copied response for the call whose reservation holds this
+    /// request ID, on a route's own pass.
+    #[cfg(test)]
     fn complete_copied(&self, parsed: &ParsedFrame<'_>, peer: PeerRef) -> Result<(), ReceiveError> {
+        self.complete_copied_in(parsed, peer, Pass::Own)
+    }
+
+    /// Stores a copied response for the call whose reservation holds this
+    /// request ID, in a pass of the given kind.
+    fn complete_copied_in(&self, parsed: &ParsedFrame<'_>, peer: PeerRef, pass: Pass) -> Result<(), ReceiveError> {
         let (index, state) = self.begin_delivery(parsed, peer)?;
         let slot = self.slots.get(index).ok_or(ReceiveError::NoMatchingCall)?;
         self.record_header(slot, parsed);
@@ -491,7 +633,7 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
             .store(if fits { len } else { usize::MAX }, Ordering::Relaxed);
         // SAFETY: begin_delivery returned this exact unique (index,state) and
         // checked slots.get bound slot to it. Writes are complete; no views escape.
-        unsafe { self.finish_delivery(index, slot, state) };
+        unsafe { self.finish_delivery(index, slot, state, pass) };
         Ok(())
     }
 
@@ -510,6 +652,7 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         common: &RxCommon,
         delivering: (usize, u64),
         frame: RetainedFrame,
+        pass: Pass,
     ) -> Result<(), ReceiveError> {
         // SAFETY: the exact live delivery claim fixes bounds/current slot/phase.
         // Frame writes occur only under that exclusive claim. Views are captured
@@ -568,7 +711,7 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
             slot.retained.store(true, Ordering::Release);
             // SAFETY: begin_delivery returned this exact unique (index,state) and
             // checked slots.get bound slot to it. Writes are complete; no views escape.
-            unsafe { self.finish_delivery(index, slot, state) };
+            unsafe { self.finish_delivery(index, slot, state, pass) };
             Ok(())
         }
     }
@@ -596,23 +739,11 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
                 _ => {}
             }
             if slot.metadata.fail_due(now.0) {
-                slot.wake.wake();
+                slot.wake.wake_route();
                 return Some(Outcome::Failed(CallError::TimedOut));
             }
             None
         }
-    }
-
-    /// The call slot's waker storage, for the async layer.
-    #[doc(hidden)]
-    /// Returns process-lifetime wake storage for this live call/route, or None for an invalid
-    /// slot. Only the owning adapter registers or clears it; completion threads may wake it. A
-    /// static storage lifetime does not extend slot ownership: clear on Call/Recv drop, never
-    /// use the registration after reuse. Register before waiting and poll again after
-    /// registration and each wake. This accessor neither blocks nor uses the heap.
-    // [impl->req~ssr-async-seam~1]
-    pub fn __wake(&'static self, index: u32) -> Option<&'static RouteWake> {
-        self.slots.get(index as usize).map(|slot| &slot.wake)
     }
 
     /// # Safety
@@ -720,7 +851,9 @@ pub(crate) struct ClientResponses<Resp: 'static> {
 
 impl<Resp: Send + Sync + 'static> ClientResponses<Resp> {
     /// Filters a parsed response, handling restarts, then completes its call.
-    fn admit_response(&self, parsed: &ParsedFrame<'_>, peer: PeerRef) -> Result<(), ReceiveError> {
+    /// A restart fails the restarted peer's older calls in a pass of the given
+    /// kind (see [`CallTable::fail_older`]).
+    fn admit_response(&self, parsed: &ParsedFrame<'_>, peer: PeerRef, pass: Pass) -> Result<(), ReceiveError> {
         let admission = self.common.admit_addressing(parsed, peer)?;
         // A status-only response carries no payload encoding to match.
         let status_only = parsed.header.payload_encoding.is_none()
@@ -732,14 +865,15 @@ impl<Resp: Send + Sync + 'static> ClientResponses<Resp> {
             self.common.wire_index(parsed)?;
         }
         if admission == PeerAdmission::Restarted {
-            self.table.fail_older(peer);
+            self.table.fail_older(peer, pass);
         }
         Ok(())
     }
 }
 
-impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
-    fn deliver(&'static self, frame: InboundFrame<'_>) -> Result<(), ReceiveError> {
+impl<Resp: Send + Sync + 'static> ClientResponses<Resp> {
+    /// Delivers a borrowed response in a pass of the given kind.
+    fn deliver_borrowed(&'static self, frame: InboundFrame<'_>, pass: Pass) -> Result<(), ReceiveError> {
         let parsed = self
             .common
             .envelope
@@ -753,17 +887,29 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
                 add(&self.common.counters.refused);
                 ReceiveError::Header(error)
             })?;
-        self.admit_response(&parsed, frame.peer)?;
-        let outcome = self.table.complete_copied(&parsed, frame.peer);
+        self.admit_response(&parsed, frame.peer, pass)?;
+        let outcome = self.table.complete_copied_in(&parsed, frame.peer, pass);
         match outcome {
             Ok(()) => add(&self.common.counters.carried),
             Err(_) => add(&self.common.counters.refused),
         }
-        self.common.wake_waiters();
+        self.common.wake_waiters_in(pass);
+        if pass == Pass::Own {
+            self.table.finish_due_cleanup();
+        }
         outcome
     }
 
-    fn deliver_retained(&'static self, frame: RetainedFrame) -> Result<(), ReceiveError> {
+    /// Delivers a retained response in a pass of the given kind. A refused
+    /// frame is dropped here, running the binding's frame release: the
+    /// reporting or pulled binding's own destructor for its own frame. A shared
+    /// pass reaches this from the transport-wide pump (for a native response
+    /// route where that pass serves one, which then serves native response
+    /// routes only, whose release the native rule binds; or for any response
+    /// route of a pass that serves no native response route,
+    /// `TransportRuntime::pump`, R4-02), and from every binding report
+    /// (`RuntimePort`, R5-01).
+    fn deliver_owned(&'static self, frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError> {
         // SAFETY: the owner retains these bytes; `frame` is alive for this call
         // and the ranges are kept only while the slot keeps the owner.
         let metadata: &[u8] = unsafe { &*frame.metadata_ptr() };
@@ -787,7 +933,7 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
                 return Err(ReceiveError::Header(error));
             }
         };
-        if let Err(error) = self.admit_response(&parsed, peer) {
+        if let Err(error) = self.admit_response(&parsed, peer, pass) {
             drop(frame);
             return Err(error);
         }
@@ -796,7 +942,7 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
             Err(error) => {
                 add(&self.common.counters.refused);
                 drop(frame);
-                self.common.wake_waiters();
+                self.common.wake_waiters_in(pass);
                 return Err(error);
             }
         };
@@ -804,30 +950,73 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
         // table's begin_delivery. No copy is consumed elsewhere; frame's local
         // preliminary views are no longer used after it moves into final storage.
         let outcome = unsafe {
-            self.table.complete_retained(&self.common, delivering, frame)
+            self.table.complete_retained(&self.common, delivering, frame, pass)
         };
         match outcome {
             Ok(()) => add(&self.common.counters.carried),
             Err(_) => add(&self.common.counters.refused),
         }
-        self.common.wake_waiters();
+        self.common.wake_waiters_in(pass);
+        if pass == Pass::Own {
+            self.table.finish_due_cleanup();
+        }
         outcome
     }
+}
 
-    fn peer_restarted(&'static self, peer: PeerRef) {
+impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
+    fn deliver(&'static self, frame: InboundFrame<'_>) -> Result<(), ReceiveError> {
+        self.deliver_borrowed(frame, Pass::Own)
+    }
+
+    fn deliver_retained(&'static self, frame: RetainedFrame) -> Result<(), ReceiveError> {
+        self.deliver_owned(frame, Pass::Own)
+    }
+
+    fn deliver_in(&'static self, frame: InboundFrame<'_>, pass: Pass) -> Result<(), ReceiveError> {
+        self.deliver_borrowed(frame, pass)
+    }
+
+    fn deliver_pulled_in(&'static self, frame: InboundFrame<'_>, pass: Pass) -> Result<(), ReceiveError> {
+        self.deliver_borrowed(frame, pass)
+    }
+
+    fn deliver_retained_pulled_in(&'static self, frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError> {
+        self.deliver_owned(frame, pass)
+    }
+
+    fn deliver_retained_in(&'static self, frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError> {
+        self.deliver_owned(frame, pass)
+    }
+
+    fn readable_deferred(&'static self) {
+        self.table.defer_all();
+        self.common.defer_wake_waiters();
+    }
+
+    fn run_deferred_wakes(&'static self) -> usize {
+        usize::from(self.common.run_deferred_wake()).saturating_add(self.table.run_deferred_wakes())
+    }
+
+    fn deferred_wakes_pending(&'static self) -> bool {
+        self.common.deferred_wake_pending() || self.table.deferred_pending()
+    }
+
+    fn peer_restarted(&'static self, peer: PeerRef, pass: Pass) {
         if self.common.peers.admit_event(peer) {
-            self.table.fail_older(peer);
-            self.common.wake_waiters();
+            // The binding's report for this one route, in its report pass.
+            self.table.fail_older(peer, pass);
+            self.common.wake_waiters_in(pass);
         }
     }
 
-    fn peer_lost(&'static self, peer: PeerRef) -> PeerLossOutcome {
+    fn peer_lost(&'static self, peer: PeerRef, pass: Pass) -> PeerLossOutcome {
         let peer_removed = self.common.peers.forget_exact(peer);
         // Do not use removal success as a permission to fail every call. Old
         // calls may remain after table advancement; new calls may appear after
         // removal. Each current slot independently checks its full stored peer.
-        let calls_failed = self.table.fail_peer(peer);
-        self.common.wake_waiters();
+        let calls_failed = self.table.fail_peer(peer, pass);
+        self.common.wake_waiters_in(pass);
         PeerLossOutcome::Applied { peer_removed, calls_failed }
     }
 
@@ -838,16 +1027,13 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
     }
 
     fn common(&self) -> &RxCommon { &self.common }
+
     fn rpc_deadline(&self) -> Option<Monotonic> { self.table.next_expiry() }
     fn rpc_capacity(&self) -> usize { self.table.capacity() }
 
     fn service(&'static self, now: Monotonic) -> usize {
         let counted = usize::from(self.common.check_deadline_at(now));
         counted.saturating_add(self.table.expire(now))
-    }
-
-    fn wake(&'static self) {
-        self.common.wake_waiters();
     }
 
     fn pull_limit(&self) -> usize {
@@ -888,8 +1074,11 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
     fn pool_lifetime(&self) -> super::LifetimeState { self.table.free.lifetime() }
 
     fn report(&self) -> RouteReport {
-        self.common
-            .report(self.table.capacity(), self.table.slot_len())
+        self.common.report(
+            self.table.capacity(),
+            self.table.slot_len(),
+            self.table.allocation,
+        )
     }
 
     fn counters(&self) -> &Counters {
@@ -924,6 +1113,19 @@ pub struct Call<Resp: 'static, M: WireMode = Encoded> {
 }
 
 impl<Resp: 'static, M: WireMode> Call<Resp, M> {
+    /// The call's waker cell, for the async layer.
+    #[doc(hidden)]
+    /// Returns process-lifetime wake storage for this live call/route, or None for an invalid
+    /// slot. Only the owning adapter registers or clears it; completion threads may wake it. A
+    /// static storage lifetime does not extend slot ownership: clear it from the adapter's own
+    /// context when its future completes or drops (on a native route the SDK does not), never
+    /// use the registration after reuse. Register before waiting and poll again after
+    /// registration and each wake. This accessor neither blocks nor uses the heap.
+    // [impl->req~ssr-async-seam~1]
+    pub fn __wake(&self) -> Option<&'static RouteWake> {
+        self.table.__wake(self.index)
+    }
+
     /// # Safety
     /// Caller must transfer this table's sole live reserve result index, not
     /// copied, released or already adopted. The responses/shared handles must
@@ -956,9 +1158,25 @@ impl<Resp: 'static, M: WireMode> fmt::Debug for Call<Resp, M> {
 
 impl<Resp: 'static, M: WireMode> Drop for Call<Resp, M> {
     fn drop(&mut self) {
+        // A native or mixed call's release is native work: its scope covers the
+        // binding's frame destructor. Its value has no destructor.
+        let native = self.table.is_native_class();
+        let _scope = NativeScope::enter_if(native);
+        if !native && context::inside_native_work() {
+            // A serialized call ending inside native work runs no destructor or
+            // hook there: its cleanup is left due, still charged (R5-01).
+            // SAFETY: release_due needs this table's sole live Call reservation
+            // for the index with every Reply/byte borrow ended: Call's index
+            // invariant gives the reservation and &mut self at Drop ends every
+            // borrow from this Call. It is consumed here.
+            unsafe { self.table.release_due(self.index) };
+            return;
+        }
         // SAFETY: Call's index invariant holds the one live reservation;
         // &mut self at Drop excludes every Reply/byte borrow from this Call.
         unsafe { self.table.release_any(self.index) };
+        // An owner's drop is one of the route's own paths.
+        self.table.finish_due_cleanup();
     }
 }
 
@@ -969,6 +1187,18 @@ impl<Resp: 'static> fmt::Debug for CallTable<Resp> {
 }
 
 impl<Resp: 'static> CallTable<Resp> {
+    /// The call slot's waker storage, for the async layer.
+    #[doc(hidden)]
+    /// Returns process-lifetime wake storage for this live call/route, or None for an invalid
+    /// slot. Only the owning adapter registers or clears it; completion threads may wake it. A
+    /// static storage lifetime does not extend slot ownership: clear on Call/Recv drop, never
+    /// use the registration after reuse. Register before waiting and poll again after
+    /// registration and each wake. This accessor neither blocks nor uses the heap.
+    // [impl->req~ssr-async-seam~1]
+    pub fn __wake(&'static self, index: u32) -> Option<&'static RouteWake> {
+        self.slots.get(index as usize).map(|slot| &slot.wake)
+    }
+
     /// # Safety
     /// Caller owns the unique return of index in this table; slot is exactly
     /// slots[index], with the current exclusively claimed release state. All
@@ -1067,7 +1297,7 @@ impl<Resp: 'static> CallTable<Resp> {
                                 // owner is initialized; this swap makes this the only drop.
                                 unsafe { (*slot.frame.get()).assume_init_drop() };
                             }
-                            slot.wake.clear();
+                            slot.wake.clear_route();
                             // SAFETY: this release_any CAS uniquely changed the
                             // current owner's state to RELEASING. Frame destruction
                             // and waker cleanup have completed for slots[index].
@@ -1078,6 +1308,112 @@ impl<Resp: 'static> CallTable<Resp> {
                     Err(actual) => state = actual,
                 }
             }
+        }
+    }
+}
+
+impl<Resp: 'static> CallTable<Resp> {
+    /// Whether this table belongs to a route that carries native payloads,
+    /// wholly or mixed: every slot's cell was marked at setup, before any call
+    /// could be reserved, and the mark is permanent.
+    pub(crate) fn is_native_class(&self) -> bool {
+        self.slots.first().is_some_and(|slot| slot.wake.is_native())
+    }
+
+    /// Leaves a serialized call's cleanup due because its owner ended inside
+    /// native work (R5-01). A delivering call becomes ABANDONED, as on any
+    /// release, so its deliverer finishes; any other live phase becomes
+    /// CLEANUP_DUE with its frame, decoded value, registration, generation and
+    /// charge all still held, for one later claimant outside native work
+    /// ([`Self::finish_due_cleanup`]). Its recorded request is dropped first, so
+    /// a later delivery cannot carry it to the slot's next owner. Runs no
+    /// destructor or hook, allocates nothing and does not wait.
+    /// # Safety
+    /// Caller must own this table's sole live Call reservation for `index`, with
+    /// every Reply/byte borrow from that Call ended. Consumes it.
+    unsafe fn release_due(&self, index: u32) {
+        let Some(slot) = self.slots.get(index as usize) else {
+            return;
+        };
+        let mut state = slot.metadata.state();
+        loop {
+            let current = phase(state);
+            if current == DELIVERING {
+                match slot.metadata.compare_state(state, with_phase(state, ABANDONED)) {
+                    Ok(_) => return,
+                    Err(actual) => {
+                        state = actual;
+                        continue;
+                    }
+                }
+            }
+            // A live owner never sees these: the owner, or the cleanup handed
+            // on, already finished. Keeping the slot is the choice that cannot
+            // release it twice.
+            if matches!(current, FREE | RELEASING | CLEANUP_DUE | ABANDONED) {
+                return;
+            }
+            slot.wake.drop_request();
+            // Raise the hint first, so a claimant that sees CLEANUP_DUE never
+            // lowers it below zero.
+            self.due.fetch_add(1, Ordering::AcqRel);
+            match slot.metadata.compare_state(state, with_phase(state, CLEANUP_DUE)) {
+                Ok(_) => return,
+                Err(actual) => {
+                    self.due.fetch_sub(1, Ordering::AcqRel);
+                    state = actual;
+                }
+            }
+        }
+    }
+
+    /// Finishes the cleanup left due: by a shared pass (CALLBACK-002), or by a
+    /// serialized owner that ended inside native work (R5-01). Called only on
+    /// one of the route's own paths (a reservation, a call's own poll or drop,
+    /// the binding's own delivery for this route), so a destruction runs on a
+    /// path of its route. On a serialized table it does nothing inside native
+    /// work: the cleanup then waits for the route's next operation outside it. Each due slot is claimed by one CAS to
+    /// RELEASING, so a reentrant or concurrent caller skips it; bounded by the
+    /// table's capacity. Generic over the same `Resp` as `release_any`, so a
+    /// `Call` drop can run it whatever `Resp` is. Not a liveness proof: with no
+    /// later opportunity a due slot stays charged (R4-G05).
+    pub(crate) fn finish_due_cleanup(&self) {
+        if self.due.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        if !self.is_native_class() && context::inside_native_work() {
+            return;
+        }
+        for (index, slot) in self.slots.iter().enumerate() {
+            let state = slot.metadata.state();
+            if phase(state) != CLEANUP_DUE {
+                continue;
+            }
+            let releasing = with_phase(state, RELEASING);
+            if slot.metadata.compare_state(state, releasing).is_err() {
+                continue;
+            }
+            self.due.fetch_sub(1, Ordering::AcqRel);
+            if slot.retained.swap(false, Ordering::AcqRel) {
+                // SAFETY: assume_init_drop requires an initialized frame that
+                // nothing else accesses or drops again. `retained` was true, so
+                // the delivery claimant wrote this owner and Release-published
+                // it before CLEANUP_DUE (INVARIANT: finish_delivery); the swap
+                // makes this the only drop. The CAS above changed exactly this
+                // tenure from CLEANUP_DUE to RELEASING, which no other
+                // transition matches, so this caller alone owns its cleanup, and
+                // no view survives: the call's owner ended every borrow before it
+                // marked the delivery ABANDONED, and the claimant kept none
+                // (LOCAL FACT, INVARIANT: release_any, finish_delivery).
+                unsafe { (*slot.frame.get()).assume_init_drop() };
+            }
+            slot.wake.clear_route();
+            // SAFETY: finish_return requires the unique return of slots[index]
+            // in its claimed release state with frame/waker cleanup finished.
+            // `index` enumerates `self.slots`, `releasing` is the state this CAS
+            // installed, and the frame drop and clear above completed; an
+            // unwind there never reaches this, withholding the index instead.
+            unsafe { self.finish_return(index as u32, slot, releasing) };
         }
     }
 }
@@ -1139,33 +1475,36 @@ unsafe impl<Resp: Send + Sync, M: WireMode> Sync for Reply<'_, Resp, M> {}
 impl<Resp: Send + Sync + 'static, M: WireMode> Call<Resp, M> {
     /// Runs the binding, then looks at this call: completes it if overdue.
     fn poll_outcome(&self) -> Option<Outcome<'_>> {
-        // A pull binding holds responses until someone asks. Bounded by the table.
+        // A pull binding holds responses until someone asks. Bounded by the
+        // table. This is the route's own pass, which also finishes any cleanup
+        // a shared pass left due.
         self.shared.pump_route(
             self.responses.binding_route(),
             self.responses,
             self.table.capacity(),
+            Pass::Own,
         );
+        self.table.finish_due_cleanup();
         let now = self.shared.platform.now();
         // SAFETY: Call's private index field owns this table's current reservation.
         // The returned Outcome borrows self; no mutable take or Drop can overlap.
         unsafe { self.table.check_outcome(self.index, now) }
     }
 
-    /// The call's waker cell, for the async layer.
-    #[doc(hidden)]
-    /// Returns process-lifetime wake storage for this live call/route, or None for an invalid
-    /// slot. Only the owning adapter registers or clears it; completion threads may wake it. A
-    /// static storage lifetime does not extend slot ownership: clear on Call/Recv drop, never
-    /// use the registration after reuse. Register before waiting and poll again after
-    /// registration and each wake. This accessor neither blocks nor uses the heap.
-    // [impl->req~ssr-async-seam~1]
-    pub fn __wake(&self) -> Option<&'static RouteWake> {
-        self.table.__wake(self.index)
-    }
 }
 
 impl<Resp: Send + Sync + 'static> Call<Resp, Encoded> {
-    /// Polls the call without waiting: `Ok(None)` while it is outstanding.
+    /// Polls the call without waiting for its response: `Ok(None)` while it
+    /// is outstanding.
+    ///
+    /// That names availability only. Decoding a response runs the wire's
+    /// `decode` (and any reinitialization or replaced value's destructor)
+    /// inline, as does error cleanup of the call's value slot; whether they
+    /// allocate, free, wait or panic is their own declared behavior. A value
+    /// guarantee the client required and setup admitted covers only its named
+    /// decoded-value effect, never the whole poll, which also pulls the
+    /// binding and may finish other cleanup; whole-operation no-wait needs the
+    /// separate route-scope composition, which this revision does not establish.
     ///
     /// A call whose deadline has passed completes here with `TimedOut`. Moves
     /// the call to a terminal taken phase when the response is decoded.
@@ -1176,6 +1515,14 @@ impl<Resp: Send + Sync + 'static> Call<Resp, Encoded> {
     /// # Errors
     /// Returns the failure, with a fixed-size reason.
     pub fn try_response(&mut self) -> Result<Option<Reply<'_, Resp>>, CallError> {
+        // A mixed call's poll is native work, in a scope; a serialized call's
+        // poll would pull, decode and end values, so inside native work it is
+        // refused and the response stays for a later poll (R5-01).
+        let native = self.table.is_native_class();
+        let _scope = NativeScope::enter_if(native);
+        if !native && context::inside_native_work() {
+            return Err(CallError::InsideNativeWork);
+        }
         let Some(outcome) = self.poll_outcome() else {
             return Ok(None);
         };
@@ -1226,7 +1573,9 @@ impl<Resp: Send + Sync + 'static> Call<Resp, Encoded> {
 }
 
 impl<Resp: StablePayload + Send + Sync + 'static> Call<Resp, InPlace> {
-    /// Polls the call without waiting: `Ok(None)` while it is outstanding.
+    /// Polls the call without waiting for its response: `Ok(None)` while it
+    /// is outstanding. No decode runs on this native form; the native
+    /// requirements cover the binding work the poll causes.
     ///
     /// A call whose deadline has passed completes here with `TimedOut`. The
     /// response stays in the transport's storage until this call is dropped.
@@ -1235,6 +1584,8 @@ impl<Resp: StablePayload + Send + Sync + 'static> Call<Resp, InPlace> {
     /// # Errors
     /// Returns the failure, with a fixed-size reason.
     pub fn try_response(&mut self) -> Result<Option<Reply<'_, Resp, InPlace>>, CallError> {
+        // Native work: its scope covers the binding's pull and every callback.
+        let _scope = NativeScope::enter();
         match self.poll_outcome() {
             None => Ok(None),
             Some(Outcome::Failed(error)) => Err(error),
@@ -1327,10 +1678,12 @@ pub(crate) fn check_decoders<T: 'static>(
             }
         }
     }
+    // Defensive repeat of the native drop-glue restriction: role admission
+    // refuses this first, as `NativeValueNeedsDrop`. Drop glue is not heap use.
     if native_payload && mem::needs_drop::<T>() {
         return Err(StartupError::RouteNeedsHeapAtRuntime {
             route: name(),
-            wire: "the decoded type owns heap memory",
+            wire: "the decoded type has drop glue, which a native route does not admit",
         });
     }
     Ok(())
@@ -1360,13 +1713,13 @@ mod gcr_transition_regressions {
             slot.metadata.reserve(1, 2, 100, peer);
             slot.metadata.arm();
         }
-        assert_eq!(table.fail_peer(lost), 1);
+        assert_eq!(table.fail_peer(lost, Pass::Own), 1);
         for (slot, peer) in table.slots.iter().zip(identities) {
             let expected = if peer == lost { PEER_LOST } else { ARMED };
             assert_eq!(phase(slot.metadata.state()), expected);
         }
-        assert_eq!(table.fail_peer(lost), 0);
-        assert_eq!(table.fail_peer(PeerRef::UNKNOWN), 0);
+        assert_eq!(table.fail_peer(lost, Pass::Own), 0);
+        assert_eq!(table.fail_peer(PeerRef::UNKNOWN, Pass::Own), 0);
         for slot in table.slots {
             slot.metadata.set_state(FREE);
         }
@@ -1387,10 +1740,61 @@ mod gcr_transition_regressions {
             slot.metadata.reserve(1, 2, 100, peer);
             slot.metadata.arm();
         }
-        table.fail_older(new_a);
+        table.fail_older(new_a, Pass::Own);
         for (slot, peer) in table.slots.iter().zip(identities) {
             assert_eq!(phase(slot.metadata.state()),
                 if peer == a { PEER_RESTARTED } else { ARMED });
+            slot.metadata.set_state(FREE);
+        }
+    }
+
+    static R4_01_WAKES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    fn r4_01_counting_hook(_: &RouteWake, event: crate::transport::wake::WakeEvent) {
+        if event == crate::transport::wake::WakeEvent::Wake {
+            R4_01_WAKES.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    // R4-01 (CALLBACK-002): a restart seen inside a shared pass (the
+    // transport-wide pump admitting a response from the restarted peer)
+    // decides each failure first and records the failed call's wake request
+    // instead of running its hook; delivery runs each request once. The
+    // route's own report for the restart still runs hooks inline.
+    #[test]
+    fn r4_01_shared_pass_restart_failures_record_instead_of_running_hooks() {
+        use core::sync::atomic::Ordering::SeqCst;
+        static REGION: StartupRegion<16384> = StartupRegion::new();
+        let memory = REGION.claim().unwrap();
+        let table = CallTable::<u32>::place(&memory, 4, 4, true, &[], None,
+            super::super::LifetimePolicy::new(16).unwrap()).unwrap();
+        let a = PeerRef { peer: 42, incarnation: 7 };
+        let new_a = PeerRef { incarnation: 8, ..a };
+        // Metadata-only fixture: no payload access, Call, or return obligation.
+        for slot in table.slots.iter().take(2) {
+            slot.metadata.reserve(1, 2, 100, a);
+            slot.metadata.arm();
+            slot.wake.install_hook(r4_01_counting_hook);
+        }
+        R4_01_WAKES.store(0, SeqCst);
+        table.fail_older(new_a, Pass::Shared);
+        for slot in table.slots.iter().take(2) {
+            assert_eq!(phase(slot.metadata.state()), PEER_RESTARTED, "the failure is decided first");
+        }
+        assert_eq!(R4_01_WAKES.load(SeqCst), 0, "no hook runs inside a shared pass");
+        assert!(table.deferred_pending(), "each failed call's request is recorded");
+        assert_eq!(table.run_deferred_wakes(), 2, "delivery consumes each request once");
+        assert_eq!(R4_01_WAKES.load(SeqCst), 2);
+        assert!(!table.deferred_pending());
+        // The route's own report (the binding's restart event) wakes inline.
+        for slot in table.slots.iter().skip(2) {
+            slot.metadata.reserve(1, 2, 100, a);
+            slot.metadata.arm();
+            slot.wake.install_hook(r4_01_counting_hook);
+        }
+        table.fail_older(new_a, Pass::Own);
+        assert_eq!(R4_01_WAKES.load(SeqCst), 4, "the route's own path runs each hook inline");
+        assert!(!table.deferred_pending(), "and records nothing");
+        for slot in table.slots.iter() {
             slot.metadata.set_state(FREE);
         }
     }
