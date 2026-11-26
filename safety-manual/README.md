@@ -1,8 +1,8 @@
 # SDK safety manual — draft integrator guidance
 
 > **Specification pairing — November 26, 2026.** The current mirrored spec is
-> up-spec `497700ee00c4d9bb6b2974e96723eac85687ff51` (tree
-> `4a9b5ef7481d2b8935be52439455e4cdbd25adcf`). The up-rust element's assumptions
+> up-spec `3ba9fdf7ccf58bf2ebebcb96401c8305cd84f147` (tree
+> `9eb3da10d7031ad04cd1443545b81c0fb02dca95`). The up-rust element's assumptions
 > of use are in `up-spec/safety/elements/up-rust/assumptions-of-use.adoc`.
 > The entries, quotations, counts and mappings below remain historical, as
 > retained at SDK `0786fa6e3cd7dbe12c8c10a47d2b581914854b29`; they have not
