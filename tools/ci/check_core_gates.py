@@ -794,13 +794,52 @@ class Gates:
             + [str(source)]
         )
 
+    # The direct rustc builds below bypass Cargo, so core/build.rs does not run for
+    # them. Run it once through Cargo for this host, in the environment the gate's
+    # Cargo builds get, and give rustc exactly what it emits there: each rustc-cfg
+    # (the execution model), rustc-link-search and rustc-link-lib (the core's C
+    # objects). Nothing else; the crate's own check result is not this helper's.
+    def _build_contract(self) -> tuple[list[str], str]:
+        if getattr(self, "_contract", None) is not None:
+            return self._contract
+        env = dict(os.environ)
+        env["CARGO_TARGET_DIR"] = str(self.target_dir / "build-contract")
+        result = run(["cargo", f"+{self.toolchain}", "check", "--offline", "--locked", "-p", "up-rust-core", "--message-format=json"], cwd=ROOT, env=env)
+        messages = []
+        for line in result.stdout.splitlines():
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(item, dict):
+                messages.append(item)
+        manifest = (CORE / "Cargo.toml").resolve()
+        core_ids = {item.get("package_id") for item in messages
+                    if item.get("reason") == "compiler-artifact" and pathlib.Path(item.get("manifest_path", "")).resolve() == manifest}
+        scripts = [item for item in messages if item.get("reason") == "build-script-executed" and item.get("package_id") in core_ids]
+        if len(scripts) != 1:
+            self._contract = ([], f"core/build.rs did not run exactly once under Cargo (exit {result.returncode}):\n" + result.stderr[-3000:])
+        elif scripts[0].get("env"):
+            self._contract = ([], f"core/build.rs sets compile-time environment this gate does not reproduce: {scripts[0]['env']}")
+        else:
+            flags = [flag for cfg in scripts[0].get("cfgs", []) for flag in ("--cfg", cfg)]
+            flags += [flag for path in scripts[0].get("linked_paths", []) for flag in ("-L", path)]
+            flags += [flag for lib in scripts[0].get("linked_libs", []) for flag in ("-l", lib)]
+            print("core/build.rs gives rustc: " + " ".join(flags), flush=True)
+            self._contract = (flags, "")
+        return self._contract
+
     # 3. It builds on a sysroot with no alloc or std, and the control proves that sysroot lacks alloc.
     def sysroot(self) -> None:
-        result = self._restricted_sysroot("core", CORE / "src" / "lib.rs")
-        if result.returncode != 0:
-            self.fail("sysroot-only-core", result.stderr[-2000:])
+        contract, unavailable = self._build_contract()
+        if unavailable:
+            self.fail("sysroot-only-core", unavailable)
         else:
-            self.ok("sysroot-only-core", "builds with only core, compiler_builtins and rustc_std_workspace_core")
+            result = self._restricted_sysroot("core", CORE / "src" / "lib.rs", contract)
+            if result.returncode != 0:
+                self.fail("sysroot-only-core", result.stderr[-2000:])
+            else:
+                self.ok("sysroot-only-core", "builds with only core, compiler_builtins and rustc_std_workspace_core")
         control = self.target_dir / "control_alloc.rs"
         control.parent.mkdir(parents=True, exist_ok=True)
         control.write_text("#![no_std]\nextern crate alloc;\npub fn f() -> alloc::string::String { alloc::string::String::new() }\n", encoding="utf-8")
@@ -837,7 +876,11 @@ class Gates:
         out.mkdir(parents=True, exist_ok=True)
         flags = ["--edition", "2021", "-C", "opt-level=3", "-C", "panic=abort", "-C", "codegen-units=1", "-C", "overflow-checks=on", "-C", "debuginfo=0"]
         rlib = out / "libup_rust_core.rlib"
-        built = run(self.rustc + ["--crate-name", "up_rust_core", "--crate-type", "rlib"] + flags + ["-o", str(rlib), str(CORE / "src" / "lib.rs")])
+        contract, unavailable = self._build_contract()
+        if unavailable:
+            return subprocess.CompletedProcess([], 1, "", unavailable), out
+        # The rlib bundles the core's C archive, as under Cargo, so the fixture links against it.
+        built = run(self.rustc + ["--crate-name", "up_rust_core", "--crate-type", "rlib"] + flags + contract + ["-o", str(rlib), str(CORE / "src" / "lib.rs")])
         if built.returncode != 0:
             return built, out
         # An undefined symbol must fail the link so a surviving panic path is caught:
@@ -882,26 +925,34 @@ class Gates:
         self._check_panic_fixture("panic_free")
         self._check_panic_fixture("panic_free_two_mode")
 
-    # 5. It builds for a bare-metal target (no Native backend there), and that
-    # target must have 64-bit atomics: `FreeIndices` and `CallSlot` need them.
+    # 5. It builds for a bare-metal target (no operating-system backend there): each
+    # target and SDK image model that core/build.rs accepts, where installed. The
+    # core needs native 32-bit atomics only; 64-bit atomics are host-model only.
+    BARE_METAL = (("thumbv7em-none-eabihf", "cortex-m7-an500"), ("riscv32imac-unknown-none-elf", "riscv32-sifive-e"))
+
     def bare_metal(self) -> None:
         targets = run(["rustup", "target", "list", "--installed", "--toolchain", self.toolchain]).stdout.split()
-        candidates = ["aarch64-unknown-none", "x86_64-unknown-none", "riscv64gc-unknown-none-elf"]
-        chosen = next((t for t in candidates if t in targets), None)
-        if chosen is None:
-            self.fail("bare-metal", f"no bare-metal target with 64-bit atomics is installed for {self.toolchain}: tried {candidates}")
+        chosen = [(target, model) for target, model in self.BARE_METAL if target in targets]
+        if not chosen:
+            self.fail("bare-metal", f"no bare-metal target that core/build.rs accepts is installed for {self.toolchain}: tried {[target for target, _ in self.BARE_METAL]}")
             return
-        atomics = run(self.rustc + ["--print", "cfg", "--target", chosen]).stdout
-        if 'target_has_atomic="64"' not in atomics:
-            self.fail("bare-metal", f"{chosen} has no 64-bit atomics")
-            return
-        env = dict(os.environ)
-        env["CARGO_TARGET_DIR"] = str(self.target_dir / "bare-metal")
-        result = run(["cargo", f"+{self.toolchain}", "build", "--offline", "--locked", "-p", "up-rust-core", "--target", chosen], cwd=ROOT, env=env)
-        if result.returncode != 0:
-            self.fail("bare-metal", result.stderr[-3000:])
+        failures = []
+        for target, model in chosen:
+            env = dict(os.environ)
+            env["CARGO_TARGET_DIR"] = str(self.target_dir / "bare-metal")
+            # The image model is selected by cfg, as core/build.rs requires; inherited flags stay.
+            selection = f'up_rust_native32_model="{model}"'
+            if "CARGO_ENCODED_RUSTFLAGS" in env:
+                env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(filter(None, [env["CARGO_ENCODED_RUSTFLAGS"], "--cfg", selection]))
+            else:
+                env["RUSTFLAGS"] = " ".join(filter(None, [env.get("RUSTFLAGS", ""), "--cfg", selection]))
+            result = run(["cargo", f"+{self.toolchain}", "build", "--offline", "--locked", "-p", "up-rust-core", "--target", target], cwd=ROOT, env=env)
+            if result.returncode != 0:
+                failures.append(f"{target} with --cfg {selection}:\n{result.stderr[-3000:]}")
+        if failures:
+            self.fail("bare-metal", "\n".join(failures))
         else:
-            self.ok("bare-metal", f"builds for {chosen}")
+            self.ok("bare-metal", "builds for " + ", ".join(f"{target} ({model})" for target, model in chosen))
 
 
     # The QNX backend is source only, but it must at least type-check.
