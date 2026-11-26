@@ -1,14 +1,14 @@
 # Implementation traceability for the up-rust SEooC requirements
 
 > **Specification pairing — November 26, 2026.** The current mirrored specification
-> is up-spec `73b08860e9e7454d8d69661f38e9cd9d5143c7d5` (tree
-> `94aed879d278429f9d48359181887d470f885c9a`), copied exactly under `up-spec/`.
+> is up-spec `497700ee00c4d9bb6b2974e96723eac85687ff51` (tree
+> `4a9b5ef7481d2b8935be52439455e4cdbd25adcf`), copied exactly under `up-spec/`.
 > This note preserves the source observations and documentary mappings retained
 > at SDK `0786fa6e3cd7dbe12c8c10a47d2b581914854b29`. “Current”, revision
 > tables, paths and claims below refer to their historical baselines.
 > Reconciliation of actors, revisions, paths, source and evidence with the new
 > specification is pending; nothing below has been reconciled. No implementation
-> or coverage tag is upgraded. See [the pairing record](spec-pairing-20261126.md).
+> or coverage tag is upgraded. See [the pairing record](spec-pairing-20261126-rehousing.md).
 
 **Non-normative.** This note is SDK-side traceability. The specification in
 `up-spec/safety/` defines what the SDK must satisfy: the element's own rules in

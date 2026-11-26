@@ -1,14 +1,14 @@
 # SDK safety manual — draft integrator guidance
 
 > **Specification pairing — November 26, 2026.** The current mirrored spec is
-> up-spec `73b08860e9e7454d8d69661f38e9cd9d5143c7d5` (tree
-> `94aed879d278429f9d48359181887d470f885c9a`). The up-rust element's assumptions
+> up-spec `497700ee00c4d9bb6b2974e96723eac85687ff51` (tree
+> `4a9b5ef7481d2b8935be52439455e4cdbd25adcf`). The up-rust element's assumptions
 > of use are in `up-spec/safety/elements/up-rust/assumptions-of-use.adoc`.
 > The entries, quotations, counts and mappings below remain historical, as
 > retained at SDK `0786fa6e3cd7dbe12c8c10a47d2b581914854b29`; they have not
 > been reconciled with this specification. The mirrored spec, not these
 > entries, holds the current specification text.
-> See [the pairing record](../docs/component-guidance/spec-pairing-20261126.md).
+> See [the pairing record](../docs/component-guidance/spec-pairing-20261126-rehousing.md).
 
 This manual describes the 19 assumptions of use of the up-rust SEooC
 specification in this repository (`up-spec/safety`) that the SDK owns, one entry
