@@ -18,6 +18,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import tomllib
 
 COMMAND_LOG = None
@@ -738,8 +740,15 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
 class Gates:
     def __init__(self, toolchain: str, target_dir: pathlib.Path) -> None:
         global COMMAND_LOG
-        COMMAND_LOG = target_dir / "observations" / str(os.getpid())
-        COMMAND_LOG.mkdir(parents=True, exist_ok=False)
+        # Each run records its commands in a directory no other run has used. A
+        # process number alone repeats (each fresh container gives a run the same
+        # one), so it names the directory only with the start time and a unique
+        # suffix, created exclusively: earlier runs' records stay, unmixed.
+        observations = target_dir / "observations"
+        observations.mkdir(parents=True, exist_ok=True)
+        started = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        COMMAND_LOG = pathlib.Path(tempfile.mkdtemp(prefix=f"{started}-{os.getpid()}-", dir=observations))
+        print(f"observations: {COMMAND_LOG}", flush=True)
         self.toolchain = toolchain
         self.rustc = ["rustc", f"+{toolchain}"]
         self.target_dir = target_dir
