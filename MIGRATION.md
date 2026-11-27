@@ -102,16 +102,20 @@ methods too. Its `try_now` returns `Err(ClockError::NotReady)` before the boot
 entry, where `now()` returns 0; `Err(ClockError::SteppedBack)` for a device
 reading below the highest one it has accepted, where `now()` returns that
 latched maximum; and `Err(ClockError::OutOfRange)` when a device reading's
-nanoseconds do not fit `u64`, where the conversion used to saturate. Every
+nanoseconds do not fit `u64`, where `now()` saturates. Every
 reading it returns is the value `now()` returns for the same device reading.
 Its `monotonic_guard` returns the backend's one `static` guard. Its `now()` is
 unchanged. Two observable results change, on a failed read only:
 `unix_time_ms()` returns `None` when the monotonic read fails, instead of a time
 derived from the latched value; and the backend's thread-mode `wait` returns
 `WaitResult::Returned` at once, without sleeping, when its own clock read
-fails. Inside the backend, the alarm it re-arms after each dispatch also reads
-`try_now`; on a failed read it arms a bounded retry instead of pending the
-dispatch again. The MCU builds are compiled, not run, by this crate's checks.
+fails. While the clock keeps failing, a public `Signal::wait_on` with a
+deadline on this backend therefore loops without sleeping, and can end later
+than before. Handling that depends on the cause of the failure comes with the
+later steps that move the waits onto the checked read. Inside the backend, the
+alarm it re-arms after each dispatch also reads `try_now`; on a failed read it
+still pends the dispatch when a request is recorded, and arms a bounded retry
+otherwise. The MCU builds are compiled, not run, by this crate's checks.
 
 What does not change yet: apart from the macOS and MCU backends' own waits and
 the MCU backend's alarm, no SDK code reads the clock through `try_now` or
