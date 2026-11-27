@@ -72,9 +72,11 @@ pub enum ClockFailure {
 /// so that every reader of that clock shares one mark. The type has no public
 /// method: only the element reads through it.
 pub struct MonotonicGuard {
-    // Only `read` reads the mark. The field carries no dead_code expectation:
-    // while `read` is itself expected dead, rustc 1.88.0 does not report this
-    // field, so an expectation here would be unfulfilled.
+    // Only `read` reads the mark. Neither the field nor `read` carries a
+    // dead_code expectation: `read`'s only caller outside tests,
+    // `Signal::wait_until`, carries one, and rustc 1.88.0 counts what an
+    // expected-dead item uses as used, so an expectation here would be
+    // unfulfilled.
     #[cfg(all(up_rust_native32_model = "host", target_has_atomic = "64"))]
     mark: AtomicU64,
     #[cfg(not(all(up_rust_native32_model = "host", target_has_atomic = "64")))]
@@ -103,13 +105,6 @@ impl MonotonicGuard {
     /// The mark is loaded before the read, so a reading that another thread
     /// takes concurrently and publishes later cannot make this one look stepped
     /// back.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "first product caller lands in SL-06a or SL-02b; until then only in-crate tests use it"
-        )
-    )]
     pub(crate) fn read(&self, platform: &dyn Platform) -> Result<Monotonic, ClockFailure> {
         #[cfg(all(up_rust_native32_model = "host", target_has_atomic = "64"))]
         {
