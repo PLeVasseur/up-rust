@@ -30,7 +30,7 @@ extern crate std;
 use super::{phase, with_phase, Call, CallTable, ARMED, COMPLETE, FREE, TIMED_OUT};
 use crate::communication::two_mode::{RpcClient, Subscriber};
 use crate::communication::LocalUriProvider;
-use crate::frame::header::{header_fields_len, write_field_block_uninit, TxHeaderParts};
+use crate::frame::header::{write_header, TxHeaderParts};
 use crate::memory::{StartupMemory, StartupRegion};
 use crate::platform::fault::{FaultPlatform, UNTIL_CLEARED};
 use crate::transport::binding::{InboundRoute, PeerRef, ReplyToken, RuntimePort};
@@ -42,7 +42,6 @@ use crate::transport::{
 };
 use crate::uattributes::{UMessageType, UPriority};
 use crate::uuid::UUID;
-use core::mem::MaybeUninit;
 use core::time::Duration;
 use std::boxed::Box;
 use std::vec::Vec;
@@ -118,12 +117,12 @@ fn slot_state(table: &CallTable<u32>, index: u32) -> u64 {
 /// A whole frame (`NativeWholeFrame`) with these header parts and payload, in
 /// leaked test memory so that a retained frame can hold it.
 fn frame(parts: &TxHeaderParts<'_>, payload: &[u8]) -> &'static [u8] {
-    let fields_len = header_fields_len(parts).unwrap();
-    let mut fields = [MaybeUninit::<u8>::uninit(); 256];
-    write_field_block_uninit(parts, &mut fields[..fields_len]).unwrap();
-    // SAFETY: `write_field_block_uninit` initialized `fields_len` bytes of `fields`.
-    let fields: &[u8] =
-        unsafe { core::slice::from_raw_parts(fields.as_ptr().cast::<u8>(), fields_len) };
+    // With no prefix, `write_header` writes the field block's length (four
+    // bytes), then the block.
+    let mut header = [0_u8; 260];
+    let written = write_header(&[], parts, &mut header).unwrap();
+    let fields = &header[4..written.len];
+    let fields_len = fields.len();
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"UPFE");
     bytes.extend_from_slice(&[1, 1, 0, 0]);
