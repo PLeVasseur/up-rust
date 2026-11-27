@@ -307,13 +307,11 @@ fn prepare_with_attributes(
     };
     // Native-only callbacks; a token exists before any wait or subsequent work.
     // The command word changes to ACTIVE only after this initializer returns.
-    while !control.ready.load(Ordering::Acquire) {
-        native.wait(
-            &control.command,
-            PARKED,
-            Some(native.now().saturating_add(1_000_000)),
-        );
-    }
+    // The readiness wait reads through the backend's shared guard (every
+    // shipped backend gives one), else one of this wait's own.
+    let own_guard = MonotonicGuard::new();
+    let guard = native.monotonic_guard().unwrap_or(&own_guard);
+    ready_or_refused(&mut worker, native, guard)?;
     let code = control.init_error.load(Ordering::Relaxed);
     if code != 0 {
         let cleanup = match worker.cancel() {
@@ -328,6 +326,54 @@ fn prepare_with_attributes(
     worker.observation.scheduler_policy = control.policy.load(Ordering::Relaxed);
     worker.observation.scheduler_priority = control.priority.load(Ordering::Relaxed);
     Ok(worker)
+}
+
+/// The setup read that times the deadline worker's readiness wait, as a
+/// refusal names it.
+pub(super) const READINESS_READ: &str = "the deadline worker's readiness clock read";
+
+/// Waits until the created `worker` reports itself ready, each wait on its
+/// command word bounded 1 ms after a reading taken through `guard`, as before.
+///
+/// A failed or stepped-back read ends the wait at once: no deadline is fixed
+/// on a time that is not known. Setup is then refused with
+/// [`StartupError::ClockUnavailable`] naming [`READINESS_READ`] and the cause,
+/// after the worker is cleaned up as on the readiness wait's other failure:
+/// `cancel` sets the command word to `CANCEL_INITIALIZATION`, wakes it, and
+/// joins the thread, whose park loop returns on that command whether or not
+/// it has reported ready yet. So no thread is left waiting on a word that no
+/// one will set, and nothing of this setup waits any longer. The refusal has
+/// no field for a cleanup error: a failed join's code stays in the control
+/// block (`cleanup_error`), and a failed destroy of the thread attributes,
+/// which `prepare` still performs, is not reported in it.
+#[allow(
+    clippy::result_large_err,
+    reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator"
+)]
+pub(super) fn ready_or_refused(
+    worker: &mut Worker,
+    platform: &dyn Platform,
+    guard: &MonotonicGuard,
+) -> Result<(), StartupError> {
+    let control = worker.control;
+    while !control.ready.load(Ordering::Acquire) {
+        let now = match guard.read(platform) {
+            Ok(now) => now,
+            Err(failure) => {
+                let _ = worker.cancel();
+                return Err(StartupError::ClockUnavailable {
+                    operation: READINESS_READ,
+                    failure: Some(failure),
+                });
+            }
+        };
+        platform.wait(
+            &control.command,
+            PARKED,
+            Some(now.saturating_add(1_000_000)),
+        );
+    }
+    Ok(())
 }
 
 /// # Safety

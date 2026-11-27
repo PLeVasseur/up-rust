@@ -7,7 +7,7 @@ use super::*;
 use crate::communication::two_mode::retirement_integration_tests::native_worker_heap_window_active;
 use crate::communication::{two_mode::Subscriber, LocalUriProvider};
 use crate::platform::atomic::AtomicU64;
-use crate::platform::{Monotonic, NATIVE};
+use crate::platform::{Monotonic, MonotonicGuard, NATIVE};
 use crate::transport::inbound::{InboundDispatch, RxCommon};
 use crate::transport::report::{Counters, RouteId, RouteReport};
 use crate::transport::test_access::{ArmedDeadline, CoherentDeadline, MonitorConfig};
@@ -201,4 +201,145 @@ fn native_worker_counts_rearms_and_counts_without_application_service() {
     let frees = worker.control.heap.frees.load(Ordering::Relaxed);
     assert_eq!((allocs, frees), (0, 0));
     std::println!("actual worker: 2 service credits, rearm preserved, Rust allocs={allocs}, frees={frees}; initialization calibration=1 alloc/1 free; no J claim");
+}
+
+// ---- The readiness wait ----
+
+/// The readiness tests' backend: the native clock, waits and wakes, except
+/// that every guarded read fails while `fail` is set. Reads are counted.
+struct Readiness {
+    fail: AtomicBool,
+    reads: AtomicU32,
+}
+
+impl Platform for Readiness {
+    fn now(&self) -> Monotonic {
+        NATIVE.now()
+    }
+    fn try_now(&self) -> Result<Monotonic, crate::platform::ClockError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(crate::platform::ClockError::Os { code: -1 });
+        }
+        NATIVE.try_now()
+    }
+    fn unix_time_ms(&self) -> Option<u64> {
+        NATIVE.unix_time_ms()
+    }
+    fn wait(
+        &self,
+        word: &AtomicU32,
+        expected: u32,
+        deadline: Option<Monotonic>,
+    ) -> crate::platform::WaitResult {
+        NATIVE.wait(word, expected, deadline)
+    }
+    fn wake_one(&self, word: &AtomicU32) {
+        NATIVE.wake_one(word);
+    }
+    fn wake_all(&self, word: &AtomicU32) {
+        NATIVE.wake_all(word);
+    }
+}
+
+/// A created, unactivated worker whose thread is a stand-in for the real
+/// worker's: a joinable thread that, as the worker's park loop does, returns
+/// once the command word is `CANCEL_INITIALIZATION`, and that reports itself
+/// ready after `ready_after` (if it has not been cancelled by then). No stack
+/// is locked and no native worker entry runs.
+fn stand_in(
+    memory: &crate::memory::StartupMemory,
+    platform: &'static dyn Platform,
+    ready_after: core::time::Duration,
+) -> PthreadWorker {
+    use std::os::unix::thread::JoinHandleExt;
+    let control: &'static Control = memory.place(Control::new(platform)).unwrap();
+    let started = std::time::Instant::now();
+    let thread = std::thread::spawn(move || loop {
+        let command = control.command.load(Ordering::Acquire);
+        if command == CANCEL_INITIALIZATION {
+            return;
+        }
+        if started.elapsed() >= ready_after && !control.ready.swap(true, Ordering::AcqRel) {
+            control.platform.wake_all(&control.command);
+        }
+        NATIVE.wait(
+            &control.command,
+            command,
+            Some(NATIVE.now().saturating_add(1_000_000)),
+        );
+    });
+    let raw = thread.into_pthread_t();
+    #[cfg(target_os = "macos")]
+    let join = Join::Darwin(core::ptr::with_exposed_provenance_mut(raw));
+    #[cfg(target_os = "linux")]
+    let join = Join::Glibc(raw);
+    PthreadWorker {
+        control,
+        join: Some(join),
+        observation: PthreadObservation {
+            implementation: WorkerImplementation::PthreadV1,
+            clock: ClockImplementation::LinuxMonotonic,
+            stack_bytes: 0,
+            scheduler_policy: 0,
+            scheduler_priority: 0,
+        },
+        activated: false,
+        committed: false,
+    }
+}
+
+#[test]
+fn a_failed_read_refuses_readiness_and_the_worker_is_cancelled_and_joined() {
+    static P: Readiness = Readiness {
+        fail: AtomicBool::new(true),
+        reads: AtomicU32::new(0),
+    };
+    static REGION: StartupRegion<65536> = StartupRegion::new();
+    let memory = REGION.claim().unwrap();
+    // Not ready for 2 s: a readiness wait that kept going on a failed read
+    // would end only then, ready, and so give `Ok`.
+    let mut worker = stand_in(&memory, &P, core::time::Duration::from_secs(2));
+    let guard = MonotonicGuard::new();
+    assert_eq!(
+        native::ready_or_refused(&mut worker, &P, &guard),
+        Err(crate::transport::error::StartupError::ClockUnavailable {
+            operation: native::READINESS_READ,
+            failure: Some(crate::platform::ClockFailure::Read(
+                crate::platform::ClockError::Os { code: -1 }
+            )),
+        })
+    );
+    // One read, which failed; the worker was cancelled and its thread joined
+    // (the join returned 0) before it reported ready.
+    assert_eq!(P.reads.load(Ordering::SeqCst), 1);
+    assert!(worker.join.is_none());
+    assert_eq!(
+        worker.control.command.load(Ordering::Acquire),
+        CANCEL_INITIALIZATION
+    );
+    assert_eq!(worker.control.cleanup_error.load(Ordering::Acquire), 0);
+    assert!(!worker.control.ready.load(Ordering::Acquire));
+}
+
+#[test]
+fn with_a_clock_that_reads_the_readiness_wait_ends_when_the_worker_is_ready() {
+    static P: Readiness = Readiness {
+        fail: AtomicBool::new(false),
+        reads: AtomicU32::new(0),
+    };
+    static REGION: StartupRegion<65536> = StartupRegion::new();
+    let memory = REGION.claim().unwrap();
+    let mut worker = stand_in(&memory, &P, core::time::Duration::from_millis(50));
+    let guard = MonotonicGuard::new();
+    assert_eq!(native::ready_or_refused(&mut worker, &P, &guard), Ok(()));
+    assert!(worker.control.ready.load(Ordering::Acquire));
+    assert!(
+        P.reads.load(Ordering::SeqCst) >= 1,
+        "it waited on a reading"
+    );
+    assert_eq!(worker.control.command.load(Ordering::Acquire), PARKED);
+    // Initialization rollback joins the stand-in, as for a real worker.
+    worker.cancel().unwrap();
+    assert!(worker.join.is_none());
 }
