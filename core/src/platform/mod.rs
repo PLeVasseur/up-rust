@@ -59,7 +59,7 @@ pub use mcu::Native;
     ))
 ))]
 #[path = "mcu/decision.rs"]
-mod mcu_decision;
+pub(crate) mod mcu_decision;
 
 use crate::platform::atomic::AtomicU32;
 

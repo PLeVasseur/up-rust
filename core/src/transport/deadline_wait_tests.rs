@@ -44,6 +44,11 @@ use crate::transport::{BindingRoute, InboundFrame, ReceiveError};
 use core::time::Duration;
 use std::sync::OnceLock;
 
+// The deadline service's pass and planning on a failed route read, over the
+// same recorder.
+#[path = "deadline_pass_tests.rs"]
+mod pass;
+
 const START_NS: u64 = 1_000;
 const WALL_MS: u64 = 1_700_000_000_000;
 /// The runtime wait's timeout: its deadline is `START_NS + 4_000`.
