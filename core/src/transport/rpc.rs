@@ -2276,3 +2276,9 @@ mod gcr_transition_regressions {
         slot.metadata.set_state(FREE);
     }
 }
+
+// A call's deadline clock failing at each read of it, on the fault-injected
+// backend.
+#[cfg(all(test, target_has_atomic = "64"))]
+#[path = "rpc_clock_tests.rs"]
+mod clock_tests;
