@@ -73,10 +73,9 @@ pub enum ClockFailure {
 /// method: only the element reads through it.
 pub struct MonotonicGuard {
     // Only `read` reads the mark. Neither the field nor `read` carries a
-    // dead_code expectation: `read`'s only caller outside tests,
-    // `Signal::wait_until`, carries one, and rustc 1.88.0 counts what an
-    // expected-dead item uses as used, so an expectation here would be
-    // unfulfilled.
+    // dead_code expectation: `read` has product callers (the wait helper, the
+    // transport's runtime wait, the deadline service's planning read and the
+    // POSIX park loop).
     #[cfg(all(up_rust_native32_model = "host", target_has_atomic = "64"))]
     mark: AtomicU64,
     #[cfg(not(all(up_rust_native32_model = "host", target_has_atomic = "64")))]
