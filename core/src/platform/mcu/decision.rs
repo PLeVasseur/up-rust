@@ -11,7 +11,7 @@
  * SPDX-License-Identifier: Apache-2.0
  ********************************************************************************/
 
-//! The MCU backend's clock decisions, as pure functions.
+//! The MCU backend's clock and wait decisions, as pure functions.
 //!
 //! The backend (`mcu.rs`, `wait.rs`, `m7.rs`, `rv32.rs`) reads its device and
 //! its boot state and acts on the result; these functions only decide. They
@@ -21,7 +21,7 @@
 //! `platform::mcu_decision`, where their unit tests run. Nothing here has run
 //! on MCU hardware or an emulator.
 
-use crate::platform::{ClockError, Monotonic};
+use crate::platform::{ClockError, Monotonic, WaitResult};
 
 /// Decides one monotonic read of the MCU backend (`Native::try_now`).
 ///
@@ -83,10 +83,57 @@ pub(crate) fn unix_time_ms(
     boot_unix_ms?.checked_add(now.saturating_sub(start_ns) / 1_000_000)
 }
 
+/// The deadline check of one pass of the thread-mode wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Deadline {
+    /// No deadline, or a reading before it.
+    Open,
+    /// A reading at or after the deadline.
+    Passed,
+    /// The read failed: the wait cannot know whether its deadline has passed.
+    ReadFailed,
+}
+
+/// Checks `deadline` against one read of the backend's clock.
+///
+/// Without a deadline nothing is read. With one, `read` is called once.
+pub(crate) fn deadline(
+    deadline: Option<Monotonic>,
+    read: impl FnOnce() -> Result<Monotonic, ClockError>,
+) -> Deadline {
+    let Some(deadline) = deadline else {
+        return Deadline::Open;
+    };
+    match read() {
+        Ok(now) if now.0 >= deadline.0 => Deadline::Passed,
+        Ok(_) => Deadline::Open,
+        Err(_) => Deadline::ReadFailed,
+    }
+}
+
+/// Whether the thread-mode wait ends, and with what, given what one pass saw.
+///
+/// A notification or a changed word gives [`WaitResult::Returned`], before
+/// anything else. Otherwise a passed deadline gives [`WaitResult::TimedOut`],
+/// and a failed read gives [`WaitResult::Returned`]: the wait does not sleep on
+/// an unknown time, and its caller rechecks. `None`: keep waiting.
+pub(crate) fn wait_end(notified: bool, changed: bool, deadline: Deadline) -> Option<WaitResult> {
+    if notified || changed {
+        return Some(WaitResult::Returned);
+    }
+    match deadline {
+        Deadline::Open => None,
+        Deadline::Passed => Some(WaitResult::TimedOut),
+        Deadline::ReadFailed => Some(WaitResult::Returned),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{m7_ticks_to_ns, read, rv32_ticks_to_ns, unix_time_ms};
-    use crate::platform::{ClockError, Monotonic};
+    use super::{
+        deadline, m7_ticks_to_ns, read, rv32_ticks_to_ns, unix_time_ms, wait_end, Deadline,
+    };
+    use crate::platform::{ClockError, Monotonic, WaitResult};
     use core::cell::Cell;
 
     // The bodies these functions replace, or sit beside, kept here as the
@@ -215,5 +262,44 @@ mod tests {
             unix_time_ms(Ok(Monotonic(u64::MAX)), Some(u64::MAX), 0),
             None
         );
+    }
+
+    #[test]
+    fn the_wait_reads_only_with_a_deadline_and_a_failed_read_ends_it() {
+        let reads = Cell::new(0_u32);
+        let count = |result: Result<Monotonic, ClockError>| {
+            reads.set(reads.get() + 1);
+            result
+        };
+        assert_eq!(
+            deadline(None, || count(Err(ClockError::SteppedBack))),
+            Deadline::Open
+        );
+        assert_eq!(reads.get(), 0);
+        let d = Some(Monotonic(100));
+        assert_eq!(deadline(d, || count(Ok(Monotonic(99)))), Deadline::Open);
+        assert_eq!(deadline(d, || count(Ok(Monotonic(100)))), Deadline::Passed);
+        assert_eq!(deadline(d, || count(Ok(Monotonic(101)))), Deadline::Passed);
+        assert_eq!(
+            deadline(d, || count(Err(ClockError::OutOfRange))),
+            Deadline::ReadFailed
+        );
+        assert_eq!(reads.get(), 4);
+
+        // A failed read ends the wait as Returned; a notification or a change
+        // still wins over everything, and a passed deadline still times out.
+        assert_eq!(
+            wait_end(false, false, Deadline::ReadFailed),
+            Some(WaitResult::Returned)
+        );
+        assert_eq!(wait_end(false, false, Deadline::Open), None);
+        assert_eq!(
+            wait_end(false, false, Deadline::Passed),
+            Some(WaitResult::TimedOut)
+        );
+        for check in [Deadline::Open, Deadline::Passed, Deadline::ReadFailed] {
+            assert_eq!(wait_end(true, false, check), Some(WaitResult::Returned));
+            assert_eq!(wait_end(false, true, check), Some(WaitResult::Returned));
+        }
     }
 }

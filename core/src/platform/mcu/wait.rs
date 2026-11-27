@@ -1,5 +1,5 @@
 //! Synchronous stack wait registrations. No public guard or borrowed callback.
-use super::{device, Exclusion, Monotonic, Native, Platform, WaitResult};
+use super::{decision, device, Exclusion, Monotonic, Native, Platform, WaitResult};
 use crate::platform::atomic::{AtomicPtr, AtomicU32, Ordering};
 use core::cell::UnsafeCell;
 
@@ -54,6 +54,9 @@ pub(super) fn wait(word: &AtomicU32, expected: u32, deadline: Option<Monotonic>)
     let p = frame.get();
     // frame stays at this stack address until explicit unlink. No public guard
     // can be forgotten and no callback can unwind this function while linked.
+    // Set when the deadline recheck before sleeping fails to read the clock:
+    // the next pass then ends the wait as Returned without sleeping.
+    let mut read_failed = false;
     {
         let gate = Exclusion::new();
         let _guard = gate.enter();
@@ -69,18 +72,26 @@ pub(super) fn wait(word: &AtomicU32, expected: u32, deadline: Option<Monotonic>)
         // exclude every other accessor; the field is copied, no borrow escapes.
         let notified = unsafe { (*p).notified };
         let changed = word.load(Ordering::Acquire) != expected;
-        let expired = deadline.is_some_and(|d| Native.now().0 >= d.0);
-        if notified || changed || expired {
-            // SAFETY: p was linked above, never unlinked, frame not moved, mask
-            // held; all temporary raw field reads ended before removing it.
+        // The backend's own read. A failed read, here or at the recheck
+        // below, ends the wait as Returned: no sleep on an unknown time.
+        let check = if read_failed {
+            decision::Deadline::ReadFailed
+        } else {
+            decision::deadline(deadline, || Native.try_now())
+        };
+        if let Some(result) = decision::wait_end(notified, changed, check) {
+            // SAFETY: unlink's precondition holds on every path that reaches
+            // this one call, a failed read's included. The mask is held: guard
+            // was entered at the top of this pass and is dropped only below.
+            // p is linked and live: it was linked once before the loop, this
+            // call, which returns at once, is the only unlink, and frame is
+            // this function's local, never moved. No frame reference is
+            // live: the copied read of notified above has ended, and neither
+            // the clock read nor the decision touches the frame.
             unsafe { unlink(p) };
             super::rearm();
             drop(guard);
-            return if notified || changed {
-                WaitResult::Returned
-            } else {
-                WaitResult::TimedOut
-            };
+            return result;
         }
         super::rearm();
         // No Rust reference into frame/list exists while hardware wakes us.
@@ -90,9 +101,18 @@ pub(super) fn wait(word: &AtomicU32, expected: u32, deadline: Option<Monotonic>)
         // The deadline can pass between the first check and rearm's clock
         // sample; an elapsed waiter is excluded from alarm selection. Recheck
         // here so that exclusion cannot turn a finite wait into an infinite one.
-        if deadline.is_some_and(|d| Native.now().0 >= d.0) {
-            drop(guard);
-            continue;
+        // A failed read here does not sleep either: the next pass ends the wait.
+        match decision::deadline(deadline, || Native.try_now()) {
+            decision::Deadline::Open => {}
+            decision::Deadline::Passed => {
+                drop(guard);
+                continue;
+            }
+            decision::Deadline::ReadFailed => {
+                read_failed = true;
+                drop(guard);
+                continue;
+            }
         }
         device::sleep();
         drop(guard);
