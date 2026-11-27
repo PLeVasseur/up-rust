@@ -129,7 +129,11 @@ failure it reports:
   next wait (on the worker, in the runtime wait and in the MCU backend's
   dispatch), with the transport's guard, and the POSIX deadline worker's park
   loop, with the backend's guard (see "Waits recheck the time and can report a
-  failed clock" below).
+  failed clock" below);
+* in setup, through a `MonotonicGuard`: the read that starts each monitored
+  route's first deadline gap, with the transport's guard, and the POSIX deadline
+  worker's readiness wait, with the backend's guard (see "Setup is refused when
+  a clock read it needs fails" below).
 
 A route whose read fails or steps back in a pass of the deadline service is
 not serviced in that pass: no deadline check is made for it on an unknown
@@ -143,12 +147,74 @@ this way has its calls neither checked nor expired in that pass; they end when
 a later pass reads the clock, or by the call's own poll. Planning a wait on a
 failed or stepped-back read gives no service time, never an immediate pass.
 
-Every other SDK read of the monotonic clock, such as the start and completion
-reads of a pass (which decide nothing for a route), RPC deadlines, the receive
-path's deadline check and the setup reads, still calls `now()`, so a failure
-there is not acted on yet. Later steps move those reads and are
+A pass of the deadline service no longer takes a start reading, and its
+completion reading, which decides nothing, is taken through the transport's
+guard too. Every other SDK read of the monotonic clock, such as RPC deadlines,
+the receive path's deadline check, a route's setup and the one reading that
+setup takes for a transport with no monitored route, still calls `now()`, so a
+failure there is not acted on yet. Later steps move those reads and are
 described here when they land. At the final step, move the body of `try_now`
 into `now`, delete `try_now`, and handle the `Result` wherever you call `now()`.
+
+# Setup is refused when a clock read it needs fails
+
+This concerns code that matches on `StartupError` (from `up_rust::two_mode`, or
+`up-rust-core`'s `transport` module) or that enters runtime mode on a platform
+whose monotonic clock read can fail. The platform contract makes a failed
+clock read fail closed, and says that an operation whose contract requires no
+clock reading is not refused for an unreadable clock. This step applies that
+to the reads setup takes.
+
+Added:
+
+* `StartupError::ClockUnavailable { operation: &'static str, failure:
+  Option<ClockFailure> }`: setup needed a clock reading and the read failed, so
+  setup is refused. `operation` names the read. `failure` is why the monotonic
+  clock could not be used (`ClockFailure::Read` for a failed read,
+  `ClockFailure::SteppedBack` for a reading earlier than one already held); it
+  is `None` when the clock that could not be read is the wall clock. Its
+  `code()` is `UCode::Unavailable`. `StartupError` is `#[non_exhaustive]`, so a
+  match that compiled before still compiles; its wildcard arm now also receives
+  this refusal. A caller that reports refusals by kind can name it:
+
+```diff
+ use up_rust::two_mode::StartupError;
+
+ fn kind(error: &StartupError) -> &'static str {
+     match error {
+         StartupError::Memory(_) => "startup memory",
+         StartupError::DeadlineTiming { .. } | StartupError::DeadlineWorker { .. } => {
+             "deadline service"
+         }
++        // A clock read that setup needed failed: the platform, not the
++        // configuration.
++        StartupError::ClockUnavailable { .. } => "clock",
+         _ => "configuration",
+     }
+ }
+```
+
+When setup is now refused with it, on a failed or stepped-back read only:
+
+* Arming a monitored route's deadline monitor at runtime entry
+  (`TransportSetup::enter_runtime`). The read that starts each monitored
+  route's first deadline gap is taken through the transport's guard, one per
+  monitored route, and all of them are taken before any monitor is published.
+  If one fails, entry is refused, no route of the refused setup has a published
+  monitor, and the prepared deadline worker is cancelled, as on the other
+  refusals of entry. With a clock that reads, each monitored route's first gap
+  starts from its own reading, as before. A native setup with a monitored route
+  is still refused earlier, for its missing timing qualification.
+* Preparing the POSIX deadline worker. The wait for the created worker to
+  report itself ready times each wait from a reading through the backend's
+  guard. If that read fails, the worker is cancelled and joined, as when its
+  initialization fails, and preparation is refused.
+
+A transport with no monitored route is not refused for an unreadable monotonic
+clock: runtime entry makes no read through `try_now` for it. It still takes
+one `now()` reading, which decides nothing; a later step removes it. The wall
+clock check at entry is unchanged: it still refuses with
+`StartupError::InvalidConfig`.
 
 # Waits recheck the time and can report a failed clock
 
