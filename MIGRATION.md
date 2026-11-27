@@ -134,7 +134,11 @@ failure it reports:
 * in setup, through a `MonotonicGuard`: the read that starts each monitored
   route's first deadline gap, with the transport's guard, and the POSIX deadline
   worker's readiness wait, with the backend's guard (see "Setup is refused when
-  a clock read it needs fails" below).
+  a clock read it needs fails" below);
+* for an RPC call, through the transport's guard: the read that sets the call's
+  deadline when it starts, a poll's read, and the read when a response to it is
+  accepted (see "RPC calls end when their deadline clock cannot be read"
+  below).
 
 A route whose read fails or steps back in a pass of the deadline service is
 not serviced in that pass: no deadline check is made for it on an unknown
@@ -143,18 +147,23 @@ deadline service could not read the clock for a check of the route), and the
 transport's signal is notified, so a `TransportRuntime::wait` that is running
 that pass returns `SignalWait::Notified`. The deadline service is not notified,
 so a clock that keeps failing does not make it run again. The other routes of
-the pass are serviced with their own readings. For now, an RPC route skipped
-this way has its calls neither checked nor expired in that pass; they end when
-a later pass reads the clock, or by the call's own poll. Planning a wait on a
-failed or stepped-back read gives no service time, never an immediate pass.
+the pass are serviced with their own readings. The calls of an RPC client
+whose response route is skipped this way, and that are still waiting for a
+response, end in that pass as when their deadline passes (see "RPC calls end
+when their deadline clock cannot be read" below). Planning a wait on a failed
+or stepped-back read gives no service time, never an immediate pass.
 
 A pass of the deadline service takes no start reading, and its completion
 reading, which decides nothing, is taken through the transport's guard too,
-only when no route's read failed in the pass. Every other SDK read of the
-monotonic clock, such as RPC deadlines, the receive path's deadline check and a
-route's setup, still calls `now()`, so a failure there is not acted on yet. Later steps move those reads and are
-described here when they land. At the final step, move the body of `try_now`
-into `now`, delete `try_now`, and handle the `Result` wherever you call `now()`.
+only when no route's read failed in the pass. Outside the backends, the SDK's
+other reads of the monotonic clock still call `now()`, so a failure there is
+not acted on yet: the receive path's deadline check, the arrival sample that
+`RuntimePort::deliver` and `RuntimePort::deliver_frame` take, and
+`RuntimePort::arrival_now`. A route's setup reads no monotonic clock: it seeds
+its message IDs from the wall clock, and still uses 0 when that read fails.
+Later steps move those reads and are described here when they land. At the
+final step, move the body of `try_now` into `now`, delete `try_now`, and handle
+the `Result` wherever you call `now()`.
 
 # Setup is refused when a clock read it needs fails
 
@@ -309,6 +318,70 @@ backend then re-arms its alarm succeeds: a recovery and liveness difference,
 as for the worker. The POSIX worker's park loop reads the clock through the backend's
 guard after every return of its wait; a parked worker serves no route, so the
 reading decides nothing.
+
+# RPC calls end when their deadline clock cannot be read
+
+This concerns code that starts and polls RPC calls (`RpcClient::invoke`,
+`RpcClient::invoke_in_place` and `Call::try_response`, from `up_rust::two_mode`
+or `up-rust-core`'s `transport` module), and bindings that deliver responses
+to them (`RuntimePort::deliver`, `deliver_frame`, `deliver_after_arrival` and
+`deliver_frame_after_arrival`). The platform contract asks the SDK to end a
+still-pending bounded operation as expired when a read of the clock it depends
+on fails, to keep a result committed before, and not to refuse an operation
+whose contract requires no clock reading. This step applies that to an RPC
+call's deadline. No signature changes, and every outcome below is an existing
+value. With a clock that reads, every outcome is the one it was before.
+
+A call's deadline clock is the transport's monotonic clock, read through the
+transport's guard. Before, each of the reads below called `now()`, which cannot
+fail. On a failed read, or a reading earlier than one the transport's guard
+already holds:
+
+* Starting a call: `invoke` and `invoke_in_place` return
+  `Err(CallError::NotSent(SendError::ClockUnavailable))`. No call slot is
+  claimed, nothing is encoded or sent, and no counter of the client's routes
+  changes. `SendError::ClockUnavailable` here means that the call's deadline
+  clock could not be read; its own documentation and message still name the
+  wall clock.
+* Polling a call: `try_response`, on either form, still returns a response that
+  was complete before the read. Otherwise the call ends: `Err(CallError::TimedOut)`,
+  then and on every later poll.
+* A pass of the deadline service: the pass takes one reading for the client's
+  response route, and every call of the client that is still waiting for a
+  response depends on it. When that read fails, each of those calls ends in the
+  pass, as when its deadline passes, and its next poll returns
+  `Err(CallError::TimedOut)`.
+* A response: its delivery reads the call's deadline clock when it accepts the
+  response. If that read fails, the response is refused with
+  `ReceiveError::NoMatchingCall` and counted under the response route's
+  `refused`, as an unmatched response is, and the one call it would have
+  completed ends: that call's poll returns `Err(CallError::TimedOut)`. Other
+  calls are not changed. On a good read nothing else changes: the reading is
+  not compared with the call's deadline.
+
+A call ended this way stays ended when the clock reads again: a later response
+to it is refused with `ReceiveError::NoMatchingCall`. Nothing else that reads
+no clock is refused for it; for example, a frame whose time-to-live is 0 is
+still received while both clocks fail.
+
+A caller that matches on the refusal to start a call can name the new case:
+
+```diff
+ use up_rust::two_mode::{CallError, SendError};
+
+ match client.invoke(&request) {
+     Ok(call) => pending.push(call),
+     Err(CallError::SlotsExhausted) => retry_later(),
++    // The call's deadline clock could not be read: nothing was sent.
++    Err(CallError::NotSent(SendError::ClockUnavailable)) => report_clock(),
+     Err(error) => return Err(error),
+ }
+```
+
+`CallError::TimedOut` from a poll now also covers a call whose deadline clock
+could not be read; a caller cannot tell the two apart from the error. A caller
+that starts a new call on `TimedOut` gets `NotSent(SendError::ClockUnavailable)`
+while the clock still fails, and should not retry that at once.
 
 # Migrating from 0.9 to 0.10
 
