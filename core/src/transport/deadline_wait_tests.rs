@@ -24,6 +24,7 @@ extern crate std;
 use super::{
     PublishedLifetimePolicy, RuntimeCore, TransportRuntime, TransportSetup, TransportShared,
 };
+use crate::communication::{two_mode::Subscriber, LocalUriProvider};
 use crate::memory::{StartupMemory, StartupRegion};
 use crate::platform::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use crate::platform::fault::{FaultPlatform, WaitStep, UNTIL_CLEARED};
@@ -32,8 +33,11 @@ use crate::platform::{
 };
 use crate::signal::{Signal, SignalWait};
 use crate::transport::deadline_monitor::WaitRequest;
-use crate::transport::tests::NullHandoff;
+use crate::transport::inbound::{InboundDispatch, RxCommon};
+use crate::transport::report::{Counters, RouteId, RouteReport};
+use crate::transport::tests::{NullHandoff, TestUri, TestWire};
 use crate::transport::DeadlineServiceEntry;
+use crate::transport::{BindingRoute, InboundFrame, ReceiveError};
 use core::time::Duration;
 use std::sync::OnceLock;
 
@@ -540,6 +544,73 @@ fn a_notification_during_the_runtime_wait_is_notified() {
     R.assert_script_spent();
 }
 
+#[test]
+fn the_runtime_wait_runs_a_pass_after_an_inner_notification_before_it_returns() {
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<REGION> = StartupRegion::new();
+    let f = fixture(&R, &M);
+    let runtime = TransportRuntime { core: f.core };
+    R.script(&[WaitStep::Notify]);
+    assert_eq!(
+        runtime.wait_checked(runtime.wait_token(), TIMEOUT),
+        Ok(SignalWait::Notified)
+    );
+    assert_eq!(R.waits(), 1);
+    // After the inner wait the helper reads through the guard (`try_now`);
+    // only a service pass reads `now`: its start and its completion, as the
+    // fixture has no route. So the two `now` calls after the wait are the
+    // pass that follows the notification.
+    let at_wait = R.now_calls_at_wait.first().unwrap().load(Ordering::SeqCst);
+    assert_eq!(R.now_calls.load(Ordering::SeqCst), at_wait + 2);
+    R.assert_script_spent();
+}
+
+#[test]
+fn the_runtime_wait_ends_on_a_clock_failed_plan() {
+    use crate::transport::deadline_service::wait_on_plan;
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<REGION> = StartupRegion::new();
+    let f = fixture(&R, &M);
+    let shared = f.core.shared;
+    let signal = shared.signal();
+    let guard = shared.clock_guard();
+    let token = signal.token();
+    let stepped = ClockFailure::SteppedBack {
+        held: Monotonic(2_000),
+        read: Monotonic(START_NS),
+    };
+    // The plan's own cause, as it is: no wait, no read, no pass.
+    for cause in [READ_FAILED, stepped] {
+        assert_eq!(
+            wait_on_plan(
+                f.core,
+                0,
+                signal,
+                guard,
+                token,
+                WaitRequest::ClockFailed { cause }
+            ),
+            Some(Err(cause))
+        );
+    }
+    // A notification seen then still takes precedence.
+    f.core.notify();
+    assert_eq!(
+        wait_on_plan(
+            f.core,
+            0,
+            signal,
+            guard,
+            token,
+            WaitRequest::ClockFailed { cause: stepped }
+        ),
+        Some(Ok(SignalWait::Notified))
+    );
+    assert_eq!(R.waits(), 0);
+    assert_eq!(R.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(R.now_calls.load(Ordering::SeqCst), 0);
+}
+
 // ---- The worker ----
 
 /// Runs the worker on this thread over `steps`; the cycle after wait
@@ -729,6 +800,105 @@ fn a_stepped_back_read_in_the_workers_wait_is_kept() {
         Some(START_NS - STEP_NS + WaitRequest::CLOCK_FAILED_RETRY_NS)
     );
     assert!(!R.cycle_between(2));
+}
+
+/// A route whose call deadline is due at the first plan only: it forwards
+/// everything else to a real route and counts the plans that asked it.
+struct DueOnce {
+    inner: &'static dyn InboundDispatch,
+    plans: AtomicU32,
+}
+
+impl InboundDispatch for DueOnce {
+    fn common(&self) -> &RxCommon {
+        self.inner.common()
+    }
+    fn rpc_deadline(&self) -> Option<Monotonic> {
+        (self.plans.fetch_add(1, Ordering::SeqCst) == 0).then_some(Monotonic(0))
+    }
+    fn deliver(&'static self, frame: InboundFrame<'_>) -> Result<(), ReceiveError> {
+        self.inner.deliver(frame)
+    }
+    fn pull_limit(&self) -> usize {
+        self.inner.pull_limit()
+    }
+    fn binding_route(&self) -> BindingRoute {
+        self.inner.binding_route()
+    }
+    fn startup_check(&self) -> Result<(), crate::transport::error::StartupError> {
+        self.inner.startup_check()
+    }
+    fn report(&self) -> RouteReport {
+        self.inner.report()
+    }
+    fn counters(&self) -> &Counters {
+        self.inner.counters()
+    }
+    fn id(&self) -> RouteId {
+        self.inner.id()
+    }
+}
+
+#[test]
+fn a_due_route_starts_the_next_cycle_without_a_wait() {
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
+    let memory = M.claim().unwrap();
+    let setup = TransportSetup::handoff_on(&memory, &R.clock, NullHandoff).unwrap();
+    let _role = Subscriber::<u32>::on(&setup, TestUri(1).get_resource_uri(0x8001))
+        .wire(TestWire { fail_encode: false })
+        .build()
+        .unwrap();
+    // The worker's transport is on the recorder, as in `fixture`; its one
+    // route is the double over the subscriber's route. Everything is placed
+    // before entering runtime seals the memory.
+    let signal: &'static mut Signal = memory.place(Signal::new()).unwrap();
+    let shared: &'static TransportShared = memory
+        .place(TransportShared {
+            platform: &R,
+            platform_guard: R.monotonic_guard(),
+            own_guard: MonotonicGuard::new(),
+            signal: AtomicPtr::new(core::ptr::from_mut(signal)),
+            binding: setup.binding(),
+            lifetime_policy: PublishedLifetimePolicy::new(),
+            deadline_signal: Signal::new(),
+            deadline_cancelled: AtomicBool::new(false),
+        })
+        .unwrap();
+    assert!(R.shared.set(shared).is_ok());
+    let double_slot = memory
+        .place(core::mem::MaybeUninit::<DueOnce>::uninit())
+        .unwrap();
+    let rx_slot = memory
+        .place(core::mem::MaybeUninit::<[&'static dyn InboundDispatch; 1]>::uninit())
+        .unwrap();
+    let core_slot = memory
+        .place(core::mem::MaybeUninit::<RuntimeCore>::uninit())
+        .unwrap();
+    let runtime = setup.enter_runtime().unwrap();
+    let double: &'static DueOnce = double_slot.write(DueOnce {
+        inner: *runtime.core.rx.first().unwrap(),
+        plans: AtomicU32::new(0),
+    });
+    let rx: &'static [&'static dyn InboundDispatch] =
+        rx_slot.write([double as &'static dyn InboundDispatch]);
+    let core: &'static RuntimeCore = core_slot.write(RuntimeCore {
+        activation_sample_ns: 0,
+        id: 1,
+        binding: "due route fixture",
+        shared,
+        tx: &[],
+        rx,
+        waivers: &[],
+        reports: &[],
+    });
+    // Cycle 1 plans ServiceNow (the call deadline 0 is due) and the next
+    // cycle starts with no wait; cycle 2 plans Until(u64::MAX), wait 1. Its
+    // notification ends it, and cycle 3 is cancelled.
+    run_worker(&R, core, &[WaitStep::Notify], 1);
+    assert_eq!(double.plans.load(Ordering::SeqCst), 2);
+    assert_eq!(R.kinds(), [TIMED]);
+    assert_eq!(R.deadline(0), Some(u64::MAX));
 }
 
 // ---- The worker: the cycle's planning read ----

@@ -451,7 +451,7 @@ pub(crate) fn wait(
 ///   which `TransportRuntime::wait` maps to `TimedOut`.
 /// - `Until(due)`: the helper's wait until `due`, on the transport's signal
 ///   with the runtime wait's token.
-fn wait_on_plan(
+pub(super) fn wait_on_plan(
     core: &'static RuntimeCore,
     previous: u64,
     signal: &Signal,
