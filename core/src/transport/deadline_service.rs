@@ -181,8 +181,8 @@ impl DeadlineServiceEntry {
     ///
     /// - `Until(due)`: a wait until `due`;
     /// - `ServiceNow`: no wait; the next cycle starts at once;
-    /// - `ClockFailed { cause }` (the cycle's planning read failed or stepped
-    ///   back, or a kept failure, below): a wait until notified when the cause
+    /// - `ClockFailed { cause }` (a planning read of the cycle failed or
+    ///   stepped back, or a kept failure, below): a wait until notified when the cause
     ///   carries no reading, else until that reading plus the retry interval
     ///   (`WaitRequest::retry_at`). It is never treated as `ServiceNow`.
     ///
@@ -198,7 +198,8 @@ impl DeadlineServiceEntry {
     /// taken for a passed deadline.
     ///
     /// Why a clock that keeps failing does not make the worker spin: nothing in
-    /// a cycle notifies the deadline signal, so with no reading the untimed
+    /// a cycle notifies the deadline signal (a route whose read fails in the
+    /// pass notifies only the transport's signal), so with no reading the untimed
     /// wait blocks until a notification, and with a reading the wait lasts
     /// until the retry time by the platform's clock. So the worker wakes at
     /// most once per notification, per retry interval, or per return of the
@@ -302,7 +303,8 @@ pub(crate) fn cycle_in<const INTERRUPT: bool>(
     }
     // The planning read goes through the transport's guard. On a failed or
     // stepped-back read no wait is computed from an unknown time: the plan is
-    // `ClockFailed` with the cause, and `plan` is not called.
+    // `ClockFailed` with the cause, and `plan` is not called. `plan`'s own
+    // reads go through the guard too, with the same result.
     let next = match core.shared.clock_guard().read(core.shared.platform) {
         Ok(sampled) => plan(core, receipt.oldest_sample_ns, sampled.0, u64::MAX),
         Err(cause) => WaitRequest::ClockFailed { cause },
@@ -321,6 +323,14 @@ pub(crate) struct CompletedPass {
     // Retained complete-pass audit data, not another scheduler baseline.
     #[allow(dead_code)]
     pub(crate) previous_oldest_sample_ns: u64,
+    /// The cursor for the next plan, a lower bound on the reading at which
+    /// each route was last serviced. Where every route's guarded read
+    /// succeeded, the oldest of those readings, as before. A route whose read
+    /// failed was not serviced, so the cursor then goes no later than
+    /// `previous`, the cursor the pass was given: the smallest of `previous`
+    /// and the serviced routes' readings, and `previous` itself when no route
+    /// was serviced. No time is invented for a failed read. With no route,
+    /// the pass's start reading, as before.
     pub(crate) oldest_sample_ns: u64,
     #[allow(dead_code)]
     pub(crate) completed_ns: u64,
@@ -331,17 +341,38 @@ pub(crate) fn service_pass(core: &'static RuntimeCore, previous: u64) -> Complet
     service_pass_in::<false>(core, previous)
 }
 
+/// Each route's read goes through the transport's clock guard. A route whose
+/// read succeeds is serviced with its own reading, as before. A route whose
+/// read fails or steps back is not serviced in this pass: no deadline decision
+/// is made for it on an unknown time, and its `clock_failed` sink gets the
+/// cause instead. The start and completion reads are not guarded: neither
+/// decides anything for a route (the start reading is the cursor only when
+/// there is no route; the completion reading is audit data).
 fn service_pass_in<const INTERRUPT: bool>(
     core: &'static RuntimeCore,
     previous: u64,
 ) -> CompletedPass {
     let platform = core.shared.platform;
+    let guard = core.shared.clock_guard();
     let started = platform.now().0;
     let mut oldest = None::<u64>;
+    let mut skipped = false;
     let mut total = 0_usize;
     for route in core.rx {
         // Each check receives its ACTUAL sample, not the start of an earlier scan.
-        let sampled = platform.now();
+        let sampled = match guard.read(platform) {
+            Ok(sampled) => sampled,
+            Err(cause) => {
+                // Not serviced, and given no time: its deadline check is not
+                // made, and an RPC route's calls are neither checked nor
+                // expired in this pass. Those calls end when a later pass
+                // reads the clock, or by the call's own poll. The sink
+                // notifies only the transport's signal.
+                route.common().clock_failed(cause);
+                skipped = true;
+                continue;
+            }
+        };
         oldest = Some(oldest.map_or(sampled.0, |old| old.min(sampled.0)));
         let completed = route.service(sampled);
         total = total.saturating_add(completed);
@@ -350,29 +381,54 @@ fn service_pass_in<const INTERRUPT: bool>(
             route.wake_deferred();
         }
     }
+    // A skipped route was last serviced no earlier than `previous`, a lower
+    // bound the cursor keeps: it does not move past `previous` for it.
+    let oldest_sample_ns = match (oldest, skipped) {
+        (Some(oldest), false) => oldest,
+        (Some(oldest), true) => oldest.min(previous),
+        (None, true) => previous,
+        (None, false) => started,
+    };
     // No early return, partial pass, callback or caller can synthesize this record.
     CompletedPass {
         previous_oldest_sample_ns: previous,
-        oldest_sample_ns: oldest.unwrap_or(started),
+        oldest_sample_ns,
         completed_ns: platform.now().0,
         completed_items: total,
     }
 }
 
+/// Plans the next wait from the cursor `previous` and the reading `sampled`,
+/// with every route's read and the final read through the transport's clock
+/// guard. A failed or stepped-back read gives `ClockFailed` with its cause,
+/// never `ServiceNow`: nothing is due on an unknown time. So does a reading
+/// below `sampled` or `previous`, which the guard does not hold when the
+/// caller did not take them through it; the cause is then that step back.
 pub(crate) fn plan(
     core: &'static RuntimeCore,
     previous: u64,
     sampled: u64,
     caller_deadline: u64,
 ) -> WaitRequest {
+    let platform = core.shared.platform;
+    let guard = core.shared.clock_guard();
+    let held = sampled.max(previous);
     let mut due = caller_deadline;
     for route in core.rx {
         // Scan time, RPC inspection and concurrent changes are charged to J;
         // this fresh sample does not replace the completed-pass baseline.
-        let now = core.shared.platform.now().0;
-        if now < sampled || now < previous {
-            return WaitRequest::ServiceNow;
-        }
+        let now = match guard.read(platform) {
+            Ok(now) if now.0 < held => {
+                return WaitRequest::ClockFailed {
+                    cause: ClockFailure::SteppedBack {
+                        held: Monotonic(held),
+                        read: now,
+                    },
+                }
+            }
+            Ok(now) => now.0,
+            Err(cause) => return WaitRequest::ClockFailed { cause },
+        };
         if let Some(schedule) = route.deadline_schedule(previous, now) {
             match schedule.wait_request(now, due) {
                 WaitRequest::ServiceNow => return WaitRequest::ServiceNow,
@@ -386,10 +442,10 @@ pub(crate) fn plan(
             due = due.min(rpc.0);
         }
     }
-    if due <= core.shared.platform.now().0 {
-        WaitRequest::ServiceNow
-    } else {
-        WaitRequest::Until(due)
+    match guard.read(platform) {
+        Ok(now) if due <= now.0 => WaitRequest::ServiceNow,
+        Ok(_) => WaitRequest::Until(due),
+        Err(cause) => WaitRequest::ClockFailed { cause },
     }
 }
 

@@ -44,7 +44,7 @@ use super::wake::RouteWake;
 use crate::frame::header::{HeaderLimits, RxHeader};
 use crate::payload::loan::borrow_checked;
 use crate::payload::stable::StablePayload;
-use crate::platform::Monotonic;
+use crate::platform::{ClockFailure, Monotonic};
 use crate::uattributes::UMessageType;
 use crate::uri::UUri;
 use crate::wire::{Encoded, InPlace, RuntimeHeap, Wire, WireError, WireMode, WirePayloadIdentity};
@@ -374,6 +374,28 @@ impl RxCommon {
         // Wake only after the protected record borrow has ended. Platform and
         // binding callbacks never execute inside the metadata exclusion interval.
         self.shared.notify_deadline_service();
+        self.shared.notify();
+    }
+
+    /// The deadline service's read of the clock for this route failed or
+    /// stepped back (`cause`), so this route's deadline check is not made on
+    /// an unknown time. Latches the route's sticky `missing_sample` health
+    /// fact through its monitor, as a missing arrival sample does (a route
+    /// without a monitor latches nothing), and notifies the transport's
+    /// signal, so that the route's waiters recheck and can read that fact.
+    ///
+    /// It never notifies the deadline service's signal, inside a pass or
+    /// outside one: inside a pass the deadline service is the code that is
+    /// running, and it plans on the failure itself, so a notification would
+    /// only make it run again, and a clock that keeps failing would keep it
+    /// running.
+    pub(crate) fn clock_failed(&self, cause: ClockFailure) {
+        self.monitor.sample_missing();
+        // The cause ends here. The route's record holds the sticky health
+        // fact only, not why the read failed; this is the one place where a
+        // count or report of the failure can take it.
+        let _ = cause;
+        // After the record's borrow has ended, as for the sinks above.
         self.shared.notify();
     }
 

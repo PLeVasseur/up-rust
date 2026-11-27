@@ -423,8 +423,9 @@ fn a_notification_racing_a_failed_read_after_a_return_is_notified() {
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
     let runtime = TransportRuntime { core: f.core };
-    // Reads: 1 start, 2 recheck, 3 after the return (fails); then 4, 5, 6.
-    R.fail_reads.store(0b100_100, Ordering::SeqCst);
+    // Reads: 1 start, 2 recheck, 3 planning's final read, 4 after the return
+    // (fails); then 5, 6, 7, 8.
+    R.fail_reads.store(0b1000_1000, Ordering::SeqCst);
     R.script(&[WaitStep::Notify]);
     assert_eq!(
         runtime.wait(runtime.wait_token(), TIMEOUT),
@@ -737,10 +738,10 @@ fn a_failure_reported_with_a_notification_is_kept() {
     static R: Recorder = Recorder::new();
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
-    // The worker's first read is cycle 1's planning read; its second is the
-    // helper's, after wait 1's return: it fails, with the epoch moved
-    // (Notified with Unknown).
-    R.fail_reads.store(0b10, Ordering::SeqCst);
+    // The worker's first read is cycle 1's planning read, its second the
+    // plan's final read; its third is the helper's, after wait 1's return: it
+    // fails, with the epoch moved (Notified with Unknown).
+    R.fail_reads.store(0b100, Ordering::SeqCst);
     run_worker(
         &R,
         f.core,
@@ -926,11 +927,12 @@ fn a_stepped_back_planning_read_plans_the_timed_retry_from_its_reading() {
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
     // Read 1, cycle 1's planning read, holds 1_000 in the transport's own
-    // guard; read 2 is the helper's after wait 1's notified return. Before
-    // read 3, cycle 2's planning read, the clock steps back to 500: the plan
-    // is ClockFailed from that cause, so wait 2 lasts until 500 plus the
-    // retry interval, whatever the cycle would have planned.
-    R.step_reads.store(0b100, Ordering::SeqCst);
+    // guard; read 2 is the plan's final read and read 3 the helper's after
+    // wait 1's notified return. Before read 4, cycle 2's planning read, the
+    // clock steps back to 500: the plan is ClockFailed from that cause, so
+    // wait 2 lasts until 500 plus the retry interval, whatever the cycle
+    // would have planned.
+    R.step_reads.store(0b1000, Ordering::SeqCst);
     run_worker(&R, f.core, &[WaitStep::Notify, WaitStep::Notify], 2);
     assert_eq!(R.kinds(), [TIMED, TIMED]);
     assert_eq!(R.deadline(0), Some(u64::MAX));
@@ -955,8 +957,8 @@ fn native_wait_for_nonzero(word: &AtomicU32, within_ns: u64) -> bool {
 }
 
 /// The worker on a thread, over a recorder whose monotonic read fails from
-/// its second read on (the first is cycle 1's planning read, which plans the
-/// timed wait 1) and whose untimed waits are the native backend's (Linux futex, macOS
+/// its third read on (the first two are cycle 1's planning reads, which plan
+/// the timed wait 1) and whose untimed waits are the native backend's (Linux futex, macOS
 /// `os_sync_wait_on_address`), bounded by `BACKSTOP_NS`. On this backend, with
 /// no notification, its one untimed wait stays blocked: over a 100 ms window
 /// no further backend wait begins. Ordering does not rest on a sleep: the test
@@ -971,9 +973,9 @@ fn a_worker_that_saw_a_failed_read_blocks_in_one_untimed_native_wait() {
     static DONE: AtomicU32 = AtomicU32::new(0);
     let f = fixture(&R, &M);
     let core = f.core;
-    // Every read but the first fails (the recorder's mask covers the first 64
-    // reads; this test makes four).
-    R.fail_reads.store(!0b1, Ordering::SeqCst);
+    // Every read but cycle 1's two fails (the recorder's mask covers the
+    // first 64 reads; this test makes five).
+    R.fail_reads.store(!0b11, Ordering::SeqCst);
     // Wait 1, timed, returns at once; the read after it fails.
     R.script(&[WaitStep::Spurious]);
     let worker = std::thread::spawn(move || {
