@@ -10,6 +10,10 @@
 //! a monitored route cannot be built today. A double records each `service`
 //! call and its reading. `Recorder::reads` counts the guarded reads; the
 //! pass's start and completion reads are `now` calls and are not among them.
+//!
+//! The arming tests at the end drive `PreparedTiming::arm` over the same
+//! doubles with their monitors placed and unpublished, on [`Ticking`], a
+//! clock whose every guarded read has its own time.
 
 extern crate std;
 
@@ -22,10 +26,14 @@ use crate::frame::header::HeaderLimits;
 use crate::memory::{StartupMemory, StartupRegion};
 use crate::platform::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use crate::platform::fault::{FaultPlatform, UNTIL_CLEARED};
-use crate::platform::{ClockFailure, Monotonic, MonotonicGuard, Platform, NATIVE};
+use crate::platform::{
+    ClockError, ClockFailure, Monotonic, MonotonicGuard, Platform, WaitResult, NATIVE,
+};
 use crate::signal::{Signal, SignalWait};
 use crate::transport::deadline_monitor::{MonitorConfig, WaitRequest};
-use crate::transport::deadline_service::{cycle, cycle_in, plan, service_pass};
+use crate::transport::deadline_service::{
+    cycle, cycle_in, plan, service_pass, PreparedTiming, ARMING_READ,
+};
 use crate::transport::deadline_timing::{ArmedDeadline, DeadlineTimingReport};
 use crate::transport::error::StartupError;
 use crate::transport::inbound::{InboundDispatch, PeerTable, RxCommon};
@@ -123,6 +131,67 @@ impl Routed {
     }
 }
 
+/// Receive route `i` of a fixture: a [`Monitored`] double on `shared`, with
+/// no monitor published.
+fn double(
+    memory: &StartupMemory,
+    shared: &'static TransportShared,
+    clock: &'static FaultPlatform,
+    advance_ns: u64,
+    i: usize,
+) -> &'static Monitored {
+    let index = u16::try_from(i).unwrap();
+    let source = TestUri(1).get_resource_uri(0x8001 + index);
+    let name = memory
+        .place(RouteName {
+            direction: RouteDirection::Receive,
+            kind: Some(UMessageType::Publish),
+            source: source.clone(),
+            sink: None,
+        })
+        .unwrap();
+    let common = RxCommon::new(
+        name,
+        RouteId(u32::from(index)),
+        BindingRoute(u32::from(index)),
+        Some(UMessageType::Publish),
+        source,
+        None,
+        &[],
+        Envelope::NativeWholeFrame,
+        &[],
+        HeaderLimits { max_token_len: 0 },
+        PeerTable::new_in(memory, 1).unwrap(),
+        Qos::DEFAULT,
+        RuntimeHeap::None,
+        &[],
+        shared,
+    );
+    memory
+        .place(Monitored {
+            common,
+            services: AtomicU32::new(0),
+            serviced_at: AtomicU64::new(0),
+            clock,
+            advance_ns,
+        })
+        .unwrap()
+}
+
+/// A placed deadline monitor at origin 0, neither armed by setup nor published.
+fn unarmed(memory: &StartupMemory) -> &'static mut ArmedDeadline {
+    memory
+        .place(ArmedDeadline {
+            monitor: CoherentDeadline::try_new(
+                MonitorConfig::new(MONITOR_DEADLINE_NS, 0).unwrap(),
+                0,
+            )
+            .unwrap(),
+            report: DeadlineTimingReport::pending(None),
+        })
+        .unwrap()
+}
+
 fn routed(
     recorder: &'static Recorder,
     region: &'static StartupRegion<FIXTURE>,
@@ -145,53 +214,8 @@ fn routed(
         .unwrap();
     assert!(recorder.shared.set(shared).is_ok());
     let routes: [&'static Monitored; ROUTES] = core::array::from_fn(|i| {
-        let index = u16::try_from(i).unwrap();
-        let source = TestUri(1).get_resource_uri(0x8001 + index);
-        let name = memory
-            .place(RouteName {
-                direction: RouteDirection::Receive,
-                kind: Some(UMessageType::Publish),
-                source: source.clone(),
-                sink: None,
-            })
-            .unwrap();
-        let common = RxCommon::new(
-            name,
-            RouteId(u32::from(index)),
-            BindingRoute(u32::from(index)),
-            Some(UMessageType::Publish),
-            source,
-            None,
-            &[],
-            Envelope::NativeWholeFrame,
-            &[],
-            HeaderLimits { max_token_len: 0 },
-            PeerTable::new_in(&memory, 1).unwrap(),
-            Qos::DEFAULT,
-            RuntimeHeap::None,
-            &[],
-            shared,
-        );
-        let route: &'static Monitored = memory
-            .place(Monitored {
-                common,
-                services: AtomicU32::new(0),
-                serviced_at: AtomicU64::new(0),
-                clock: &recorder.clock,
-                advance_ns,
-            })
-            .unwrap();
-        let armed: &'static ArmedDeadline = memory
-            .place(ArmedDeadline {
-                monitor: CoherentDeadline::try_new(
-                    MonitorConfig::new(MONITOR_DEADLINE_NS, 0).unwrap(),
-                    0,
-                )
-                .unwrap(),
-                report: DeadlineTimingReport::pending(None),
-            })
-            .unwrap();
-        route.common.monitor.publish(armed).unwrap();
+        let route = double(&memory, shared, &recorder.clock, advance_ns, i);
+        route.common.monitor.publish(unarmed(&memory)).unwrap();
         route
     });
     let rx: &'static [&'static dyn InboundDispatch] = memory
@@ -527,4 +551,197 @@ fn a_route_read_failing_in_the_runtime_waits_own_pass_ends_it_as_notified() {
     assert_eq!(R.reads.load(Ordering::SeqCst), 4);
     assert_eq!(f.services(), [0, 1, 1]);
     assert_eq!(f.missing(), [true, false, false]);
+}
+
+// ---- Setup: arming ----
+
+/// How far each guarded read of [`Ticking`] moves its clock on.
+const TICK_NS: u64 = 100;
+
+/// The arming tests' clock. Guarded read `n` (1-based) reads
+/// `START_NS + n * TICK_NS`, so each read of a setup has its own time; the
+/// reads whose bit is set in `fail` (bit `n - 1`) fail. `now` is counted and
+/// reads `START_NS`. Waits and the wall clock are its `FaultPlatform`'s.
+struct Ticking {
+    base: FaultPlatform,
+    guard: Option<&'static MonotonicGuard>,
+    reads: AtomicU32,
+    now_calls: AtomicU32,
+    fail: AtomicU64,
+}
+
+impl Ticking {
+    const fn new(guard: Option<&'static MonotonicGuard>) -> Self {
+        Self {
+            base: FaultPlatform::new(START_NS, WALL_MS),
+            guard,
+            reads: AtomicU32::new(0),
+            now_calls: AtomicU32::new(0),
+            fail: AtomicU64::new(0),
+        }
+    }
+    fn reads(&self) -> u32 {
+        self.reads.load(Ordering::SeqCst)
+    }
+    fn now_calls(&self) -> u32 {
+        self.now_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl Platform for Ticking {
+    fn now(&self) -> Monotonic {
+        self.now_calls.fetch_add(1, Ordering::SeqCst);
+        self.base.now()
+    }
+    fn try_now(&self) -> Result<Monotonic, ClockError> {
+        let n = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.fail.load(Ordering::SeqCst) & 1_u64.checked_shl(n - 1).unwrap_or(0) != 0 {
+            return Err(ClockError::Os { code: -1 });
+        }
+        Ok(Monotonic(START_NS + u64::from(n) * TICK_NS))
+    }
+    fn unix_time_ms(&self) -> Option<u64> {
+        self.base.unix_time_ms()
+    }
+    fn wait(&self, word: &AtomicU32, expected: u32, deadline: Option<Monotonic>) -> WaitResult {
+        self.base.wait(word, expected, deadline)
+    }
+    fn wake_one(&self, _: &AtomicU32) {}
+    fn wake_all(&self, _: &AtomicU32) {}
+    fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
+        self.guard
+    }
+}
+
+/// A setup on `clock` with [`ROUTES`] monitored doubles, and its prepared
+/// timing: the doubles' monitors placed and not yet armed or published, as
+/// `PreparedTiming::prepare` leaves them, with no worker.
+struct Armable {
+    _memory: StartupMemory,
+    _setup: TransportSetup,
+    shared: &'static TransportShared,
+    routes: [&'static Monitored; ROUTES],
+}
+
+impl Armable {
+    /// Each route's published monitor's origin, `None` where none is published.
+    fn origins(&self) -> [Option<u64>; ROUTES] {
+        self.routes
+            .map(|route| route.common.monitor.report().map(|report| report.origin_ns))
+    }
+}
+
+fn armable(
+    clock: &'static Ticking,
+    region: &'static StartupRegion<FIXTURE>,
+) -> (Armable, PreparedTiming) {
+    let memory = region.claim().unwrap();
+    let setup = TransportSetup::handoff_on(&memory, &clock.base, NullHandoff).unwrap();
+    let signal: &'static mut Signal = memory.place(Signal::new()).unwrap();
+    let shared: &'static TransportShared = memory
+        .place(TransportShared {
+            platform: clock,
+            platform_guard: clock.monotonic_guard(),
+            own_guard: MonotonicGuard::new(),
+            signal: AtomicPtr::new(core::ptr::from_mut(signal)),
+            binding: setup.binding(),
+            lifetime_policy: PublishedLifetimePolicy::new(),
+            deadline_signal: Signal::new(),
+            deadline_cancelled: AtomicBool::new(false),
+        })
+        .unwrap();
+    let routes: [&'static Monitored; ROUTES] =
+        core::array::from_fn(|i| double(&memory, shared, &clock.base, 0, i));
+    let prepared = PreparedTiming::placed_for_test(
+        &memory,
+        ROUTES,
+        routes.map(|route| (route as &'static dyn InboundDispatch, unarmed(&memory))),
+    )
+    .unwrap();
+    let armable = Armable {
+        _memory: memory,
+        _setup: setup,
+        shared,
+        routes,
+    };
+    (armable, prepared)
+}
+
+#[test]
+fn arming_reads_once_per_monitored_route_and_starts_each_first_gap_at_its_own_reading() {
+    static C: Ticking = Ticking::new(None);
+    static M: StartupRegion<FIXTURE> = StartupRegion::new();
+    let (a, prepared) = armable(&C, &M);
+    let armed = prepared
+        .arm(a.shared)
+        .map(|(worker, sample)| (worker.is_none(), sample));
+    // The activation sample is the oldest arming reading, route 0's.
+    assert_eq!(armed, Ok((true, START_NS + TICK_NS)));
+    assert_eq!(C.reads(), 3);
+    assert_eq!(C.now_calls(), 0);
+    assert_eq!(
+        a.origins(),
+        [
+            Some(START_NS + TICK_NS),
+            Some(START_NS + 2 * TICK_NS),
+            Some(START_NS + 3 * TICK_NS)
+        ]
+    );
+}
+
+#[test]
+fn a_failed_arming_read_refuses_setup_with_its_cause_and_publishes_no_monitor() {
+    static C: Ticking = Ticking::new(None);
+    static M: StartupRegion<FIXTURE> = StartupRegion::new();
+    let (a, prepared) = armable(&C, &M);
+    // Route 0's read succeeds, route 1's fails.
+    C.fail.store(0b10, Ordering::SeqCst);
+    assert_eq!(
+        prepared.arm(a.shared).map(|_| ()),
+        Err(StartupError::ClockUnavailable {
+            operation: ARMING_READ,
+            failure: Some(READ_FAILED),
+        })
+    );
+    // No read after the failed one, and no monitor published: not route 0's,
+    // whose read succeeded, nor any other.
+    assert_eq!(C.reads(), 2);
+    assert_eq!(a.origins(), [None, None, None]);
+}
+
+#[test]
+fn a_stepped_back_arming_read_refuses_setup_with_the_step_back() {
+    static GUARD: MonotonicGuard = MonotonicGuard::new();
+    static AHEAD: FaultPlatform = FaultPlatform::new(1_000_000, WALL_MS);
+    static C: Ticking = Ticking::new(Some(&GUARD));
+    static M: StartupRegion<FIXTURE> = StartupRegion::new();
+    let (a, prepared) = armable(&C, &M);
+    // Another reader of the shared guard already holds a later reading.
+    assert_eq!(GUARD.read(&AHEAD), Ok(Monotonic(1_000_000)));
+    assert_eq!(
+        prepared.arm(a.shared).map(|_| ()),
+        Err(StartupError::ClockUnavailable {
+            operation: ARMING_READ,
+            failure: Some(ClockFailure::SteppedBack {
+                held: Monotonic(1_000_000),
+                read: Monotonic(START_NS + TICK_NS),
+            }),
+        })
+    );
+    assert_eq!(C.reads(), 1);
+    assert_eq!(a.origins(), [None, None, None]);
+}
+
+#[test]
+fn with_no_monitored_route_arming_takes_its_one_now_reading_as_before() {
+    static C: Ticking = Ticking::new(None);
+    static M: StartupRegion<FIXTURE> = StartupRegion::new();
+    let (a, _monitored) = armable(&C, &M);
+    let none = PreparedTiming::placed_for_test(&a._memory, 0, []).unwrap();
+    let armed = none
+        .arm(a.shared)
+        .map(|(worker, sample)| (worker.is_none(), sample));
+    assert_eq!(armed, Ok((true, START_NS)));
+    assert_eq!((C.reads(), C.now_calls()), (0, 1));
+    assert_eq!(a.origins(), [None, None, None]);
 }

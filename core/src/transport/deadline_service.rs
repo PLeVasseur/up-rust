@@ -13,7 +13,7 @@ use super::metadata::CoherentDeadline as DeadlineMonitor;
 use super::mode::RuntimeCore;
 use crate::memory::{FixedVec, StartupMemory};
 use crate::platform::atomic::Ordering;
-use crate::platform::{ClockFailure, Monotonic, MonotonicGuard, Platform, PlatformInit};
+use crate::platform::{ClockFailure, Monotonic, MonotonicGuard, PlatformInit};
 use crate::signal::{Signal, SignalWait, TimeVerdict, WaitOutcome, WaitToken};
 
 /// SDK-created view of the exact setup. No public constructor: safe platform
@@ -581,7 +581,7 @@ pub(crate) fn prepare_and_arm(
         tx,
         reports,
     )?;
-    prepared.arm(shared.platform)
+    prepared.arm(shared)
 }
 
 /// Builds and validates the exact service-route roster, before any external
@@ -666,13 +666,22 @@ struct PendingMonitor {
     value: &'static mut ArmedDeadline,
 }
 
+/// The setup read that starts a monitored route's first deadline gap, as a
+/// refusal names it.
+pub(crate) const ARMING_READ: &str = "the deadline monitor's arming clock read";
+
 pub(crate) struct PreparedTiming {
     worker: Option<StartupWorker>,
     pending: FixedVec<PendingMonitor>,
+    // The arming readings, one per pending monitor, in `pending`'s order.
+    // `None` exactly when no monitored route was found (no worker either);
+    // otherwise reserved with room for every pending monitor.
+    samples: Option<FixedVec<u64>>,
 }
 
 impl PreparedTiming {
-    /// Reserves ALL storage and obtains the actual worker before the first arm.
+    /// Reserves ALL storage and obtains the actual worker before the first arm,
+    /// including the table of arming readings.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
         memory: &StartupMemory,
@@ -693,6 +702,7 @@ impl PreparedTiming {
             return Ok(Self {
                 worker: None,
                 pending,
+                samples: None,
             });
         }
         let config =
@@ -719,28 +729,65 @@ impl PreparedTiming {
             Err(gap) => return Err(worker.service.refuse(gap)),
         };
         place_monitors(memory, rx, actual, config.requested_j_ns, j, &mut pending)?;
+        let samples = memory.fixed_vec::<u64>(pending.len())?;
         Ok(Self {
             worker: Some(worker),
             pending,
+            samples: Some(samples),
         })
     }
 
     /// Consumes setup-only exclusive owners; no shared-to-mutable cast or live
-    /// reset is used. Each `Platform::now` is an open safe callback, including
-    /// between publications: it may reenter, panic or stall. The current and
-    /// remaining monitors are still exclusively owned, already-published monitors
-    /// have permanent shared backing, and reentry cannot acquire this consumed
-    /// setup's unpublished CoreCell. Unwind may leak storage or withhold progress
-    /// but does not invalidate published references. Clock callback work is part
+    /// reset is used. Each clock read (`Platform::try_now` through the guard,
+    /// or `Platform::now`) is an open safe callback: it may reenter, panic or
+    /// stall. Every read comes before the first publication, while every
+    /// monitor is still exclusively owned, and reentry cannot acquire this
+    /// consumed setup's unpublished CoreCell. Unwind may leak storage or
+    /// withhold progress but does not invalidate published references, whose
+    /// backing is permanent and shared. Clock callback work is part
     /// of activation/J and R61 qualification; memory safety alone does not prove
     /// no allocation, no panic, timely activation or service progress.
+    ///
+    /// Each monitored route's first gap starts from its own arming reading, one
+    /// read through the transport's clock guard per monitored route. Every
+    /// arming read is taken first, in route order, before any monitor is armed
+    /// or published. A failed or stepped-back read refuses setup with
+    /// [`StartupError::ClockUnavailable`] naming [`ARMING_READ`] and the
+    /// cause: no monitor has then been armed or published, so no route of the
+    /// refused setup carries a monitor that no worker serves, and the prepared
+    /// worker is cancelled as on every other refusal (the initialization guard's
+    /// drop). Only when every read succeeded is each monitor armed at its own
+    /// reading and published, in route order. The activation sample is the
+    /// oldest arming reading.
+    ///
+    /// With no monitored route there is nothing to arm, and the activation
+    /// sample is one reading of `Platform::now`, as before.
     pub(crate) fn arm(
         self,
-        platform: &dyn Platform,
+        shared: &super::mode::TransportShared,
     ) -> Result<(Option<StartupWorker>, u64), StartupError> {
+        let platform = shared.platform;
+        let Self {
+            worker,
+            pending,
+            samples,
+        } = self;
+        let Some(mut samples) = samples else {
+            return Ok((worker, platform.now().0));
+        };
+        let guard = shared.clock_guard();
+        for _ in pending.as_slice() {
+            let sample =
+                guard
+                    .read(platform)
+                    .map_err(|failure| StartupError::ClockUnavailable {
+                        operation: ARMING_READ,
+                        failure: Some(failure),
+                    })?;
+            samples.push(sample.0)?;
+        }
         let mut oldest = None::<u64>;
-        for pending in self.pending {
-            let sample = platform.now().0;
+        for (pending, &sample) in pending.into_iter().zip(samples.as_slice()) {
             pending.value.monitor.arm(sample);
             oldest = Some(oldest.map_or(sample, |old| old.min(sample)));
             pending
@@ -750,6 +797,32 @@ impl PreparedTiming {
                 .publish(pending.value)
                 .map_err(timing::startup_error)?;
         }
-        Ok((self.worker, oldest.unwrap_or_else(|| platform.now().0)))
+        Ok((worker, oldest.unwrap_or_else(|| platform.now().0)))
+    }
+
+    /// A prepared setup with no worker whose `monitors` are placed, not yet
+    /// armed or published, each for the route it names, as `prepare` leaves
+    /// them. Test-only: a setup with a monitored route is not qualified today,
+    /// so `prepare` itself cannot be driven to `arm` with one.
+    #[cfg(test)]
+    pub(crate) fn placed_for_test(
+        memory: &StartupMemory,
+        count: usize,
+        monitors: impl IntoIterator<Item = (&'static dyn InboundDispatch, &'static mut ArmedDeadline)>,
+    ) -> Result<Self, StartupError> {
+        let mut pending = memory.fixed_vec::<PendingMonitor>(count)?;
+        for (route, value) in monitors {
+            pending.push(PendingMonitor { route, value })?;
+        }
+        let samples = if count == 0 {
+            None
+        } else {
+            Some(memory.fixed_vec::<u64>(count)?)
+        };
+        Ok(Self {
+            worker: None,
+            pending,
+            samples,
+        })
     }
 }
