@@ -3599,3 +3599,13 @@ mod custom_envelope_tests;
 #[cfg(test)]
 #[path = "mode_setup_tests.rs"]
 mod setup_entry_tests;
+
+// The runtime wait and the deadline worker on the wait helper (SL-06a), driven
+// by the fault-injected backend; one test also waits on the native backend.
+#[cfg(all(
+    test,
+    target_has_atomic = "64",
+    any(target_os = "linux", target_os = "macos")
+))]
+#[path = "deadline_wait_tests.rs"]
+mod deadline_wait_tests;
