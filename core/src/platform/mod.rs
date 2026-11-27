@@ -159,9 +159,9 @@ pub trait Platform: Sync {
     /// A backend returns `Err` for a failed read instead of panicking or
     /// substituting another time. The provided body returns `Ok(self.now())`,
     /// so it never reports a failure. Of the backends shipped with this crate,
-    /// Linux overrides it: a failed call gives [`ClockError::Os`] and a reading
-    /// that does not fit [`Monotonic`] gives [`ClockError::OutOfRange`]. The
-    /// other shipped backends do not override it yet.
+    /// Linux and QNX override it: a failed call gives [`ClockError::Os`] and a
+    /// reading that does not fit [`Monotonic`] gives [`ClockError::OutOfRange`].
+    /// The other shipped backends do not override it yet.
     ///
     /// This is a migration bridge: at the final migration `now` itself returns
     /// this `Result` and `try_now` is removed. A backend whose clock can fail
@@ -197,8 +197,8 @@ pub trait Platform: Sync {
     /// A backend whose values all read one clock can return one `static`
     /// [`MonotonicGuard`] here, so that every reader of that clock checks its
     /// readings against one high-water mark. The provided body returns `None`:
-    /// no shared guard. Of the backends shipped with this crate, Linux returns
-    /// its own static guard; the others do not override it yet.
+    /// no shared guard. Of the backends shipped with this crate, Linux and QNX
+    /// return their own static guard; the others do not override it yet.
     fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
         None
     }
@@ -258,11 +258,18 @@ pub trait PlatformInit: Sync {
 /// Converts a `timespec`-shaped monotonic reading to [`Monotonic`], refusing a
 /// reading that does not fit.
 ///
-/// For the backends whose clock call fills a `timespec` (Linux).
+/// Shared by the backends whose clock call fills a `timespec` (Linux, QNX).
 /// A negative field, nanoseconds of one second or more, or a total that
 /// overflows `u64` nanoseconds gives [`ClockError::OutOfRange`]. Checked
 /// arithmetic only: no wrap, no saturation, no panic.
-#[cfg(any(test, target_os = "linux", check_linux_backend))]
+#[cfg(any(
+    test,
+    target_os = "linux",
+    check_linux_backend,
+    target_os = "nto",
+    target_os = "qnx",
+    check_qnx_backend
+))]
 pub(crate) fn monotonic_from_timespec(tv_sec: i64, tv_nsec: i64) -> Result<Monotonic, ClockError> {
     const NANOS_PER_SECOND: u64 = 1_000_000_000;
     let seconds = u64::try_from(tv_sec).map_err(|_| ClockError::OutOfRange)?;

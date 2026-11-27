@@ -32,7 +32,10 @@ use crate::platform::atomic::{AtomicU32, Ordering};
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_long, c_void};
 
-use super::{Monotonic, Platform, PlatformError, PlatformInit, PlatformOp, WaitResult};
+use super::{
+    ClockError, Monotonic, MonotonicGuard, Platform, PlatformError, PlatformInit, PlatformOp,
+    WaitResult,
+};
 
 const CLOCK_REALTIME: c_int = 0;
 const CLOCK_MONOTONIC: c_int = 2;
@@ -130,6 +133,11 @@ pub struct Native;
 
 const _: () = assert!(!core::mem::needs_drop::<Native>());
 
+// The one guard over this backend's CLOCK_MONOTONIC. `const`-initialized: no
+// first-use state. Every Native value returns it, so every native read in the
+// process shares one mark.
+static GUARD: MonotonicGuard = MonotonicGuard::new();
+
 fn errno() -> c_int {
     // SAFETY: QNX's errno location for this thread, always valid.
     unsafe { *__get_errno_ptr() }
@@ -147,6 +155,27 @@ impl Platform for Native {
         let seconds = u64::try_from(ts.tv_sec).unwrap_or(0);
         let nanos = u64::try_from(ts.tv_nsec).unwrap_or(0);
         Monotonic(seconds.wrapping_mul(NANOS_PER_SECOND).wrapping_add(nanos))
+    }
+
+    /// Reads `CLOCK_MONOTONIC`. A failed call gives [`ClockError::Os`] with its
+    /// `errno`; a reading that does not fit [`Monotonic`] gives
+    /// [`ClockError::OutOfRange`]. Never a substitute time.
+    fn try_now(&self) -> Result<Monotonic, ClockError> {
+        let mut ts = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `clock_gettime` requires a valid clock id and a pointer to
+        // writable storage for one `timespec`. `CLOCK_MONOTONIC` is QNX's id
+        // for its monotonic clock. `&mut ts` points to a live, aligned,
+        // writable `Timespec`, this file's `#[repr(C)]` declaration of QNX's
+        // `timespec` (as the wall-clock read passes), and outlives the call.
+        // The result is checked: on failure `ts` is never used and the call's
+        // `errno` is reported.
+        if unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) } != 0 {
+            return Err(ClockError::Os { code: errno() });
+        }
+        super::monotonic_from_timespec(ts.tv_sec, ts.tv_nsec)
     }
 
     fn unix_time_ms(&self) -> Option<u64> {
@@ -215,6 +244,11 @@ impl Platform for Native {
             pthread_cond_broadcast(bucket.cond.get());
             pthread_mutex_unlock(bucket.mutex.get());
         }
+    }
+
+    /// This backend's one static guard: every native read in the process shares its mark.
+    fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
+        Some(&GUARD)
     }
 }
 
