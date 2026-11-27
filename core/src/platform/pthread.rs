@@ -10,7 +10,7 @@ use super::{
 };
 use crate::memory::StartupMemory;
 use crate::platform::atomic::Ordering;
-use crate::platform::{Native, Platform, PlatformInit};
+use crate::platform::{MonotonicGuard, Native, Platform, PlatformInit};
 use crate::transport::error::StartupError;
 use crate::transport::{DeadlineServiceEntry, TimingGap};
 use core::ffi::{c_int, c_long, c_void};
@@ -373,6 +373,10 @@ unsafe extern "C" fn worker_entry(arg: *mut c_void) -> *mut c_void {
     );
     control.ready.store(true, Ordering::Release);
     control.platform.wake_all(&control.command);
+    // The park loop's clock guard: the backend's shared guard (every shipped
+    // backend gives one), else one of this loop's own, kept across its waits.
+    let own_guard = MonotonicGuard::new();
+    let guard = control.platform.monotonic_guard().unwrap_or(&own_guard);
     loop {
         let command = control.command.load(Ordering::Acquire);
         if command == CANCEL_INITIALIZATION {
@@ -402,5 +406,12 @@ unsafe extern "C" fn worker_entry(arg: *mut c_void) -> *mut c_void {
             continue;
         }
         control.platform.wait(&control.command, command, None);
+        // After every return of the untimed wait, read the time through the
+        // guard, then recheck the command word at the top of the loop, as
+        // before. A parked worker serves no route (its work starts only at
+        // ACTIVE, and after a cancellation it parks for good), so nothing is
+        // due: a good reading only raises the guard's mark, and a failed or
+        // stepped-back one refuses nothing; the failure stays in the guard.
+        let _ = guard.read(control.platform);
     }
 }
