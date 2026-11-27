@@ -58,8 +58,10 @@ impl WaitRequest {
     ///
     /// A placeholder: whether a worker loop must retry on a finite deadline
     /// while its clock fails, and with what interval, is open for the deadline
-    /// package. Its duration equals that of the MCU backend's device-tick
-    /// retry (`CLOCK_HZ / 100` ticks, 10 ms), but it is not derived from it.
+    /// package. Its duration is about that of the MCU backend's device-tick
+    /// retry (`CLOCK_HZ / 100` ticks: exactly 10 ms on the Cortex-M7 model;
+    /// 327 ticks of a 32 768 Hz clock, about 9.98 ms, on the RISC-V model),
+    /// but it is not derived from it.
     pub(crate) const CLOCK_FAILED_RETRY_NS: u64 = 10_000_000;
 
     /// The reading a [`WaitRequest::ClockFailed`] plan retries from: the
