@@ -579,6 +579,61 @@ mod tests {
         }
     }
 
+    /// The text of `Native::try_now`'s body in `mcu.rs`, from the brace that
+    /// opens it to the brace that closes it. `None` unless the file has
+    /// exactly one `fn try_now(` and its braces balance.
+    fn try_now_body(source: &'static str) -> Option<&'static str> {
+        const SIGNATURE: &str = "fn try_now(";
+        if source.matches(SIGNATURE).count() != 1 {
+            return None;
+        }
+        let after = source.get(source.find(SIGNATURE)?..)?;
+        let open = after.find('{')?;
+        let mut depth = 0_usize;
+        for (at, c) in after.char_indices().skip_while(|&(at, _)| at < open) {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return after.get(open..=at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Pins source text, not behaviour. The MCU `Native::try_now` raises the
+    /// held value that `read` compares with, by one assignment inside its
+    /// `unsafe { BOOT.with(..) }` block; nothing else raises it on a good read.
+    /// No host test can run that block (it reads the device and the boot
+    /// cell), and it has run on no MCU or emulator, so this test reads
+    /// `mcu.rs` instead: the assignment appears in `try_now`'s body exactly
+    /// once, inside that block, after the successful-read decision
+    /// (`decision::read(..)?`) and before the reading is returned. Deleting
+    /// or moving the line fails it; it says nothing about what the line does.
+    #[test]
+    fn the_mcu_try_now_raises_the_held_value_once_after_a_successful_read() {
+        const RAISE: &str = "s.max_ns = reading.0;";
+        const DECISION: &str =
+            "let reading = decision::read(s.resources.is_some(), s.max_ns, device::try_now_ns)?;";
+        const BLOCK: &str = "BOOT.with(|s| {";
+        const RETURN: &str = "Ok(reading)";
+        let body = try_now_body(include_str!("../mcu.rs"));
+        assert!(body.is_some(), "one try_now with balanced braces");
+        let body = body.unwrap_or_default();
+        for text in [RAISE, DECISION, BLOCK, RETURN] {
+            assert_eq!(body.matches(text).count(), 1, "{text}");
+        }
+        // In this order: the unsafe block, the cell's closure, the decision,
+        // the raise, the return of the reading.
+        let at = ["unsafe {", BLOCK, DECISION, RAISE, RETURN].map(|text| body.find(text));
+        assert!(at.iter().all(Option::is_some));
+        assert!(at.iter().zip(at.iter().skip(1)).all(|(a, b)| a < b));
+    }
+
     #[test]
     fn repeated_failing_cycles_with_no_recorded_request_never_pend_and_arm_only_the_retry() {
         let causes = [

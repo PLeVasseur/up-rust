@@ -811,6 +811,40 @@ fn a_stepped_back_read_in_the_workers_wait_is_kept() {
     assert!(!R.cycle_between(2));
 }
 
+#[test]
+fn after_a_stepped_back_read_in_the_workers_wait_the_next_cycle_is_ordinary() {
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<REGION> = StartupRegion::new();
+    let f = fixture(&R, &M);
+    // As in the test above, up to wait 4: wait 2 steps the clock back to 500,
+    // the kept failure plans the timed retry (wait 3), the clock reaches
+    // 1_100 and the helper waits again (wait 4), which a notification ends.
+    // The cycle after it reads 1_100 and plans as before the step back:
+    // wait 5 is its timed wait until u64::MAX, and its notification ends the
+    // run at the next cycle.
+    run_worker(
+        &R,
+        f.core,
+        &[
+            WaitStep::Spurious,
+            WaitStep::StepBack { ns: STEP_NS },
+            WaitStep::Interrupted { elapsed_ns: 600 },
+            WaitStep::Notify,
+            WaitStep::Notify,
+        ],
+        5,
+    );
+    assert_eq!(R.kinds(), [TIMED, TIMED, TIMED, TIMED, TIMED]);
+    assert_eq!(
+        R.deadline(2),
+        Some(START_NS - STEP_NS + WaitRequest::CLOCK_FAILED_RETRY_NS)
+    );
+    assert!(!R.cycle_between(2));
+    assert!(R.cycle_between(3), "a cycle came after the retry's wait");
+    assert_eq!(R.deadline(4), Some(u64::MAX));
+    assert_eq!(R.clock.now(), Monotonic(START_NS - STEP_NS + 600));
+}
+
 /// A route whose call deadline is due at the first plan only: it forwards
 /// everything else to a real route and counts the plans that asked it.
 struct DueOnce {
