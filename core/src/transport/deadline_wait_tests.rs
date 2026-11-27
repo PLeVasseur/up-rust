@@ -663,9 +663,10 @@ fn a_failure_reported_with_a_notification_is_kept() {
     static R: Recorder = Recorder::new();
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
-    // The worker's first read is the helper's, after wait 1's return: it
-    // fails, with the epoch moved (Notified with Unknown).
-    R.fail_reads.store(0b1, Ordering::SeqCst);
+    // The worker's first read is cycle 1's planning read; its second is the
+    // helper's, after wait 1's return: it fails, with the epoch moved
+    // (Notified with Unknown).
+    R.fail_reads.store(0b10, Ordering::SeqCst);
     run_worker(
         &R,
         f.core,
@@ -730,6 +731,42 @@ fn a_stepped_back_read_in_the_workers_wait_is_kept() {
     assert!(!R.cycle_between(2));
 }
 
+// ---- The worker: the cycle's planning read ----
+
+#[test]
+fn a_failed_planning_read_plans_an_untimed_wait() {
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<REGION> = StartupRegion::new();
+    let f = fixture(&R, &M);
+    // Read 1, cycle 1's planning read, fails: no reading, so wait 1 is
+    // untimed. Its notified return reads well; cycle 2 plans the timed wait 2.
+    R.fail_reads.store(0b1, Ordering::SeqCst);
+    run_worker(&R, f.core, &[WaitStep::Notify, WaitStep::Notify], 2);
+    assert_eq!(R.kinds(), [UNTIMED, TIMED]);
+    assert_eq!(R.deadline(1), Some(u64::MAX));
+    assert!(R.cycle_between(0));
+}
+
+#[test]
+fn a_stepped_back_planning_read_plans_the_timed_retry_from_its_reading() {
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<REGION> = StartupRegion::new();
+    let f = fixture(&R, &M);
+    // Read 1, cycle 1's planning read, holds 1_000 in the transport's own
+    // guard; read 2 is the helper's after wait 1's notified return. Before
+    // read 3, cycle 2's planning read, the clock steps back to 500: the plan
+    // is ClockFailed from that cause, so wait 2 lasts until 500 plus the
+    // retry interval, whatever the cycle would have planned.
+    R.step_reads.store(0b100, Ordering::SeqCst);
+    run_worker(&R, f.core, &[WaitStep::Notify, WaitStep::Notify], 2);
+    assert_eq!(R.kinds(), [TIMED, TIMED]);
+    assert_eq!(R.deadline(0), Some(u64::MAX));
+    assert_eq!(
+        R.deadline(1),
+        Some(START_NS - STEP_NS + WaitRequest::CLOCK_FAILED_RETRY_NS)
+    );
+}
+
 /// Waits, bounded by `within_ns` of the native clock, until `word` is nonzero.
 fn native_wait_for_nonzero(word: &AtomicU32, within_ns: u64) -> bool {
     let end = NATIVE.now().saturating_add(within_ns);
@@ -744,8 +781,9 @@ fn native_wait_for_nonzero(word: &AtomicU32, within_ns: u64) -> bool {
     }
 }
 
-/// The worker on a thread, over a recorder whose monotonic read always fails
-/// and whose untimed waits are the native backend's (Linux futex, macOS
+/// The worker on a thread, over a recorder whose monotonic read fails from
+/// its second read on (the first is cycle 1's planning read, which plans the
+/// timed wait 1) and whose untimed waits are the native backend's (Linux futex, macOS
 /// `os_sync_wait_on_address`), bounded by `BACKSTOP_NS`. On this backend, with
 /// no notification, its one untimed wait stays blocked: over a 100 ms window
 /// no further backend wait begins. Ordering does not rest on a sleep: the test
@@ -760,7 +798,9 @@ fn a_worker_that_saw_a_failed_read_blocks_in_one_untimed_native_wait() {
     static DONE: AtomicU32 = AtomicU32::new(0);
     let f = fixture(&R, &M);
     let core = f.core;
-    R.clock.fail_monotonic(UNTIL_CLEARED);
+    // Every read but the first fails (the recorder's mask covers the first 64
+    // reads; this test makes four).
+    R.fail_reads.store(!0b1, Ordering::SeqCst);
     // Wait 1, timed, returns at once; the read after it fails.
     R.script(&[WaitStep::Spurious]);
     let worker = std::thread::spawn(move || {
@@ -791,5 +831,51 @@ fn a_worker_that_saw_a_failed_read_blocks_in_one_untimed_native_wait() {
     );
     worker.join().unwrap();
     assert_eq!(R.waits(), 2);
+    R.assert_script_spent();
+}
+
+/// The worker on a thread, over a recorder whose monotonic read always fails,
+/// so that cycle 1's planning read gives `ClockFailed` with no reading, and
+/// whose untimed waits are the native backend's, bounded by `BACKSTOP_NS`.
+/// Its first wait is untimed, and with no notification it stays blocked: over
+/// a 100 ms window no further backend wait begins (a spin would make
+/// thousands). Ordering does not rest on a sleep, as in the test above; the
+/// claim is for the native backend only. `cancel_deadline_service` notifies
+/// the deadline signal, which ends the wait, and the worker returns. Every
+/// wait in the test is bounded.
+#[test]
+fn a_worker_whose_clock_never_reads_blocks_in_one_untimed_native_wait() {
+    static R: Recorder = Recorder::on(FaultPlatform::new(START_NS, WALL_MS), true);
+    static M: StartupRegion<REGION> = StartupRegion::new();
+    static DONE: AtomicU32 = AtomicU32::new(0);
+    let f = fixture(&R, &M);
+    let core = f.core;
+    R.clock.fail_monotonic(UNTIL_CLEARED);
+    let worker = std::thread::spawn(move || {
+        DeadlineServiceEntry::new(core).run();
+        DONE.store(1, Ordering::SeqCst);
+        NATIVE.wake_all(&DONE);
+    });
+    assert!(
+        native_wait_for_nonzero(&R.untimed_entered, 10_000_000_000),
+        "the untimed wait began"
+    );
+    assert_eq!(R.waits(), 1);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(R.waits(), 1, "no further backend wait over the window");
+    assert_eq!(R.untimed_entered.load(Ordering::SeqCst), 1);
+    assert_eq!(R.kinds(), [UNTIMED]);
+    assert_eq!(
+        DONE.load(Ordering::SeqCst),
+        0,
+        "the worker is still waiting"
+    );
+    core.shared.cancel_deadline_service();
+    assert!(
+        native_wait_for_nonzero(&DONE, 10_000_000_000),
+        "the worker returned"
+    );
+    worker.join().unwrap();
+    assert_eq!(R.waits(), 1);
     R.assert_script_spent();
 }

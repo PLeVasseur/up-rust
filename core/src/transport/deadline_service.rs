@@ -300,11 +300,17 @@ pub(crate) fn cycle_in<const INTERRUPT: bool>(
     if core.shared.deadline_cancelled.load(Ordering::Acquire) {
         return None;
     }
-    let sampled = core.shared.platform.now().0;
+    // The planning read goes through the transport's guard. On a failed or
+    // stepped-back read no wait is computed from an unknown time: the plan is
+    // `ClockFailed` with the cause, and `plan` is not called.
+    let next = match core.shared.clock_guard().read(core.shared.platform) {
+        Ok(sampled) => plan(core, receipt.oldest_sample_ns, sampled.0, u64::MAX),
+        Err(cause) => WaitRequest::ClockFailed { cause },
+    };
     Some(ServiceCycle {
         oldest_sample_ns: receipt.oldest_sample_ns,
         token,
-        next: plan(core, receipt.oldest_sample_ns, sampled, u64::MAX),
+        next,
     })
 }
 
