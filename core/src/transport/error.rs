@@ -298,6 +298,21 @@ pub enum StartupError {
         /// Associated startup memory reservation failure, if any.
         memory: Option<memory::StartupError>,
     },
+    /// Setup needed a clock reading and the read failed, so setup is refused
+    /// rather than continued on a time that is not known.
+    ///
+    /// Returned where a setup step's contract requires a reading: the read
+    /// that starts a monitored route's first deadline gap, and the read that
+    /// times the native deadline worker's readiness wait. A setup step that
+    /// needs no reading is not refused for an unreadable clock.
+    ClockUnavailable {
+        /// The setup read that failed.
+        operation: &'static str,
+        /// Why the monotonic clock could not be used: the backend's failed
+        /// read, or a reading earlier than one the element already held. `None`
+        /// when the clock that could not be read is the wall clock.
+        failure: Option<crate::platform::ClockFailure>,
+    },
     /// Startup memory or a fixed table.
     Memory(memory::StartupError),
 }
@@ -404,6 +419,8 @@ impl fmt::Display for StartupError {
                 write!(f, "deadline admission: {gap:?}; cleanup: {cleanup_code:?}"),
             Self::DeadlineWorker { operation, code, attribute_cleanup, join_cleanup, memory } =>
                 write!(f, "deadline worker {operation}: {code}; attribute cleanup: {attribute_cleanup:?}; join cleanup: {join_cleanup:?}; memory: {memory:?}"),
+            Self::ClockUnavailable { operation, failure } =>
+                write!(f, "clock unavailable for {operation}; failure: {failure:?}"),
             Self::Memory(error) => write!(f, "{error}"),
         }
     }
@@ -416,6 +433,7 @@ impl StartupError {
         match self {
             Self::DeadlineTiming { .. } => UCode::FailedPrecondition,
             Self::DeadlineWorker { .. } => UCode::Internal,
+            Self::ClockUnavailable { .. } => UCode::Unavailable,
             Self::Memory(_) => UCode::ResourceExhausted,
             Self::WrongTransport
             | Self::Strict { .. }
