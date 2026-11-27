@@ -368,9 +368,12 @@ fn a_failed_recheck_read_ends_the_wait() {
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
     let runtime = TransportRuntime { core: f.core };
-    // Reads: 1 start, 2 the pass's completion read, 3 recheck (fails); 4
-    // start, 5 the pass's, 6 recheck (fails).
-    R.fail_reads.store(0b10_0100, Ordering::SeqCst);
+    // Reads: 1 start, 2 the pass's completion read (fails, which decides
+    // nothing), 3 recheck (fails); 4 start, 5 the pass's (fails), 6 recheck
+    // (fails). A wait that skipped its pass would read its recheck at 2 and
+    // end there, and the second wait's start read, 3, would fail: three reads
+    // in all, which the two counts below reject.
+    R.fail_reads.store(0b11_0110, Ordering::SeqCst);
     assert_eq!(
         runtime.wait(runtime.wait_token(), TIMEOUT),
         SignalWait::TimedOut
@@ -382,7 +385,7 @@ fn a_failed_recheck_read_ends_the_wait() {
     assert_eq!(R.reads.load(Ordering::SeqCst), 6);
     assert!(
         R.reads.load(Ordering::SeqCst) > 2 * 2,
-        "each wait ran its pass: a read beyond its start and its recheck"
+        "more than two guarded reads per wait: each wait's pass took its completion read"
     );
     assert_eq!(R.waits(), 0);
 }
