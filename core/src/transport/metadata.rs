@@ -23,7 +23,7 @@ pub(crate) use deadline::CoherentDeadline;
 // lifetime; gate is its sole access domain. Every data access uses this same
 // domain, and no protected reference escapes. Private fields prevent a safe
 // external caller from replacing the gate or accessing data independently.
-struct Leaf<T> {
+pub(crate) struct Leaf<T> {
     gate: Exclusion,
     // Safety invariant: this cell contains a live initialized T; every access
     // uses this Leaf's gate and obeys apply's no-reentry contract. No reference
@@ -33,7 +33,7 @@ struct Leaf<T> {
 impl<T> Leaf<T> {
     /// # Safety-usable invariant
     /// Stores this initialized T in a fresh exclusive domain; publishes no view.
-    const fn new(data: T) -> Self {
+    pub(crate) const fn new(data: T) -> Self {
         Self {
             gate: Exclusion::new(),
             data: UnsafeCell::new(data),
@@ -49,7 +49,7 @@ impl<T> Leaf<T> {
     /// Target callers must also contain no await, destructor, platform callback,
     /// or execution-context handoff; ordinary application code cannot call this
     /// private helper or obtain its guard. Host tests deliberately exercise stalls.
-    unsafe fn apply<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+    pub(crate) unsafe fn apply<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         let _guard = ProgressBackend::enter(&self.gate);
         // SAFETY: UnsafeCell::get and reference creation require initialized,
         // aligned live T with exclusive access for the borrow. LEAF supplies

@@ -24,10 +24,13 @@
 //! been compiled for or run on a real target (see `qnx.rs`).
 
 pub(crate) mod atomic;
+mod clock;
 pub mod context;
 pub(crate) mod exclusion;
 pub(crate) mod prepared;
 pub(crate) mod progress;
+
+pub use clock::{ClockError, ClockFailure, MonotonicGuard};
 
 #[cfg(any(
     up_rust_native32_model = "cortex-m7-an500",
@@ -145,6 +148,23 @@ pub trait Platform: Sync {
     /// The monotonic clock. Infallible by contract.
     fn now(&self) -> Monotonic;
 
+    /// The monotonic clock, as a read that reports failure.
+    ///
+    /// A backend returns `Err` for a failed read instead of panicking or
+    /// substituting another time. The provided body returns `Ok(self.now())`,
+    /// so it never reports a failure; no backend shipped with this crate
+    /// overrides it yet.
+    ///
+    /// This is a migration bridge: at the final migration `now` itself returns
+    /// this `Result` and `try_now` is removed. A backend whose clock can fail
+    /// overrides `try_now` now.
+    ///
+    /// # Errors
+    /// Returns the backend's [`ClockError`] when the clock cannot be read.
+    fn try_now(&self) -> Result<Monotonic, ClockError> {
+        Ok(self.now())
+    }
+
     /// The wall clock, in milliseconds since the Unix epoch, or `None` if it cannot be read.
     ///
     /// UUIDv7 timestamps and message TTLs are defined in wall time, so this clock
@@ -163,6 +183,16 @@ pub trait Platform: Sync {
 
     /// Wakes all waiters blocked on `word`.
     fn wake_all(&self, word: &AtomicU32);
+
+    /// The guard that every element read of this backend's monotonic clock shares.
+    ///
+    /// A backend whose values all read one clock can return one `static`
+    /// [`MonotonicGuard`] here, so that every reader of that clock checks its
+    /// readings against one high-water mark. The provided body returns `None`:
+    /// no shared guard. No backend shipped with this crate overrides it yet.
+    fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
+        None
+    }
 }
 
 /// What only initialization may ask of the platform.

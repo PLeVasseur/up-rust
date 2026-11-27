@@ -53,6 +53,9 @@ pub mod ids;
 #[doc(hidden)]
 pub mod local;
 mod metadata;
+// The monotonic guard keeps its mark in a Leaf where 64-bit atomics are absent.
+#[cfg(not(all(up_rust_native32_model = "host", target_has_atomic = "64")))]
+pub(crate) use metadata::Leaf;
 mod receive_budget;
 #[doc(hidden)]
 #[cfg(up_rust_test_hooks)]
