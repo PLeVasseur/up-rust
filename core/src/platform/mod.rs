@@ -158,8 +158,10 @@ pub trait Platform: Sync {
     ///
     /// A backend returns `Err` for a failed read instead of panicking or
     /// substituting another time. The provided body returns `Ok(self.now())`,
-    /// so it never reports a failure; no backend shipped with this crate
-    /// overrides it yet.
+    /// so it never reports a failure. Of the backends shipped with this crate,
+    /// Linux overrides it: a failed call gives [`ClockError::Os`] and a reading
+    /// that does not fit [`Monotonic`] gives [`ClockError::OutOfRange`]. The
+    /// other shipped backends do not override it yet.
     ///
     /// This is a migration bridge: at the final migration `now` itself returns
     /// this `Result` and `try_now` is removed. A backend whose clock can fail
@@ -195,7 +197,8 @@ pub trait Platform: Sync {
     /// A backend whose values all read one clock can return one `static`
     /// [`MonotonicGuard`] here, so that every reader of that clock checks its
     /// readings against one high-water mark. The provided body returns `None`:
-    /// no shared guard. No backend shipped with this crate overrides it yet.
+    /// no shared guard. Of the backends shipped with this crate, Linux returns
+    /// its own static guard; the others do not override it yet.
     fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
         None
     }
@@ -250,6 +253,28 @@ pub trait PlatformInit: Sync {
 
     /// The runtime face of this platform, handed to runtime values at the mode change.
     fn runtime(&'static self) -> &'static dyn Platform;
+}
+
+/// Converts a `timespec`-shaped monotonic reading to [`Monotonic`], refusing a
+/// reading that does not fit.
+///
+/// For the backends whose clock call fills a `timespec` (Linux).
+/// A negative field, nanoseconds of one second or more, or a total that
+/// overflows `u64` nanoseconds gives [`ClockError::OutOfRange`]. Checked
+/// arithmetic only: no wrap, no saturation, no panic.
+#[cfg(any(test, target_os = "linux", check_linux_backend))]
+pub(crate) fn monotonic_from_timespec(tv_sec: i64, tv_nsec: i64) -> Result<Monotonic, ClockError> {
+    const NANOS_PER_SECOND: u64 = 1_000_000_000;
+    let seconds = u64::try_from(tv_sec).map_err(|_| ClockError::OutOfRange)?;
+    let nanos = u64::try_from(tv_nsec).map_err(|_| ClockError::OutOfRange)?;
+    if nanos >= NANOS_PER_SECOND {
+        return Err(ClockError::OutOfRange);
+    }
+    seconds
+        .checked_mul(NANOS_PER_SECOND)
+        .and_then(|whole| whole.checked_add(nanos))
+        .map(Monotonic)
+        .ok_or(ClockError::OutOfRange)
 }
 
 /// Page size is checked in one place so backends stay small.
@@ -318,3 +343,66 @@ pub(crate) fn aligned_bounds(
     all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
 ))]
 pub(crate) mod deadline_atomic128;
+
+#[cfg(test)]
+mod tests {
+    use super::{monotonic_from_timespec, ClockError, Monotonic};
+
+    #[test]
+    fn a_valid_timespec_reading_converts_to_nanoseconds() {
+        assert_eq!(monotonic_from_timespec(0, 0), Ok(Monotonic(0)));
+        assert_eq!(
+            monotonic_from_timespec(12, 345_678_901),
+            Ok(Monotonic(12_345_678_901))
+        );
+        assert_eq!(
+            monotonic_from_timespec(0, 999_999_999),
+            Ok(Monotonic(999_999_999))
+        );
+        // The largest reading that fits: u64::MAX nanoseconds.
+        assert_eq!(
+            monotonic_from_timespec(18_446_744_073, 709_551_615),
+            Ok(Monotonic(u64::MAX))
+        );
+    }
+
+    #[test]
+    fn a_negative_timespec_field_is_out_of_range() {
+        assert_eq!(monotonic_from_timespec(-1, 0), Err(ClockError::OutOfRange));
+        assert_eq!(monotonic_from_timespec(0, -1), Err(ClockError::OutOfRange));
+        assert_eq!(
+            monotonic_from_timespec(i64::MIN, i64::MIN),
+            Err(ClockError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn timespec_nanoseconds_of_one_second_or_more_are_out_of_range() {
+        assert_eq!(
+            monotonic_from_timespec(0, 1_000_000_000),
+            Err(ClockError::OutOfRange)
+        );
+        assert_eq!(
+            monotonic_from_timespec(1, i64::MAX),
+            Err(ClockError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn a_timespec_reading_that_overflows_is_out_of_range() {
+        // The seconds alone overflow u64 nanoseconds.
+        assert_eq!(
+            monotonic_from_timespec(18_446_744_074, 0),
+            Err(ClockError::OutOfRange)
+        );
+        assert_eq!(
+            monotonic_from_timespec(i64::MAX, 0),
+            Err(ClockError::OutOfRange)
+        );
+        // The seconds fit; adding the nanoseconds overflows.
+        assert_eq!(
+            monotonic_from_timespec(18_446_744_073, 709_551_616),
+            Err(ClockError::OutOfRange)
+        );
+    }
+}

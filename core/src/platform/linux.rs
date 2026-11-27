@@ -23,7 +23,10 @@
 use crate::platform::atomic::AtomicU32;
 use core::ffi::{c_int, c_long, c_uint, c_void};
 
-use super::{Monotonic, Platform, PlatformError, PlatformInit, PlatformOp, WaitResult};
+use super::{
+    ClockError, Monotonic, MonotonicGuard, Platform, PlatformError, PlatformInit, PlatformOp,
+    WaitResult,
+};
 
 #[cfg(target_arch = "x86_64")]
 const SYS_FUTEX: c_long = 202;
@@ -68,6 +71,11 @@ pub struct Native;
 // request correlation only, never type/artifact/deployment authentication.
 static RUNTIME: &dyn Platform = &Native;
 
+// The one guard over this backend's CLOCK_MONOTONIC. `const`-initialized: no
+// first-use state. Every Native value returns it, so every native read in the
+// process shares one mark.
+static GUARD: MonotonicGuard = MonotonicGuard::new();
+
 const _: () = assert!(!core::mem::needs_drop::<Native>());
 
 fn word_ptr(word: &AtomicU32) -> *mut u32 {
@@ -89,6 +97,15 @@ fn read_clock(clock: c_int) -> Option<Timespec> {
 fn errno() -> c_int {
     // SAFETY: `__errno_location` returns this thread's errno location, always valid.
     unsafe { *__errno_location() }
+}
+
+/// Reads `clock` as a [`Monotonic`], reporting a failure instead of substituting a time.
+///
+/// A failed call gives [`ClockError::Os`] with the call's `errno`, read right
+/// after the call. A reading that does not fit gives [`ClockError::OutOfRange`].
+fn read_monotonic(clock: c_int) -> Result<Monotonic, ClockError> {
+    let ts = read_clock(clock).ok_or_else(|| ClockError::Os { code: errno() })?;
+    super::monotonic_from_timespec(ts.tv_sec, ts.tv_nsec)
 }
 
 impl Native {
@@ -120,6 +137,13 @@ impl Platform for Native {
         let seconds = u64::try_from(ts.tv_sec).unwrap_or(0);
         let nanos = u64::try_from(ts.tv_nsec).unwrap_or(0);
         Monotonic(seconds.wrapping_mul(NANOS_PER_SECOND).wrapping_add(nanos))
+    }
+
+    /// Reads `CLOCK_MONOTONIC`. A failed call gives [`ClockError::Os`] with its
+    /// `errno`; a reading that does not fit [`Monotonic`] gives
+    /// [`ClockError::OutOfRange`]. Never a substitute time.
+    fn try_now(&self) -> Result<Monotonic, ClockError> {
+        read_monotonic(CLOCK_MONOTONIC)
     }
 
     fn unix_time_ms(&self) -> Option<u64> {
@@ -180,6 +204,11 @@ impl Platform for Native {
             )
         };
     }
+
+    /// This backend's one static guard: every native read in the process shares its mark.
+    fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
+        Some(&GUARD)
+    }
 }
 
 impl PlatformInit for Native {
@@ -234,5 +263,57 @@ impl PlatformInit for Native {
 
     fn runtime(&'static self) -> &'static dyn Platform {
         RUNTIME
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{read_clock, read_monotonic, Native, CLOCK_MONOTONIC};
+    use crate::platform::{ClockError, MonotonicGuard, Platform, PlatformInit, NATIVE};
+    use core::ffi::c_int;
+
+    // No clock has this id: the kernel knows ids below MAX_CLOCKS (16) and
+    // negative CPU-time and file-descriptor clock ids only.
+    const INVALID_CLOCK: c_int = c_int::MAX;
+    // Linux's EINVAL. That clock_gettime fails with EINVAL for an unknown
+    // clock id is a fact of the kernel and libc, not of this crate.
+    const EINVAL: c_int = 22;
+
+    #[test]
+    fn read_clock_with_an_invalid_clock_id_returns_none() {
+        assert!(read_clock(INVALID_CLOCK).is_none());
+    }
+
+    #[test]
+    fn a_failed_clock_call_maps_to_an_os_error_with_its_code() {
+        assert_eq!(
+            read_monotonic(INVALID_CLOCK),
+            Err(ClockError::Os { code: EINVAL })
+        );
+    }
+
+    #[test]
+    fn try_now_reads_the_monotonic_clock() {
+        let first = NATIVE.try_now();
+        let second = NATIVE.try_now();
+        assert!(
+            matches!((first, second), (Ok(a), Ok(b)) if b >= a),
+            "two CLOCK_MONOTONIC reads: {first:?}, then {second:?}"
+        );
+        assert!(read_monotonic(CLOCK_MONOTONIC).is_ok());
+    }
+
+    #[test]
+    fn every_native_read_shares_the_one_static_guard() {
+        let first = NATIVE.monotonic_guard();
+        assert!(first.is_some(), "the Linux backend returned no guard");
+        let same = |other: Option<&MonotonicGuard>| match (first, other) {
+            (Some(a), Some(b)) => core::ptr::eq(a, b),
+            _ => false,
+        };
+        assert!(same(NATIVE.monotonic_guard()));
+        // Another Native value, and the runtime face handed to runtime code.
+        assert!(same(Native.monotonic_guard()));
+        assert!(same(NATIVE.runtime().monotonic_guard()));
     }
 }
