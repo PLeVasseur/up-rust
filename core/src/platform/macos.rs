@@ -23,7 +23,10 @@
 use crate::platform::atomic::AtomicU32;
 use core::ffi::{c_int, c_void};
 
-use super::{Monotonic, Platform, PlatformError, PlatformInit, PlatformOp, WaitResult};
+use super::{
+    ClockError, Monotonic, MonotonicGuard, Platform, PlatformError, PlatformInit, PlatformOp,
+    WaitResult,
+};
 
 /// `OS_SYNC_WAIT_ON_ADDRESS_NONE` / `OS_SYNC_WAKE_BY_ADDRESS_NONE`: process-private.
 const SYNC_FLAGS_NONE: u32 = 0;
@@ -75,6 +78,11 @@ pub struct Native;
 // request correlation only, never type/artifact/deployment authentication.
 static RUNTIME: &dyn Platform = &Native;
 
+// The one guard over this backend's CLOCK_UPTIME_RAW. `const`-initialized: no
+// first-use state. Every Native value returns it, so every native read in the
+// process shares one mark.
+static GUARD: MonotonicGuard = MonotonicGuard::new();
+
 const _: () = assert!(!core::mem::needs_drop::<Native>());
 
 fn word_ptr(word: &AtomicU32) -> *mut c_void {
@@ -84,6 +92,43 @@ fn word_ptr(word: &AtomicU32) -> *mut c_void {
 fn errno() -> c_int {
     // SAFETY: `__error` returns this thread's errno location, always valid.
     unsafe { *__error() }
+}
+
+/// Reads `clock` with `clock_gettime`, or `None` if the call fails.
+///
+/// The call's status is checked: a failed call's storage is never used. The
+/// caller reads `errno` for the failure right after this returns.
+fn read_clock(clock: u32) -> Option<Timespec> {
+    let mut ts = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` requires a clock id and a pointer to writable
+    // storage for one `timespec`, which it fills on success.
+    // - The clock id: `try_now` passes `CLOCK_UPTIME_RAW`, `<time.h>`'s id 8.
+    //   The test passes an id no clock has; for that, POSIX and Darwin define
+    //   a failed call (EINVAL) that writes nothing: a reported error, not
+    //   undefined behaviour.
+    // - The storage: `&mut ts` points to a live, aligned, writable `Timespec`
+    //   that outlives the call, and no other reference to it exists while the
+    //   call runs. `Timespec` is this file's `#[repr(C)]` declaration of
+    //   `struct timespec`: two 64-bit signed fields, Darwin's layout on its
+    //   64-bit targets, where `time_t` and `long` are both 64 bits. The
+    //   wall-clock read passes the same declaration.
+    // The status is checked before `ts` is used; nothing is retained.
+    if unsafe { clock_gettime(clock, &mut ts) } != 0 {
+        return None;
+    }
+    Some(ts)
+}
+
+/// Reads `clock` as a [`Monotonic`], reporting a failure instead of substituting a time.
+///
+/// A failed call gives [`ClockError::Os`] with the call's `errno`, read right
+/// after the call. A reading that does not fit gives [`ClockError::OutOfRange`].
+fn read_monotonic(clock: u32) -> Result<Monotonic, ClockError> {
+    let ts = read_clock(clock).ok_or_else(|| ClockError::Os { code: errno() })?;
+    super::monotonic_from_timespec(ts.tv_sec, ts.tv_nsec)
 }
 
 impl Native {
@@ -125,6 +170,13 @@ impl Platform for Native {
     fn now(&self) -> Monotonic {
         // SAFETY: plain libSystem call with a valid clock id; returns a value.
         Monotonic(unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) })
+    }
+
+    /// Reads `CLOCK_UPTIME_RAW` with `clock_gettime`. A failed call gives
+    /// [`ClockError::Os`] with its `errno`; a reading that does not fit
+    /// [`Monotonic`] gives [`ClockError::OutOfRange`]. Never a substitute time.
+    fn try_now(&self) -> Result<Monotonic, ClockError> {
+        read_monotonic(CLOCK_UPTIME_RAW)
     }
 
     fn unix_time_ms(&self) -> Option<u64> {
@@ -183,6 +235,11 @@ impl Platform for Native {
         // SAFETY: as in `wake_one`.
         unsafe { os_sync_wake_by_address_all(word_ptr(word), 4, SYNC_FLAGS_NONE) };
     }
+
+    /// This backend's one static guard: every native read in the process shares its mark.
+    fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
+        Some(&GUARD)
+    }
 }
 
 impl PlatformInit for Native {
@@ -229,5 +286,80 @@ impl PlatformInit for Native {
 
     fn runtime(&'static self) -> &'static dyn Platform {
         RUNTIME
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_clock, read_monotonic, Native, CLOCK_UPTIME_RAW};
+    use crate::platform::{
+        monotonic_from_timespec, ClockError, MonotonicGuard, Platform, PlatformInit, NATIVE,
+    };
+    use core::ffi::c_int;
+
+    // No clock has this id: Darwin's `clock_gettime` knows a small set of
+    // `clockid_t` values (CLOCK_REALTIME 0 to CLOCK_THREAD_CPUTIME_ID 16).
+    const INVALID_CLOCK: u32 = u32::MAX;
+    // Darwin's EINVAL. That clock_gettime fails with EINVAL for an unknown
+    // clock id is a fact of libSystem, not of this crate.
+    const EINVAL: c_int = 22;
+
+    #[test]
+    fn read_clock_with_an_invalid_clock_id_returns_none() {
+        assert!(read_clock(INVALID_CLOCK).is_none());
+    }
+
+    #[test]
+    fn a_failed_clock_call_maps_to_an_os_error_with_its_code() {
+        assert_eq!(
+            read_monotonic(INVALID_CLOCK),
+            Err(ClockError::Os { code: EINVAL })
+        );
+    }
+
+    #[test]
+    fn a_valid_read_converts_exactly() {
+        let read = read_clock(CLOCK_UPTIME_RAW);
+        assert!(read.is_some(), "CLOCK_UPTIME_RAW could not be read");
+        if let Some(ts) = read {
+            assert!(ts.tv_sec >= 0 && (0..1_000_000_000).contains(&ts.tv_nsec));
+            // The same reading in wider arithmetic, which cannot overflow.
+            let exact = i128::from(ts.tv_sec) * 1_000_000_000 + i128::from(ts.tv_nsec);
+            assert_eq!(
+                monotonic_from_timespec(ts.tv_sec, ts.tv_nsec).map(|m| i128::from(m.0)),
+                Ok(exact)
+            );
+        }
+    }
+
+    #[test]
+    fn try_now_reads_the_clock_that_now_reads() {
+        // `now()` reads CLOCK_UPTIME_RAW with clock_gettime_nsec_np, try_now
+        // with clock_gettime: one clock in one unit, so a reading taken
+        // between two of `now()` lies between them.
+        for _ in 0..1000 {
+            let before = NATIVE.now();
+            let read = NATIVE.try_now();
+            let after = NATIVE.now();
+            assert!(
+                matches!(read, Ok(r) if before <= r && r <= after),
+                "{before:?} <= {read:?} <= {after:?}"
+            );
+        }
+        assert!(read_monotonic(CLOCK_UPTIME_RAW).is_ok());
+    }
+
+    #[test]
+    fn every_native_read_shares_the_one_static_guard() {
+        let first = NATIVE.monotonic_guard();
+        assert!(first.is_some(), "the macOS backend returned no guard");
+        let same = |other: Option<&MonotonicGuard>| match (first, other) {
+            (Some(a), Some(b)) => core::ptr::eq(a, b),
+            _ => false,
+        };
+        assert!(same(NATIVE.monotonic_guard()));
+        // Another Native value, and the runtime face handed to runtime code.
+        assert!(same(Native.monotonic_guard()));
+        assert!(same(NATIVE.runtime().monotonic_guard()));
     }
 }

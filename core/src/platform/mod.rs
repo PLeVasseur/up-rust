@@ -170,12 +170,12 @@ pub trait Platform: Sync {
     /// A backend returns `Err` for a failed read instead of panicking or
     /// substituting another time. The provided body returns `Ok(self.now())`,
     /// so it never reports a failure. Of the backends shipped with this crate,
-    /// Linux and QNX override it: a failed call gives [`ClockError::Os`] and a
-    /// reading that does not fit [`Monotonic`] gives [`ClockError::OutOfRange`].
-    /// The MCU backend overrides it too: [`ClockError::NotReady`] before its
-    /// boot entry, [`ClockError::SteppedBack`] for a reading below the highest
-    /// it has accepted, and [`ClockError::OutOfRange`] when a device reading
-    /// does not fit. The macOS backend does not override it yet.
+    /// Linux, macOS and QNX override it: a failed call gives [`ClockError::Os`]
+    /// and a reading that does not fit [`Monotonic`] gives
+    /// [`ClockError::OutOfRange`]. The MCU backend overrides it too:
+    /// [`ClockError::NotReady`] before its boot entry, [`ClockError::SteppedBack`]
+    /// for a reading below the highest it has accepted, and
+    /// [`ClockError::OutOfRange`] when a device reading does not fit.
     ///
     /// This is a migration bridge: at the final migration `now` itself returns
     /// this `Result` and `try_now` is removed. A backend whose clock can fail
@@ -211,9 +211,8 @@ pub trait Platform: Sync {
     /// A backend whose values all read one clock can return one `static`
     /// [`MonotonicGuard`] here, so that every reader of that clock checks its
     /// readings against one high-water mark. The provided body returns `None`:
-    /// no shared guard. Of the backends shipped with this crate, Linux, QNX and
-    /// the MCU backend return their own static guard; macOS does not override
-    /// it yet.
+    /// no shared guard. Of the backends shipped with this crate, Linux, macOS,
+    /// QNX and the MCU backend return their own static guard.
     fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
         None
     }
@@ -273,7 +272,8 @@ pub trait PlatformInit: Sync {
 /// Converts a `timespec`-shaped monotonic reading to [`Monotonic`], refusing a
 /// reading that does not fit.
 ///
-/// Shared by the backends whose clock call fills a `timespec` (Linux, QNX).
+/// Shared by the backends whose clock call fills a `timespec` (Linux, macOS,
+/// QNX).
 /// A negative field, nanoseconds of one second or more, or a total that
 /// overflows `u64` nanoseconds gives [`ClockError::OutOfRange`]. Checked
 /// arithmetic only: no wrap, no saturation, no panic.
@@ -281,6 +281,7 @@ pub trait PlatformInit: Sync {
     test,
     target_os = "linux",
     check_linux_backend,
+    target_os = "macos",
     target_os = "nto",
     target_os = "qnx",
     check_qnx_backend
