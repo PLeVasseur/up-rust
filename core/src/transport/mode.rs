@@ -60,7 +60,7 @@ use super::{
 use crate::frame::header::{TxHeaderParts, UFrameHeaderError, WrittenHeader};
 use crate::memory::{FixedVec, SetupClaim, StartupMemory};
 use crate::platform::context::{self, NativeScope};
-use crate::platform::{Monotonic, Platform, PlatformInit};
+use crate::platform::{ClockFailure, Monotonic, MonotonicGuard, Platform, PlatformInit};
 use crate::signal::{Signal, SignalWait, WaitToken};
 use crate::uattributes::{UMessageType, UPriority};
 use crate::ucode::UCode;
@@ -71,6 +71,11 @@ use crate::wire::{EncodedSize, PayloadWriter, RuntimeHeap, WireError};
 /// The monotonic-time and signal facts shared by every route of one transport.
 pub(crate) struct TransportShared {
     pub(crate) platform: &'static dyn Platform,
+    // The transport's clock guard (see `clock_guard`): the platform's shared
+    // guard, asked for once when the transport is assembled, or, where the
+    // platform gives none, `own_guard`.
+    platform_guard: Option<&'static MonotonicGuard>,
+    own_guard: MonotonicGuard,
     // Safety invariant: a nonnull, aligned pointer with provenance for a fully
     // initialized, permanently shared Signal. Targets are never reclaimed;
     // their interior mutation is exclusively through Signal's atomic API.
@@ -82,6 +87,15 @@ pub(crate) struct TransportShared {
 }
 
 impl TransportShared {
+    /// The guard through which the runtime wait and the deadline worker read
+    /// the monotonic clock: the platform's [`Platform::monotonic_guard`], as it
+    /// answered when the transport was assembled, else the transport's own
+    /// guard. With the platform's guard the mark is shared with every other
+    /// reader of that guard; with its own, only this transport's reads raise it.
+    pub(crate) fn clock_guard(&self) -> &MonotonicGuard {
+        self.platform_guard.unwrap_or(&self.own_guard)
+    }
+
     pub(crate) fn notify_deadline_service(&self) {
         self.deadline_signal.notify_service_on(self.platform);
     }
@@ -1752,9 +1766,47 @@ impl TransportRuntime {
     /// route and returns [`SignalWait::Notified`] at once, a spurious return
     /// that the caller re-checks as after any wake: waiting there would be a
     /// forbidden wait, and its passes would be work the native operation shares.
+    ///
+    /// The wait reads the monotonic clock once to fix its deadline, again after
+    /// each of its service passes, and after every return of the platform's
+    /// wait. If one of those reads fails, or reads earlier than a reading the
+    /// transport already holds, the wait ends and returns
+    /// [`SignalWait::TimedOut`]; a notification it sees at that point still
+    /// takes precedence. [`Self::wait_checked`] returns the cause instead. So a
+    /// caller loop that retries on `TimedOut` without other checks spins while
+    /// the clock keeps failing: each call returns at once.
     pub fn wait(&self, token: WaitToken, timeout: Duration) -> SignalWait {
+        // A failed or stepped-back read ends the wait as a timeout: the legacy
+        // result for the cause `wait_checked` reports.
+        self.wait_checked(token, timeout)
+            .unwrap_or(SignalWait::TimedOut)
+    }
+
+    /// [`Self::wait`], with the cause of a failed clock read.
+    ///
+    /// - `Ok(SignalWait::Notified)`: the transport's signal moved past `token`
+    ///   (or, called inside native SDK work, the spurious return described on
+    ///   [`Self::wait`]). A notification takes precedence over a failed read.
+    /// - `Ok(SignalWait::TimedOut)`: this wait's own successful read of the
+    ///   monotonic clock is at or past the deadline `timeout` after its first
+    ///   read.
+    /// - `Ok(SignalWait::WrongSignal)`: `token` came from another signal;
+    ///   nothing was waited for and the clock was not read.
+    /// - `Err(failure)`: a read of the monotonic clock that the wait needs
+    ///   failed or read earlier than one the transport already holds, so the
+    ///   wait cannot tell whether its deadline passed, and it ends. When the
+    ///   first read, which fixes the deadline, fails, this returns at once,
+    ///   without a service pass or a wait.
+    ///
+    /// A caller that retries at once after `Err` spins while the clock keeps
+    /// failing. End the bounded operation the wait served, or report the cause.
+    pub fn wait_checked(
+        &self,
+        token: WaitToken,
+        timeout: Duration,
+    ) -> Result<SignalWait, ClockFailure> {
         if context::inside_native_work() {
-            return SignalWait::Notified;
+            return Ok(SignalWait::Notified);
         }
         let native = self.has_native_receive_route();
         let outcome = {
@@ -2834,7 +2886,8 @@ impl TransportSetup {
     /// Builds the setup on its own handle of the shared memory, and its claim,
     /// in slots [`Self::reserve_setup`] reserved. Infallible: every refusal
     /// happened before the binding was taken. It still runs caller code:
-    /// `init.runtime()`, after the binding is placed. A panic there unwinds
+    /// `init.runtime()`, after the binding is placed, and `monotonic_guard()`
+    /// on the platform it returns. A panic in either unwinds
     /// with the binding permanently placed and never dropped; the claim and
     /// this setup's memory handle drop normally.
     fn assemble(
@@ -2845,8 +2898,11 @@ impl TransportSetup {
         slots: SetupSlots,
     ) -> Self {
         let default_signal: &'static mut Signal = slots.signal.write(Signal::new());
+        let platform = init.runtime();
         let shared: &'static mut TransportShared = slots.shared.write(TransportShared {
-            platform: init.runtime(),
+            platform,
+            platform_guard: platform.monotonic_guard(),
+            own_guard: MonotonicGuard::new(),
             signal: AtomicPtr::new(core::ptr::from_mut(default_signal)),
             binding,
             lifetime_policy: PublishedLifetimePolicy::new(),

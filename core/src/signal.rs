@@ -33,18 +33,15 @@ use core::time::Duration;
 
 use crate::platform::{ClockFailure, Monotonic, MonotonicGuard, Platform, WaitResult};
 
-// Of the helper's items, only `Signal::wait_until` carries a dead_code
-// expectation. While it does, neither rustc 1.88.0 nor 1.98.1 warns that
-// `TimeVerdict`, `WaitOutcome` or the field `backend` is dead (1.88.0 counts
-// what an expected-dead item uses as used), and on 1.88.0 an expectation on
-// any of them is unfulfilled. Once the helper has a product caller, its own
-// expectation is unfulfilled and check-all fails until it is removed.
+// None of the helper's items carries a dead_code expectation. Its product
+// callers are the transport's runtime wait and its deadline worker. Neither
+// reads the field `backend`, and neither rustc 1.88.0 nor 1.98.1 reports it
+// unread.
 
 /// What [`Signal::wait_until`] found when it read the monotonic clock through
 /// its guard, after the wait it reports on.
 ///
-/// Crate-private. Until a later change gives the helper a product caller, only
-/// this module's tests use it.
+/// Crate-private.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TimeVerdict {
     /// An untimed wait: the guarded read succeeded, and this is the time.
@@ -60,9 +57,7 @@ pub(crate) enum TimeVerdict {
 /// The outcome of [`Signal::wait_until`].
 ///
 /// Crate-private. It keeps apart what the platform's wait returned and what the
-/// element's own guarded read found, and maps neither into the other. Until a
-/// later change gives the helper a product caller, only this module's tests
-/// use it.
+/// element's own guarded read found, and maps neither into the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WaitOutcome {
     /// The epoch moved past the token. The verdict is the guarded read taken
@@ -213,16 +208,9 @@ impl Signal {
     ///   ([`TimeVerdict::Untimed`] or [`TimeVerdict::Unknown`]). It never waits
     ///   again by itself, and maps neither value.
     ///
-    /// Crate-private. Until a later change gives it a product caller, only this
-    /// module's tests call it; every public wait still goes through
+    /// Crate-private. Its callers are the transport's runtime wait and deadline
+    /// worker; the public waits on a signal still go through
     /// [`Signal::wait_on`].
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "first product callers land in SL-06a or SL-02b; until then only in-crate tests use it"
-        )
-    )]
     pub(crate) fn wait_until(
         &self,
         platform: &dyn Platform,

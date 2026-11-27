@@ -13,8 +13,8 @@ use super::metadata::CoherentDeadline as DeadlineMonitor;
 use super::mode::RuntimeCore;
 use crate::memory::{FixedVec, StartupMemory};
 use crate::platform::atomic::Ordering;
-use crate::platform::{Monotonic, Platform, PlatformInit};
-use crate::signal::{SignalWait, WaitToken};
+use crate::platform::{ClockFailure, Monotonic, Platform, PlatformInit};
+use crate::signal::{Signal, SignalWait, TimeVerdict, WaitOutcome, WaitToken};
 
 /// SDK-created view of the exact setup. No public constructor: safe platform
 /// implementations may forward a request but cannot forge its binding or roster.
@@ -323,45 +323,84 @@ pub(crate) fn plan(
 
 /// Absolute caller deadline is computed exactly once. The ORIGINAL token is
 /// preserved even after an internal timeout; a racing notification remains real.
+///
+/// The start read, each recheck read and every read after a return of the
+/// platform's wait go through the transport's clock guard; the inner wait is
+/// the element's wait helper on the transport's signal. A failed or
+/// stepped-back read ends the wait with `Err(cause)`, unless a notification is
+/// seen at that point; `TransportRuntime::wait` maps `Err` to `TimedOut`.
 pub(crate) fn wait(
     core: &'static RuntimeCore,
     token: WaitToken,
     timeout: core::time::Duration,
-) -> SignalWait {
+) -> Result<SignalWait, ClockFailure> {
     let platform = core.shared.platform;
+    let guard = core.shared.clock_guard();
     let signal = core.shared.signal();
     if signal.inspect(token) == Some(SignalWait::WrongSignal) {
-        return SignalWait::WrongSignal;
+        return Ok(SignalWait::WrongSignal);
     }
     let nanos = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
-    let caller_deadline = platform.now().saturating_add(nanos).0;
+    let caller_deadline = match guard.read(platform) {
+        Ok(start) => start.saturating_add(nanos).0,
+        // No deadline can be fixed on an unknown time: end at once.
+        Err(failure) => return ended_on_failure(signal, token, failure),
+    };
     let mut previous = core.activation_sample_ns;
     loop {
         let receipt = service_pass(core, previous);
         previous = receipt.oldest_sample_ns;
         // Notification precedence also covers zero budget and timeout/service races.
         if let Some(outcome) = signal.inspect(token) {
-            return outcome;
+            return Ok(outcome);
         }
-        let now = platform.now().0;
+        let now = match guard.read(platform) {
+            Ok(now) => now.0,
+            Err(failure) => return ended_on_failure(signal, token, failure),
+        };
         if now >= caller_deadline {
             // Recheck at the return boundary, matching Signal's timeout semantics.
-            return signal.inspect(token).unwrap_or(SignalWait::TimedOut);
+            return Ok(signal.inspect(token).unwrap_or(SignalWait::TimedOut));
         }
         match plan(core, previous, now, caller_deadline) {
             WaitRequest::ServiceNow => continue,
             WaitRequest::Until(due) => {
-                match signal.wait_on(platform, token, Some(Monotonic(due))) {
-                    SignalWait::WrongSignal => return SignalWait::WrongSignal,
-                    SignalWait::Notified => {
+                match signal.wait_until(platform, guard, token, Some(Monotonic(due))) {
+                    WaitOutcome::WrongSignal => return Ok(SignalWait::WrongSignal),
+                    // A notification wins over the verdict of the read after
+                    // it, a failed one included, as over a timeout.
+                    WaitOutcome::Notified(_) => {
                         let _ = service_pass(core, previous);
-                        return SignalWait::Notified;
+                        return Ok(SignalWait::Notified);
                     }
-                    SignalWait::TimedOut => {} // internal expiry is not a public timeout
+                    // The helper's own read is at or past `due`: internal
+                    // expiry is not a public timeout; the loop rechecks.
+                    WaitOutcome::TimedOut => {}
+                    WaitOutcome::ClockFailed(failure) => {
+                        return ended_on_failure(signal, token, failure);
+                    }
+                    // `Returned` is for waits without a deadline, which this
+                    // loop never makes. Should it come, a failure in it ends
+                    // the wait as any other; otherwise the loop rechecks.
+                    WaitOutcome::Returned {
+                        verdict: TimeVerdict::Unknown(failure),
+                        ..
+                    } => return ended_on_failure(signal, token, failure),
+                    WaitOutcome::Returned { .. } => {}
                 }
             }
         }
     }
+}
+
+/// The end of the runtime wait on a failed or stepped-back read: a
+/// notification seen now still takes precedence; otherwise the cause.
+fn ended_on_failure(
+    signal: &Signal,
+    token: WaitToken,
+    failure: ClockFailure,
+) -> Result<SignalWait, ClockFailure> {
+    signal.inspect(token).ok_or(failure)
 }
 
 /// Prepares and arms the deadline service for enter_runtime in one out-of-line
