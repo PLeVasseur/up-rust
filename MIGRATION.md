@@ -123,14 +123,16 @@ failure it reports:
 * inside the backends: the macOS and MCU backends' timed waits, the MCU
   backend's `unix_time_ms`, and the alarm the MCU backend re-arms (above);
 * through a `MonotonicGuard`: a transport's runtime wait
-  (`TransportRuntime::wait` and `TransportRuntime::wait_checked`) and its
-  deadline worker, with the transport's guard, and the POSIX deadline worker's
-  park loop, with the backend's guard (see "Waits recheck the time and can
-  report a failed clock" below).
+  (`TransportRuntime::wait` and `TransportRuntime::wait_checked`), its
+  deadline worker, and the read with which each cycle of the deadline service
+  plans its next wait (on the worker and in the MCU backend's dispatch), with
+  the transport's guard, and the POSIX deadline worker's park loop, with the
+  backend's guard (see "Waits recheck the time and can report a failed clock"
+  below).
 
 Every other SDK read of the monotonic clock, such as the deadline service's
-passes and planning, RPC deadlines and the setup reads, still calls `now()`, so
-a failure there is not acted on yet. Later steps move those reads and are
+passes and the per-route reads of its planning, RPC deadlines and the setup
+reads, still calls `now()`, so a failure there is not acted on yet. Later steps move those reads and are
 described here when they land. At the final step, move the body of `try_now`
 into `now`, delete `try_now`, and handle the `Result` wherever you call `now()`.
 
@@ -204,13 +206,22 @@ failed clock from a timeout uses `wait_checked`, which gives the cause:
 
 Inside the SDK, the transport's deadline worker waits through the same checked
 logic with the transport's guard. It does not retry a timed wait on a failed
-read: a clock failure that its wait reports makes its next wait one without a
-deadline, which a notification of the deadline service or a return of the
-platform's wait ends; the cycle after that plans as before. Until a later step
-adds a timed retry from the failed reading, a worker that saw a clock failure
-is not woken by the clock's recovery alone. With a clock that reads, the worker
-waits on its plan as before, except that it too ends a wait at its own
-deadline. The POSIX worker's park loop reads the clock through the backend's
+read. A clock failure that its wait reports, or a failed or stepped-back read
+with which a cycle plans its next wait, decides the next wait, even when work
+is already due: if the failure carries a reading (a read earlier than one the
+transport already holds), the worker waits until that reading plus a retry
+interval of 10 ms; otherwise it waits without a deadline, until a notification
+of the deadline service or a return of the platform's wait. The cycle after
+that wait plans afresh. The 10 ms interval is a placeholder: whether a worker
+must retry on a finite deadline while its clock fails, and how often, is not
+decided yet. What remains is a recovery and liveness difference: a worker whose
+clock read failed without a reading is not woken by the clock's recovery alone,
+and one with a stepped-back reading notices recovery only at its retry. With a
+clock that reads, the worker waits on its plan as before, except that it too
+ends a wait at its own deadline. The MCU backend's dispatch, which runs the same
+cycle, schedules no service time for a failed cycle without a reading and the
+same retry time for one with a reading, and does not request another dispatch
+for it. The POSIX worker's park loop reads the clock through the backend's
 guard after every return of its wait; a parked worker serves no route, so the
 reading decides nothing.
 
