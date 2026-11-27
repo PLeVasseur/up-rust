@@ -3505,9 +3505,14 @@ impl<Req: StablePayloadInit, Resp: Send + Sync + 'static> RpcClient<Req, Resp, I
 
 impl<Req: 'static, Resp: Send + Sync + 'static, M: WireMode> RpcClient<Req, Resp, M> {
     /// Claims a call slot for `id`, before anything is sent.
+    ///
+    /// The call's deadline is set first. When the read of the call's deadline
+    /// clock fails, no slot is claimed and the error is
+    /// `NotSent(SendError::ClockUnavailable)`, so the caller sends nothing.
     fn reserve(&self, id: &UUID) -> Result<Call<Resp, M>, CallError> {
         let shared = self.request.shared;
-        let deadline = deadline_after(shared.platform, self.ttl);
+        let deadline = deadline_after(shared, self.ttl)
+            .map_err(|_| CallError::NotSent(SendError::ClockUnavailable))?;
         // A response-table observation does not identify this send's recipient.
         // Neither handoff send nor lending publish binds a destination before
         // publication. Keep the call unbound even when one peer was observed:

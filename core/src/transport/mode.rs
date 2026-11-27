@@ -3562,10 +3562,17 @@ pub(crate) fn route_kind(direction: RouteDirection, message: Option<UMessageType
     RouteKind { direction, message }
 }
 
-/// A fresh monotonic deadline for the given relative timeout.
-pub(crate) fn deadline_after(platform: &dyn Platform, ttl: Duration) -> Monotonic {
+/// A fresh deadline for a call, `ttl` after a reading of the call's deadline
+/// clock taken through [`rpc::call_clock`](super::rpc::call_clock).
+///
+/// # Errors
+/// The failure of that read: no deadline is made from an unknown time.
+pub(crate) fn deadline_after(
+    shared: &TransportShared,
+    ttl: Duration,
+) -> Result<Monotonic, ClockFailure> {
     let nanos = u64::try_from(ttl.as_nanos()).unwrap_or(u64::MAX);
-    platform.now().saturating_add(nanos)
+    super::rpc::call_clock(shared).map(|now| now.saturating_add(nanos))
 }
 
 /// Builds the route name a refusal will carry.

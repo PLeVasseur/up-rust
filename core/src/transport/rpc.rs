@@ -16,9 +16,10 @@
 //! The table is built during initialization and lives until process exit. A
 //! call's slot is claimed before its request is sent, so a response that races
 //! the send still finds its reservation. Every call completes: with a response,
-//! when its deadline passes, or when an authenticated destination is lost or
-//! superseded. The current send contracts supply no authenticated destination:
-//! RpcClient reservations are UNKNOWN and loss/restart cannot terminate them.
+//! when its deadline passes or a read of its deadline clock fails, or when an
+//! authenticated destination is lost or superseded. The current send contracts
+//! supply no authenticated destination: RpcClient reservations are UNKNOWN and
+//! loss/restart cannot terminate them.
 //! Response correlation checks the route's source/sink and full request ID;
 //! internally bound reservations additionally require the full response peer.
 //! Correlation of UNKNOWN calls is not destination authentication. Dropping a [`Call`] releases any owned decoded value
@@ -51,7 +52,7 @@ use super::wake::RouteWake;
 use crate::memory::StartupMemory;
 use crate::payload::loan::{borrow_checked, BorrowError};
 use crate::payload::stable::StablePayload;
-use crate::platform::Monotonic;
+use crate::platform::{ClockFailure, Monotonic};
 use crate::uattributes::PayloadEncoding;
 use crate::ucode::UCode;
 use crate::uuid::UUID;
@@ -1601,6 +1602,20 @@ impl<Resp: StablePayload + Send + Sync + 'static> Reply<'_, Resp, InPlace> {
 unsafe impl<Resp: Send + Sync, M: WireMode> Send for Reply<'_, Resp, M> {}
 // SAFETY: as above.
 unsafe impl<Resp: Send + Sync, M: WireMode> Sync for Reply<'_, Resp, M> {}
+
+/// Reads a call's deadline clock, through the transport's clock guard
+/// (`TransportShared::clock_guard`). A failed read, or a reading below the
+/// guard's mark, is `Err`: a call that depends on the read does not go on as
+/// if a time had been read.
+///
+/// The RPC code reads a call's deadline clock only here: when a call starts,
+/// for its deadline (`deadline_after`).
+///
+/// A call's deadline clock is the transport's monotonic clock. Moving it to
+/// wall time, as planned, means replacing this one body.
+pub(crate) fn call_clock(shared: &super::mode::TransportShared) -> Result<Monotonic, ClockFailure> {
+    shared.clock_guard().read(shared.platform)
+}
 
 impl<Resp: Send + Sync + 'static, M: WireMode> Call<Resp, M> {
     /// Runs the binding, then looks at this call: completes it if overdue.
