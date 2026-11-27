@@ -340,17 +340,41 @@ pub unsafe fn delivery_continue() -> bool {
 /// Recompute the shared alarm after all state borrows and callbacks have ended.
 /// No callback occurs during final inspection/programming. A kick racing a cycle
 /// remains sticky, and a target already past after programming pends dispatch.
+///
+/// It reads the backend's own [`Platform::try_now`], not the element's guard,
+/// and does what `decision::rearm` decides. On a reading, the rule as before.
+/// On a failed read it pends only for a recorded request; otherwise it arms a
+/// bounded retry from raw device ticks (`device::arm_retry`) and pends nothing.
+/// If only the second read fails, the armed time stands and nothing more is
+/// pended.
+///
+/// Why a failing clock does not storm the dispatch: every dispatch ends here,
+/// and after a failed read this function pends again only for a request that
+/// is recorded and that no dispatch has served yet (a dispatch clears it as it
+/// serves the node). So while the clock keeps failing, a dispatch comes at most
+/// once per retry interval (`device::arm_retry`), plus once per request or
+/// thread-mode wake recorded from outside the failing cycle; none is pended
+/// again by this function on its own. This assumes, as the design does, that
+/// nothing in a failing cycle records a new request; that is for later slices
+/// (the `clock_failed` sink, and the dispatch's handling of a failed cycle),
+/// not this one. No loop here: at most two reads, one decision, at most two
+/// pends and one arm.
 fn rearm() {
     let gate = Exclusion::new();
     let _guard = gate.enter();
-    let now = Native.now().0;
+    let read = Native.try_now();
     let (service_due, requested) = service::next();
-    let due = service_due.min(wait::next(now));
-    if requested || due <= now {
-        device::pend();
-    }
-    device::arm(due);
-    if due != u64::MAX && due <= Native.now().0 {
-        device::pend();
+    match decision::rearm(read, requested, service_due, wait::next) {
+        decision::Rearm::Arm { due, pend } => {
+            if pend {
+                device::pend();
+            }
+            device::arm(due);
+            if decision::passed_after_arm(due, || Native.try_now()) {
+                device::pend();
+            }
+        }
+        decision::Rearm::Pend => device::pend(),
+        decision::Rearm::Retry => device::arm_retry(),
     }
 }

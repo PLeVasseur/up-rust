@@ -1,8 +1,18 @@
 //! QEMU 9.0.2 MPS2 AN500: 25MHz FPGAIO clock and CMSDK Timer0 (IRQ8).
 //! Fixed board MMIO is outside Rust allocations; no reference is formed to it.
 //! The mandatory SDK image owns these registers and privileged execution.
+use core::num::NonZeroU32;
+
 pub(super) const BOARD: &str = "cortex-m7-an500";
 pub(super) const CLOCK_HZ: u32 = 25_000_000;
+/// The bounded retry that `rearm` arms when its clock read fails and no request
+/// is recorded: 250_000 Timer0 ticks, 10 ms at 25 MHz. Nonzero by its type.
+/// A placeholder: its value, and whether a retry is armed at all, belong to the
+/// deadline package (design question Q-3).
+const CLOCK_RETRY: NonZeroU32 = match NonZeroU32::new(CLOCK_HZ / 100) {
+    Some(ticks) => ticks,
+    None => NonZeroU32::MIN,
+};
 const COUNTER: usize = 0x4002_8018;
 const PRESCALE: usize = 0x4002_801c;
 const PSCNTR: usize = 0x4002_8020;
@@ -123,16 +133,34 @@ pub(super) fn arm(due: u64) {
     }
     let target = due / 40 + u64::from(due % 40 != 0);
     let delta = target.saturating_sub(ticks());
-    if delta == 0 {
+    // A zero delta (the target already reached) pends instead of arming. A
+    // nonzero delta is capped at u32::MAX, so it stays nonzero.
+    let Some(value) = NonZeroU32::new(delta.min(u64::from(u32::MAX)) as u32) else {
         pend();
         return;
-    }
-    let value = delta.min(u64::from(u32::MAX)) as u32;
-    // SAFETY: nonzero VALUE and zero RELOAD select the reviewed one-shot. No
+    };
+    one_shot(value);
+}
+/// Arms the bounded retry: the Timer0 one-shot `CLOCK_RETRY` ticks from now,
+/// from raw ticks, with no clock read and no nanosecond conversion. Under the
+/// global mask, as `arm`. It replaces any alarm programmed earlier: writing
+/// VALUE restarts the count (CMSDK timer register ABI; not run on hardware or
+/// an emulator here). If an earlier alarm expires during the writes, it pends
+/// one more dispatch, which ends in `rearm` again.
+pub(super) fn arm_retry() {
+    one_shot(CLOCK_RETRY);
+}
+/// Programs Timer0 as a one-shot that fires `count` ticks after this call: the
+/// block `arm` programmed, moved here so that `arm` and `arm_retry` share it.
+/// Called only by those two, under the global mask.
+fn one_shot(count: NonZeroU32) {
+    // SAFETY: owned Timer0 registers, fixed aligned and writable. Nonzero
+    // VALUE (by its type) and zero RELOAD select the reviewed one-shot. No
     // DMA/memory address is supplied; long targets use later timer relays.
+    // Both callers run under the global mask, so programming cannot overlap.
     unsafe {
         write(RELOAD, 0);
-        write(VALUE, value);
+        write(VALUE, count.get());
         write(CTRL, 1 | 8);
     }
     barrier();

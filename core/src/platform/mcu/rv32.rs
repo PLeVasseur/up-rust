@@ -1,7 +1,17 @@
 //! QEMU 9.0.2 SiFive E revB, hart0 M-mode: ACLINT MTIMER/MSWI at 32768Hz.
 //! External aligned MMIO only. Device ownership belongs to the SDK-owned image.
+use core::num::NonZeroU32;
+
 pub(super) const BOARD: &str = "riscv32-sifive-e";
 pub(super) const CLOCK_HZ: u32 = 32_768;
+/// The bounded retry that `rearm` arms when its clock read fails and no request
+/// is recorded: 327 `mtime` ticks, about 10 ms (9.98 ms) at 32768 Hz. Nonzero
+/// by its type. A placeholder: its value, and whether a retry is armed at all,
+/// belong to the deadline package (design question Q-3).
+const CLOCK_RETRY: NonZeroU32 = match NonZeroU32::new(CLOCK_HZ / 100) {
+    Some(ticks) => ticks,
+    None => NonZeroU32::MIN,
+};
 const MSIP: usize = 0x0200_0000;
 const CMP_LO: usize = 0x0200_4000;
 const CMP_HI: usize = 0x0200_4004;
@@ -116,6 +126,13 @@ pub(super) fn arm(due: u64) {
     if target <= ticks() {
         pend();
     }
+}
+/// Arms the bounded retry: `mtimecmp` at the raw `mtime` plus `CLOCK_RETRY`,
+/// with no nanosecond conversion, through the existing `compare`. Under the
+/// global mask, as `arm`. Saturating: at the end of the counter's range it
+/// arms nothing, and the dispatch waits for a request instead of re-firing.
+pub(super) fn arm_retry() {
+    compare(ticks().saturating_add(u64::from(CLOCK_RETRY.get())));
 }
 pub(super) fn sleep() {
     // SAFETY: owned M-mode hart supports WFI. Individual source enables remain

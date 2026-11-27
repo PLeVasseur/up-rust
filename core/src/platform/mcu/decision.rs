@@ -11,7 +11,7 @@
  * SPDX-License-Identifier: Apache-2.0
  ********************************************************************************/
 
-//! The MCU backend's clock and wait decisions, as pure functions.
+//! The MCU backend's clock, wait and alarm decisions, as pure functions.
 //!
 //! The backend (`mcu.rs`, `wait.rs`, `m7.rs`, `rv32.rs`) reads its device and
 //! its boot state and acts on the result; these functions only decide. They
@@ -128,10 +128,75 @@ pub(crate) fn wait_end(notified: bool, changed: bool, deadline: Deadline) -> Opt
     }
 }
 
+/// What `rearm` does after its first read of the backend's own clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rearm {
+    /// The read gave a time. Pend the dispatch first if `pend`, then arm the
+    /// alarm for `due` (`u64::MAX` disarms it). This is the rule as before.
+    Arm {
+        /// The earliest service or waiter time.
+        due: u64,
+        /// A request is recorded, or `due` is not after the reading.
+        pend: bool,
+    },
+    /// The read failed and a request is recorded: pend the dispatch, arm nothing.
+    Pend,
+    /// The read failed and no request is recorded: arm the bounded retry from
+    /// raw device ticks (`device::arm_retry`), and pend nothing.
+    Retry,
+}
+
+/// Decides `rearm` from its first read of the backend's clock, the sticky
+/// request flag and the earliest service time (`service::next`).
+///
+/// `waiter_due` gives the earliest deadline of a waiter not yet notified that
+/// is after the reading (`wait::next`); it is called only on a successful read.
+///
+/// - `Ok(now)`: the rule as before. `due` is the earlier of `service_due` and
+///   `waiter_due(now)`; the dispatch is pended if a request is recorded or
+///   `due` is not after `now`.
+/// - `Err(_)`: [`Rearm::Pend`] if a request is recorded, else [`Rearm::Retry`].
+///   No deadline is used: without a reading, the filter that keeps an elapsed
+///   waiter from re-triggering the alarm cannot be applied.
+///
+/// So while the clock keeps failing, `rearm` does not pend again by itself.
+pub(crate) fn rearm(
+    read: Result<Monotonic, ClockError>,
+    requested: bool,
+    service_due: u64,
+    waiter_due: impl FnOnce(u64) -> u64,
+) -> Rearm {
+    match read {
+        Ok(now) => {
+            let due = service_due.min(waiter_due(now.0));
+            Rearm::Arm {
+                due,
+                pend: requested || due <= now.0,
+            }
+        }
+        Err(_) if requested => Rearm::Pend,
+        Err(_) => Rearm::Retry,
+    }
+}
+
+/// Whether `rearm` pends the dispatch again after arming `due`: `due` is a time
+/// (not `u64::MAX`) and a second read gives a time at or after it.
+///
+/// `read` is called only when `due` is a time. If that read fails, the armed
+/// time stands and nothing more is pended: the dispatch that the alarm fires
+/// meets the failure.
+pub(crate) fn passed_after_arm(
+    due: u64,
+    read: impl FnOnce() -> Result<Monotonic, ClockError>,
+) -> bool {
+    due != u64::MAX && read().is_ok_and(|now| due <= now.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        deadline, m7_ticks_to_ns, read, rv32_ticks_to_ns, unix_time_ms, wait_end, Deadline,
+        deadline, m7_ticks_to_ns, passed_after_arm, read, rearm, rv32_ticks_to_ns, unix_time_ms,
+        wait_end, Deadline, Rearm,
     };
     use crate::platform::{ClockError, Monotonic, WaitResult};
     use core::cell::Cell;
@@ -157,6 +222,14 @@ mod tests {
         (t >> 15)
             .saturating_mul(1_000_000_000)
             .saturating_add(((t & 32767) * 1_000_000_000) >> 15)
+    }
+    /// `rearm` before this change, as (pend first, armed due, pend after).
+    fn rearm_before(now: u64, requested: bool, due: u64, second: u64) -> (bool, u64, bool) {
+        (
+            requested || due <= now,
+            due,
+            due != u64::MAX && due <= second,
+        )
     }
 
     #[test]
@@ -301,5 +374,89 @@ mod tests {
             assert_eq!(wait_end(true, false, check), Some(WaitResult::Returned));
             assert_eq!(wait_end(false, true, check), Some(WaitResult::Returned));
         }
+    }
+
+    #[test]
+    fn repeated_failed_reads_with_no_request_never_pend_and_arm_the_retry() {
+        let waiters_read = Cell::new(false);
+        for failure in [
+            ClockError::NotReady,
+            ClockError::SteppedBack,
+            ClockError::OutOfRange,
+        ]
+        .into_iter()
+        .cycle()
+        .take(30)
+        {
+            let plan = rearm(Err(failure), false, 0, |_| {
+                waiters_read.set(true);
+                0
+            });
+            assert_eq!(plan, Rearm::Retry);
+        }
+        // No deadline was consulted: a due service time of 0 did not pend.
+        assert!(!waiters_read.get());
+    }
+
+    #[test]
+    fn a_recorded_request_pends_once_per_failed_rearm_and_arms_nothing() {
+        assert_eq!(
+            rearm(Err(ClockError::SteppedBack), true, u64::MAX, |_| 0),
+            Rearm::Pend
+        );
+        // The next rearm, after a dispatch cleared the request, does not pend.
+        assert_eq!(
+            rearm(Err(ClockError::SteppedBack), false, u64::MAX, |_| 0),
+            Rearm::Retry
+        );
+    }
+
+    #[test]
+    fn a_good_read_keeps_the_rearm_decisions_of_before() {
+        let cases = [
+            // (now, requested, service_due, waiter_due, second read)
+            (100, false, u64::MAX, u64::MAX, 101),
+            (100, true, u64::MAX, u64::MAX, 101),
+            (100, false, 150, u64::MAX, 120),
+            (100, false, 150, 120, 121),
+            (100, false, 90, u64::MAX, 101),
+            (100, false, 100, u64::MAX, 100),
+            (100, false, 150, 140, 150),
+            (100, true, 150, 160, 149),
+        ];
+        for (now, requested, service_due, waiter, second) in cases {
+            let seen = Cell::new(None);
+            let plan = rearm(Ok(Monotonic(now)), requested, service_due, |at| {
+                seen.set(Some(at));
+                waiter
+            });
+            // wait::next is given the reading, as before.
+            assert_eq!(seen.get(), Some(now));
+            let due = service_due.min(waiter);
+            let (pend_first, armed, pend_after) = rearm_before(now, requested, due, second);
+            assert_eq!(
+                plan,
+                Rearm::Arm {
+                    due: armed,
+                    pend: pend_first
+                }
+            );
+            assert_eq!(
+                passed_after_arm(armed, || Ok(Monotonic(second))),
+                pend_after
+            );
+        }
+    }
+
+    #[test]
+    fn after_arming_a_failed_second_read_pends_nothing_and_a_disarm_reads_nothing() {
+        assert!(!passed_after_arm(5, || Err(ClockError::SteppedBack)));
+        let read_taken = Cell::new(false);
+        let pended = passed_after_arm(u64::MAX, || {
+            read_taken.set(true);
+            Ok(Monotonic(u64::MAX))
+        });
+        assert!(!pended);
+        assert!(!read_taken.get());
     }
 }
