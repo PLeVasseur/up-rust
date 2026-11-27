@@ -330,10 +330,13 @@ pub(crate) struct CompletedPass {
     /// `previous`, the cursor the pass was given: the smallest of `previous`
     /// and the serviced routes' readings, and `previous` itself when no route
     /// was serviced. No time is invented for a failed read. With no route,
-    /// the pass's start reading, as before.
+    /// `previous` too: nothing was serviced, and no reading is taken for it.
     pub(crate) oldest_sample_ns: u64,
+    // Retained complete-pass audit data: the pass's completion reading,
+    // through the guard; `None` when that read failed or stepped back, and
+    // when a route's read failed in the pass (no further read is taken then).
     #[allow(dead_code)]
-    pub(crate) completed_ns: u64,
+    pub(crate) completed_ns: Option<u64>,
     pub(crate) completed_items: usize,
 }
 
@@ -345,16 +348,21 @@ pub(crate) fn service_pass(core: &'static RuntimeCore, previous: u64) -> Complet
 /// read succeeds is serviced with its own reading, as before. A route whose
 /// read fails or steps back is not serviced in this pass: no deadline decision
 /// is made for it on an unknown time, and its `clock_failed` sink gets the
-/// cause instead. The start and completion reads are not guarded: neither
-/// decides anything for a route (the start reading is the cursor only when
-/// there is no route; the completion reading is audit data).
+/// cause instead.
+///
+/// The pass takes no other read before its routes': it has no start reading.
+/// With no route the cursor is `previous`, so nothing needs one. After its
+/// routes, where no route's read failed, the pass takes one more read through
+/// the guard, its completion reading, which is audit data only and decides
+/// nothing. A pass in which a route's read failed or stepped back takes no
+/// further read: it records no completion reading. The pass makes no read
+/// other than through the guard.
 fn service_pass_in<const INTERRUPT: bool>(
     core: &'static RuntimeCore,
     previous: u64,
 ) -> CompletedPass {
     let platform = core.shared.platform;
     let guard = core.shared.clock_guard();
-    let started = platform.now().0;
     let mut oldest = None::<u64>;
     let mut skipped = false;
     let mut total = 0_usize;
@@ -383,17 +391,22 @@ fn service_pass_in<const INTERRUPT: bool>(
     }
     // A skipped route was last serviced no earlier than `previous`, a lower
     // bound the cursor keeps: it does not move past `previous` for it.
+    // With no route serviced (none, or every read failed), the cursor stays.
     let oldest_sample_ns = match (oldest, skipped) {
         (Some(oldest), false) => oldest,
         (Some(oldest), true) => oldest.min(previous),
-        (None, true) => previous,
-        (None, false) => started,
+        (None, _) => previous,
+    };
+    let completed_ns = if skipped {
+        None
+    } else {
+        guard.read(platform).ok().map(|completed| completed.0)
     };
     // No early return, partial pass, callback or caller can synthesize this record.
     CompletedPass {
         previous_oldest_sample_ns: previous,
         oldest_sample_ns,
-        completed_ns: platform.now().0,
+        completed_ns,
         completed_items: total,
     }
 }

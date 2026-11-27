@@ -8,8 +8,9 @@
 //! doubles ([`Monitored`]): a real `RxCommon` on the fixture's own transport,
 //! with an armed deadline monitor published directly, as a native setup with
 //! a monitored route cannot be built today. A double records each `service`
-//! call and its reading. `Recorder::reads` counts the guarded reads; the
-//! pass's start and completion reads are `now` calls and are not among them.
+//! call and its reading. `Recorder::reads` counts the guarded reads. The pass
+//! has no start read; its completion read is a guarded read too, taken only
+//! when no route's read failed in the pass.
 //!
 //! The arming tests at the end drive `PreparedTiming::arm` over the same
 //! doubles with their monitors placed and unpublished, on [`Ticking`], a
@@ -744,4 +745,78 @@ fn with_no_monitored_route_arming_takes_its_one_now_reading_as_before() {
     assert_eq!(armed, Ok((true, START_NS)));
     assert_eq!((C.reads(), C.now_calls()), (0, 1));
     assert_eq!(a.origins(), [None, None, None]);
+}
+
+// ---- The pass's own reads ----
+
+#[test]
+fn a_pass_with_no_route_takes_no_unguarded_read_and_keeps_its_cursor() {
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<{ super::REGION }> = StartupRegion::new();
+    let f = super::fixture(&R, &M);
+    // No start reading: with no route the cursor is the one given. The one
+    // read is the completion read, through the guard.
+    let pass = service_pass(f.core, 500);
+    assert_eq!(pass.oldest_sample_ns, 500);
+    assert_eq!(pass.completed_ns, Some(START_NS));
+    assert_eq!(R.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(R.now_calls.load(Ordering::SeqCst), 0);
+    // A failed completion read records no completion time and changes
+    // nothing else.
+    fail_read(&R, 1);
+    let pass = service_pass(f.core, 500);
+    assert_eq!(pass.oldest_sample_ns, 500);
+    assert_eq!(pass.completed_ns, None);
+    assert_eq!(R.reads.load(Ordering::SeqCst), 2);
+    // Nor does a whole cycle read `now`: its pass, planning read and plan.
+    let done = cycle(f.core, 500).unwrap();
+    assert_eq!(done.oldest_sample_ns, 500);
+    assert_eq!(done.next, WaitRequest::Until(u64::MAX));
+    assert_eq!(R.now_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_pass_over_routes_takes_no_unguarded_read() {
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<FIXTURE> = StartupRegion::new();
+    let f = routed(&R, &M, 100);
+    // One read per route, then the completion read: 1_000, 1_100 and 1_200,
+    // each route moving the clock on, then 1_300.
+    let pass = service_pass(f.core, 500);
+    assert_eq!(pass.oldest_sample_ns, START_NS);
+    assert_eq!(pass.completed_ns, Some(START_NS + 300));
+    assert_eq!(R.reads.load(Ordering::SeqCst), 4);
+    // A route's read fails: no further read, no completion reading.
+    fail_read(&R, 3);
+    let pass = service_pass(f.core, 500);
+    assert_eq!(pass.completed_ns, None);
+    assert_eq!(R.reads.load(Ordering::SeqCst), 7);
+    assert_eq!(R.now_calls.load(Ordering::SeqCst), 0);
+}
+
+// ---- Runtime entry ----
+
+#[test]
+fn runtime_entry_with_no_monitored_route_is_admitted_while_the_monotonic_clock_fails() {
+    static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static M: StartupRegion<FIXTURE> = StartupRegion::new();
+    let memory = M.claim().unwrap();
+    let setup = TransportSetup::handoff_on(&memory, &P, NullHandoff).unwrap();
+    let _role = crate::communication::two_mode::Subscriber::<u32>::on(
+        &setup,
+        TestUri(1).get_resource_uri(0x8001),
+    )
+    .wire(crate::transport::tests::TestWire { fail_encode: false })
+    .build()
+    .unwrap();
+    // The monotonic clock's next guarded read fails. Entry is admitted and
+    // leaves that failure for the next read: it took no guarded read. (With
+    // no monitored route, arming takes its one `now` reading, as before.)
+    P.fail_monotonic(1);
+    assert!(setup.enter_runtime().is_ok());
+    assert_eq!(
+        P.try_now(),
+        Err(crate::platform::ClockError::Os { code: -1 })
+    );
+    assert_eq!(P.try_now(), Ok(Monotonic(START_NS)));
 }

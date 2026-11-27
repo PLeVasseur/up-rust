@@ -14,7 +14,7 @@
 //! test uses its own statics, because tests run in parallel.
 //!
 //! The worker tests run the worker on the test thread: the recorder cancels
-//! the deadline service at the first clock read of the cycle after a chosen
+//! the deadline service at the first guarded read of the cycle after a chosen
 //! wait, so `run` returns at the end of that cycle's pass. Only
 //! `a_worker_that_saw_a_failed_read_blocks_in_one_untimed_native_wait` and
 //! `a_worker_whose_clock_never_reads_blocks_in_one_untimed_native_wait` run it
@@ -76,17 +76,19 @@ struct Recorder {
     fail_reads: AtomicU64,
     /// Bit `i` set: before `try_now` call `i + 1`, the clock steps back by `STEP_NS`.
     step_reads: AtomicU64,
-    /// `k` > 0: the first `now` call after the `k`-th wait cancels the
-    /// deadline service (the worker calls `now` only inside a cycle).
+    /// `k` > 0: the first guarded read of a cycle after the `k`-th wait
+    /// cancels the deadline service. After each wait the helper takes one
+    /// guarded read; any later read before the next wait is a cycle's.
     cancel_after_wait: AtomicU32,
     cancelled: AtomicBool,
-    /// Calls of `now` so far (the worker's cycles and the runtime wait's passes).
+    /// Calls of `now` so far.
     now_calls: AtomicU32,
     waits: AtomicU32,
     kinds: [AtomicU8; RECORDED],
     /// The deadline each timed wait was given (0 for an untimed wait).
     deadlines: [AtomicU64; RECORDED],
-    now_calls_at_wait: [AtomicU32; RECORDED],
+    /// The guarded reads made before each wait.
+    reads_at_wait: [AtomicU32; RECORDED],
     /// Untimed waits go to the native backend, bounded by `BACKSTOP_NS`.
     native_untimed: bool,
     untimed_entered: AtomicU32,
@@ -106,7 +108,7 @@ impl Recorder {
             waits: AtomicU32::new(0),
             kinds: [const { AtomicU8::new(0) }; RECORDED],
             deadlines: [const { AtomicU64::new(0) }; RECORDED],
-            now_calls_at_wait: [const { AtomicU32::new(0) }; RECORDED],
+            reads_at_wait: [const { AtomicU32::new(0) }; RECORDED],
             native_untimed,
             untimed_entered: AtomicU32::new(0),
         }
@@ -139,16 +141,11 @@ impl Recorder {
             .then(|| self.deadlines.get(i).unwrap().load(Ordering::SeqCst))
     }
 
-    /// Whether a cycle (a clock read through `now`) came between wait `i` and
-    /// wait `i + 1` (0-based).
+    /// Whether a cycle came between wait `i` and wait `i + 1` (0-based): a
+    /// guarded read beyond the one the helper takes after wait `i`.
     fn cycle_between(&self, i: usize) -> bool {
-        let at = |n: usize| {
-            self.now_calls_at_wait
-                .get(n)
-                .unwrap()
-                .load(Ordering::SeqCst)
-        };
-        at(i + 1) > at(i)
+        let at = |n: usize| self.reads_at_wait.get(n).unwrap().load(Ordering::SeqCst);
+        at(i + 1) > at(i) + 1
     }
 
     /// No scripted step left and no unscripted untimed wait.
@@ -161,17 +158,26 @@ impl Recorder {
 impl Platform for Recorder {
     fn now(&self) -> Monotonic {
         self.now_calls.fetch_add(1, Ordering::SeqCst);
-        let after = self.cancel_after_wait.load(Ordering::SeqCst);
-        if after != 0 && self.waits() >= after && !self.cancelled.swap(true, Ordering::SeqCst) {
-            if let Some(shared) = self.shared.get() {
-                shared.cancel_deadline_service();
-            }
-        }
         self.clock.now()
     }
 
     fn try_now(&self) -> Result<Monotonic, ClockError> {
         let index = self.reads.fetch_add(1, Ordering::SeqCst);
+        let after = self.cancel_after_wait.load(Ordering::SeqCst);
+        let waits = self.waits();
+        if after != 0 && waits >= after {
+            // Read `index` (0-based) is the helper's when it is the first
+            // after the latest wait; a later one is a cycle's.
+            let latest = self
+                .reads_at_wait
+                .get(waits as usize - 1)
+                .map_or(0, |at| at.load(Ordering::SeqCst));
+            if index > latest && !self.cancelled.swap(true, Ordering::SeqCst) {
+                if let Some(shared) = self.shared.get() {
+                    shared.cancel_deadline_service();
+                }
+            }
+        }
         let bit = 1_u64.checked_shl(index).unwrap_or(0);
         if self.step_reads.load(Ordering::SeqCst) & bit != 0 {
             self.clock.step_back(STEP_NS);
@@ -190,7 +196,7 @@ impl Platform for Recorder {
         let index = self.waits.fetch_add(1, Ordering::SeqCst) as usize;
         if let (Some(kind), Some(at), Some(due)) = (
             self.kinds.get(index),
-            self.now_calls_at_wait.get(index),
+            self.reads_at_wait.get(index),
             self.deadlines.get(index),
         ) {
             kind.store(
@@ -198,7 +204,7 @@ impl Platform for Recorder {
                 Ordering::SeqCst,
             );
             due.store(deadline.map_or(0, |d| d.0), Ordering::SeqCst);
-            at.store(self.now_calls.load(Ordering::SeqCst), Ordering::SeqCst);
+            at.store(self.reads.load(Ordering::SeqCst), Ordering::SeqCst);
         }
         if deadline.is_none() && self.native_untimed {
             self.untimed_entered.fetch_add(1, Ordering::SeqCst);
@@ -332,7 +338,8 @@ fn a_failed_start_read_ends_the_wait_at_once() {
         runtime.wait_checked(runtime.wait_token(), TIMEOUT),
         Err(READ_FAILED)
     );
-    // At once: one read each, no service pass (a pass reads `now`), no wait.
+    // At once: one read each, no service pass (its completion read would be a
+    // second read of each wait), no wait.
     assert_eq!(R.reads.load(Ordering::SeqCst), 2);
     assert_eq!(R.now_calls.load(Ordering::SeqCst), 0);
     assert_eq!(R.waits(), 0);
@@ -361,8 +368,9 @@ fn a_failed_recheck_read_ends_the_wait() {
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
     let runtime = TransportRuntime { core: f.core };
-    // Reads: 1 start, 2 recheck (fails); 3 start, 4 recheck (fails).
-    R.fail_reads.store(0b1010, Ordering::SeqCst);
+    // Reads: 1 start, 2 the pass's completion read, 3 recheck (fails); 4
+    // start, 5 the pass's, 6 recheck (fails).
+    R.fail_reads.store(0b10_0100, Ordering::SeqCst);
     assert_eq!(
         runtime.wait(runtime.wait_token(), TIMEOUT),
         SignalWait::TimedOut
@@ -371,10 +379,10 @@ fn a_failed_recheck_read_ends_the_wait() {
         runtime.wait_checked(runtime.wait_token(), TIMEOUT),
         Err(READ_FAILED)
     );
-    assert_eq!(R.reads.load(Ordering::SeqCst), 4);
+    assert_eq!(R.reads.load(Ordering::SeqCst), 6);
     assert!(
-        R.now_calls.load(Ordering::SeqCst) > 0,
-        "each wait ran its pass"
+        R.reads.load(Ordering::SeqCst) > 2 * 2,
+        "each wait ran its pass: a read beyond its start and its recheck"
     );
     assert_eq!(R.waits(), 0);
 }
@@ -385,9 +393,9 @@ fn a_stepped_back_recheck_read_is_its_cause() {
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
     let runtime = TransportRuntime { core: f.core };
-    // The start read holds 1_000 in the transport's own guard; the recheck
-    // reads 500.
-    R.step_reads.store(0b10, Ordering::SeqCst);
+    // The start read holds 1_000 in the transport's own guard (read 2, the
+    // pass's completion read, reads it again); the recheck, read 3, reads 500.
+    R.step_reads.store(0b100, Ordering::SeqCst);
     assert_eq!(
         runtime.wait_checked(runtime.wait_token(), TIMEOUT),
         Err(ClockFailure::SteppedBack {
@@ -428,9 +436,10 @@ fn a_notification_racing_a_failed_read_after_a_return_is_notified() {
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
     let runtime = TransportRuntime { core: f.core };
-    // Reads: 1 start, 2 recheck, 3 planning's final read, 4 after the return
-    // (fails); then 5, 6, 7, 8.
-    R.fail_reads.store(0b1000_1000, Ordering::SeqCst);
+    // Reads: 1 start, 2 the pass's completion read, 3 recheck, 4 planning's
+    // final read, 5 after the return (fails), 6 the pass after the
+    // notification; then 7 to 12, of which 11 fails.
+    R.fail_reads.store(0b100_0001_0000, Ordering::SeqCst);
     R.script(&[WaitStep::Notify]);
     assert_eq!(
         runtime.wait(runtime.wait_token(), TIMEOUT),
@@ -565,12 +574,12 @@ fn the_runtime_wait_runs_a_pass_after_an_inner_notification_before_it_returns() 
         Ok(SignalWait::Notified)
     );
     assert_eq!(R.waits(), 1);
-    // After the inner wait the helper reads through the guard (`try_now`);
-    // only a service pass reads `now`: its start and its completion, as the
-    // fixture has no route. So the two `now` calls after the wait are the
-    // pass that follows the notification.
-    let at_wait = R.now_calls_at_wait.first().unwrap().load(Ordering::SeqCst);
-    assert_eq!(R.now_calls.load(Ordering::SeqCst), at_wait + 2);
+    // After the inner wait the helper takes one guarded read; a service pass
+    // of the fixture, which has no route, takes one too, its completion read.
+    // So the second guarded read after the wait is the pass that follows the
+    // notification.
+    let at_wait = R.reads_at_wait.first().unwrap().load(Ordering::SeqCst);
+    assert_eq!(R.reads.load(Ordering::SeqCst), at_wait + 2);
     R.assert_script_spent();
 }
 
@@ -743,10 +752,11 @@ fn a_failure_reported_with_a_notification_is_kept() {
     static R: Recorder = Recorder::new();
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
-    // The worker's first read is cycle 1's planning read, its second the
-    // plan's final read; its third is the helper's, after wait 1's return: it
-    // fails, with the epoch moved (Notified with Unknown).
-    R.fail_reads.store(0b100, Ordering::SeqCst);
+    // The worker's first read is cycle 1's pass's completion read, its second
+    // the cycle's planning read, its third the plan's final read; its fourth
+    // is the helper's, after wait 1's return: it fails, with the epoch moved
+    // (Notified with Unknown).
+    R.fail_reads.store(0b1000, Ordering::SeqCst);
     run_worker(
         &R,
         f.core,
@@ -951,9 +961,10 @@ fn a_failed_planning_read_plans_an_untimed_wait() {
     static R: Recorder = Recorder::new();
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
-    // Read 1, cycle 1's planning read, fails: no reading, so wait 1 is
-    // untimed. Its notified return reads well; cycle 2 plans the timed wait 2.
-    R.fail_reads.store(0b1, Ordering::SeqCst);
+    // Read 2, cycle 1's planning read (after its pass's completion read),
+    // fails: no reading, so wait 1 is untimed. Its notified return reads
+    // well; cycle 2 plans the timed wait 2.
+    R.fail_reads.store(0b10, Ordering::SeqCst);
     run_worker(&R, f.core, &[WaitStep::Notify, WaitStep::Notify], 2);
     assert_eq!(R.kinds(), [UNTIMED, TIMED]);
     assert_eq!(R.deadline(1), Some(u64::MAX));
@@ -965,13 +976,14 @@ fn a_stepped_back_planning_read_plans_the_timed_retry_from_its_reading() {
     static R: Recorder = Recorder::new();
     static M: StartupRegion<REGION> = StartupRegion::new();
     let f = fixture(&R, &M);
-    // Read 1, cycle 1's planning read, holds 1_000 in the transport's own
-    // guard; read 2 is the plan's final read and read 3 the helper's after
-    // wait 1's notified return. Before read 4, cycle 2's planning read, the
-    // clock steps back to 500: the plan is ClockFailed from that cause, so
-    // wait 2 lasts until 500 plus the retry interval, whatever the cycle
-    // would have planned.
-    R.step_reads.store(0b1000, Ordering::SeqCst);
+    // Read 1, cycle 1's pass's completion read, holds 1_000 in the
+    // transport's own guard; read 2 is the cycle's planning read, read 3 the
+    // plan's final read and read 4 the helper's after wait 1's notified
+    // return; read 5 is cycle 2's pass's. Before read 6, cycle 2's planning
+    // read, the clock steps back to 500: the plan is ClockFailed from that
+    // cause, so wait 2 lasts until 500 plus the retry interval, whatever the
+    // cycle would have planned.
+    R.step_reads.store(0b10_0000, Ordering::SeqCst);
     run_worker(&R, f.core, &[WaitStep::Notify, WaitStep::Notify], 2);
     assert_eq!(R.kinds(), [TIMED, TIMED]);
     assert_eq!(R.deadline(0), Some(u64::MAX));
@@ -996,8 +1008,8 @@ fn native_wait_for_nonzero(word: &AtomicU32, within_ns: u64) -> bool {
 }
 
 /// The worker on a thread, over a recorder whose monotonic read fails from
-/// its third read on (the first two are cycle 1's planning reads, which plan
-/// the timed wait 1) and whose untimed waits are the native backend's (Linux futex, macOS
+/// its fourth read on (the first three are cycle 1's, its pass's completion
+/// read and its planning reads, which plan the timed wait 1) and whose untimed waits are the native backend's (Linux futex, macOS
 /// `os_sync_wait_on_address`), bounded by `BACKSTOP_NS`. On this backend, with
 /// no notification, its one untimed wait stays blocked: over a 100 ms window
 /// no further backend wait begins. Ordering does not rest on a sleep: the test
@@ -1012,9 +1024,9 @@ fn a_worker_that_saw_a_failed_read_blocks_in_one_untimed_native_wait() {
     static DONE: AtomicU32 = AtomicU32::new(0);
     let f = fixture(&R, &M);
     let core = f.core;
-    // Every read but cycle 1's two fails (the recorder's mask covers the
-    // first 64 reads; this test makes five).
-    R.fail_reads.store(!0b11, Ordering::SeqCst);
+    // Every read but cycle 1's three fails (the recorder's mask covers the
+    // first 64 reads; this test makes far fewer).
+    R.fail_reads.store(!0b111, Ordering::SeqCst);
     // Wait 1, timed, returns at once; the read after it fails.
     R.script(&[WaitStep::Spurious]);
     let worker = std::thread::spawn(move || {
