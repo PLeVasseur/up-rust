@@ -333,8 +333,9 @@ pub(crate) struct CompletedPass {
     ///   `previous`, the cursor the pass was given, and the serviced routes'
     ///   oldest reading; with no `previous`, that reading. Without a
     ///   `previous` it then bounds only the serviced routes: `previous` is
-    ///   `None` only for a transport on which no deadline monitor was armed,
-    ///   whose cursor no plan consults (see [`plan`]).
+    ///   `None` only for a transport on which no deadline monitor was armed.
+    ///   [`plan`] compares later readings with such a cursor and passes it to
+    ///   each route's deadline schedule, which gives none without a monitor.
     /// - No route was serviced (no route at all, or every read failed):
     ///   `previous`, which may be `None`.
     ///
@@ -342,7 +343,8 @@ pub(crate) struct CompletedPass {
     pub(crate) oldest_sample_ns: Option<u64>,
     // Retained complete-pass audit data: the pass's completion reading,
     // through the guard; `None` when that read failed or stepped back, and
-    // when a route's read failed in the pass (no further read is taken then).
+    // when a route's read failed in the pass (no completion read is taken
+    // then).
     #[allow(dead_code)]
     pub(crate) completed_ns: Option<u64>,
     pub(crate) completed_items: usize,
@@ -362,9 +364,9 @@ pub(crate) fn service_pass(core: &'static RuntimeCore, previous: Option<u64>) ->
 /// With no route the cursor is `previous`, so nothing needs one. After its
 /// routes, where no route's read failed, the pass takes one more read through
 /// the guard, its completion reading, which is audit data only and decides
-/// nothing. A pass in which a route's read failed or stepped back takes no
-/// further read: it records no completion reading. The pass makes no read
-/// other than through the guard.
+/// nothing. A pass in which a route's read failed or stepped back still reads
+/// each remaining route, but takes no completion read: it records no
+/// completion reading. The pass makes no read other than through the guard.
 fn service_pass_in<const INTERRUPT: bool>(
     core: &'static RuntimeCore,
     previous: Option<u64>,

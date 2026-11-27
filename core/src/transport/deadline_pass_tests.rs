@@ -293,7 +293,8 @@ fn a_route_whose_read_fails_gets_no_deadline_decision_and_the_others_are_service
     assert_eq!(pass.oldest_sample_ns, Some(START_NS + 200));
 
     // Every route's read fails: nothing is serviced, the cursor stays at the
-    // one given, not at the pass's start reading or any other time.
+    // one given, not at the clock's reading before the pass (`started`) or
+    // any other time.
     let cursor = pass.oldest_sample_ns;
     for n in 1..=3 {
         fail_read(&R, n);

@@ -385,7 +385,7 @@ fn a_failed_recheck_read_ends_the_wait() {
     assert_eq!(R.reads.load(Ordering::SeqCst), 6);
     assert!(
         R.reads.load(Ordering::SeqCst) > 2 * 2,
-        "more than two guarded reads per wait: each wait's pass took its completion read"
+        "more than four guarded reads over the two waits"
     );
     assert_eq!(R.waits(), 0);
 }
