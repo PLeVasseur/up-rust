@@ -230,6 +230,9 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/up-rust-core-gates.log" --timeout 1800 --completion command -- python3 tools/ci/check_core_gates.py --toolchain "${toolchain}"
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
+  python3 tools/ci/run_check.py --log "$log_root/core-platform-contract.log" --timeout 600 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-core --test platform_signal
+fi
+if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/core-parser-differential.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test core_parser_differential
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
@@ -483,6 +486,9 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/up-rust-core-gates.log" --timeout 1800 --completion command -- python3 tools/ci/check_core_gates.py --toolchain "${toolchain}"
+fi
+if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
+  python3 tools/ci/run_check.py --log "$log_root/core-platform-contract.log" --timeout 600 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-core --test platform_signal
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/core-parser-differential.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test core_parser_differential

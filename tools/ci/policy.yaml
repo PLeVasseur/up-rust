@@ -367,6 +367,12 @@ checks:
     roles: [current, msrv]
     timeout: 1800
     command: [python3, tools/ci/check_core_gates.py, --toolchain, "{toolchain}"]
+  - name: core-platform-contract
+    group: tests
+    roles: [current, msrv]
+    timeout: 600
+    completion: libtest
+    command: [cargo, "+{toolchain}", test, --locked, -p, up-rust-core, --test, platform_signal]
   # Differential tests of the hand-written URI and UUID parsers against the
   # libraries they replaced.
   - name: core-parser-differential
