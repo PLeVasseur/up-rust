@@ -1,20 +1,23 @@
 //! The runtime wait (`deadline_service::wait`, behind `TransportRuntime::wait`
 //! and `TransportRuntime::wait_checked`) and the deadline worker
 //! (`DeadlineServiceEntry::run`) on the element's wait helper, with the
-//! transport's clock guard (DESIGN.md 3.c and 3.e; SL-06a).
+//! transport's clock guard, and their handling of a `WaitRequest::ClockFailed`
+//! plan (DESIGN.md 3.c and 3.e).
 //!
 //! Every test drives the fault-injected backend through [`Recorder`], which
 //! serves the clock and the scripted waits from a `FaultPlatform` and records
-//! what the loops did: each wait's kind (timed or untimed) and how many clock
-//! reads and cycles came before it. The fixture's transport has no route, so
-//! the runtime wait's inner deadline is the caller's deadline and the worker
-//! plans `Until(u64::MAX)`. Each test uses its own statics, because tests run
-//! in parallel.
+//! what the loops did: each wait's kind (timed or untimed), its deadline, and
+//! how many clock reads and cycles came before it. The fixture's transport has
+//! no route, so the runtime wait's inner deadline is the caller's deadline and
+//! the worker plans `Until(u64::MAX)` while its reads succeed;
+//! `a_due_route_starts_the_next_cycle_without_a_wait` adds one route. Each
+//! test uses its own statics, because tests run in parallel.
 //!
 //! The worker tests run the worker on the test thread: the recorder cancels
 //! the deadline service at the first clock read of the cycle after a chosen
 //! wait, so `run` returns at the end of that cycle's pass. Only
-//! `a_worker_that_saw_a_failed_read_blocks_in_one_untimed_native_wait` runs it
+//! `a_worker_that_saw_a_failed_read_blocks_in_one_untimed_native_wait` and
+//! `a_worker_whose_clock_never_reads_blocks_in_one_untimed_native_wait` run it
 //! on a thread, over the native backend's untimed wait.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]

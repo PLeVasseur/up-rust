@@ -200,6 +200,9 @@ pub(super) unsafe fn dispatch() {
                     // `ServiceNow` plan stores the sticky request; `Until`
                     // and `ClockFailed` (a failing cycle's plan) store none,
                     // and `ClockFailed` is due at its retry time or never.
+                    // The other stores of the request are `wake` (a
+                    // notification of this node's word) and
+                    // `Worker::activate`; neither runs in a cycle.
                     // So a clock that keeps failing re-pends no dispatch
                     // from its own cycles: while it fails, a dispatch comes
                     // at most once per retry, per external notification and
