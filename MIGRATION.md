@@ -80,11 +80,27 @@ the backend's one `static` guard, so every native read in a process shares one
 mark. Their `now()` is unchanged. The QNX backend remains source only: it is
 type-checked, never compiled for or run on a QNX target.
 
-What does not change yet: the macOS and MCU backends do not override `try_now`
-or `monotonic_guard`, and no SDK code reads the clock through either of them,
-so a failure that `try_now` reports is not acted on yet. Later steps move the
-SDK's own reads and the remaining backends onto them and are described here
-when they land. At the final step, move the body of `try_now` into `now`,
+The MCU backend (`cortex-m7-an500` and `riscv32-sifive-e`) overrides both
+methods too. Its `try_now` returns `Err(ClockError::NotReady)` before the boot
+entry, where `now()` returns 0; `Err(ClockError::SteppedBack)` for a device
+reading below the highest one it has accepted, where `now()` returns that
+latched maximum; and `Err(ClockError::OutOfRange)` when a device reading's
+nanoseconds do not fit `u64`, where the conversion used to saturate. Every
+reading it returns is the value `now()` returns for the same device reading.
+Its `monotonic_guard` returns the backend's one `static` guard. Its `now()` is
+unchanged. Two observable results change, on a failed read only:
+`unix_time_ms()` returns `None` when the monotonic read fails, instead of a time
+derived from the latched value; and the backend's thread-mode `wait` returns
+`WaitResult::Returned` at once, without sleeping, when its own clock read
+fails. Inside the backend, the alarm it re-arms after each dispatch also reads
+`try_now`; on a failed read it arms a bounded retry instead of pending the
+dispatch again. The MCU builds are compiled, not run, by this crate's checks.
+
+What does not change yet: the macOS backend does not override `try_now` or
+`monotonic_guard`, and apart from the MCU backend's own wait and alarm, no SDK
+code reads the clock through either of them, so a failure that `try_now`
+reports is not acted on yet. Later steps move the SDK's own reads and the
+remaining backend onto them and are described here when they land. At the final step, move the body of `try_now` into `now`,
 delete `try_now`, and handle the `Result` wherever you call `now()`.
 
 # Migrating from 0.9 to 0.10
