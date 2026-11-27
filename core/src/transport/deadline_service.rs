@@ -13,7 +13,7 @@ use super::metadata::CoherentDeadline as DeadlineMonitor;
 use super::mode::RuntimeCore;
 use crate::memory::{FixedVec, StartupMemory};
 use crate::platform::atomic::Ordering;
-use crate::platform::{ClockFailure, Monotonic, Platform, PlatformInit};
+use crate::platform::{ClockFailure, Monotonic, MonotonicGuard, Platform, PlatformInit};
 use crate::signal::{Signal, SignalWait, TimeVerdict, WaitOutcome, WaitToken};
 
 /// SDK-created view of the exact setup. No public constructor: safe platform
@@ -177,24 +177,35 @@ impl DeadlineServiceEntry {
     ///
     /// Each wait goes through the element's wait helper on the deadline signal,
     /// with the transport's clock guard and the token the cycle took before its
-    /// pass. A clock failure that a wait reports (`ClockFailed`, or a verdict
-    /// `Unknown` with `Notified` or `Returned`) is kept, never retried as a
-    /// timed wait, and decides the next wait: after the next cycle, whatever
-    /// that cycle's plan and reads show, the worker waits without a deadline.
-    /// The kept failure is consumed when that untimed wait is chosen; the first
-    /// value the helper returns from it ends it, and the cycle after it is an
-    /// ordinary one, unless that wait itself reported a new failure, which is
-    /// kept the same way. What the platform's wait returned (`backend`) is
-    /// never read, so a platform's untimed `TimedOut` is not taken for a passed
-    /// deadline.
+    /// pass. The wait is the cycle's plan:
     ///
-    /// Intermediate limit, until the timed retry from the failed reading is
-    /// added (SL-06d): a worker that saw a clock failure has no timed retry, so
-    /// recovery of the clock alone does not wake it; a notification of the
-    /// deadline signal or a return of the platform's wait lets it make
-    /// progress. This is a recovery and liveness difference within the
-    /// failed-read migration (D-5); with a clock that always reads, no failure
-    /// is kept and every wait is the one the cycle planned.
+    /// - `Until(due)`: a wait until `due`;
+    /// - `ServiceNow`: no wait; the next cycle starts at once;
+    /// - `ClockFailed { cause }` (the cycle's planning read failed or stepped
+    ///   back, or a kept failure, below): a wait until notified when the cause
+    ///   carries no reading, else until that reading plus the retry interval
+    ///   (`WaitRequest::retry_at`). It is never treated as `ServiceNow`.
+    ///
+    /// A clock failure that a wait reports (`ClockFailed`, or a verdict
+    /// `Unknown` with `Notified` or `Returned`) is kept, never retried as a
+    /// timed wait, and becomes the next cycle's plan, `ClockFailed` with that
+    /// cause, whatever that cycle planned and whatever its later reads show,
+    /// even when work is already due. The kept failure is consumed when that
+    /// wait is chosen. Like every wait of the worker, it ends at the helper's
+    /// first value of any kind, and a new cycle follows; a new failure that the
+    /// wait reports is kept the same way. What the platform's wait returned
+    /// (`backend`) is never read, so a platform's untimed `TimedOut` is not
+    /// taken for a passed deadline.
+    ///
+    /// Why a clock that keeps failing does not make the worker spin: nothing in
+    /// a cycle notifies the deadline signal, so with no reading the untimed
+    /// wait blocks until a notification, and with a reading the wait lasts
+    /// until the retry time by the platform's clock. So the worker wakes at
+    /// most once per notification, per retry interval, or per return of the
+    /// platform's wait. While the failure gives no reading, recovery of the
+    /// clock alone does not wake the worker; a notification or a return of the
+    /// platform's wait does. With a clock that always reads, no plan is
+    /// `ClockFailed` and every wait is the one the cycle planned, as before.
     pub fn run(self) {
         let core = self.core;
         let platform = core.shared.platform;
@@ -208,15 +219,17 @@ impl DeadlineServiceEntry {
                 return;
             };
             previous = cycle.oldest_sample_ns;
-            // A kept failure is consumed here, by choosing the untimed wait;
-            // the cycle's own plan is then not used (SL-06d adds the timed
-            // retry). Without one, the plan decides, as before.
-            let deadline = if kept.take().is_some() {
-                None
-            } else {
-                match cycle.next {
-                    WaitRequest::ServiceNow => continue,
-                    WaitRequest::Until(due) => Some(Monotonic(due)),
+            // A kept failure is consumed here: it is this cycle's plan, and
+            // the cycle's own plan is not used. Without one, the plan decides.
+            let next = match kept.take() {
+                Some(cause) => WaitRequest::ClockFailed { cause },
+                None => cycle.next,
+            };
+            let deadline = match next {
+                WaitRequest::ServiceNow => continue,
+                WaitRequest::Until(due) => Some(Monotonic(due)),
+                WaitRequest::ClockFailed { cause } => {
+                    WaitRequest::retry_at(WaitRequest::retry_from(cause))
                 }
             };
             kept = reported_failure(signal.wait_until(platform, guard, cycle.token, deadline));
@@ -357,6 +370,9 @@ pub(crate) fn plan(
         if let Some(schedule) = route.deadline_schedule(previous, now) {
             match schedule.wait_request(now, due) {
                 WaitRequest::ServiceNow => return WaitRequest::ServiceNow,
+                // A schedule is computed from a good reading and does not give
+                // this; were it given, it would be the plan, as ServiceNow is.
+                failed @ WaitRequest::ClockFailed { .. } => return failed,
                 WaitRequest::Until(next) => due = due.min(next),
             }
         }
@@ -412,32 +428,56 @@ pub(crate) fn wait(
             // Recheck at the return boundary, matching Signal's timeout semantics.
             return Ok(signal.inspect(token).unwrap_or(SignalWait::TimedOut));
         }
-        match plan(core, previous, now, caller_deadline) {
-            WaitRequest::ServiceNow => continue,
-            WaitRequest::Until(due) => {
-                match signal.wait_until(platform, guard, token, Some(Monotonic(due))) {
-                    WaitOutcome::WrongSignal => return Ok(SignalWait::WrongSignal),
-                    // A notification wins over the verdict of the read after
-                    // it, a failed one included, as over a timeout.
-                    WaitOutcome::Notified(_) => {
-                        let _ = service_pass(core, previous);
-                        return Ok(SignalWait::Notified);
-                    }
-                    // The helper's own read is at or past `due`: internal
-                    // expiry is not a public timeout; the loop rechecks.
-                    WaitOutcome::TimedOut => {}
-                    WaitOutcome::ClockFailed(failure) => {
-                        return ended_on_failure(signal, token, failure);
-                    }
-                    // `Returned` is for waits without a deadline, which this
-                    // loop never makes. Should it come, a failure in it ends
-                    // the wait as any other; otherwise the loop rechecks.
-                    WaitOutcome::Returned {
-                        verdict: TimeVerdict::Unknown(failure),
-                        ..
-                    } => return ended_on_failure(signal, token, failure),
-                    WaitOutcome::Returned { .. } => {}
+        let next = plan(core, previous, now, caller_deadline);
+        if let Some(ended) = wait_on_plan(core, previous, signal, guard, token, next) {
+            return ended;
+        }
+    }
+}
+
+/// One step of the runtime wait on what planning gave (`next`): `Some` ends
+/// the runtime wait with that result; `None` goes round its loop again.
+///
+/// - `ServiceNow`: no wait, `None`.
+/// - `ClockFailed { cause }`: no wait on an unknown time. The runtime wait
+///   ends as on any failed read of its own (`ended_on_failure`): a
+///   notification seen then still gives `Notified`, otherwise `Err(cause)`,
+///   which `TransportRuntime::wait` maps to `TimedOut`.
+/// - `Until(due)`: the helper's wait until `due`, on the transport's signal
+///   with the runtime wait's token.
+fn wait_on_plan(
+    core: &'static RuntimeCore,
+    previous: u64,
+    signal: &Signal,
+    guard: &MonotonicGuard,
+    token: WaitToken,
+    next: WaitRequest,
+) -> Option<Result<SignalWait, ClockFailure>> {
+    let platform = core.shared.platform;
+    match next {
+        WaitRequest::ServiceNow => None,
+        WaitRequest::ClockFailed { cause } => Some(ended_on_failure(signal, token, cause)),
+        WaitRequest::Until(due) => {
+            match signal.wait_until(platform, guard, token, Some(Monotonic(due))) {
+                WaitOutcome::WrongSignal => Some(Ok(SignalWait::WrongSignal)),
+                // A notification wins over the verdict of the read after it,
+                // a failed one included, as over a timeout.
+                WaitOutcome::Notified(_) => {
+                    let _ = service_pass(core, previous);
+                    Some(Ok(SignalWait::Notified))
                 }
+                // The helper's own read is at or past `due`: internal expiry
+                // is not a public timeout; the loop rechecks.
+                WaitOutcome::TimedOut => None,
+                WaitOutcome::ClockFailed(failure) => Some(ended_on_failure(signal, token, failure)),
+                // `Returned` is for waits without a deadline, which this loop
+                // never makes. Should it come, a failure in it ends the wait
+                // as any other; otherwise the loop rechecks.
+                WaitOutcome::Returned {
+                    verdict: TimeVerdict::Unknown(failure),
+                    ..
+                } => Some(ended_on_failure(signal, token, failure)),
+                WaitOutcome::Returned { .. } => None,
             }
         }
     }

@@ -31,6 +31,7 @@ use crate::platform::{
     ClockError, ClockFailure, Monotonic, MonotonicGuard, Platform, WaitResult, NATIVE,
 };
 use crate::signal::{Signal, SignalWait};
+use crate::transport::deadline_monitor::WaitRequest;
 use crate::transport::tests::NullHandoff;
 use crate::transport::DeadlineServiceEntry;
 use core::time::Duration;
@@ -71,6 +72,8 @@ struct Recorder {
     now_calls: AtomicU32,
     waits: AtomicU32,
     kinds: [AtomicU8; RECORDED],
+    /// The deadline each timed wait was given (0 for an untimed wait).
+    deadlines: [AtomicU64; RECORDED],
     now_calls_at_wait: [AtomicU32; RECORDED],
     /// Untimed waits go to the native backend, bounded by `BACKSTOP_NS`.
     native_untimed: bool,
@@ -90,6 +93,7 @@ impl Recorder {
             now_calls: AtomicU32::new(0),
             waits: AtomicU32::new(0),
             kinds: [const { AtomicU8::new(0) }; RECORDED],
+            deadlines: [const { AtomicU64::new(0) }; RECORDED],
             now_calls_at_wait: [const { AtomicU32::new(0) }; RECORDED],
             native_untimed,
             untimed_entered: AtomicU32::new(0),
@@ -115,6 +119,12 @@ impl Recorder {
             .take(self.waits() as usize)
             .map(|kind| kind.load(Ordering::SeqCst))
             .collect()
+    }
+
+    /// The deadline of wait `i` (0-based), `None` for an untimed wait.
+    fn deadline(&self, i: usize) -> Option<u64> {
+        (self.kinds.get(i).unwrap().load(Ordering::SeqCst) == TIMED)
+            .then(|| self.deadlines.get(i).unwrap().load(Ordering::SeqCst))
     }
 
     /// Whether a cycle (a clock read through `now`) came between wait `i` and
@@ -166,11 +176,16 @@ impl Platform for Recorder {
 
     fn wait(&self, word: &AtomicU32, expected: u32, deadline: Option<Monotonic>) -> WaitResult {
         let index = self.waits.fetch_add(1, Ordering::SeqCst) as usize;
-        if let (Some(kind), Some(at)) = (self.kinds.get(index), self.now_calls_at_wait.get(index)) {
+        if let (Some(kind), Some(at), Some(due)) = (
+            self.kinds.get(index),
+            self.now_calls_at_wait.get(index),
+            self.deadlines.get(index),
+        ) {
             kind.store(
                 if deadline.is_some() { TIMED } else { UNTIMED },
                 Ordering::SeqCst,
             );
+            due.store(deadline.map_or(0, |d| d.0), Ordering::SeqCst);
             at.store(self.now_calls.load(Ordering::SeqCst), Ordering::SeqCst);
         }
         if deadline.is_none() && self.native_untimed {
@@ -690,8 +705,11 @@ fn a_stepped_back_read_in_the_workers_wait_is_kept() {
     // Wait 1's spurious return reads 1_000 into the transport's own guard and
     // waits again; wait 2 steps the clock back to 500: ClockFailed(SteppedBack).
     // The mark is never lowered, so reads fail until the clock reaches it
-    // again: the untimed wait 3 returns with the clock moved to 1_100, its
-    // read succeeds, and the next cycle is ordinary.
+    // again. The failure carries the reading 500, so wait 3 is the timed
+    // retry until 500 plus the retry interval (before the retry was added, it
+    // was untimed). It returns with the clock moved to 1_100; its read
+    // succeeds and is before the retry time, so the helper waits again (wait
+    // 4), whose notification ends it, and the next cycle is ordinary.
     run_worker(
         &R,
         f.core,
@@ -703,8 +721,13 @@ fn a_stepped_back_read_in_the_workers_wait_is_kept() {
         ],
         4,
     );
-    assert_eq!(R.kinds(), [TIMED, TIMED, UNTIMED, TIMED]);
+    assert_eq!(R.kinds(), [TIMED, TIMED, TIMED, TIMED]);
     assert!(!R.cycle_between(0) && R.cycle_between(1));
+    assert_eq!(
+        R.deadline(2),
+        Some(START_NS - STEP_NS + WaitRequest::CLOCK_FAILED_RETRY_NS)
+    );
+    assert!(!R.cycle_between(2));
 }
 
 /// Waits, bounded by `within_ns` of the native clock, until `word` is nonzero.

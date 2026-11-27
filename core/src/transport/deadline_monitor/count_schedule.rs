@@ -12,6 +12,7 @@ use super::{DeadlineMonitor, COUNTED, HALF_RANGE, PAST_OFFSET, TICK_MASK};
 // Facade-routing contribution only; target lowering and the whole SDK remain unqualified.
 #[cfg(test)]
 use crate::platform::atomic::Ordering;
+use crate::platform::{ClockFailure, Monotonic};
 
 /// A planning observation, not a reservation of the monitor's current state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,6 +36,49 @@ pub(crate) enum WaitRequest {
     /// Pass this absolute value to Signal::wait_on/Platform::wait. Do not turn
     /// it into a relative timeout and start that timeout after more work.
     Until(u64),
+    /// No wait can be computed: a monotonic read that the plan needed failed
+    /// or stepped back, with this cause. Nothing is due on an unknown time,
+    /// and this is never service-now. A consumer that waits waits until
+    /// notified, or, where the failure carries a reading
+    /// ([`Self::retry_from`]), until that reading plus the retry interval
+    /// ([`Self::retry_at`]). The cause is kept as it was reported, so a later
+    /// reading does not replace it before the plan is handled. A schedule
+    /// computed from a good reading ([`CountSchedule::wait_request`]) never
+    /// gives it.
+    ClockFailed {
+        /// The failure, as the transport's guard reported it.
+        cause: ClockFailure,
+    },
+}
+
+impl WaitRequest {
+    /// The retry interval of a [`WaitRequest::ClockFailed`] plan whose failure
+    /// carries a reading, in nanoseconds: 10 ms. The deadline worker and the
+    /// MCU dispatch both use it.
+    ///
+    /// A placeholder: whether a worker loop must retry on a finite deadline
+    /// while its clock fails, and with what interval, is open for the deadline
+    /// package. Its duration equals that of the MCU backend's device-tick
+    /// retry (`CLOCK_HZ / 100` ticks, 10 ms), but it is not derived from it.
+    pub(crate) const CLOCK_FAILED_RETRY_NS: u64 = 10_000_000;
+
+    /// The reading a [`WaitRequest::ClockFailed`] plan retries from: the
+    /// reading of a [`ClockFailure::SteppedBack`] failure, else `None` (a
+    /// failed read gives no reading). Every consumer of the variant takes it
+    /// from here.
+    pub(crate) fn retry_from(cause: ClockFailure) -> Option<Monotonic> {
+        match cause {
+            ClockFailure::SteppedBack { read, .. } => Some(read),
+            ClockFailure::Read(_) => None,
+        }
+    }
+
+    /// When a [`WaitRequest::ClockFailed`] plan retries: `retry_from` plus
+    /// [`Self::CLOCK_FAILED_RETRY_NS`], saturating at `u64::MAX`; `None`
+    /// without a reading, where the consumer waits until notified.
+    pub(crate) fn retry_at(retry_from: Option<Monotonic>) -> Option<Monotonic> {
+        retry_from.map(|read| read.saturating_add(Self::CLOCK_FAILED_RETRY_NS))
+    }
 }
 
 impl CountSchedule {

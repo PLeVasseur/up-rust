@@ -1,8 +1,7 @@
 //! Permanent MCU worker registrations. No runtime allocation or list removal.
-use super::{device, Exclusion, Masked, Native, Platform, PlatformInit};
+use super::{decision, device, Exclusion, Masked, Native, Platform, PlatformInit};
 use crate::platform::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use crate::platform::prepared::WorkerObservation;
-use crate::transport::deadline_monitor::WaitRequest;
 use crate::transport::deadline_service;
 use crate::transport::error::StartupError;
 use crate::transport::mode::RuntimeCore;
@@ -197,13 +196,19 @@ pub(super) unsafe fn dispatch() {
                 // call hook requests are recorded, never run here or on the
                 // interrupted thread's stack (R4-01).
                 if let Some(done) = deadline_service::cycle_in::<true>(core, previous) {
-                    let due = match done.next {
-                        WaitRequest::Until(due) => due,
-                        WaitRequest::ServiceNow => {
-                            n.requested.store(true, Ordering::Release);
-                            0
-                        }
-                    };
+                    // Safe code, decided by `decision::dispatched`. Only a
+                    // `ServiceNow` plan stores the sticky request; `Until`
+                    // and `ClockFailed` (a failing cycle's plan) store none,
+                    // and `ClockFailed` is due at its retry time or never.
+                    // So a clock that keeps failing re-pends no dispatch
+                    // from its own cycles: while it fails, a dispatch comes
+                    // at most once per retry, per external notification and
+                    // per thread-mode wait (see `rearm`).
+                    let decided = decision::dispatched(done.next);
+                    if decided.request {
+                        n.requested.store(true, Ordering::Release);
+                    }
+                    let due = decided.next;
                     // SAFETY: only callback-free copied assignments. Dispatcher
                     // nonnesting guarantees no competing cursor update was lost.
                     unsafe {

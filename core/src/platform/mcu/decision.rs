@@ -16,12 +16,15 @@
 //! The backend (`mcu.rs`, `wait.rs`, `m7.rs`, `rv32.rs`) reads its device and
 //! its boot state and acts on the result; these functions only decide. They
 //! touch no device, static, cell or interrupt mask, and call nothing but the
-//! closures they are given. So they are compiled twice: with the MCU backend,
+//! closures they are given and, for the dispatch, the deadline service's pure
+//! retry arithmetic (`WaitRequest::retry_from` and `WaitRequest::retry_at`).
+//! So they are compiled twice: with the MCU backend,
 //! as `platform::mcu::decision`, and into every host test build, as
 //! `platform::mcu_decision`, where their unit tests run. Nothing here has run
 //! on MCU hardware or an emulator.
 
 use crate::platform::{ClockError, Monotonic, WaitResult};
+use crate::transport::deadline_monitor::WaitRequest;
 
 /// Decides one monotonic read of the MCU backend (`Native::try_now`).
 ///
@@ -192,13 +195,56 @@ pub(crate) fn passed_after_arm(
     due != u64::MAX && read().is_ok_and(|now| due <= now.0)
 }
 
+/// What the dispatch records for one node after its cycle (`service::dispatch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Dispatched {
+    /// The node's next service time; `u64::MAX` is no time (`service::next`
+    /// treats it as nothing due).
+    pub(crate) next: u64,
+    /// Whether the dispatch stores the node's sticky request, which makes
+    /// `rearm` pend the next dispatch whatever the clock reads.
+    pub(crate) request: bool,
+}
+
+/// Decides what the dispatch records for a node from its cycle's plan.
+///
+/// - `Until(due)`: `due`, and no request, as before.
+/// - `ServiceNow`: 0 and the sticky request, as before: the next dispatch is
+///   pended at once.
+/// - `ClockFailed { cause }`: the retry time of the cause's reading
+///   (`WaitRequest::retry_at`, saturating), or `u64::MAX`, no time, when the
+///   cause carries no reading; and no request.
+///
+/// So only a `ServiceNow` plan stores the request. A failing cycle gives
+/// `ClockFailed`, never `ServiceNow`, so it stores none, and `rearm` after a
+/// failed read of the backend's clock then pends nothing and arms only the
+/// retry ([`rearm`]): a clock that keeps failing does not re-pend the dispatch
+/// from its own cycles.
+pub(crate) fn dispatched(plan: WaitRequest) -> Dispatched {
+    match plan {
+        WaitRequest::Until(due) => Dispatched {
+            next: due,
+            request: false,
+        },
+        WaitRequest::ServiceNow => Dispatched {
+            next: 0,
+            request: true,
+        },
+        WaitRequest::ClockFailed { cause } => Dispatched {
+            next: WaitRequest::retry_at(WaitRequest::retry_from(cause)).map_or(u64::MAX, |at| at.0),
+            request: false,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        deadline, m7_ticks_to_ns, passed_after_arm, read, rearm, rv32_ticks_to_ns, unix_time_ms,
-        wait_end, Deadline, Rearm,
+        deadline, dispatched, m7_ticks_to_ns, passed_after_arm, read, rearm, rv32_ticks_to_ns,
+        unix_time_ms, wait_end, Deadline, Dispatched, Rearm,
     };
-    use crate::platform::{ClockError, Monotonic, WaitResult};
+    use crate::platform::{ClockError, ClockFailure, Monotonic, WaitResult};
+    use crate::transport::deadline_monitor::WaitRequest;
     use core::cell::Cell;
 
     // The bodies these functions replace, or sit beside, kept here as the
@@ -458,5 +504,120 @@ mod tests {
         });
         assert!(!pended);
         assert!(!read_taken.get());
+    }
+
+    /// `service::dispatch`'s choice before this change, as (next, request).
+    fn dispatched_before(due: Option<u64>) -> (u64, bool) {
+        match due {
+            Some(due) => (due, false),
+            None => (0, true),
+        }
+    }
+
+    const RETRY: u64 = WaitRequest::CLOCK_FAILED_RETRY_NS;
+
+    #[test]
+    fn the_dispatch_keeps_its_choices_for_until_and_service_now() {
+        for due in [0, 1, 5_000, u64::MAX] {
+            assert_eq!(
+                dispatched(WaitRequest::Until(due)),
+                Dispatched {
+                    next: dispatched_before(Some(due)).0,
+                    request: dispatched_before(Some(due)).1,
+                }
+            );
+        }
+        assert_eq!(
+            dispatched(WaitRequest::ServiceNow),
+            Dispatched {
+                next: dispatched_before(None).0,
+                request: dispatched_before(None).1,
+            }
+        );
+    }
+
+    #[test]
+    fn a_failed_cycle_stores_no_request_and_is_due_at_the_retry_or_never() {
+        for error in [
+            ClockError::NotReady,
+            ClockError::SteppedBack,
+            ClockError::OutOfRange,
+            ClockError::Os { code: -1 },
+        ] {
+            // No reading: no time.
+            assert_eq!(
+                dispatched(WaitRequest::ClockFailed {
+                    cause: ClockFailure::Read(error)
+                }),
+                Dispatched {
+                    next: u64::MAX,
+                    request: false,
+                }
+            );
+        }
+        let stepped = |read: u64| WaitRequest::ClockFailed {
+            cause: ClockFailure::SteppedBack {
+                held: Monotonic(u64::MAX),
+                read: Monotonic(read),
+            },
+        };
+        // A reading: that reading plus the retry interval, saturating.
+        for (read, next) in [
+            (0, RETRY),
+            (1_000, 1_000 + RETRY),
+            (u64::MAX - RETRY, u64::MAX),
+            (u64::MAX - 1, u64::MAX),
+            (u64::MAX, u64::MAX),
+        ] {
+            assert_eq!(
+                dispatched(stepped(read)),
+                Dispatched {
+                    next,
+                    request: false,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_failing_cycles_with_no_recorded_request_never_pend_and_arm_only_the_retry() {
+        let causes = [
+            ClockFailure::Read(ClockError::NotReady),
+            ClockFailure::SteppedBack {
+                held: Monotonic(2_000),
+                read: Monotonic(1_000),
+            },
+            ClockFailure::Read(ClockError::OutOfRange),
+        ];
+        // Each round is one dispatch of a node whose cycle failed, then the
+        // rearm that ends it. The dispatch cleared the node's request before
+        // the cycle, so the request `rearm` sees is the one the dispatch stored.
+        for cause in causes.into_iter().cycle().take(30) {
+            let node = dispatched(WaitRequest::ClockFailed { cause });
+            assert!(!node.request);
+            // The backend's own read fails too: no pend, only the retry.
+            for error in [ClockError::NotReady, ClockError::SteppedBack] {
+                assert_eq!(
+                    rearm(Err(error), node.request, node.next, |_| u64::MAX),
+                    Rearm::Retry
+                );
+            }
+            // The backend's own read gives a time: nothing is pended before
+            // the node's retry time, which is the armed time.
+            assert_eq!(
+                rearm(Ok(Monotonic(1_000)), node.request, node.next, |_| u64::MAX),
+                Rearm::Arm {
+                    due: node.next,
+                    pend: false,
+                }
+            );
+        }
+        // The path this replaces for a failing cycle: a ServiceNow plan
+        // stores the request, and rearm pends on every failed read.
+        let node = dispatched(WaitRequest::ServiceNow);
+        assert_eq!(
+            rearm(Err(ClockError::SteppedBack), node.request, node.next, |_| 0),
+            Rearm::Pend
+        );
     }
 }
