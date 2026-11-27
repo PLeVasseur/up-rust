@@ -21,9 +21,10 @@ from `up-rust-core`). The platform contract asks a backend to report a failed
 clock read instead of panicking or substituting another time, and the SDK to
 treat a monotonic reading earlier than one it already holds as a failed read.
 `Platform::now` returns a plain `Monotonic` and cannot report a failure, so the
-contract changes in steps. This is the first step. It only adds items; existing
-implementations and callers compile unchanged, and nothing a caller observes
-changes yet.
+contract changes in steps. The first step only added items: existing
+implementations and callers compile unchanged. Later steps, described below and
+in the entries that follow, change what a caller observes, mostly when a clock
+read fails.
 
 Added:
 
@@ -147,12 +148,11 @@ this way has its calls neither checked nor expired in that pass; they end when
 a later pass reads the clock, or by the call's own poll. Planning a wait on a
 failed or stepped-back read gives no service time, never an immediate pass.
 
-A pass of the deadline service no longer takes a start reading, and its
-completion reading, which decides nothing, is taken through the transport's
-guard too. Every other SDK read of the monotonic clock, such as RPC deadlines,
-the receive path's deadline check, a route's setup and the one reading that
-setup takes for a transport with no monitored route, still calls `now()`, so a
-failure there is not acted on yet. Later steps move those reads and are
+A pass of the deadline service takes no start reading, and its completion
+reading, which decides nothing, is taken through the transport's guard too,
+only when no route's read failed in the pass. Every other SDK read of the
+monotonic clock, such as RPC deadlines, the receive path's deadline check and a
+route's setup, still calls `now()`, so a failure there is not acted on yet. Later steps move those reads and are
 described here when they land. At the final step, move the body of `try_now`
 into `now`, delete `try_now`, and handle the `Result` wherever you call `now()`.
 
@@ -211,10 +211,10 @@ When setup is now refused with it, on a failed or stepped-back read only:
   initialization fails, and preparation is refused.
 
 A transport with no monitored route is not refused for an unreadable monotonic
-clock: runtime entry makes no read through `try_now` for it. It still takes
-one `now()` reading, which decides nothing; a later step removes it. The wall
-clock check at entry is unchanged: it still refuses with
-`StartupError::InvalidConfig`.
+clock: it has no deadline gap to start, so deadline arming at runtime entry
+reads no monotonic clock for it, neither `try_now` nor `now()`, and entry makes
+no read through `try_now`. The wall clock check at entry is
+unchanged: it still refuses with `StartupError::InvalidConfig`.
 
 # Waits recheck the time and can report a failed clock
 
