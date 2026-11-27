@@ -117,12 +117,102 @@ alarm it re-arms after each dispatch also reads `try_now`; on a failed read it
 still pends the dispatch when a request is recorded, and arms a bounded retry
 otherwise. The MCU builds are compiled, not run, by this crate's checks.
 
-What does not change yet: apart from the macOS and MCU backends' own waits and
-the MCU backend's alarm, no SDK code reads the clock through `try_now` or
-`monotonic_guard`, so a failure that `try_now` reports is not acted on yet.
-Later steps move the SDK's own reads onto them and are described here when they
-land. At the final step, move the body of `try_now` into `now`,
-delete `try_now`, and handle the `Result` wherever you call `now()`.
+Which SDK code reads the clock through `try_now` so far, and so acts on a
+failure it reports:
+
+* inside the backends: the macOS and MCU backends' timed waits, the MCU
+  backend's `unix_time_ms`, and the alarm the MCU backend re-arms (above);
+* through a `MonotonicGuard`: a transport's runtime wait
+  (`TransportRuntime::wait` and `TransportRuntime::wait_checked`) and its
+  deadline worker, with the transport's guard, and the POSIX deadline worker's
+  park loop, with the backend's guard (see "Waits recheck the time and can
+  report a failed clock" below).
+
+Every other SDK read of the monotonic clock, such as the deadline service's
+passes and planning, RPC deadlines and the setup reads, still calls `now()`, so
+a failure there is not acted on yet. Later steps move those reads and are
+described here when they land. At the final step, move the body of `try_now`
+into `now`, delete `try_now`, and handle the `Result` wherever you call `now()`.
+
+# Waits recheck the time and can report a failed clock
+
+This concerns code that calls `TransportRuntime::wait` (from
+`up_rust::two_mode`, or `up-rust-core`'s `transport` module). The platform
+contract asks the SDK, after a platform wait returns early, spuriously or late,
+to recheck the awaited condition and the time itself before it waits again or
+returns, and not to let an operation that depends on a clock reading succeed on
+an unknown time. This step applies that to a transport's runtime wait. The
+signature of `TransportRuntime::wait` and the exhaustive `SignalWait` it returns
+are unchanged; one method is added. The waits on a `Signal` itself
+(`Signal::wait_on` and `Signal::wait`) are not changed by this step; a later
+step changes them the same way and extends this entry.
+
+Added:
+
+* `TransportRuntime::wait_checked(&self, token: WaitToken, timeout: Duration)
+  -> Result<SignalWait, ClockFailure>`: `TransportRuntime::wait` with the cause
+  of a failed clock read. `Ok(SignalWait::TimedOut)` means the wait's own read
+  of the monotonic clock is at or past its deadline. `Err(failure)` means a
+  read the wait needs failed or read earlier than a reading the transport
+  already holds, so it cannot tell whether the deadline passed; it returns at
+  once when the first read, which fixes the deadline, fails. A notification
+  seen at that point still gives `Ok(SignalWait::Notified)`.
+
+What `TransportRuntime::wait` does now:
+
+* It reads the monotonic clock through the transport's guard (the platform's
+  `monotonic_guard()`, else one the transport holds) to fix its deadline, after
+  each of its service passes, and after every return of the platform's wait.
+* With a clock that reads, every decision it makes is the one it made before,
+  except for a platform wait that returns early: one that reports `TimedOut`
+  before the deadline is waited again (before, the wait ran another service
+  pass and planned again), and one that keeps returning `Returned` without a
+  notification past the deadline no longer keeps it waiting. Each inner wait
+  ends at its own deadline, by the SDK's own reading. A platform wait that
+  returns late ends it after that one return.
+* On a failed or stepped-back read it returns `SignalWait::TimedOut` (a
+  notification it sees then still gives `SignalWait::Notified`). Before, a read
+  could not fail.
+
+A caller loop that retries `TimedOut` blindly spins while the clock fails: each
+call's first read fails, so it returns at once. A caller that must tell a
+failed clock from a timeout uses `wait_checked`, which gives the cause:
+
+```diff
+ use core::time::Duration;
+-use up_rust::two_mode::{SignalWait, TransportRuntime};
++use up_rust::two_mode::{ClockFailure, SignalWait, TransportRuntime};
+
+-fn serve(runtime: &TransportRuntime) {
++fn serve(runtime: &TransportRuntime) -> Result<(), ClockFailure> {
+     loop {
+         let token = runtime.wait_token();
+         poll_routes(runtime);
+-        match runtime.wait(token, Duration::from_millis(10)) {
+-            // While the clock fails this returns at once, and the loop spins.
+-            SignalWait::Notified | SignalWait::TimedOut => continue,
+-            SignalWait::WrongSignal => unreachable!("token from this runtime"),
++        match runtime.wait_checked(token, Duration::from_millis(10)) {
++            Ok(SignalWait::Notified | SignalWait::TimedOut) => continue,
++            Ok(SignalWait::WrongSignal) => unreachable!("token from this runtime"),
++            // The clock failed: end the bounded work or report; do not retry at once.
++            Err(failure) => return Err(failure),
+         }
+     }
+ }
+```
+
+Inside the SDK, the transport's deadline worker waits through the same checked
+logic with the transport's guard. It does not retry a timed wait on a failed
+read: a clock failure that its wait reports makes its next wait one without a
+deadline, which a notification of the deadline service or a return of the
+platform's wait ends; the cycle after that plans as before. Until a later step
+adds a timed retry from the failed reading, a worker that saw a clock failure
+is not woken by the clock's recovery alone. With a clock that reads, the worker
+waits on its plan as before, except that it too ends a wait at its own
+deadline. The POSIX worker's park loop reads the clock through the backend's
+guard after every return of its wait; a parked worker serves no route, so the
+reading decides nothing.
 
 # Migrating from 0.9 to 0.10
 
