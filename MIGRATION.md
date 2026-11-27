@@ -80,6 +80,23 @@ the backend's one `static` guard, so every native read in a process shares one
 mark. Their `now()` is unchanged. The QNX backend remains source only: it is
 type-checked, never compiled for or run on a QNX target.
 
+The macOS backend overrides both methods too. Its `try_now` reads
+`CLOCK_UPTIME_RAW` with `clock_gettime` and checks the call's status; `now()`
+still reads the same clock with `clock_gettime_nsec_np`, unchanged. A failed
+call gives `Err(ClockError::Os { code })` with the call's `errno`, and a reading
+that does not fit `Monotonic` gives `Err(ClockError::OutOfRange)`, as on Linux.
+Its `monotonic_guard` returns the backend's one `static` guard. One observable
+result changes, on a failed read only: the backend's timed `wait` now takes its
+remaining time from `try_now`, and when that read fails it returns
+`WaitResult::Returned` at once, without sleeping. Before, the read could not
+report a failure and the wait slept for the time left until the deadline from
+whatever value the call returned. With a clock that reads, every decision of
+the wait is the one it made before. While the clock keeps failing, a public
+`Signal::wait_on` with a deadline on this backend therefore loops without
+sleeping until the read succeeds or the signal is notified. Handling that
+depends on the cause of the failure comes with the later steps that move the
+waits onto the checked read.
+
 The MCU backend (`cortex-m7-an500` and `riscv32-sifive-e`) overrides both
 methods too. Its `try_now` returns `Err(ClockError::NotReady)` before the boot
 entry, where `now()` returns 0; `Err(ClockError::SteppedBack)` for a device
@@ -96,11 +113,11 @@ fails. Inside the backend, the alarm it re-arms after each dispatch also reads
 `try_now`; on a failed read it arms a bounded retry instead of pending the
 dispatch again. The MCU builds are compiled, not run, by this crate's checks.
 
-What does not change yet: the macOS backend does not override `try_now` or
-`monotonic_guard`, and apart from the MCU backend's own wait and alarm, no SDK
-code reads the clock through either of them, so a failure that `try_now`
-reports is not acted on yet. Later steps move the SDK's own reads and the
-remaining backend onto them and are described here when they land. At the final step, move the body of `try_now` into `now`,
+What does not change yet: apart from the macOS and MCU backends' own waits and
+the MCU backend's alarm, no SDK code reads the clock through `try_now` or
+`monotonic_guard`, so a failure that `try_now` reports is not acted on yet.
+Later steps move the SDK's own reads onto them and are described here when they
+land. At the final step, move the body of `try_now` into `now`,
 delete `try_now`, and handle the `Result` wherever you call `now()`.
 
 # Migrating from 0.9 to 0.10
