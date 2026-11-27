@@ -80,11 +80,14 @@ fn ticks() -> u64 {
         }
     }
 }
+/// The device clock in nanoseconds, or `None` when that does not fit `u64`.
+pub(super) fn try_now_ns() -> Option<u64> {
+    super::decision::rv32_ticks_to_ns(ticks())
+}
+/// The device clock in nanoseconds, saturating at `u64::MAX` as before: the
+/// checked conversion, or `u64::MAX` where it overflows.
 pub(super) fn now_ns() -> u64 {
-    let t = ticks();
-    (t >> 15)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(((t & 32767) * 1_000_000_000) >> 15)
+    try_now_ns().unwrap_or(u64::MAX)
 }
 pub(super) fn pend() {
     // SAFETY: fixed aligned owned MSIP; one pends only the SDK software trap.

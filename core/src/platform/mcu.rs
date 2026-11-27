@@ -5,8 +5,12 @@
 
 use super::atomic::AtomicU32;
 use super::exclusion::Exclusion;
-use super::{Monotonic, Platform, PlatformError, PlatformInit, PlatformOp, WaitResult};
+use super::{
+    ClockError, Monotonic, MonotonicGuard, Platform, PlatformError, PlatformInit, PlatformOp,
+    WaitResult,
+};
 use core::cell::UnsafeCell;
+mod decision;
 #[cfg(up_rust_native32_model = "cortex-m7-an500")]
 #[path = "mcu/m7.rs"]
 mod device;
@@ -40,6 +44,11 @@ impl core::fmt::Debug for BootResources {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Native;
 static RUNTIME: &dyn Platform = &Native;
+
+// The one guard over this backend's monotonic clock. `const`-initialized: no
+// first-use state. Every Native value returns it, so every native read in the
+// image shares one mark.
+static GUARD: MonotonicGuard = MonotonicGuard::new();
 
 /// Runs the opt-in white-box autonomous-worker mechanism control once.
 /// This fixture privately arms one route; it does not admit production timing.
@@ -87,6 +96,10 @@ struct BootState {
     resources: Option<&'static BootResources>,
     entropy_used: usize,
     start_ns: u64,
+    // The highest device reading accepted so far. `try_now` reports a reading
+    // below it as `SteppedBack`, never returns it in place of a reading, and
+    // raises it to each reading it returns. `now` still latches it, as before,
+    // until the final migration.
     max_ns: u64,
     stack_bytes: usize,
 }
@@ -157,13 +170,40 @@ impl Platform for Native {
             })
         })
     }
-    fn unix_time_ms(&self) -> Option<u64> {
-        let now = self.now().0;
-        // SAFETY: copied boot fields, checked arithmetic, no reentry/callback.
+    /// Reads the device clock. Before the boot entry: [`ClockError::NotReady`].
+    /// A reading below the highest one accepted so far:
+    /// [`ClockError::SteppedBack`]. A device reading whose nanoseconds do not
+    /// fit `u64`: [`ClockError::OutOfRange`]. Never a substitute time. Every
+    /// reading it returns is the value `now` returns for that device reading.
+    fn try_now(&self) -> Result<Monotonic, ClockError> {
+        // SAFETY: Masked::with's precondition holds. The closure is
+        // crate-controlled and callback-free: it copies two scalar fields, calls
+        // the pure decision::read with the fixed-MMIO device::try_now_ns (which
+        // touches no Rust storage and no cell), and assigns one scalar field. It
+        // does not reenter BOOT or any other cell, exposes no alias, cannot
+        // unwind across a foreign boundary, hands off no execution, and returns
+        // an owned Result that borrows nothing from the state.
         unsafe {
             BOOT.with(|s| {
-                let base = s.resources?.unix_time_ms?;
-                base.checked_add(now.saturating_sub(s.start_ns) / 1_000_000)
+                let reading = decision::read(s.resources.is_some(), s.max_ns, device::try_now_ns)?;
+                s.max_ns = reading.0;
+                Ok(reading)
+            })
+        }
+    }
+    /// Unix time from the boot entry's supplied time and the monotonic reading
+    /// of [`Platform::try_now`]. `None` when that read fails, as when no boot
+    /// time was supplied.
+    fn unix_time_ms(&self) -> Option<u64> {
+        let read = self.try_now();
+        // SAFETY: the closure copies boot fields and calls the pure, checked
+        // decision::unix_time_ms on them and the copied reading taken before
+        // it. No reentry into BOOT (the read ended before), no callback, no
+        // alias; it returns an owned Option.
+        unsafe {
+            BOOT.with(|s| {
+                let base = s.resources.and_then(|r| r.unix_time_ms);
+                decision::unix_time_ms(read, base, s.start_ns)
             })
         }
     }
@@ -183,6 +223,10 @@ impl Platform for Native {
     fn wake_all(&self, word: &AtomicU32) {
         wait::wake(word, true);
         service::wake(word);
+    }
+    /// This backend's one static guard: every native read in the image shares its mark.
+    fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
+        Some(&GUARD)
     }
 }
 impl PlatformInit for Native {

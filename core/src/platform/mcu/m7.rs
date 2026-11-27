@@ -88,8 +88,14 @@ fn ticks() -> u64 {
         }
     }
 }
+/// The device clock in nanoseconds, or `None` when that does not fit `u64`.
+pub(super) fn try_now_ns() -> Option<u64> {
+    super::decision::m7_ticks_to_ns(ticks())
+}
+/// The device clock in nanoseconds, saturating at `u64::MAX` as before: the
+/// checked conversion, or `u64::MAX` where it overflows.
 pub(super) fn now_ns() -> u64 {
-    ticks().saturating_mul(40)
+    try_now_ns().unwrap_or(u64::MAX)
 }
 pub(super) fn pend() {
     // SAFETY: fixed aligned ICSR supports write-one PendSV set, changes only

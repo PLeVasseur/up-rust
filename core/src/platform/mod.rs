@@ -49,6 +49,17 @@ pub mod mcu;
     up_rust_native32_model = "riscv32-sifive-e"
 ))]
 pub use mcu::Native;
+// The MCU backend's decisions are pure functions; host test builds compile
+// them on their own, so that their unit tests run (lib-all).
+#[cfg(all(
+    test,
+    not(any(
+        up_rust_native32_model = "cortex-m7-an500",
+        up_rust_native32_model = "riscv32-sifive-e"
+    ))
+))]
+#[path = "mcu/decision.rs"]
+mod mcu_decision;
 
 use crate::platform::atomic::AtomicU32;
 
@@ -161,7 +172,10 @@ pub trait Platform: Sync {
     /// so it never reports a failure. Of the backends shipped with this crate,
     /// Linux and QNX override it: a failed call gives [`ClockError::Os`] and a
     /// reading that does not fit [`Monotonic`] gives [`ClockError::OutOfRange`].
-    /// The other shipped backends do not override it yet.
+    /// The MCU backend overrides it too: [`ClockError::NotReady`] before its
+    /// boot entry, [`ClockError::SteppedBack`] for a reading below the highest
+    /// it has accepted, and [`ClockError::OutOfRange`] when a device reading
+    /// does not fit. The macOS backend does not override it yet.
     ///
     /// This is a migration bridge: at the final migration `now` itself returns
     /// this `Result` and `try_now` is removed. A backend whose clock can fail
@@ -197,8 +211,9 @@ pub trait Platform: Sync {
     /// A backend whose values all read one clock can return one `static`
     /// [`MonotonicGuard`] here, so that every reader of that clock checks its
     /// readings against one high-water mark. The provided body returns `None`:
-    /// no shared guard. Of the backends shipped with this crate, Linux and QNX
-    /// return their own static guard; the others do not override it yet.
+    /// no shared guard. Of the backends shipped with this crate, Linux, QNX and
+    /// the MCU backend return their own static guard; macOS does not override
+    /// it yet.
     fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
         None
     }

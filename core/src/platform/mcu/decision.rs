@@ -1,0 +1,219 @@
+/********************************************************************************
+ * Copyright (c) 2026 Contributors to the Eclipse Foundation
+ *
+ * See the NOTICE file(s) distributed with this work for additional
+ * information regarding copyright ownership.
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Apache License Version 2.0 which is available at
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ ********************************************************************************/
+
+//! The MCU backend's clock decisions, as pure functions.
+//!
+//! The backend (`mcu.rs`, `wait.rs`, `m7.rs`, `rv32.rs`) reads its device and
+//! its boot state and acts on the result; these functions only decide. They
+//! touch no device, static, cell or interrupt mask, and call nothing but the
+//! closures they are given. So they are compiled twice: with the MCU backend,
+//! as `platform::mcu::decision`, and into every host test build, as
+//! `platform::mcu_decision`, where their unit tests run. Nothing here has run
+//! on MCU hardware or an emulator.
+
+use crate::platform::{ClockError, Monotonic};
+
+/// Decides one monotonic read of the MCU backend (`Native::try_now`).
+///
+/// `booted` is whether the boot entry has completed. `held_ns` is the highest
+/// reading the backend has accepted so far. `device_ns` reads the device and
+/// converts its ticks to nanoseconds, giving `None` when that does not fit
+/// `u64`; it is called only after boot.
+///
+/// Before boot the result is [`ClockError::NotReady`] and the device is not
+/// read. A conversion overflow gives [`ClockError::OutOfRange`]. A reading
+/// below `held_ns` gives [`ClockError::SteppedBack`]: the held value is never
+/// returned in place of a reading. Otherwise the reading is returned, and the
+/// caller raises its held value to it (it is at or above `held_ns`, so that is
+/// exactly what `max(held_ns, reading)`, the latch of `Native::now`, gives).
+pub(crate) fn read(
+    booted: bool,
+    held_ns: u64,
+    device_ns: impl FnOnce() -> Option<u64>,
+) -> Result<Monotonic, ClockError> {
+    if !booted {
+        return Err(ClockError::NotReady);
+    }
+    let reading = device_ns().ok_or(ClockError::OutOfRange)?;
+    if reading < held_ns {
+        return Err(ClockError::SteppedBack);
+    }
+    Ok(Monotonic(reading))
+}
+
+/// AN500 FPGAIO ticks (25 MHz, 40 ns each) in nanoseconds, or `None` when the
+/// product does not fit `u64`. Checked: no wrap, no saturation, no panic.
+#[cfg(any(test, up_rust_native32_model = "cortex-m7-an500"))]
+pub(crate) fn m7_ticks_to_ns(ticks: u64) -> Option<u64> {
+    ticks.checked_mul(40)
+}
+
+/// SiFive E `mtime` ticks (32768 Hz) in nanoseconds, rounded down, or `None`
+/// when the result does not fit `u64`. Whole seconds and the fraction are
+/// converted separately, as before; every step is checked.
+#[cfg(any(test, up_rust_native32_model = "riscv32-sifive-e"))]
+pub(crate) fn rv32_ticks_to_ns(ticks: u64) -> Option<u64> {
+    let whole = (ticks >> 15).checked_mul(1_000_000_000)?;
+    let fraction = (ticks & 32767).checked_mul(1_000_000_000)? >> 15;
+    whole.checked_add(fraction)
+}
+
+/// The MCU wall clock (`Native::unix_time_ms`): the boot entry's Unix time plus
+/// the whole milliseconds since the boot reading `start_ns`.
+///
+/// `read` is the backend's own monotonic read (`Native::try_now`). A failed
+/// read gives `None`, as an absent boot time or an overflow does; no time is
+/// derived from anything but a successful reading.
+pub(crate) fn unix_time_ms(
+    read: Result<Monotonic, ClockError>,
+    boot_unix_ms: Option<u64>,
+    start_ns: u64,
+) -> Option<u64> {
+    let now = read.ok()?.0;
+    boot_unix_ms?.checked_add(now.saturating_sub(start_ns) / 1_000_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{m7_ticks_to_ns, read, rv32_ticks_to_ns, unix_time_ms};
+    use crate::platform::{ClockError, Monotonic};
+    use core::cell::Cell;
+
+    // The bodies these functions replace, or sit beside, kept here as the
+    // reference for "every successful read gives today's value".
+
+    /// `Native::now`, which this change leaves as it is: 0 before boot, else
+    /// the latch.
+    fn latched_now(booted: bool, held_ns: &mut u64, device_ns: u64) -> u64 {
+        if !booted {
+            return 0;
+        }
+        *held_ns = (*held_ns).max(device_ns);
+        *held_ns
+    }
+    /// `m7::now_ns` before this change.
+    fn m7_saturating(ticks: u64) -> u64 {
+        ticks.saturating_mul(40)
+    }
+    /// `rv32::now_ns` before this change (its fraction cannot overflow).
+    fn rv32_saturating(t: u64) -> u64 {
+        (t >> 15)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(((t & 32767) * 1_000_000_000) >> 15)
+    }
+
+    #[test]
+    fn before_boot_a_read_is_not_ready_and_reads_no_device() {
+        let device_read = Cell::new(false);
+        let result = read(false, 0, || {
+            device_read.set(true);
+            Some(5)
+        });
+        assert_eq!(result, Err(ClockError::NotReady));
+        assert!(!device_read.get());
+    }
+
+    #[test]
+    fn a_step_back_is_stepped_back_and_the_held_value_is_never_returned() {
+        assert_eq!(
+            read(true, 1_000, || Some(999)),
+            Err(ClockError::SteppedBack)
+        );
+        assert_eq!(
+            read(true, u64::MAX, || Some(0)),
+            Err(ClockError::SteppedBack)
+        );
+        // The latch it replaces returned the held value here.
+        let mut held = 1_000;
+        assert_eq!(latched_now(true, &mut held, 999), 1_000);
+    }
+
+    #[test]
+    fn a_conversion_overflow_is_out_of_range() {
+        assert_eq!(read(true, 0, || None), Err(ClockError::OutOfRange));
+        // An overflow is reported even when a held value exists.
+        assert_eq!(read(true, 7, || None), Err(ClockError::OutOfRange));
+    }
+
+    #[test]
+    fn a_good_read_gives_exactly_the_latched_value_of_before() {
+        // Equal to the held value, above it, and at the largest reading.
+        for (held, device) in [(0, 0), (0, 1), (500, 500), (500, 501), (40, u64::MAX)] {
+            let mut latch = held;
+            let before = latched_now(true, &mut latch, device);
+            assert_eq!(read(true, held, || Some(device)), Ok(Monotonic(before)));
+            // The caller raises its held value to the reading: the latch's new state.
+            assert_eq!(device, latch);
+        }
+    }
+
+    #[test]
+    fn the_m7_conversion_is_checked_and_otherwise_unchanged() {
+        let largest = u64::MAX / 40;
+        for ticks in [0, 1, 25_000_000, largest] {
+            assert_eq!(m7_ticks_to_ns(ticks), Some(m7_saturating(ticks)));
+        }
+        assert_eq!(m7_ticks_to_ns(largest + 1), None);
+        assert_eq!(m7_ticks_to_ns(u64::MAX), None);
+        // The saturating form, which now_ns keeps, is the checked one or u64::MAX.
+        for ticks in [largest + 1, u64::MAX] {
+            assert_eq!(
+                m7_ticks_to_ns(ticks).unwrap_or(u64::MAX),
+                m7_saturating(ticks)
+            );
+        }
+    }
+
+    #[test]
+    fn the_rv32_conversion_is_checked_and_otherwise_unchanged() {
+        // 18_446_744_073 whole seconds fit, and with them a fraction of at
+        // most 23_250 ticks (709_533_691 ns of the 709_551_615 left).
+        let largest_seconds = (u64::MAX / 1_000_000_000) << 15;
+        let largest = largest_seconds | 23_250;
+        let fits = [0, 1, 32_767, 32_768, 32_769, largest_seconds, largest];
+        for ticks in fits {
+            assert_eq!(rv32_ticks_to_ns(ticks), Some(rv32_saturating(ticks)));
+        }
+        assert_eq!(rv32_ticks_to_ns(32_768), Some(1_000_000_000));
+        assert_eq!(rv32_ticks_to_ns(1), Some(30_517));
+        assert_eq!(rv32_ticks_to_ns(largest), Some(18_446_744_073_709_533_691));
+        for ticks in [largest + 1, largest_seconds + 32_768, u64::MAX] {
+            assert_eq!(rv32_ticks_to_ns(ticks), None);
+            assert_eq!(
+                rv32_ticks_to_ns(ticks).unwrap_or(u64::MAX),
+                rv32_saturating(ticks)
+            );
+        }
+    }
+
+    #[test]
+    fn the_wall_clock_is_none_on_a_failed_read_and_unchanged_on_a_good_one() {
+        for failure in [
+            ClockError::NotReady,
+            ClockError::SteppedBack,
+            ClockError::OutOfRange,
+        ] {
+            assert_eq!(unix_time_ms(Err(failure), Some(1_000), 0), None);
+        }
+        // As before: base plus whole milliseconds since the boot reading.
+        assert_eq!(
+            unix_time_ms(Ok(Monotonic(3_999_999)), Some(1_000), 1_000_000),
+            Some(1_002)
+        );
+        assert_eq!(unix_time_ms(Ok(Monotonic(5)), None, 0), None);
+        assert_eq!(
+            unix_time_ms(Ok(Monotonic(u64::MAX)), Some(u64::MAX), 0),
+            None
+        );
+    }
+}
