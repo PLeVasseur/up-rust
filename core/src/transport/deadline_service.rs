@@ -174,23 +174,73 @@ impl DeadlineServiceEntry {
     /// Runs without a user waiter, receiver, counter reader or application tick.
     /// Only initialization failure cancellation ends this entry; no runtime
     /// teardown, thread creation, allocation or owning destructor is added here.
+    ///
+    /// Each wait goes through the element's wait helper on the deadline signal,
+    /// with the transport's clock guard and the token the cycle took before its
+    /// pass. A clock failure that a wait reports (`ClockFailed`, or a verdict
+    /// `Unknown` with `Notified` or `Returned`) is kept, never retried as a
+    /// timed wait, and decides the next wait: after the next cycle, whatever
+    /// that cycle's plan and reads show, the worker waits without a deadline.
+    /// The kept failure is consumed when that untimed wait is chosen; the first
+    /// value the helper returns from it ends it, and the cycle after it is an
+    /// ordinary one, unless that wait itself reported a new failure, which is
+    /// kept the same way. What the platform's wait returned (`backend`) is
+    /// never read, so a platform's untimed `TimedOut` is not taken for a passed
+    /// deadline.
+    ///
+    /// Intermediate limit, until the timed retry from the failed reading is
+    /// added (SL-06d): a worker that saw a clock failure has no timed retry, so
+    /// recovery of the clock alone does not wake it; a notification of the
+    /// deadline signal or a return of the platform's wait lets it make
+    /// progress. This is a recovery and liveness difference within the
+    /// failed-read migration (D-5); with a clock that always reads, no failure
+    /// is kept and every wait is the one the cycle planned.
     pub fn run(self) {
         let core = self.core;
         let platform = core.shared.platform;
+        let guard = core.shared.clock_guard();
         let signal = &core.shared.deadline_signal;
         let mut previous = core.activation_sample_ns;
+        // The failure the last wait reported, until it chooses the next wait.
+        let mut kept: Option<ClockFailure> = None;
         loop {
             let Some(cycle) = cycle(core, previous) else {
                 return;
             };
             previous = cycle.oldest_sample_ns;
-            match cycle.next {
-                WaitRequest::ServiceNow => {}
-                WaitRequest::Until(due) => {
-                    let _ = signal.wait_on(platform, cycle.token, Some(Monotonic(due)));
+            // A kept failure is consumed here, by choosing the untimed wait;
+            // the cycle's own plan is then not used (SL-06d adds the timed
+            // retry). Without one, the plan decides, as before.
+            let deadline = if kept.take().is_some() {
+                None
+            } else {
+                match cycle.next {
+                    WaitRequest::ServiceNow => continue,
+                    WaitRequest::Until(due) => Some(Monotonic(due)),
                 }
-            }
+            };
+            kept = reported_failure(signal.wait_until(platform, guard, cycle.token, deadline));
         }
+    }
+}
+
+/// The clock failure a wait of the worker reported, if any: `ClockFailed`, or
+/// the verdict `Unknown` carried by `Notified` or `Returned`. Every other
+/// outcome leads to an ordinary cycle. `WrongSignal` cannot arise for the
+/// worker's own token and is treated as a cycle. `Returned`'s `backend` is not
+/// read.
+fn reported_failure(outcome: WaitOutcome) -> Option<ClockFailure> {
+    match outcome {
+        WaitOutcome::ClockFailed(failure)
+        | WaitOutcome::Notified(TimeVerdict::Unknown(failure))
+        | WaitOutcome::Returned {
+            verdict: TimeVerdict::Unknown(failure),
+            ..
+        } => Some(failure),
+        WaitOutcome::Notified(_)
+        | WaitOutcome::Returned { .. }
+        | WaitOutcome::TimedOut
+        | WaitOutcome::WrongSignal => None,
     }
 }
 
