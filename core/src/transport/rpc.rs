@@ -1609,7 +1609,7 @@ unsafe impl<Resp: Send + Sync, M: WireMode> Sync for Reply<'_, Resp, M> {}
 /// if a time had been read.
 ///
 /// The RPC code reads a call's deadline clock only here: when a call starts,
-/// for its deadline (`deadline_after`).
+/// for its deadline (`deadline_after`), and when a call is polled.
 ///
 /// A call's deadline clock is the transport's monotonic clock. Moving it to
 /// wall time, as planned, means replacing this one body.
@@ -1618,7 +1618,8 @@ pub(crate) fn call_clock(shared: &super::mode::TransportShared) -> Result<Monoto
 }
 
 impl<Resp: Send + Sync + 'static, M: WireMode> Call<Resp, M> {
-    /// Runs the binding, then looks at this call: completes it if overdue.
+    /// Runs the binding, then looks at this call: completes it if overdue, or
+    /// if its deadline clock cannot be read.
     fn poll_outcome(&self) -> Option<Outcome<'_>> {
         // A pull binding holds responses until someone asks. Bounded by the
         // table. This is the route's own pass, which also finishes any cleanup
@@ -1630,7 +1631,13 @@ impl<Resp: Send + Sync + 'static, M: WireMode> Call<Resp, M> {
             Pass::Own,
         );
         self.table.finish_due_cleanup();
-        let now = self.shared.platform.now();
+        // A failed read of the call's deadline clock ends the call as expired.
+        // `check_outcome` tests COMPLETE first, so a result committed before is
+        // kept. Otherwise its deadline test, given `u64::MAX`, holds for every
+        // ARMED call whatever its deadline, so it ends the call `TIMED_OUT` as a
+        // passed deadline does. That value only stands for "past every
+        // deadline": it is not a reading, and nothing stores it.
+        let now = call_clock(self.shared).unwrap_or(Monotonic(u64::MAX));
         // SAFETY: Call's private index field owns this table's current reservation.
         // The returned Outcome borrows self; no mutable take or Drop can overlap.
         unsafe { self.table.check_outcome(self.index, now) }
@@ -1650,7 +1657,9 @@ impl<Resp: Send + Sync + 'static> Call<Resp, Encoded> {
     /// binding and may finish other cleanup; whole-operation no-wait needs the
     /// separate route-scope composition, which this revision does not establish.
     ///
-    /// A call whose deadline has passed completes here with `TimedOut`. Moves
+    /// A call whose deadline has passed completes here with `TimedOut`, and so
+    /// does a call whose deadline clock cannot be read, unless its response was
+    /// already complete: that response is kept. Moves
     /// the call to a terminal taken phase when the response is decoded.
     ///
     /// Takes `&mut self`: the decode writes the call's one value slot, so two
@@ -1722,8 +1731,10 @@ impl<Resp: StablePayload + Send + Sync + 'static> Call<Resp, InPlace> {
     /// is outstanding. No decode runs on this native form; the native
     /// requirements cover the binding work the poll causes.
     ///
-    /// A call whose deadline has passed completes here with `TimedOut`. The
-    /// response stays in the transport's storage until this call is dropped.
+    /// A call whose deadline has passed completes here with `TimedOut`, and so
+    /// does a call whose deadline clock cannot be read, unless its response was
+    /// already complete: that response is kept. The response stays in the
+    /// transport's storage until this call is dropped.
     /// Takes `&mut self`, as on the encoded form.
     ///
     /// # Errors
