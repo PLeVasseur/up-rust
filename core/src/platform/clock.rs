@@ -202,8 +202,80 @@ impl core::fmt::Debug for MonotonicGuard {
 mod tests {
     extern crate std;
 
-    use super::MonotonicGuard;
+    use super::{ClockError, ClockFailure, MonotonicGuard};
+    use crate::platform::fault::FaultPlatform;
     use crate::platform::{Monotonic, Platform};
+
+    const WALL_MS: u64 = 1_700_000_000_000;
+
+    #[test]
+    fn a_step_back_is_a_stepped_back_failure_and_the_mark_is_not_lowered() {
+        static P: FaultPlatform = FaultPlatform::new(10_000, WALL_MS);
+        let guard = MonotonicGuard::new();
+        assert_eq!(guard.read(&P), Ok(Monotonic(10_000)));
+        P.step_back(4_000);
+        assert_eq!(
+            guard.read(&P),
+            Err(ClockFailure::SteppedBack {
+                held: Monotonic(10_000),
+                read: Monotonic(6_000),
+            })
+        );
+        // Recovery: still below the mark fails; at the mark or above succeeds.
+        P.advance(3_999);
+        assert_eq!(
+            guard.read(&P),
+            Err(ClockFailure::SteppedBack {
+                held: Monotonic(10_000),
+                read: Monotonic(9_999),
+            })
+        );
+        P.advance(1);
+        assert_eq!(guard.read(&P), Ok(Monotonic(10_000)));
+        P.advance(5);
+        assert_eq!(guard.read(&P), Ok(Monotonic(10_005)));
+        assert_eq!(P.unscripted(), 0);
+    }
+
+    #[test]
+    fn an_equal_reading_is_ok() {
+        static P: FaultPlatform = FaultPlatform::new(7_000, WALL_MS);
+        let guard = MonotonicGuard::default();
+        assert_eq!(guard.read(&P), Ok(Monotonic(7_000)));
+        assert_eq!(guard.read(&P), Ok(Monotonic(7_000)));
+        assert_eq!(guard.read(&P), Ok(Monotonic(7_000)));
+    }
+
+    #[test]
+    fn a_failed_backend_read_is_reported_and_leaves_the_mark() {
+        static P: FaultPlatform = FaultPlatform::new(5_000, WALL_MS);
+        let guard = MonotonicGuard::new();
+        assert_eq!(guard.read(&P), Ok(Monotonic(5_000)));
+        P.fail_monotonic(2);
+        P.advance(1_000);
+        assert_eq!(
+            guard.read(&P),
+            Err(ClockFailure::Read(ClockError::Os { code: -1 }))
+        );
+        assert_eq!(
+            guard.read(&P),
+            Err(ClockFailure::Read(ClockError::Os { code: -1 }))
+        );
+        assert_eq!(guard.read(&P), Ok(Monotonic(6_000)));
+    }
+
+    #[test]
+    fn a_wall_clock_step_back_is_no_monotonic_failure() {
+        static P: FaultPlatform = FaultPlatform::new(1_000, WALL_MS);
+        let guard = MonotonicGuard::new();
+        assert_eq!(guard.read(&P), Ok(Monotonic(1_000)));
+        P.adjust_wall(-60_000);
+        assert_eq!(P.unix_time_ms(), Some(WALL_MS - 60_000));
+        assert_eq!(guard.read(&P), Ok(Monotonic(1_000)));
+        P.adjust_wall(120_000);
+        assert_eq!(P.unix_time_ms(), Some(WALL_MS + 60_000));
+        assert_eq!(guard.read(&P), Ok(Monotonic(1_000)));
+    }
 
     #[test]
     fn the_default_platform_guard_source_is_none_and_try_now_bridges_now() {

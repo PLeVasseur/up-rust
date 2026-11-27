@@ -32,6 +32,12 @@ pub(crate) mod progress;
 
 pub use clock::{ClockError, ClockFailure, MonotonicGuard};
 
+// The fault-injected test backend. It exists only for tests and only where the
+// target has 64-bit atomics; it is never part of a shipping build.
+#[cfg(all(any(test, up_rust_test_hooks), target_has_atomic = "64"))]
+#[doc(hidden)]
+pub mod fault;
+
 #[cfg(any(
     up_rust_native32_model = "cortex-m7-an500",
     up_rust_native32_model = "riscv32-sifive-e"
