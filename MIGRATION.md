@@ -71,12 +71,21 @@ An implementer whose clock read can fail overrides `try_now` now and returns
  }
 ```
 
-What does not change yet: no backend shipped with the SDK overrides `try_now` or
-`monotonic_guard`, and no SDK code reads the clock through either of them, so a
-failure that `try_now` reports is not acted on yet. Later steps move the SDK's
-own reads and backends onto them and are described here when they land. At the
-final step, move the body of `try_now` into `now`, delete `try_now`, and handle
-the `Result` wherever you call `now()`.
+The shipped Linux and QNX backends override both methods. Their `try_now`
+reads `CLOCK_MONOTONIC` and returns `Err(ClockError::Os { code })`, with the
+call's `errno`, when the call fails, and `Err(ClockError::OutOfRange)` when the
+reading does not fit `Monotonic` (a negative field, nanoseconds of one second
+or more, or more nanoseconds than `u64` holds). Their `monotonic_guard` returns
+the backend's one `static` guard, so every native read in a process shares one
+mark. Their `now()` is unchanged. The QNX backend remains source only: it is
+type-checked, never compiled for or run on a QNX target.
+
+What does not change yet: the macOS and MCU backends do not override `try_now`
+or `monotonic_guard`, and no SDK code reads the clock through either of them,
+so a failure that `try_now` reports is not acted on yet. Later steps move the
+SDK's own reads and the remaining backends onto them and are described here
+when they land. At the final step, move the body of `try_now` into `now`,
+delete `try_now`, and handle the `Result` wherever you call `now()`.
 
 # Migrating from 0.9 to 0.10
 
