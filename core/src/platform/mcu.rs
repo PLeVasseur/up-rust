@@ -354,11 +354,11 @@ pub unsafe fn delivery_continue() -> bool {
 /// serves the node). So while the clock keeps failing, a dispatch comes at most
 /// once per retry interval (`device::arm_retry`), plus once per request or
 /// thread-mode wake recorded from outside the failing cycle; none is pended
-/// again by this function on its own. This assumes, as the design does, that
-/// nothing in a failing cycle records a new request; that is for later slices
-/// (the `clock_failed` sink, and the dispatch's handling of a failed cycle),
-/// not this one. No loop here: at most two reads, one decision, at most two
-/// pends and one arm.
+/// again by this function on its own. This rests on nothing in a failing cycle
+/// recording a new request: a route's `clock_failed` sink notifies only its
+/// transport's signal, which is no node's word, and the dispatch stores no
+/// request for a `ClockFailed` plan (`decision::dispatched`). No loop here: at
+/// most two reads, one decision, at most two pends and one arm.
 fn rearm() {
     let gate = Exclusion::new();
     let _guard = gate.enter();
