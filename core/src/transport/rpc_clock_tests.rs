@@ -4,9 +4,10 @@
 //! (`CallTable::begin_delivery`, on its copied and retained paths). Each read
 //! goes through `call_clock`, or, for the pass, through the same guard.
 //!
-//! Every test builds a real RPC client on a transport over its own
-//! `FaultPlatform` and `NullHandoff` (which carries no frame), and enters
-//! runtime mode. A response is a whole frame built here with the call's own
+//! Every test but `a_failed_acceptance_read_ends_a_call_only_on_its_full_identity`,
+//! which works on a call table alone, builds a real RPC client on a transport
+//! over its own `FaultPlatform` and `NullHandoff` (which carries no frame), and
+//! enters runtime mode. A response is a whole frame built here with the call's own
 //! request ID, read from its slot, and is delivered through the route itself
 //! (the route's own pass) or through `RuntimePort` (a shared pass).
 //! `fail_monotonic(n)` fails the next `n` calls of `try_now`, which each
@@ -358,27 +359,121 @@ fn a_retained_response_whose_acceptance_read_fails_completes_nothing() {
 /// With two ARMED calls, a response whose acceptance read fails ends only the
 /// call it matches. The other call stays ARMED with its state word unchanged,
 /// and its own response, accepted on a good read, completes it. Both slots
-/// were used once before.
+/// were used once before. The response is for the call in the later slot, so
+/// a scan that ended the first ARMED slot it met, whatever its identity, would
+/// end the other call.
 #[test]
 fn a_failed_acceptance_read_ends_only_the_call_its_response_matches() {
     static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
     static MEMORY: StartupRegion<REGION> = StartupRegion::new();
     let f = rpc(&CLOCK, &MEMORY, 2, false);
     drop((f.client.invoke(&1).unwrap(), f.client.invoke(&2).unwrap()));
-    let mut first = f.client.invoke(&3).unwrap();
-    let mut second = f.client.invoke(&4).unwrap();
-    let (a, b) = (state(&first), state(&second));
+    let x = f.client.invoke(&3).unwrap();
+    let y = f.client.invoke(&4).unwrap();
+    let (mut later, mut other) = if x.index > y.index { (x, y) } else { (y, x) };
+    let (a, b) = (state(&later), state(&other));
     assert!(a >> 8 != 0 && b >> 8 != 0, "reused slots");
     CLOCK.fail_monotonic(1);
     assert_eq!(
-        deliver_own(&first, response(&first, 7)),
+        deliver_own(&later, response(&later, 7)),
         Err(ReceiveError::NoMatchingCall)
     );
-    assert_eq!(state(&first), with_phase(a, TIMED_OUT));
-    assert_eq!(state(&second), b, "the other call is untouched");
-    deliver_own(&second, response(&second, 8)).unwrap();
-    assert_eq!(take(&mut second).unwrap(), Some(8));
-    assert!(matches!(take(&mut first), Err(CallError::TimedOut)));
+    assert_eq!(state(&later), with_phase(a, TIMED_OUT));
+    assert_eq!(state(&other), b, "the other call is untouched");
+    deliver_own(&other, response(&other, 8)).unwrap();
+    assert_eq!(take(&mut other).unwrap(), Some(8));
+    assert!(matches!(take(&mut later), Err(CallError::TimedOut)));
+}
+
+/// The identity a failed acceptance read ends, at the call table: each
+/// request-ID word and, for a call bound to a peer, the response's exact peer.
+/// A response that differs in one of them ends nothing, and its slot's state
+/// word is unchanged; the exact response ends the call `TIMED_OUT`. The table
+/// has no transport, so the read is a closure that fails.
+#[test]
+fn a_failed_acceptance_read_ends_a_call_only_on_its_full_identity() {
+    use super::super::envelope::ParsedFrame;
+    use super::super::inbound::Pass;
+    use crate::frame::header::RxHeader;
+    use crate::platform::{ClockError, ClockFailure};
+    static MEMORY: StartupRegion<16384> = StartupRegion::new();
+    let memory = MEMORY.claim().unwrap();
+    let table = CallTable::<u32>::place(
+        &memory,
+        1,
+        4,
+        false,
+        &[],
+        None,
+        super::super::LifetimePolicy::new(16).unwrap(),
+    )
+    .unwrap();
+    let (msb, lsb) = (0x7000, 0x8000_0000_0000_0001);
+    let bound = PeerRef {
+        peer: 42,
+        incarnation: 7,
+    };
+    let index = table
+        .reserve(
+            &UUID::try_from_wire_pair(msb, lsb).unwrap(),
+            crate::platform::Monotonic(START_NS),
+            bound,
+        )
+        .unwrap();
+    let armed = slot_state(table, index);
+    assert_eq!(phase(armed), ARMED);
+    let parsed = |reqid: UUID| ParsedFrame {
+        header: RxHeader::assemble(
+            UMessageType::Response,
+            None,
+            reqid.clone(),
+            Some(reqid),
+            None,
+            None,
+            None,
+            crate::uri::UUri::try_from_wire_parts("", 0x0001_0001, 1, 1).unwrap(),
+            None,
+            Some(ENCODING),
+            None,
+            0,
+            None,
+            None,
+        ),
+        payload: PayloadBytes::one(&[1, 2, 3, 4]),
+        matched: None,
+    };
+    let failed = || Err(ClockFailure::Read(ClockError::Os { code: -1 }));
+    for (reqid, peer) in [
+        (
+            UUID::try_from_wire_pair(msb | 0x1_0000, lsb).unwrap(),
+            bound,
+        ),
+        (UUID::try_from_wire_pair(msb, lsb + 1).unwrap(), bound),
+        (
+            UUID::try_from_wire_pair(msb, lsb).unwrap(),
+            PeerRef { peer: 43, ..bound },
+        ),
+        (
+            UUID::try_from_wire_pair(msb, lsb).unwrap(),
+            PeerRef::UNKNOWN,
+        ),
+    ] {
+        assert_eq!(
+            table.complete_copied_in(&parsed(reqid), peer, Pass::Own, failed),
+            Err(ReceiveError::NoMatchingCall)
+        );
+        assert_eq!(slot_state(table, index), armed, "no match, nothing ends");
+    }
+    assert_eq!(
+        table.complete_copied_in(
+            &parsed(UUID::try_from_wire_pair(msb, lsb).unwrap()),
+            bound,
+            Pass::Own,
+            failed
+        ),
+        Err(ReceiveError::NoMatchingCall)
+    );
+    assert_eq!(slot_state(table, index), with_phase(armed, TIMED_OUT));
 }
 
 /// Work that reads no clock is not refused while the clock fails: a TTL-0
