@@ -124,15 +124,29 @@ failure it reports:
   backend's `unix_time_ms`, and the alarm the MCU backend re-arms (above);
 * through a `MonotonicGuard`: a transport's runtime wait
   (`TransportRuntime::wait` and `TransportRuntime::wait_checked`), its
-  deadline worker, and the read with which each cycle of the deadline service
-  plans its next wait (on the worker and in the MCU backend's dispatch), with
-  the transport's guard, and the POSIX deadline worker's park loop, with the
-  backend's guard (see "Waits recheck the time and can report a failed clock"
-  below).
+  deadline worker, the read with which each route is serviced in a pass of the
+  deadline service, and every read with which the deadline service plans its
+  next wait (on the worker, in the runtime wait and in the MCU backend's
+  dispatch), with the transport's guard, and the POSIX deadline worker's park
+  loop, with the backend's guard (see "Waits recheck the time and can report a
+  failed clock" below).
 
-Every other SDK read of the monotonic clock, such as the deadline service's
-passes and the per-route reads of its planning, RPC deadlines and the setup
-reads, still calls `now()`, so a failure there is not acted on yet. Later steps move those reads and are
+A route whose read fails or steps back in a pass of the deadline service is
+not serviced in that pass: no deadline check is made for it on an unknown
+time. Its `DeadlineReport::missing_sample` is set (it now also means that the
+deadline service could not read the clock for a check of the route), and the
+transport's signal is notified, so a `TransportRuntime::wait` that is running
+that pass returns `SignalWait::Notified`. The deadline service is not notified,
+so a clock that keeps failing does not make it run again. The other routes of
+the pass are serviced with their own readings. For now, an RPC route skipped
+this way has its calls neither checked nor expired in that pass; they end when
+a later pass reads the clock, or by the call's own poll. Planning a wait on a
+failed or stepped-back read gives no service time, never an immediate pass.
+
+Every other SDK read of the monotonic clock, such as the start and completion
+reads of a pass (which decide nothing for a route), RPC deadlines, the receive
+path's deadline check and the setup reads, still calls `now()`, so a failure
+there is not acted on yet. Later steps move those reads and are
 described here when they land. At the final step, move the body of `try_now`
 into `now`, delete `try_now`, and handle the `Result` wherever you call `now()`.
 
@@ -221,7 +235,12 @@ clock that reads, the worker waits on its plan as before, except that it too
 ends a wait at its own deadline. The MCU backend's dispatch, which runs the same
 cycle, schedules no service time for a failed cycle without a reading and the
 same retry time for one with a reading, and does not request another dispatch
-for it. The POSIX worker's park loop reads the clock through the backend's
+for it. On that backend a failed cycle carries no reading in practice, because
+its `try_now` reports a reading below the highest it has accepted as a failed
+read. So a node whose cycle failed gets no service time and is next serviced
+on a notification or a later dispatch, even when the read with which the
+backend then re-arms its alarm succeeds: a recovery and liveness difference,
+as for the worker. The POSIX worker's park loop reads the clock through the backend's
 guard after every return of its wait; a parked worker serves no route, so the
 reading decides nothing.
 
