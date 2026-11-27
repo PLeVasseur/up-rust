@@ -14,6 +14,70 @@ Existing `Event::publisher` and `Deployment::publisher` factories return
 heap-free migrations. Native ownership may legitimately use a separate family.
 Neither this rename nor source line counts establish application acceptance.
 
+# The platform clock read reports failure
+
+This concerns code that implements `Platform` (`up_rust::two_mode::Platform`,
+from `up-rust-core`). The platform contract asks a backend to report a failed
+clock read instead of panicking or substituting another time, and the SDK to
+treat a monotonic reading earlier than one it already holds as a failed read.
+`Platform::now` returns a plain `Monotonic` and cannot report a failure, so the
+contract changes in steps. This is the first step. It only adds items; existing
+implementations and callers compile unchanged, and nothing a caller observes
+changes yet.
+
+Added:
+
+* `Platform::try_now(&self) -> Result<Monotonic, ClockError>`, a provided method
+  that returns `Ok(self.now())`. It is a bridge: the final step of this migration
+  changes `Platform::now` itself to return `Result<Monotonic, ClockError>` and
+  removes `try_now`.
+* `ClockError`, what a backend reports: `Os { code }`, `NotReady`, `SteppedBack`
+  and `OutOfRange`. It is `#[non_exhaustive]`.
+* `ClockFailure`, why the SDK cannot use a monotonic reading: `Read(ClockError)`,
+  or `SteppedBack { held, read }` for a reading below one already held. It is
+  `#[non_exhaustive]`.
+* `MonotonicGuard`, an opaque high-water mark (`MonotonicGuard::new()`, a `const
+  fn`, and `Default`; no public method), and `Platform::monotonic_guard(&self) ->
+  Option<&MonotonicGuard>`, a provided method that returns `None`. A backend whose
+  values all read one clock may return one `static` guard, so that every reader
+  of that clock shares one mark.
+* `up_rust::two_mode` re-exports `ClockError`, `ClockFailure` and `MonotonicGuard`
+  beside `Monotonic`, `Platform` and `PlatformInit`.
+
+An implementer whose clock read can fail overrides `try_now` now and returns
+`Err` for a failed read, never a substitute time:
+
+```diff
+-use up_rust::two_mode::{Monotonic, Platform};
++use up_rust::two_mode::{ClockError, Monotonic, MonotonicGuard, Platform};
++
++static GUARD: MonotonicGuard = MonotonicGuard::new();
+
+ impl Platform for MyBackend {
+     fn now(&self) -> Monotonic {
+         // Today a failed read has nowhere to go but a substitute.
+         self.read_clock().unwrap_or(Monotonic(0))
+     }
++
++    fn try_now(&self) -> Result<Monotonic, ClockError> {
++        self.read_clock().ok_or(ClockError::Os { code: self.last_error() })
++    }
++
++    fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
++        Some(&GUARD)
++    }
+
+     // unix_time_ms, wait, wake_one and wake_all are unchanged.
+ }
+```
+
+What does not change yet: no backend shipped with the SDK overrides `try_now` or
+`monotonic_guard`, and no SDK code reads the clock through either of them, so a
+failure that `try_now` reports is not acted on yet. Later steps move the SDK's
+own reads and backends onto them and are described here when they land. At the
+final step, move the body of `try_now` into `now`, delete `try_now`, and handle
+the `Result` wherever you call `now()`.
+
 # Migrating from 0.9 to 0.10
 
 Version 0.9 provides the classic message API (`UMessage`, `UMessageBuilder`,

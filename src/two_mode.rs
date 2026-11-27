@@ -39,7 +39,9 @@ pub use up_rust_core::payload::loan::BorrowError;
 pub use up_rust_core::payload::stable::{
     InitializedStablePayload, StablePayload, StablePayloadInit,
 };
-pub use up_rust_core::platform::{Monotonic, Platform, PlatformInit};
+pub use up_rust_core::platform::{
+    ClockError, ClockFailure, Monotonic, MonotonicGuard, Platform, PlatformInit,
+};
 pub use up_rust_core::signal::{Signal, SignalWait, WaitToken};
 pub use up_rust_core::transport::{
     check_qos, enter_runtime_all, BindingRefusal, BindingRoute, BindingSetup, Call, CallError,
