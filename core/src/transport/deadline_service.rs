@@ -355,8 +355,8 @@ pub(crate) fn service_pass(core: &'static RuntimeCore, previous: Option<u64>) ->
 /// Each route's read goes through the transport's clock guard. A route whose
 /// read succeeds is serviced with its own reading. A route whose
 /// read fails or steps back is not serviced in this pass: no deadline decision
-/// is made for it on an unknown time, and its `clock_failed` sink gets the
-/// cause instead.
+/// is made for it on an unknown time, its pending RPC calls end `TIMED_OUT`
+/// (`expire_on_failed_clock`), and its `clock_failed` sink gets the cause.
 ///
 /// The pass takes no other read before its routes': it has no start reading.
 /// With no route the cursor is `previous`, so nothing needs one. After its
@@ -380,10 +380,17 @@ fn service_pass_in<const INTERRUPT: bool>(
             Ok(sampled) => sampled,
             Err(cause) => {
                 // Not serviced, and given no time: its deadline check is not
-                // made, and an RPC route's calls are neither checked nor
-                // expired in this pass. Those calls end when a later pass
-                // reads the clock, or by the call's own poll. The sink
-                // notifies only the transport's signal.
+                // made. An RPC route's pending calls depend on this reading,
+                // so each ARMED call ends `TIMED_OUT` here, counted and woken
+                // as an expiry is below; a call past ARMED keeps its outcome.
+                // That comes before the sink, so a waiter the sink wakes finds
+                // them ended. The sink notifies only the transport's signal.
+                let ended = route.expire_on_failed_clock();
+                total = total.saturating_add(ended);
+                if ended != 0 {
+                    // Recorded, never run here, in either context (CALLBACK-002).
+                    route.wake_deferred();
+                }
                 route.common().clock_failed(cause);
                 skipped = true;
                 continue;

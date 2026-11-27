@@ -2113,6 +2113,14 @@ pub(crate) trait InboundDispatch: Send + Sync {
         0
     }
 
+    /// Ends this route's pending calls `TIMED_OUT`, for a service pass whose
+    /// read of the clock for this route failed. Returns how many it ended,
+    /// which the pass counts as it counts [`Self::service`]'s. A route
+    /// without calls ends none.
+    fn expire_on_failed_clock(&'static self) -> usize {
+        0
+    }
+
     /// The only wake an SDK pass serving more than one route gives a route
     /// (CALLBACK-002): records the hook request and notifies the SDK-owned
     /// signal, running no caller code. A route's own paths wake inline through

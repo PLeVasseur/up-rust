@@ -527,6 +527,26 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         expired
     }
 
+    /// Ends every ARMED call `TIMED_OUT`, whatever its deadline, and records a
+    /// wake request for each in its `RouteWake`; returns how many it ended.
+    ///
+    /// For a service pass whose read of the clock for this route failed: each
+    /// pending call depends on that one reading, so each ends as expired
+    /// instead of staying pending on an unknown time. A slot past ARMED is not
+    /// changed, so a response already being delivered or complete is kept.
+    /// Called, as [`Self::expire`] is, only from a service pass, and with the
+    /// same effects: call metadata and recorded requests, no hook run.
+    pub(crate) fn expire_on_failed_clock(&self) -> usize {
+        let mut expired = 0_usize;
+        for slot in self.slots {
+            if slot.metadata.fail_unread() {
+                expired = expired.saturating_add(1);
+                slot.wake.defer();
+            }
+        }
+        expired
+    }
+
     /// Fails only bound calls to an older incarnation of this same full peer ID.
     /// Unknown destinations and other peer IDs are unaffected.
     ///
@@ -1141,6 +1161,10 @@ impl<Resp: Send + Sync + 'static> InboundDispatch for ClientResponses<Resp> {
         counted.saturating_add(self.table.expire(now))
     }
 
+    fn expire_on_failed_clock(&'static self) -> usize {
+        self.table.expire_on_failed_clock()
+    }
+
     fn pull_limit(&self) -> usize {
         self.table
             .capacity()
@@ -1609,7 +1633,10 @@ unsafe impl<Resp: Send + Sync, M: WireMode> Sync for Reply<'_, Resp, M> {}
 /// if a time had been read.
 ///
 /// The RPC code reads a call's deadline clock only here: when a call starts,
-/// for its deadline (`deadline_after`), and when a call is polled.
+/// for its deadline (`deadline_after`), and when a call is polled. A service
+/// pass reads the clock once for each route, through the same guard, and that
+/// one reading also decides the route's calls: their expiry, or, when it
+/// fails, their end (`CallTable::expire_on_failed_clock`).
 ///
 /// A call's deadline clock is the transport's monotonic clock. Moving it to
 /// wall time, as planned, means replacing this one body.

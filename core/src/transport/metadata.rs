@@ -524,6 +524,12 @@ impl CallMetadata {
     pub(super) fn fail_due(&self, now: u64) -> bool {
         self.fail_if(Some(now), TIMED_OUT)
     }
+    /// As `fail_due`, with no deadline test: the current ARMED tenure ends
+    /// `TIMED_OUT` whatever its deadline, for a call whose deadline clock
+    /// could not be read. Any other phase is left unchanged.
+    pub(super) fn fail_unread(&self) -> bool {
+        self.fail_if(None, TIMED_OUT)
+    }
     /// # Safety-usable invariant
     /// Tests current ARMED phase and both stored peer words in one region. A
     /// nonzero event fails only a nonzero older incarnation of that same peer.
