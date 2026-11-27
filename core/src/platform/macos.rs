@@ -22,6 +22,7 @@
 
 use crate::platform::atomic::AtomicU32;
 use core::ffi::{c_int, c_void};
+use core::num::NonZeroU64;
 
 use super::{
     ClockError, Monotonic, MonotonicGuard, Platform, PlatformError, PlatformInit, PlatformOp,
@@ -131,6 +132,31 @@ fn read_monotonic(clock: u32) -> Result<Monotonic, ClockError> {
     super::monotonic_from_timespec(ts.tv_sec, ts.tv_nsec)
 }
 
+/// What a timed wait does after its own clock read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimedWait {
+    /// Sleep for at most this many nanoseconds, never zero.
+    Sleep(NonZeroU64),
+    /// End at once with this result, without sleeping.
+    End(WaitResult),
+}
+
+/// Decides a timed wait from its deadline and its own clock read.
+///
+/// A good read gives the decision of before: sleep for the time left until
+/// `deadline`, or end as [`WaitResult::TimedOut`] when none is left. A failed
+/// read ends the wait as [`WaitResult::Returned`]: no sleep on an unknown time,
+/// and the caller, which re-checks after every return, reads again.
+fn timed_wait(deadline: Monotonic, read: Result<Monotonic, ClockError>) -> TimedWait {
+    match read {
+        Ok(now) => match NonZeroU64::new(deadline.saturating_since(now)) {
+            Some(remaining) => TimedWait::Sleep(remaining),
+            None => TimedWait::End(WaitResult::TimedOut),
+        },
+        Err(_) => TimedWait::End(WaitResult::Returned),
+    }
+}
+
 impl Native {
     /// Exercise the named worker-thread entrypoints during initialization.
     /// This calls both wait symbols and this thread's errno accessor; it does
@@ -201,10 +227,10 @@ impl Platform for Native {
                 unsafe { os_sync_wait_on_address(addr, u64::from(expected), 4, SYNC_FLAGS_NONE) }
             }
             Some(deadline) => {
-                let remaining = deadline.saturating_since(self.now());
-                if remaining == 0 {
-                    return WaitResult::TimedOut;
-                }
+                let remaining = match timed_wait(deadline, self.try_now()) {
+                    TimedWait::Sleep(remaining) => remaining.get(),
+                    TimedWait::End(result) => return result,
+                };
                 // SAFETY: as above; the clock id and non-zero timeout satisfy the contract.
                 unsafe {
                     os_sync_wait_on_address_with_timeout(
@@ -291,9 +317,11 @@ impl PlatformInit for Native {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_clock, read_monotonic, Native, CLOCK_UPTIME_RAW};
+    use super::{read_clock, read_monotonic, timed_wait, Native, TimedWait, CLOCK_UPTIME_RAW};
+    use crate::platform::atomic::AtomicU32;
     use crate::platform::{
-        monotonic_from_timespec, ClockError, MonotonicGuard, Platform, PlatformInit, NATIVE,
+        monotonic_from_timespec, ClockError, Monotonic, MonotonicGuard, Platform, PlatformInit,
+        WaitResult, NATIVE,
     };
     use core::ffi::c_int;
 
@@ -361,5 +389,75 @@ mod tests {
         // Another Native value, and the runtime face handed to runtime code.
         assert!(same(Native.monotonic_guard()));
         assert!(same(NATIVE.runtime().monotonic_guard()));
+    }
+
+    /// The timed wait's decision before this change, from a reading:
+    /// `Some(remaining)` to sleep, `None` for `TimedOut`.
+    fn timed_wait_before(deadline: Monotonic, now: Monotonic) -> Option<u64> {
+        let remaining = deadline.saturating_since(now);
+        if remaining == 0 {
+            return None;
+        }
+        Some(remaining)
+    }
+
+    #[test]
+    fn a_good_read_keeps_the_timed_wait_decisions_of_before() {
+        const TIMES: [u64; 9] = [
+            0,
+            1,
+            2,
+            999_999_999,
+            1_000_000_000,
+            u64::MAX / 2,
+            u64::MAX - 2,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for deadline in TIMES.map(Monotonic) {
+            for now in TIMES.map(Monotonic) {
+                let decision = match timed_wait(deadline, Ok(now)) {
+                    TimedWait::Sleep(remaining) => Ok(Some(remaining.get())),
+                    TimedWait::End(WaitResult::TimedOut) => Ok(None),
+                    TimedWait::End(other) => Err(other),
+                };
+                assert_eq!(
+                    decision,
+                    Ok(timed_wait_before(deadline, now)),
+                    "deadline {deadline:?}, read {now:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_read_ends_the_timed_wait_at_once_as_returned() {
+        let failures = [
+            ClockError::Os { code: 22 },
+            ClockError::NotReady,
+            ClockError::SteppedBack,
+            ClockError::OutOfRange,
+        ];
+        for deadline in [0, 1, u64::MAX].map(Monotonic) {
+            for failure in failures {
+                assert_eq!(
+                    timed_wait(deadline, Err(failure)),
+                    TimedWait::End(WaitResult::Returned)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn with_a_clock_that_reads_an_elapsed_deadline_times_out_without_sleeping() {
+        // The word holds the expected value, so a sleep with no deadline left
+        // would block this test: the read and the decision end it first.
+        let word = AtomicU32::new(0);
+        assert_eq!(
+            Native.wait(&word, 0, Some(Monotonic(0))),
+            WaitResult::TimedOut
+        );
+        let elapsed = NATIVE.now();
+        assert_eq!(Native.wait(&word, 0, Some(elapsed)), WaitResult::TimedOut);
     }
 }
