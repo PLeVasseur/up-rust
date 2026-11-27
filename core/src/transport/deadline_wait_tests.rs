@@ -263,7 +263,7 @@ fn fixture(recorder: &'static Recorder, region: &'static StartupRegion<REGION>) 
     assert!(recorder.shared.set(shared).is_ok());
     let core: &'static RuntimeCore = memory
         .place(RuntimeCore {
-            activation_sample_ns: 0,
+            activation_sample_ns: None,
             id: 1,
             binding: "SL-06a wait fixture",
             shared,
@@ -602,7 +602,7 @@ fn the_runtime_wait_ends_on_a_clock_failed_plan() {
         assert_eq!(
             wait_on_plan(
                 f.core,
-                0,
+                Some(0),
                 signal,
                 guard,
                 token,
@@ -616,7 +616,7 @@ fn the_runtime_wait_ends_on_a_clock_failed_plan() {
     assert_eq!(
         wait_on_plan(
             f.core,
-            0,
+            Some(0),
             signal,
             guard,
             token,
@@ -936,7 +936,7 @@ fn a_due_route_starts_the_next_cycle_without_a_wait() {
     let rx: &'static [&'static dyn InboundDispatch] =
         rx_slot.write([double as &'static dyn InboundDispatch]);
     let core: &'static RuntimeCore = core_slot.write(RuntimeCore {
-        activation_sample_ns: 0,
+        activation_sample_ns: None,
         id: 1,
         binding: "due route fixture",
         shared,

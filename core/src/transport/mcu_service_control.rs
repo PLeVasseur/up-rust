@@ -294,7 +294,7 @@ pub(crate) fn run() -> Result<(), u32> {
     armed.monitor.arm(origin);
     inner.common().monitor.publish(armed).map_err(|_| 35_u32)?;
     let core: &'static RuntimeCore = core_slot.write(RuntimeCore {
-        activation_sample_ns: origin,
+        activation_sample_ns: Some(origin),
         id: runtime.core.id,
         binding: runtime.core.binding,
         shared: runtime.core.shared,

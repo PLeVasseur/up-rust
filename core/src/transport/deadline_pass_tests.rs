@@ -6,8 +6,9 @@
 //!
 //! Every test runs over [`Recorder`] with routes that are in-crate monitor
 //! doubles ([`Monitored`]): a real `RxCommon` on the fixture's own transport,
-//! with an armed deadline monitor published directly, as a native setup with
-//! a monitored route cannot be built today. A double records each `service`
+//! with an armed deadline monitor published directly, as no setup with a
+//! monitored route is qualified (`ACCEPTED_TIMING` is empty), so none can be
+//! entered into runtime mode. A double records each `service`
 //! call and its reading. `Recorder::reads` counts the guarded reads. The pass
 //! has no start read; its completion read is a guarded read too, taken only
 //! when no route's read failed in the pass.
@@ -224,7 +225,7 @@ fn routed(
         .unwrap();
     let core: &'static RuntimeCore = memory
         .place(RuntimeCore {
-            activation_sample_ns: 0,
+            activation_sample_ns: Some(0),
             id: 1,
             binding: "pass fixture",
             shared,
@@ -266,7 +267,7 @@ fn a_route_whose_read_fails_gets_no_deadline_decision_and_the_others_are_service
     let transport_token = shared.signal().token();
     // The pass's guarded reads are one per route; the second fails.
     fail_read(&R, 2);
-    let pass = service_pass(f.core, 500);
+    let pass = service_pass(f.core, Some(500));
     assert_eq!(R.reads.load(Ordering::SeqCst), 3);
     // Route 0 reads 1_000 and moves the clock to 1_100; route 1's read
     // fails; route 2 reads 1_100: each serviced route has its own reading.
@@ -277,7 +278,7 @@ fn a_route_whose_read_fails_gets_no_deadline_decision_and_the_others_are_service
     assert_eq!(pass.completed_items, 0);
     // A route was skipped: the cursor stays at the one the pass was given,
     // not at a reading of the serviced routes.
-    assert_eq!(pass.oldest_sample_ns, 500);
+    assert_eq!(pass.oldest_sample_ns, Some(500));
     // The sink notified the transport's signal, not the deadline service's.
     assert_eq!(
         shared.signal().inspect(transport_token),
@@ -287,9 +288,9 @@ fn a_route_whose_read_fails_gets_no_deadline_decision_and_the_others_are_service
 
     // Every route reads: the oldest reading is the cursor, as before.
     // The clock is at 1_200 after the first pass; each route moves it on.
-    let pass = service_pass(f.core, 500);
+    let pass = service_pass(f.core, Some(500));
     assert_eq!(f.services(), [2, 1, 2]);
-    assert_eq!(pass.oldest_sample_ns, START_NS + 200);
+    assert_eq!(pass.oldest_sample_ns, Some(START_NS + 200));
 
     // Every route's read fails: nothing is serviced, the cursor stays at the
     // one given, not at the pass's start reading or any other time.
@@ -297,7 +298,7 @@ fn a_route_whose_read_fails_gets_no_deadline_decision_and_the_others_are_service
     for n in 1..=3 {
         fail_read(&R, n);
     }
-    let started = R.clock.now().0;
+    let started = Some(R.clock.now().0);
     let pass = service_pass(f.core, cursor);
     assert_ne!(started, cursor);
     assert_eq!(f.services(), [2, 1, 2]);
@@ -314,10 +315,10 @@ fn a_stepped_back_route_read_gets_no_deadline_decision() {
     // Route 0 reads 1_000 into the transport's own guard; before route 1's
     // read the clock steps back to 500: SteppedBack, and so is route 2's.
     R.step_reads.store(0b10, Ordering::SeqCst);
-    let pass = service_pass(f.core, 0);
+    let pass = service_pass(f.core, Some(0));
     assert_eq!(f.services(), [1, 0, 0]);
     assert_eq!(f.missing(), [false, true, true]);
-    assert_eq!(pass.oldest_sample_ns, 0);
+    assert_eq!(pass.oldest_sample_ns, Some(0));
 }
 
 // ---- No re-trigger of the deadline service ----
@@ -341,14 +342,14 @@ fn a_cycle_whose_every_route_read_fails_moves_no_deadline_epoch_and_stores_no_re
     let transport_token = shared.signal().token();
     for interrupt in [true, false] {
         let done = if interrupt {
-            cycle_in::<true>(f.core, 0)
+            cycle_in::<true>(f.core, Some(0))
         } else {
-            cycle(f.core, 0)
+            cycle(f.core, Some(0))
         }
         .unwrap();
         assert_eq!(shared.deadline_signal.inspect(done.token), None);
         assert_eq!(done.next, WaitRequest::ClockFailed { cause: READ_FAILED });
-        assert_eq!(done.oldest_sample_ns, 0);
+        assert_eq!(done.oldest_sample_ns, Some(0));
         let node = dispatched(done.next);
         assert!(!node.request, "the dispatch stores no request");
         assert_eq!(node.next, u64::MAX);
@@ -474,7 +475,7 @@ fn plan_gives_clock_failed_with_the_cause_on_a_failed_or_stepped_back_read() {
     for n in [1, 2, ROUTES as u32 + 1] {
         fail_read(&R, n);
         assert_eq!(
-            plan(f.core, 0, START_NS, u64::MAX),
+            plan(f.core, Some(0), START_NS, u64::MAX),
             WaitRequest::ClockFailed { cause: READ_FAILED }
         );
     }
@@ -485,7 +486,7 @@ fn plan_gives_clock_failed_with_the_cause_on_a_failed_or_stepped_back_read() {
         read: Monotonic(START_NS - STEP_NS),
     };
     assert_eq!(
-        plan(f.core, 0, 0, u64::MAX),
+        plan(f.core, Some(0), 0, u64::MAX),
         WaitRequest::ClockFailed { cause: stepped }
     );
     // Before this change, the same step back gave ServiceNow.
@@ -497,7 +498,7 @@ fn plan_gives_clock_failed_with_the_cause_on_a_failed_or_stepped_back_read() {
     // A reading below a `sampled` or `previous` the guard does not hold.
     for (previous, sampled) in [(0, 2_000), (3_000, 0), (3_000, 2_000)] {
         assert_eq!(
-            plan(f.core, previous, sampled, u64::MAX),
+            plan(f.core, Some(previous), sampled, u64::MAX),
             WaitRequest::ClockFailed {
                 cause: ClockFailure::SteppedBack {
                     held: Monotonic(previous.max(sampled)),
@@ -525,7 +526,7 @@ fn with_a_clock_that_reads_plan_gives_todays_values() {
         (START_NS, START_NS, u64::MAX),
         (500, 700, 2_000_000),
     ] {
-        let planned = plan(f.core, previous, sampled, caller);
+        let planned = plan(f.core, Some(previous), sampled, caller);
         assert_eq!(planned, plan_before(f.core, previous, sampled, caller));
         monitor_due |= matches!(planned, WaitRequest::Until(due) if due != caller);
         assert!(!matches!(planned, WaitRequest::ClockFailed { .. }));
@@ -677,7 +678,7 @@ fn arming_reads_once_per_monitored_route_and_starts_each_first_gap_at_its_own_re
         .arm(a.shared)
         .map(|(worker, sample)| (worker.is_none(), sample));
     // The activation sample is the oldest arming reading, route 0's.
-    assert_eq!(armed, Ok((true, START_NS + TICK_NS)));
+    assert_eq!(armed, Ok((true, Some(START_NS + TICK_NS))));
     assert_eq!(C.reads(), 3);
     assert_eq!(C.now_calls(), 0);
     assert_eq!(
@@ -734,7 +735,7 @@ fn a_stepped_back_arming_read_refuses_setup_with_the_step_back() {
 }
 
 #[test]
-fn with_no_monitored_route_arming_takes_its_one_now_reading_as_before() {
+fn with_no_monitored_route_arming_reads_no_clock_and_gives_no_activation_sample() {
     static C: Ticking = Ticking::new(None);
     static M: StartupRegion<FIXTURE> = StartupRegion::new();
     let (a, _monitored) = armable(&C, &M);
@@ -742,8 +743,8 @@ fn with_no_monitored_route_arming_takes_its_one_now_reading_as_before() {
     let armed = none
         .arm(a.shared)
         .map(|(worker, sample)| (worker.is_none(), sample));
-    assert_eq!(armed, Ok((true, START_NS)));
-    assert_eq!((C.reads(), C.now_calls()), (0, 1));
+    assert_eq!(armed, Ok((true, None)));
+    assert_eq!((C.reads(), C.now_calls()), (0, 0));
     assert_eq!(a.origins(), [None, None, None]);
 }
 
@@ -756,21 +757,21 @@ fn a_pass_with_no_route_takes_no_unguarded_read_and_keeps_its_cursor() {
     let f = super::fixture(&R, &M);
     // No start reading: with no route the cursor is the one given. The one
     // read is the completion read, through the guard.
-    let pass = service_pass(f.core, 500);
-    assert_eq!(pass.oldest_sample_ns, 500);
+    let pass = service_pass(f.core, Some(500));
+    assert_eq!(pass.oldest_sample_ns, Some(500));
     assert_eq!(pass.completed_ns, Some(START_NS));
     assert_eq!(R.reads.load(Ordering::SeqCst), 1);
     assert_eq!(R.now_calls.load(Ordering::SeqCst), 0);
     // A failed completion read records no completion time and changes
     // nothing else.
     fail_read(&R, 1);
-    let pass = service_pass(f.core, 500);
-    assert_eq!(pass.oldest_sample_ns, 500);
+    let pass = service_pass(f.core, Some(500));
+    assert_eq!(pass.oldest_sample_ns, Some(500));
     assert_eq!(pass.completed_ns, None);
     assert_eq!(R.reads.load(Ordering::SeqCst), 2);
     // Nor does a whole cycle read `now`: its pass, planning read and plan.
-    let done = cycle(f.core, 500).unwrap();
-    assert_eq!(done.oldest_sample_ns, 500);
+    let done = cycle(f.core, Some(500)).unwrap();
+    assert_eq!(done.oldest_sample_ns, Some(500));
     assert_eq!(done.next, WaitRequest::Until(u64::MAX));
     assert_eq!(R.now_calls.load(Ordering::SeqCst), 0);
 }
@@ -782,13 +783,13 @@ fn a_pass_over_routes_takes_no_unguarded_read() {
     let f = routed(&R, &M, 100);
     // One read per route, then the completion read: 1_000, 1_100 and 1_200,
     // each route moving the clock on, then 1_300.
-    let pass = service_pass(f.core, 500);
-    assert_eq!(pass.oldest_sample_ns, START_NS);
+    let pass = service_pass(f.core, Some(500));
+    assert_eq!(pass.oldest_sample_ns, Some(START_NS));
     assert_eq!(pass.completed_ns, Some(START_NS + 300));
     assert_eq!(R.reads.load(Ordering::SeqCst), 4);
     // A route's read fails: no further read, no completion reading.
     fail_read(&R, 3);
-    let pass = service_pass(f.core, 500);
+    let pass = service_pass(f.core, Some(500));
     assert_eq!(pass.completed_ns, None);
     assert_eq!(R.reads.load(Ordering::SeqCst), 7);
     assert_eq!(R.now_calls.load(Ordering::SeqCst), 0);
@@ -810,8 +811,9 @@ fn runtime_entry_with_no_monitored_route_is_admitted_while_the_monotonic_clock_f
     .build()
     .unwrap();
     // The monotonic clock's next guarded read fails. Entry is admitted and
-    // leaves that failure for the next read: it took no guarded read. (With
-    // no monitored route, arming takes its one `now` reading, as before.)
+    // leaves that failure for the next read: it took no guarded read. This
+    // observes guarded reads only; that arming calls no `now` either is
+    // `with_no_monitored_route_arming_reads_no_clock_and_gives_no_activation_sample`'s.
     P.fail_monotonic(1);
     assert!(setup.enter_runtime().is_ok());
     assert_eq!(

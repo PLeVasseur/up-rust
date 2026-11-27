@@ -26,7 +26,7 @@ fn core(memory: &crate::memory::StartupMemory) -> &'static RuntimeCore {
     let setup = TransportSetup::handoff_on(memory, &CLOCK, NullHandoff).unwrap();
     memory
         .place(RuntimeCore {
-            activation_sample_ns: 0,
+            activation_sample_ns: None,
             id: 1,
             binding: "fixture",
             shared: setup.shared(),

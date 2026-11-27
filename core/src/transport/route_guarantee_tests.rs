@@ -2087,7 +2087,7 @@ fn an_expiry_hook_that_ends_another_call_runs_only_in_delivery() {
     STEPPING.0.fetch_add(1_000_000_000, SeqCst);
 
     // The pass itself: both calls expire, no hook runs, nothing is ended.
-    let pass = crate::transport::deadline_service::service_pass(runtime.core, 0);
+    let pass = crate::transport::deadline_service::service_pass(runtime.core, Some(0));
     assert!(pass.completed_items >= 2);
     assert_eq!(HOOK_RAN.load(SeqCst), 0, "no hook inside the service pass");
     assert_eq!(

@@ -333,7 +333,7 @@ fn prepare_with_attributes(
 pub(super) const READINESS_READ: &str = "the deadline worker's readiness clock read";
 
 /// Waits until the created `worker` reports itself ready, each wait on its
-/// command word bounded 1 ms after a reading taken through `guard`, as before.
+/// command word bounded 1 ms after a reading taken through `guard`.
 ///
 /// A failed or stepped-back read ends the wait at once: no deadline is fixed
 /// on a time that is not known. Setup is then refused with

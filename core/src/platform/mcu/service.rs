@@ -12,7 +12,7 @@ const ACTIVE: u32 = 1;
 const INACTIVE: u32 = 2;
 
 struct Cursor {
-    previous: u64,
+    previous: Option<u64>,
     next: u64,
 }
 struct Node {
@@ -145,7 +145,7 @@ pub(crate) fn prepare(
         command: AtomicU32::new(PARKED),
         requested: AtomicBool::new(false),
         cursor: Masked::new(Cursor {
-            previous: 0,
+            previous: None,
             next: u64::MAX,
         }),
         word: signal.service_word(),

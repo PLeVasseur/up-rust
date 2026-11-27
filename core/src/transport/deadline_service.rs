@@ -260,10 +260,11 @@ fn reported_failure(outcome: WaitOutcome) -> Option<ClockFailure> {
 
 /// A returning complete service cycle for both pthread and interrupt drivers.
 /// Only `cycle` constructs this value after the full pass and planning return.
-/// The saved cursor is the oldest actual route sample, not the planning time.
-/// This receipt establishes neither physical latency nor a finite J.
+/// The saved cursor is the pass's cursor (`CompletedPass::oldest_sample_ns`),
+/// never the planning time. This receipt establishes neither physical latency
+/// nor a finite J.
 pub(crate) struct ServiceCycle {
-    pub(crate) oldest_sample_ns: u64,
+    pub(crate) oldest_sample_ns: Option<u64>,
     pub(crate) token: WaitToken,
     pub(crate) next: WaitRequest,
 }
@@ -272,7 +273,7 @@ pub(crate) struct ServiceCycle {
 /// backend cursor across route/wake callbacks. Cancellation retains permanent
 /// storage and yields no new cursor. An interrupt driver schedules ServiceNow
 /// for a later dispatch rather than looping inside this call.
-pub(crate) fn cycle(core: &'static RuntimeCore, previous: u64) -> Option<ServiceCycle> {
+pub(crate) fn cycle(core: &'static RuntimeCore, previous: Option<u64>) -> Option<ServiceCycle> {
     cycle_in::<false>(core, previous)
 }
 
@@ -289,7 +290,7 @@ pub(crate) fn cycle(core: &'static RuntimeCore, previous: u64) -> Option<Service
 /// `INTERRUPT` remains a compile-time flag for the interrupt driver's callers.
 pub(crate) fn cycle_in<const INTERRUPT: bool>(
     core: &'static RuntimeCore,
-    previous: u64,
+    previous: Option<u64>,
 ) -> Option<ServiceCycle> {
     if core.shared.deadline_cancelled.load(Ordering::Acquire) {
         return None;
@@ -322,16 +323,23 @@ pub(crate) fn cycle_in<const INTERRUPT: bool>(
 pub(crate) struct CompletedPass {
     // Retained complete-pass audit data, not another scheduler baseline.
     #[allow(dead_code)]
-    pub(crate) previous_oldest_sample_ns: u64,
-    /// The cursor for the next plan, a lower bound on the reading at which
-    /// each route was last serviced. Where every route's guarded read
-    /// succeeded, the oldest of those readings, as before. A route whose read
-    /// failed was not serviced, so the cursor then goes no later than
-    /// `previous`, the cursor the pass was given: the smallest of `previous`
-    /// and the serviced routes' readings, and `previous` itself when no route
-    /// was serviced. No time is invented for a failed read. With no route,
-    /// `previous` too: nothing was serviced, and no reading is taken for it.
-    pub(crate) oldest_sample_ns: u64,
+    pub(crate) previous_oldest_sample_ns: Option<u64>,
+    /// The cursor for the next plan: a lower bound on the reading at which
+    /// each route was last serviced, or `None` when no bound is known. `None`
+    /// is never read as a time.
+    ///
+    /// - Every route's guarded read succeeded: the oldest of those readings.
+    /// - A route's read failed (that route was not serviced): the smaller of
+    ///   `previous`, the cursor the pass was given, and the serviced routes'
+    ///   oldest reading; with no `previous`, that reading. Without a
+    ///   `previous` it then bounds only the serviced routes: `previous` is
+    ///   `None` only for a transport on which no deadline monitor was armed,
+    ///   whose cursor no plan consults (see [`plan`]).
+    /// - No route was serviced (no route at all, or every read failed):
+    ///   `previous`, which may be `None`.
+    ///
+    /// No time is invented for a failed read, and none for a missing cursor.
+    pub(crate) oldest_sample_ns: Option<u64>,
     // Retained complete-pass audit data: the pass's completion reading,
     // through the guard; `None` when that read failed or stepped back, and
     // when a route's read failed in the pass (no further read is taken then).
@@ -340,12 +348,12 @@ pub(crate) struct CompletedPass {
     pub(crate) completed_items: usize,
 }
 
-pub(crate) fn service_pass(core: &'static RuntimeCore, previous: u64) -> CompletedPass {
+pub(crate) fn service_pass(core: &'static RuntimeCore, previous: Option<u64>) -> CompletedPass {
     service_pass_in::<false>(core, previous)
 }
 
 /// Each route's read goes through the transport's clock guard. A route whose
-/// read succeeds is serviced with its own reading, as before. A route whose
+/// read succeeds is serviced with its own reading. A route whose
 /// read fails or steps back is not serviced in this pass: no deadline decision
 /// is made for it on an unknown time, and its `clock_failed` sink gets the
 /// cause instead.
@@ -359,7 +367,7 @@ pub(crate) fn service_pass(core: &'static RuntimeCore, previous: u64) -> Complet
 /// other than through the guard.
 fn service_pass_in<const INTERRUPT: bool>(
     core: &'static RuntimeCore,
-    previous: u64,
+    previous: Option<u64>,
 ) -> CompletedPass {
     let platform = core.shared.platform;
     let guard = core.shared.clock_guard();
@@ -390,11 +398,12 @@ fn service_pass_in<const INTERRUPT: bool>(
         }
     }
     // A skipped route was last serviced no earlier than `previous`, a lower
-    // bound the cursor keeps: it does not move past `previous` for it.
+    // bound the cursor keeps: it does not move past `previous` for it. A
+    // missing `previous` gives no bound, so the serviced readings stand.
     // With no route serviced (none, or every read failed), the cursor stays.
     let oldest_sample_ns = match (oldest, skipped) {
-        (Some(oldest), false) => oldest,
-        (Some(oldest), true) => oldest.min(previous),
+        (Some(oldest), false) => Some(oldest),
+        (Some(oldest), true) => Some(previous.map_or(oldest, |previous| oldest.min(previous))),
         (None, _) => previous,
     };
     let completed_ns = if skipped {
@@ -417,15 +426,23 @@ fn service_pass_in<const INTERRUPT: bool>(
 /// never `ServiceNow`: nothing is due on an unknown time. So does a reading
 /// below `sampled` or `previous`, which the guard does not hold when the
 /// caller did not take them through it; the cause is then that step back.
+///
+/// With no cursor (`previous` is `None`), a route's reading is checked
+/// against `sampled` alone, and no route is asked for a deadline schedule,
+/// which needs a cursor to count from: the plan is then each route's call
+/// deadline and the caller's deadline, decided on good readings only.
+/// `previous` is `None` only when no deadline monitor was armed on the
+/// transport, and a route with no published monitor gives no schedule
+/// whatever cursor it is given.
 pub(crate) fn plan(
     core: &'static RuntimeCore,
-    previous: u64,
+    previous: Option<u64>,
     sampled: u64,
     caller_deadline: u64,
 ) -> WaitRequest {
     let platform = core.shared.platform;
     let guard = core.shared.clock_guard();
-    let held = sampled.max(previous);
+    let held = previous.map_or(sampled, |previous| sampled.max(previous));
     let mut due = caller_deadline;
     for route in core.rx {
         // Scan time, RPC inspection and concurrent changes are charged to J;
@@ -442,7 +459,8 @@ pub(crate) fn plan(
             Ok(now) => now.0,
             Err(cause) => return WaitRequest::ClockFailed { cause },
         };
-        if let Some(schedule) = route.deadline_schedule(previous, now) {
+        if let Some(schedule) = previous.and_then(|previous| route.deadline_schedule(previous, now))
+        {
             match schedule.wait_request(now, due) {
                 WaitRequest::ServiceNow => return WaitRequest::ServiceNow,
                 // A schedule is computed from a good reading and does not give
@@ -522,7 +540,7 @@ pub(crate) fn wait(
 ///   with the runtime wait's token.
 pub(super) fn wait_on_plan(
     core: &'static RuntimeCore,
-    previous: u64,
+    previous: Option<u64>,
     signal: &Signal,
     guard: &MonotonicGuard,
     token: WaitToken,
@@ -582,7 +600,7 @@ pub(crate) fn prepare_and_arm(
     shared: &'static super::mode::TransportShared,
     tx: &'static [&'static super::mode::TxRoute],
     reports: &'static [super::report::RouteReport],
-) -> Result<(Option<StartupWorker>, u64), StartupError> {
+) -> Result<(Option<StartupWorker>, Option<u64>), StartupError> {
     let prepared = PreparedTiming::prepare(
         memory,
         init,
@@ -751,9 +769,8 @@ impl PreparedTiming {
     }
 
     /// Consumes setup-only exclusive owners; no shared-to-mutable cast or live
-    /// reset is used. Each clock read (`Platform::try_now` through the guard,
-    /// or `Platform::now`) is an open safe callback: it may reenter, panic or
-    /// stall. Every read comes before the first publication, while every
+    /// reset is used. Each clock read (`Platform::try_now`, through the guard)
+    /// is an open safe callback: it may reenter, panic or stall. Every read comes before the first publication, while every
     /// monitor is still exclusively owned, and reentry cannot acquire this
     /// consumed setup's unpublished CoreCell. Unwind may leak storage or
     /// withhold progress but does not invalidate published references, whose
@@ -773,12 +790,13 @@ impl PreparedTiming {
     /// reading and published, in route order. The activation sample is the
     /// oldest arming reading.
     ///
-    /// With no monitored route there is nothing to arm, and the activation
-    /// sample is one reading of `Platform::now`, as before.
+    /// With no monitored route there is nothing to arm and no gap to start, so
+    /// `arm` reads no clock and cannot be refused for an unreadable one; the
+    /// activation sample is `None`.
     pub(crate) fn arm(
         self,
         shared: &super::mode::TransportShared,
-    ) -> Result<(Option<StartupWorker>, u64), StartupError> {
+    ) -> Result<(Option<StartupWorker>, Option<u64>), StartupError> {
         let platform = shared.platform;
         let Self {
             worker,
@@ -786,7 +804,7 @@ impl PreparedTiming {
             samples,
         } = self;
         let Some(mut samples) = samples else {
-            return Ok((worker, platform.now().0));
+            return Ok((worker, None));
         };
         let guard = shared.clock_guard();
         for _ in pending.as_slice() {
@@ -810,13 +828,14 @@ impl PreparedTiming {
                 .publish(pending.value)
                 .map_err(timing::startup_error)?;
         }
-        Ok((worker, oldest.unwrap_or_else(|| platform.now().0)))
+        Ok((worker, oldest))
     }
 
     /// A prepared setup with no worker whose `monitors` are placed, not yet
     /// armed or published, each for the route it names, as `prepare` leaves
-    /// them. Test-only: a setup with a monitored route is not qualified today,
-    /// so `prepare` itself cannot be driven to `arm` with one.
+    /// them. Test-only: no deadline timing record is accepted
+    /// (`ACCEPTED_TIMING` is empty), so `prepare` refuses a setup with a
+    /// monitored route before it reaches `arm`.
     #[cfg(test)]
     pub(crate) fn placed_for_test(
         memory: &StartupMemory,

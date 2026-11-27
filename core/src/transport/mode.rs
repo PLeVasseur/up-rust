@@ -1598,7 +1598,10 @@ fn wipe_token(slot: &mut super::slots::SlotGuard, token: Option<(usize, usize)>)
 
 /// The runtime-mode state of one transport. Lives until process exit.
 pub(crate) struct RuntimeCore {
-    pub(crate) activation_sample_ns: u64,
+    /// The oldest reading that started a monitored route's first deadline gap
+    /// at runtime entry: the deadline service's first cursor. `None` exactly
+    /// when no deadline monitor was armed; then entry read no clock for it.
+    pub(crate) activation_sample_ns: Option<u64>,
     pub(crate) id: u64,
     pub(crate) binding: &'static str,
     pub(crate) shared: &'static TransportShared,

@@ -146,7 +146,7 @@ fn native_worker_counts_rearms_and_counts_without_application_service() {
     // refuses absent qualification. No ValidatedJ or ACCEPTED_TIMING is changed.
     inner.common().monitor.publish(armed).unwrap();
     let core: &'static RuntimeCore = core_slot.write(RuntimeCore {
-        activation_sample_ns: origin,
+        activation_sample_ns: Some(origin),
         id: runtime.core.id,
         binding: runtime.core.binding,
         shared: runtime.core.shared,

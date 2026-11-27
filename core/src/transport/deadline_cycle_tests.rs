@@ -71,7 +71,7 @@ fn mcu_cycle_returns_and_retains_notification_during_pass() {
     let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).unwrap();
     let core = memory
         .place(RuntimeCore {
-            activation_sample_ns: 0,
+            activation_sample_ns: None,
             id: 1,
             binding: "cycle fixture",
             shared: setup.shared(),
@@ -85,13 +85,13 @@ fn mcu_cycle_returns_and_retains_notification_during_pass() {
         core::ptr::from_ref(&core.shared.deadline_signal).cast_mut(),
         Ordering::Release,
     );
-    let pass = cycle(core, 0).unwrap();
+    let pass = cycle(core, Some(0)).unwrap();
     assert_eq!(
         core.shared.deadline_signal.inspect(pass.token),
         Some(SignalWait::Notified)
     );
     assert_eq!(CLOCK.wakes.load(Ordering::Relaxed), 1);
-    assert!(pass.oldest_sample_ns < u64::from(CLOCK.ticks.load(Ordering::Relaxed)));
+    assert!(pass.oldest_sample_ns < Some(u64::from(CLOCK.ticks.load(Ordering::Relaxed))));
     core.shared.cancel_deadline_service();
     let before = CLOCK.ticks.load(Ordering::Relaxed);
     assert!(cycle(core, pass.oldest_sample_ns).is_none());
@@ -211,7 +211,7 @@ mod deferred_wake {
         let rx: &'static [&'static dyn InboundDispatch] =
             rx_slot.write([double as &'static dyn InboundDispatch]);
         let core: &'static RuntimeCore = core_slot.write(RuntimeCore {
-            activation_sample_ns: 0,
+            activation_sample_ns: None,
             id: 1,
             binding: "deferred wake fixture",
             shared: runtime.core.shared,
@@ -225,7 +225,7 @@ mod deferred_wake {
         let token = core.shared.signal().token();
 
         // Interrupt context: no hook, but the SDK-owned signal is notified.
-        assert!(cycle_in::<true>(core, 0).is_some());
+        assert!(cycle_in::<true>(core, Some(0)).is_some());
         assert_eq!(HOOK_WAKES.load(Ordering::Relaxed), 0);
         assert_eq!(double.recorded_wakes.load(Ordering::Relaxed), 1);
         assert_eq!(
@@ -233,7 +233,7 @@ mod deferred_wake {
             Some(crate::signal::SignalWait::Notified)
         );
         // The ordinary (pthread) cycle records too: it serves every route.
-        assert!(cycle(core, 0).is_some());
+        assert!(cycle(core, Some(0)).is_some());
         assert_eq!(
             HOOK_WAKES.load(Ordering::Relaxed),
             0,
@@ -251,7 +251,7 @@ mod deferred_wake {
 
         // The public delivery entry does the same over the runtime's routes.
         let runtime = TransportRuntime { core };
-        assert!(cycle(core, 0).is_some());
+        assert!(cycle(core, Some(0)).is_some());
         assert_eq!(HOOK_WAKES.load(Ordering::Relaxed), 1);
         assert_eq!(runtime.deliver_deferred_wakes(), 1);
         assert_eq!(HOOK_WAKES.load(Ordering::Relaxed), 2);
