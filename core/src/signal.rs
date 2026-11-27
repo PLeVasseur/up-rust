@@ -342,3 +342,403 @@ impl Signal {
         self.notify_on(&crate::platform::Native);
     }
 }
+
+// The helper's tests (DESIGN.md 3.e and 3.c revision 4), driven by the
+// fault-injected backend. Each test uses its own statics, because tests run in
+// parallel, and asserts the outcome and what the backend saw: its number of
+// waits, the steps left in its script, no unscripted wait, the epoch, and no
+// waiter left registered.
+#[cfg(all(test, target_has_atomic = "64"))]
+mod tests {
+    use super::{Signal, TimeVerdict, WaitOutcome};
+    use crate::platform::atomic::{AtomicU32, Ordering};
+    use crate::platform::fault::{FaultPlatform, WaitStep};
+    use crate::platform::{
+        ClockError, ClockFailure, Monotonic, MonotonicGuard, Platform, WaitResult,
+    };
+
+    const START_NS: u64 = 1_000;
+    const DEADLINE: Monotonic = Monotonic(5_000);
+    const WALL_MS: u64 = 1_700_000_000_000;
+    const READ_FAILED: ClockFailure = ClockFailure::Read(ClockError::Os { code: -1 });
+
+    /// What the backend and the signal show after a wait: `waits` backend waits,
+    /// `left` scripted steps not consumed, no unscripted wait, the epoch at
+    /// `epoch`, and no waiter left registered.
+    fn assert_saw(platform: &FaultPlatform, signal: &Signal, waits: u32, left: usize, epoch: u32) {
+        assert_eq!(platform.waits(), waits, "backend waits");
+        assert_eq!(platform.steps_left(), left, "scripted steps left");
+        assert_eq!(platform.unscripted(), 0, "unscripted waits");
+        assert_eq!(signal.epoch.load(Ordering::SeqCst), epoch, "epoch");
+        assert_eq!(
+            signal.waiters.load(Ordering::SeqCst),
+            0,
+            "waiters registered"
+        );
+    }
+
+    /// A notifier racing the backend's return. The fault backend's `Notify`
+    /// step bumps the word and returns `Returned`; it has no step that returns
+    /// `TimedOut`, or arms a failed read, with the word bumped. This wrapper
+    /// serves each wait from the inner backend's script, then notifies the
+    /// signal through `Signal::notify_on`, as a notifier would between the
+    /// backend's return and the helper's recheck. Everything else is the inner
+    /// backend's, so the script, the clock and the counters stay the inner
+    /// backend's.
+    struct NotifyOnReturn {
+        inner: &'static FaultPlatform,
+        signal: &'static Signal,
+    }
+
+    impl Platform for NotifyOnReturn {
+        fn now(&self) -> Monotonic {
+            self.inner.now()
+        }
+        fn try_now(&self) -> Result<Monotonic, ClockError> {
+            self.inner.try_now()
+        }
+        fn unix_time_ms(&self) -> Option<u64> {
+            self.inner.unix_time_ms()
+        }
+        fn wait(&self, word: &AtomicU32, expected: u32, deadline: Option<Monotonic>) -> WaitResult {
+            let result = self.inner.wait(word, expected, deadline);
+            self.signal.notify_on(self.inner);
+            result
+        }
+        fn wake_one(&self, word: &AtomicU32) {
+            self.inner.wake_one(word);
+        }
+        fn wake_all(&self, word: &AtomicU32) {
+            self.inner.wake_all(word);
+        }
+        fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
+            self.inner.monotonic_guard()
+        }
+    }
+
+    #[test]
+    fn a_token_from_another_signal_waits_for_nothing_and_reads_nothing() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        static OTHER: Signal = Signal::new();
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[WaitStep::Spurious]));
+        // An armed failure that a read would consume.
+        P.fail_monotonic(1);
+        for deadline in [Some(DEADLINE), None] {
+            assert_eq!(
+                SIG.wait_until(&P, &guard, OTHER.token(), deadline),
+                WaitOutcome::WrongSignal
+            );
+        }
+        assert_saw(&P, &SIG, 0, 1, 0);
+        assert_eq!(
+            P.try_now(),
+            Err(ClockError::Os { code: -1 }),
+            "nothing was read"
+        );
+    }
+
+    #[test]
+    fn a_notification_before_the_wait_is_notified_without_a_backend_wait() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        let guard = MonotonicGuard::new();
+        let token = SIG.token();
+        SIG.notify_on(&P);
+        assert_eq!(
+            SIG.wait_until(&P, &guard, token, Some(DEADLINE)),
+            WaitOutcome::Notified(TimeVerdict::Before(Monotonic(START_NS)))
+        );
+        assert_eq!(
+            SIG.wait_until(&P, &guard, token, None),
+            WaitOutcome::Notified(TimeVerdict::Untimed(Monotonic(START_NS)))
+        );
+        assert_eq!(
+            SIG.wait_until(&P, &guard, token, Some(Monotonic(START_NS))),
+            WaitOutcome::Notified(TimeVerdict::Expired(Monotonic(START_NS)))
+        );
+        P.fail_monotonic(1);
+        assert_eq!(
+            SIG.wait_until(&P, &guard, token, Some(DEADLINE)),
+            WaitOutcome::Notified(TimeVerdict::Unknown(READ_FAILED))
+        );
+        assert_saw(&P, &SIG, 0, 0, 1);
+    }
+
+    #[test]
+    fn a_spurious_return_with_time_left_waits_again() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[
+            WaitStep::Spurious,
+            WaitStep::Spurious,
+            WaitStep::Late { overshoot_ns: 0 },
+        ]));
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), Some(DEADLINE)),
+            WaitOutcome::TimedOut
+        );
+        assert_saw(&P, &SIG, 3, 0, 0);
+        assert_eq!(P.now(), DEADLINE);
+    }
+
+    #[test]
+    fn an_interrupted_return_with_time_left_waits_again() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[
+            WaitStep::Interrupted { elapsed_ns: 1_500 },
+            WaitStep::Interrupted { elapsed_ns: 1_500 },
+            WaitStep::Late { overshoot_ns: 0 },
+        ]));
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), Some(DEADLINE)),
+            WaitOutcome::TimedOut
+        );
+        assert_saw(&P, &SIG, 3, 0, 0);
+        assert_eq!(P.now(), DEADLINE);
+    }
+
+    #[test]
+    fn a_late_return_ends_timed_out_after_exactly_one_backend_wait() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static Q: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        // Late with `Returned`, then late with `TimedOut`. The second step of
+        // each script is left over: no second backend wait was made.
+        assert!(P.script_waits(&[WaitStep::Late { overshoot_ns: 700 }, WaitStep::Spurious]));
+        assert!(Q.script_waits(&[
+            WaitStep::LateTimedOut { overshoot_ns: 700 },
+            WaitStep::Spurious,
+        ]));
+        for platform in [&P, &Q] {
+            let guard = MonotonicGuard::new();
+            assert_eq!(
+                SIG.wait_until(platform, &guard, SIG.token(), Some(DEADLINE)),
+                WaitOutcome::TimedOut
+            );
+            assert_saw(platform, &SIG, 1, 1, 0);
+            assert_eq!(platform.now(), Monotonic(5_700));
+        }
+    }
+
+    #[test]
+    fn an_early_backend_timed_out_with_time_left_waits_again() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static Q: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        static SIG_Q: Signal = Signal::new();
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[
+            WaitStep::EarlyTimedOut,
+            WaitStep::EarlyTimedOut,
+            WaitStep::Late { overshoot_ns: 0 },
+        ]));
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), Some(DEADLINE)),
+            WaitOutcome::TimedOut
+        );
+        assert_saw(&P, &SIG, 3, 0, 0);
+        // An early `TimedOut` did not end the wait: a later notification does.
+        let guard = MonotonicGuard::new();
+        assert!(Q.script_waits(&[WaitStep::EarlyTimedOut, WaitStep::Notify]));
+        assert_eq!(
+            SIG_Q.wait_until(&Q, &guard, SIG_Q.token(), Some(DEADLINE)),
+            WaitOutcome::Notified(TimeVerdict::Before(Monotonic(START_NS)))
+        );
+        assert_saw(&Q, &SIG_Q, 2, 0, 1);
+    }
+
+    #[test]
+    fn a_notification_during_the_wait_is_notified() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static Q: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        static SIG_Q: Signal = Signal::new();
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[
+            WaitStep::Interrupted { elapsed_ns: 1_000 },
+            WaitStep::Notify,
+        ]));
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), Some(DEADLINE)),
+            WaitOutcome::Notified(TimeVerdict::Before(Monotonic(2_000)))
+        );
+        assert_saw(&P, &SIG, 2, 0, 1);
+        // Untimed: the verdict is the time.
+        let guard = MonotonicGuard::new();
+        assert!(Q.script_waits(&[WaitStep::Notify]));
+        assert_eq!(
+            SIG_Q.wait_until(&Q, &guard, SIG_Q.token(), None),
+            WaitOutcome::Notified(TimeVerdict::Untimed(Monotonic(START_NS)))
+        );
+        assert_saw(&Q, &SIG_Q, 1, 0, 1);
+    }
+
+    #[test]
+    fn a_notification_racing_a_late_timed_out_return_is_notified_with_the_expired_time() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        static R: NotifyOnReturn = NotifyOnReturn {
+            inner: &P,
+            signal: &SIG,
+        };
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[WaitStep::LateTimedOut { overshoot_ns: 700 }]));
+        assert_eq!(
+            SIG.wait_until(&R, &guard, SIG.token(), Some(DEADLINE)),
+            WaitOutcome::Notified(TimeVerdict::Expired(Monotonic(5_700)))
+        );
+        assert_saw(&P, &SIG, 1, 0, 1);
+    }
+
+    #[test]
+    fn a_notification_racing_an_untimed_timed_out_return_is_notified() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        static R: NotifyOnReturn = NotifyOnReturn {
+            inner: &P,
+            signal: &SIG,
+        };
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[WaitStep::EarlyTimedOut]));
+        assert_eq!(
+            SIG.wait_until(&R, &guard, SIG.token(), None),
+            WaitOutcome::Notified(TimeVerdict::Untimed(Monotonic(START_NS)))
+        );
+        assert_saw(&P, &SIG, 1, 0, 1);
+    }
+
+    #[test]
+    fn a_notification_racing_a_return_wins_over_a_failed_read() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        static R: NotifyOnReturn = NotifyOnReturn {
+            inner: &P,
+            signal: &SIG,
+        };
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[WaitStep::FailClock]));
+        assert_eq!(
+            SIG.wait_until(&R, &guard, SIG.token(), Some(DEADLINE)),
+            WaitOutcome::Notified(TimeVerdict::Unknown(READ_FAILED))
+        );
+        assert_saw(&P, &SIG, 1, 0, 1);
+    }
+
+    #[test]
+    fn a_failed_read_after_a_return_is_clock_failed_with_its_cause() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static Q: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        // The read after the return fails, whatever the backend returned:
+        // `FailClock` returns `Returned`, `EarlyTimedOut` returns `TimedOut`.
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[WaitStep::Spurious, WaitStep::FailClock]));
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), Some(DEADLINE)),
+            WaitOutcome::ClockFailed(READ_FAILED)
+        );
+        assert_saw(&P, &SIG, 2, 0, 0);
+        let guard = MonotonicGuard::new();
+        assert!(Q.script_waits(&[WaitStep::EarlyTimedOut]));
+        Q.fail_monotonic(1);
+        assert_eq!(
+            SIG.wait_until(&Q, &guard, SIG.token(), Some(DEADLINE)),
+            WaitOutcome::ClockFailed(READ_FAILED)
+        );
+        assert_saw(&Q, &SIG, 1, 0, 0);
+    }
+
+    #[test]
+    fn a_stepped_back_read_after_a_return_is_clock_failed_with_its_cause() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        // The first return's read raises the guard's mark to 2_000; the second
+        // return's read is 500 below it.
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[
+            WaitStep::Interrupted { elapsed_ns: 1_000 },
+            WaitStep::StepBack { ns: 500 },
+        ]));
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), Some(DEADLINE)),
+            WaitOutcome::ClockFailed(ClockFailure::SteppedBack {
+                held: Monotonic(2_000),
+                read: Monotonic(1_500),
+            })
+        );
+        assert_saw(&P, &SIG, 2, 0, 0);
+    }
+
+    #[test]
+    fn an_untimed_backend_timed_out_is_returned_with_the_read_succeeding_then_failing() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        let guard = MonotonicGuard::new();
+        // Each call makes one backend wait and returns; the second step is
+        // still in the script after the first call.
+        assert!(P.script_waits(&[WaitStep::EarlyTimedOut, WaitStep::EarlyTimedOut]));
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), None),
+            WaitOutcome::Returned {
+                backend: WaitResult::TimedOut,
+                verdict: TimeVerdict::Untimed(Monotonic(START_NS)),
+            }
+        );
+        assert_saw(&P, &SIG, 1, 1, 0);
+        P.fail_monotonic(1);
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), None),
+            WaitOutcome::Returned {
+                backend: WaitResult::TimedOut,
+                verdict: TimeVerdict::Unknown(READ_FAILED),
+            }
+        );
+        assert_saw(&P, &SIG, 2, 0, 0);
+        assert_eq!(P.now(), Monotonic(START_NS));
+    }
+
+    #[test]
+    fn an_untimed_backend_returned_is_returned_with_the_read_failing_or_stepped_back() {
+        static P: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+        static SIG: Signal = Signal::new();
+        let guard = MonotonicGuard::new();
+        assert!(P.script_waits(&[
+            WaitStep::FailClock,
+            WaitStep::Spurious,
+            WaitStep::StepBack { ns: 400 },
+        ]));
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), None),
+            WaitOutcome::Returned {
+                backend: WaitResult::Returned,
+                verdict: TimeVerdict::Unknown(READ_FAILED),
+            }
+        );
+        assert_saw(&P, &SIG, 1, 2, 0);
+        // A good read raises the mark; the step back below it is the cause.
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), None),
+            WaitOutcome::Returned {
+                backend: WaitResult::Returned,
+                verdict: TimeVerdict::Untimed(Monotonic(START_NS)),
+            }
+        );
+        assert_saw(&P, &SIG, 2, 1, 0);
+        assert_eq!(
+            SIG.wait_until(&P, &guard, SIG.token(), None),
+            WaitOutcome::Returned {
+                backend: WaitResult::Returned,
+                verdict: TimeVerdict::Unknown(ClockFailure::SteppedBack {
+                    held: Monotonic(START_NS),
+                    read: Monotonic(600),
+                }),
+            }
+        );
+        assert_saw(&P, &SIG, 3, 0, 0);
+    }
+}
