@@ -587,6 +587,13 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
 
     /// Takes DELIVERING for the full request ID and, if bound, exact response peer.
     /// UNKNOWN reservations retain the existing route/request-ID correlation.
+    ///
+    /// This is the response's acceptance event: before any slot is claimed it
+    /// reads the call's deadline clock with `read` (`call_clock`, outside
+    /// tests). When that read fails, the ARMED call the response matches ends
+    /// `TIMED_OUT` ([`Self::expire_matching`], woken as `pass` wakes), and the
+    /// response claims nothing: `NoMatchingCall`. A good reading is not
+    /// compared with the call's deadline; the claim goes on as without it.
     /// # Safety-usable invariant
     /// Ok(index,state) transfers the sole DELIVERING claim for this table's
     /// slots[index] at generation state. Only that claimant writes response/frame
@@ -596,6 +603,8 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
         &self,
         parsed: &ParsedFrame<'_>,
         peer: PeerRef,
+        pass: Pass,
+        read: impl FnOnce() -> Result<Monotonic, ClockFailure>,
     ) -> Result<(usize, u64), ReceiveError> {
         let reqid = parsed
             .header
@@ -603,12 +612,56 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
             .as_ref()
             .ok_or(ReceiveError::NoMatchingCall)?;
         let (msb, lsb) = reqid.as_u64_pair();
+        if read().is_err() {
+            self.expire_matching(msb, lsb, peer, pass);
+            return Err(ReceiveError::NoMatchingCall);
+        }
         for (index, slot) in self.slots.iter().enumerate() {
             if let Some(state) = slot.metadata.begin_delivery(msb, lsb, peer) {
                 return Ok((index, state));
             }
         }
         Err(ReceiveError::NoMatchingCall)
+    }
+
+    /// Ends `TIMED_OUT` the ARMED call that a response with this request ID
+    /// and peer would claim, for a response whose acceptance-event read
+    /// failed; returns whether a call ended.
+    ///
+    /// Each slot's snapshot is copied and tested as
+    /// `CallMetadata::begin_delivery` tests a slot: ARMED, both request-ID
+    /// words, and the response's exact peer unless the slot is unbound. The
+    /// first match is ended by `compare_state` on its full state word,
+    /// generation bits included, so only that same ARMED tenure can end: if
+    /// another path changed the slot after its snapshot was copied, the slot
+    /// is left as it is and the scan goes on, as `begin_delivery`'s does past
+    /// a slot it cannot claim. The wake follows the pass, as in
+    /// [`Self::fail_older`].
+    fn expire_matching(&self, msb: u64, lsb: u64, peer: PeerRef, pass: Pass) -> bool {
+        for slot in self.slots {
+            let snapshot = slot.metadata.snapshot();
+            let unbound = snapshot.peer == 0 && snapshot.incarnation == 0;
+            let same_peer = snapshot.peer == peer.peer && snapshot.incarnation == peer.incarnation;
+            if phase(snapshot.state) != ARMED
+                || snapshot.msb != msb
+                || snapshot.lsb != lsb
+                || (!unbound && !same_peer)
+            {
+                continue;
+            }
+            if slot
+                .metadata
+                .compare_state(snapshot.state, with_phase(snapshot.state, TIMED_OUT))
+                .is_ok()
+            {
+                match pass {
+                    Pass::Own => slot.wake.wake_route(),
+                    Pass::Shared => slot.wake.defer(),
+                }
+                return true;
+            }
+        }
+        false
     }
 
     /// # Safety
@@ -686,21 +739,28 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     }
 
     /// Stores a copied response for the call whose reservation holds this
-    /// request ID, on a route's own pass.
+    /// request ID, on a route's own pass. Its callers have a table and no
+    /// transport: the acceptance read is of the fixed test clock, which
+    /// always reads.
     #[cfg(test)]
     fn complete_copied(&self, parsed: &ParsedFrame<'_>, peer: PeerRef) -> Result<(), ReceiveError> {
-        self.complete_copied_in(parsed, peer, Pass::Own)
+        use crate::platform::Platform;
+        self.complete_copied_in(parsed, peer, Pass::Own, || {
+            Ok(crate::transport::tests::CLOCK.now())
+        })
     }
 
     /// Stores a copied response for the call whose reservation holds this
-    /// request ID, in a pass of the given kind.
+    /// request ID, in a pass of the given kind. `read` is the acceptance
+    /// event's read (see [`Self::begin_delivery`]).
     fn complete_copied_in(
         &self,
         parsed: &ParsedFrame<'_>,
         peer: PeerRef,
         pass: Pass,
+        read: impl FnOnce() -> Result<Monotonic, ClockFailure>,
     ) -> Result<(), ReceiveError> {
-        let (index, state) = self.begin_delivery(parsed, peer)?;
+        let (index, state) = self.begin_delivery(parsed, peer, pass, read)?;
         let slot = self.slots.get(index).ok_or(ReceiveError::NoMatchingCall)?;
         self.record_header(slot, parsed);
         let mut len = 0_usize;
@@ -991,7 +1051,10 @@ impl<Resp: Send + Sync + 'static> ClientResponses<Resp> {
                 ReceiveError::Header(error)
             })?;
         self.admit_response(&parsed, frame.peer, pass)?;
-        let outcome = self.table.complete_copied_in(&parsed, frame.peer, pass);
+        let shared = self.common.shared;
+        let outcome = self
+            .table
+            .complete_copied_in(&parsed, frame.peer, pass, || call_clock(shared));
         match outcome {
             Ok(()) => add(&self.common.counters.carried),
             Err(_) => add(&self.common.counters.refused),
@@ -1040,7 +1103,11 @@ impl<Resp: Send + Sync + 'static> ClientResponses<Resp> {
             drop(frame);
             return Err(error);
         }
-        let delivering = match self.table.begin_delivery(&parsed, peer) {
+        let shared = self.common.shared;
+        let delivering = match self
+            .table
+            .begin_delivery(&parsed, peer, pass, || call_clock(shared))
+        {
             Ok(found) => found,
             Err(error) => {
                 add(&self.common.counters.refused);
@@ -1633,7 +1700,8 @@ unsafe impl<Resp: Send + Sync, M: WireMode> Sync for Reply<'_, Resp, M> {}
 /// if a time had been read.
 ///
 /// The RPC code reads a call's deadline clock only here: when a call starts,
-/// for its deadline (`deadline_after`), and when a call is polled. A service
+/// for its deadline (`deadline_after`), when a call is polled, and at a
+/// response's acceptance event (`CallTable::begin_delivery`). A service
 /// pass reads the clock once for each route, through the same guard, and that
 /// one reading also decides the route's calls: their expiry, or, when it
 /// fails, their end (`CallTable::expire_on_failed_clock`).
