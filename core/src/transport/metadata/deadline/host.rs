@@ -44,8 +44,9 @@ impl CoherentDeadline {
         }
         won
     }
-    pub(crate) fn sample_missing(&self) {
-        self.state.sample_missing();
+    /// Latches `missing_sample`; whether this call set it (it was false).
+    pub(crate) fn sample_missing(&self) -> bool {
+        self.state.sample_missing()
     }
     pub(crate) fn report(&self) -> DeadlineReport {
         let value = self.state.report();

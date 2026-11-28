@@ -114,10 +114,15 @@ impl CoherentDeadline {
 
     /// Latch unavailable arrival evidence without inventing a timestamp or
     /// rearming the existing gap. This is a health observation, not an arrival.
-    pub(crate) fn sample_missing(&self) {
-        let _ = self.observe(None, true);
+    /// Returns whether this call set `missing_sample` (it was false). The read
+    /// and the write are one exclusive `apply`, so of calls racing on one
+    /// record exactly one returns true.
+    pub(crate) fn sample_missing(&self) -> bool {
+        self.observe(None, true)
     }
 
+    /// With a sample, whether this call counted a missed gap; without one,
+    /// whether this call set `missing_sample`.
     fn observe(&self, sample: Option<u64>, arrival: bool) -> bool {
         // Compute immutable scalar policy outside the protected reference.
         let config = self.config;
@@ -134,8 +139,9 @@ impl CoherentDeadline {
         unsafe {
             self.state.apply(|record| {
                 let Some(sampled_ns) = sample else {
+                    let set = !record.missing_sample;
                     record.missing_sample = true;
-                    return false;
+                    return set;
                 };
                 if sampled_ns <= record.origin_ns {
                     return false;

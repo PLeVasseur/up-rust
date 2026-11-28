@@ -564,10 +564,11 @@ impl DeadlineSlot {
         self.get()
             .is_some_and(|armed| armed.monitor.check_and_publish(now_ns, counter))
     }
-    pub(crate) fn sample_missing(&self) {
-        if let Some(armed) = self.get() {
-            armed.monitor.sample_missing();
-        }
+    /// Latches the route's `missing_sample`. Returns whether this call set it
+    /// (it was false); with no monitor, nothing is latched and this is false.
+    pub(crate) fn sample_missing(&self) -> bool {
+        self.get()
+            .is_some_and(|armed| armed.monitor.sample_missing())
     }
     pub(crate) fn report(&self) -> Option<super::report::DeadlineReport> {
         self.get().map(|armed| armed.monitor.report())

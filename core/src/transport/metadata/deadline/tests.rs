@@ -291,3 +291,90 @@ fn actual_deadline_slot_keeps_one_publication_and_exposes_joint_report() {
     assert_eq!(slot.publish(replacement), Err(TimingGap::AlreadyArmed));
     assert_eq!(slot.report(), Some(report));
 }
+
+/// The slot's `sample_missing` with no published monitor latches nothing and
+/// returns false; once a monitor is published it returns that monitor's
+/// result: true for the call that sets `missing_sample`, then false.
+#[test]
+fn a_slot_without_a_monitor_reports_no_transition() {
+    use crate::memory::StartupRegion;
+    use crate::transport::deadline_timing::{ArmedDeadline, DeadlineSlot, DeadlineTimingReport};
+    static REGION: StartupRegion<4096> = StartupRegion::new();
+    let memory = REGION.claim().unwrap();
+    let slot = DeadlineSlot::new();
+    assert!(!slot.sample_missing(), "no monitor");
+    assert_eq!(slot.report(), None);
+    let armed = memory
+        .place(ArmedDeadline {
+            monitor: monitor(0),
+            report: DeadlineTimingReport::pending(None),
+        })
+        .unwrap();
+    slot.publish(armed).unwrap();
+    assert!(!slot.report().unwrap().missing_sample);
+    assert!(slot.sample_missing());
+    assert!(!slot.sample_missing());
+    assert!(slot.report().unwrap().missing_sample);
+}
+
+/// `sample_missing` returns true for the call that sets `missing_sample` and
+/// false for every later call, including after an arrival and a counted gap.
+/// Its result is the only change: the report is the one a plain latch gives.
+/// This file runs against whichever backend the target compiles, the host
+/// backend on the hosts the lanes here run; no lane here runs the leaf's.
+#[test]
+fn sample_missing_returns_true_once_then_false() {
+    let monitor = monitor(0);
+    let before = monitor.report();
+    assert!(!before.missing_sample);
+    assert!(monitor.sample_missing(), "this call set it");
+    let latched = monitor.report();
+    assert_eq!(
+        (
+            latched.origin_ns,
+            latched.missed_gaps,
+            latched.missing_sample,
+            latched.count_exhausted
+        ),
+        (before.origin_ns, before.missed_gaps, true, false)
+    );
+    assert!(!monitor.sample_missing(), "already set");
+    assert_eq!(monitor.report(), latched);
+    let legacy = Counter::<true>::default();
+    assert!(monitor.check_and_publish(1025, &legacy));
+    assert!(!monitor.arrival_and_publish(2048, &legacy));
+    assert!(!monitor.sample_missing(), "still set");
+    let later = monitor.report();
+    assert_eq!((later.origin_ns, later.missed_gaps), (2048, 1));
+    assert!(later.missing_sample);
+}
+
+/// Calls racing on one record: exactly one of them returns true. The oracle
+/// holds for every interleaving; the test does not control the schedule, so
+/// it shows the result on the interleavings these runs happened to take, and
+/// the argument on `sample_missing` covers the rest.
+#[test]
+#[cfg(not(target_os = "none"))]
+fn racing_sample_missing_calls_report_exactly_one_transition() {
+    extern crate std;
+    const THREADS: usize = 8;
+    for _ in 0..64 {
+        let monitor = monitor(0);
+        let start = std::sync::Barrier::new(THREADS);
+        let set = std::thread::scope(|scope| {
+            let calls: [_; THREADS] = core::array::from_fn(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    monitor.sample_missing()
+                })
+            });
+            calls
+                .into_iter()
+                .map(|call| call.join().unwrap())
+                .filter(|set| *set)
+                .count()
+        });
+        assert_eq!(set, 1, "exactly one call set the latch");
+        assert!(monitor.report().missing_sample);
+    }
+}

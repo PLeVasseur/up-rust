@@ -183,8 +183,17 @@ impl HostDeadline {
         self.high = Atomic128::new(((count >> 64) as u64, 0), self.profile);
     }
 
-    pub fn sample_missing(&self) {
-        self.missing.store(true, Ordering::Release);
+    /// Latches the missing-sample flag. Returns whether this call changed it
+    /// from false to true.
+    ///
+    /// Only this swap writes the flag after construction, and construction
+    /// and `rearm` need exclusive ownership, so of every call on one value
+    /// exactly one returns true, however calls race: a read-modify-write
+    /// reads the last value in the flag's modification order. The Release
+    /// half publishes the latch to `collect`'s Acquire load. The Acquire half
+    /// orders a call that returns false after the swap that set the flag.
+    pub fn sample_missing(&self) -> bool {
+        !self.missing.swap(true, Ordering::AcqRel)
     }
 
     /// Same result as the base SDK observe: exactly the initiating winner
