@@ -144,6 +144,9 @@ fn public_route_query_ingress_service_and_reentrant_notification_are_composed() 
     let port = RuntimePort { core: runtime.core };
     let signal = runtime.core.shared.signal();
     let before_wake = clock.wakes.load(Ordering::Relaxed);
+    // `arrived` admits a sample no later than a fresh read of this clock, so
+    // the clock reads at least the sample the wait reports (2048).
+    clock.ns.store(2048, Ordering::Relaxed);
     clock.wait_action.store(1, Ordering::Relaxed);
     assert_eq!(
         signal.wait_on(clock, signal.token(), Some(Monotonic(10_000))),
@@ -182,6 +185,8 @@ fn public_route_query_ingress_service_and_reentrant_notification_are_composed() 
     assert!(missing.missing_sample && !missing.count_exhausted);
     assert_eq!((missing.origin_ns, missing.missed_gaps), (2048, 1));
     assert_eq!(*clock.observed.lock().unwrap(), Some(missing));
+    // As above: the clock reads at least the sample (4096).
+    clock.ns.store(4096, Ordering::Relaxed);
     port.arrived(InboundRoute(1), Monotonic(4096)).unwrap();
     assert_eq!(runtime.deadline_report(second).unwrap().origin_ns, 4096);
     assert_eq!(runtime.deadline_report(first), Some(missing));

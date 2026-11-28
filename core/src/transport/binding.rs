@@ -54,7 +54,8 @@ use super::{
     Frame, InitializedTx, LoanError, PreparedTxStorage, ReceiveBudget, SendError, TxFrameLayout,
 };
 use crate::frame::header::RxHeader;
-use crate::platform::{ClockFailure, Monotonic};
+use crate::platform::atomic::AtomicU32;
+use crate::platform::{ClockFailure, Monotonic, MonotonicGuard, Platform, WaitResult};
 use crate::uattributes::{PayloadEncoding, UMessageType};
 use crate::ucode::UCode;
 use crate::uri::UUri;
@@ -734,11 +735,11 @@ pub struct InboundFrame<'a> {
 /// The caller code a report can run is limited to two kinds. One is a binding's
 /// frame destructor: for the frame the report hands over, when the SDK refuses
 /// it, or for a queued frame the SDK evicts to make room for it. The other is
-/// the platform's operations: a direct push arrival and `try_arrival_now` read
-/// the monotonic clock through the transport's clock guard
-/// (`Platform::try_now`), `arrival_now` reads it with `Platform::now`, a
-/// carrier route's delivery checks TTL against the wall clock
-/// (`Platform::unix_time_ms`), and the signal notifications can call
+/// the platform's operations: a direct push arrival, `try_arrival_now` and the
+/// check of an `arrived` sample read the monotonic clock through the
+/// transport's clock guard (`Platform::try_now`), `arrival_now` reads it with
+/// `Platform::now`, a carrier route's delivery checks TTL against the wall
+/// clock (`Platform::unix_time_ms`), and the signal notifications can call
 /// `Platform::wake_all`. That holds wherever the report
 /// is made: a listener thread, or inside a binding call that an SDK operation
 /// made (`send`, `publish`, `receive`, `receive_bounded`, a frame's or loan's
@@ -762,6 +763,45 @@ impl fmt::Debug for RuntimePort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RuntimePort").finish_non_exhaustive()
     }
+}
+
+/// `guard`'s high-water mark, loaded without reading any clock or changing
+/// the mark.
+///
+/// `MonotonicGuard::read` loads the mark, then reads the platform given to
+/// it; a reading below the loaded mark is `SteppedBack { held, .. }`, `held`
+/// being that mark, and the mark is never lowered. [`ZeroClock`] always reads
+/// zero, which is below every mark but zero: the read returns the mark as
+/// `held`, or, for a mark of zero, `Ok`, raising nothing. Any other result,
+/// which `read` does not give for this platform, answers zero, so that a
+/// sample is then checked against a fresh read.
+fn guard_mark(guard: &MonotonicGuard) -> Monotonic {
+    match guard.read(&ZeroClock) {
+        Err(ClockFailure::SteppedBack { held, .. }) => held,
+        _ => Monotonic(0),
+    }
+}
+
+/// A platform whose monotonic clock always reads zero, for [`guard_mark`]
+/// only. Its other operations are never called and do nothing.
+struct ZeroClock;
+
+impl Platform for ZeroClock {
+    fn now(&self) -> Monotonic {
+        Monotonic(0)
+    }
+
+    fn unix_time_ms(&self) -> Option<u64> {
+        None
+    }
+
+    fn wait(&self, _: &AtomicU32, _: u32, _: Option<Monotonic>) -> WaitResult {
+        WaitResult::Returned
+    }
+
+    fn wake_one(&self, _: &AtomicU32) {}
+
+    fn wake_all(&self, _: &AtomicU32) {}
 }
 
 impl RuntimePort {
@@ -801,6 +841,25 @@ impl RuntimePort {
     /// `deliver`/`deliver_frame` already report direct push arrivals. Pull delivery
     /// does not report again. This retains native storage; it adds no unread queue.
     /// Bad safe binding reports can break timing/metrics, never Rust memory safety.
+    ///
+    /// `sampled` is checked before it is held, so that a time that is not a
+    /// reading of this transport's clock does not become a deadline origin:
+    ///
+    /// * a sample no later than the high-water mark of the transport's clock
+    ///   guard (the latest reading obtained through it) is admitted;
+    /// * a later sample is compared with one fresh read of the clock through
+    ///   that guard, and admitted if it is not later than that reading;
+    /// * otherwise, and when that fresh read fails or steps back, the arrival
+    ///   is recorded as a missing sample, as `arrival_sample_missing` records
+    ///   it, and no arrival time is recorded.
+    ///
+    /// Only the guard's own reads raise its mark, never a sample. An admitted
+    /// sample is recorded as the arrival.
+    ///
+    /// # Errors
+    /// `UnknownRoute` if the handle belongs to no receive route here; the
+    /// sample is then not checked. For a known route this returns `Ok`,
+    /// whether the sample was admitted or recorded as missing.
     // [impl->req~ssr-qos-deadline~3]
     pub fn arrived(
         &self,
@@ -808,8 +867,28 @@ impl RuntimePort {
         sampled: crate::platform::Monotonic,
     ) -> Result<(), ReceiveError> {
         let inbound = self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?;
-        inbound.queue_arrived(sampled);
+        if self.admits_sample(sampled) {
+            inbound.queue_arrived(sampled);
+        } else {
+            inbound.common().queue_arrival_sample_missing();
+        }
         Ok(())
+    }
+
+    /// Whether a binding's arrival sample can be held: at or below the
+    /// guard's mark, or not later than one fresh guarded read. A sample at
+    /// or below the mark takes no clock read; a later one takes exactly one.
+    fn admits_sample(&self, sampled: Monotonic) -> bool {
+        let shared = &self.core.shared;
+        let guard = shared.clock_guard();
+        if sampled <= guard_mark(guard) {
+            return true;
+        }
+        // The fresh read raises the mark to its reading, so an admitted
+        // sample is never above the mark.
+        guard
+            .read(shared.platform)
+            .is_ok_and(|fresh| sampled <= fresh)
     }
 
     /// A direct push arrival on `inbound`: its sample is one read through

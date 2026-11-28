@@ -1386,11 +1386,16 @@ pub struct DeadlineReport {
     /// ingress: physical-route interpretation requires qualified clock, queue
     /// arrival and recording contracts, which these flags do not establish.
     pub missed_gaps: u128,
-    /// Sticky evidence that an arrival timestamp was unavailable, or that the
-    /// deadline service could not read the clock for a check of this route
-    /// (the read failed, or gave a time earlier than one already held), so
-    /// that check was not made. It does not invent an arrival or a check time,
-    /// rearm the monitor or clear after a later valid sample.
+    /// Sticky evidence that an arrival timestamp was unavailable, or that a
+    /// deadline check of this route (by the deadline service, or on the
+    /// receive path) could not read the clock (the read failed, or gave a time
+    /// earlier than one already held), so that check was not made. An arrival
+    /// timestamp is unavailable when a binding reports it missing, when the
+    /// read for a push arrival's sample fails in that way, and when
+    /// `RuntimePort::arrived` does not admit a binding's sample: one later
+    /// than a fresh read of the clock, or checked against a fresh read that
+    /// failed. It does not invent an arrival or a check time, rearm the
+    /// monitor or clear after a later valid sample.
     pub missing_sample: bool,
     /// Sticky evidence that an increment beyond u128::MAX was required.
     /// The count remains at its maximum and existing arrivals continue to rearm.
