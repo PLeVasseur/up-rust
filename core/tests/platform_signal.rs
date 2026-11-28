@@ -344,6 +344,11 @@ fn platform_and_signal_touch_no_heap_including_timeouts_and_first_use() {
         Native.wake_one(&WORD);
         Native.wake_all(&WORD);
     });
+    assert_no_heap("checked clock reads", || {
+        for _ in 0..1000 {
+            let _ = Native.try_now();
+        }
+    });
 }
 
 /// Positive control: the window must be able to see a real allocation.
