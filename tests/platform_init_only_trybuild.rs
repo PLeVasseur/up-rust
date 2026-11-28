@@ -12,7 +12,10 @@
 //! paths, the trait as `up_rust::two_mode` re-exports it, the runtime face
 //! (`&dyn Platform`) and the crate-private `NativeInit`. A case that calls a
 //! method imports `PlatformInit` first, so the trait being out of scope is not
-//! what stops it. [`CASES`] gives each case's expected result. The positive
+//! what stops it. rustc gives those cases the same `E0599` output with or
+//! without the import, so the run checks the import in each of them
+//! ([`IMPORTING`]) before it runs the cases. [`CASES`] gives each case's
+//! expected result. The positive
 //! case builds a setup with the public `*_in` constructors and uses `NATIVE` as
 //! a `&'static dyn Platform`.
 //!
@@ -65,6 +68,33 @@ const CASES: &[(&str, Expect)] = &[
     ("positive_in_constructors_and_runtime_face.rs", Expect::Pass),
 ];
 
+/// The cases, in each role directory, that call a method with `PlatformInit`
+/// imported, and stop with `E0599`.
+const IMPORTING: [&str; 4] = [
+    "native_static_entropy.rs",
+    "native_unit_entropy.rs",
+    "linux/linux_native_entropy.rs",
+    "runtime_face_entropy.rs",
+];
+/// The import line each [`IMPORTING`] case must hold.
+const IMPORT: &str = "use up_rust_core::platform::PlatformInit as _;";
+
+/// Each [`IMPORTING`] case, in both role directories, holds [`IMPORT`] as a
+/// line of its own.
+fn assert_trait_imports() {
+    for dir in [CURRENT, MSRV] {
+        for name in IMPORTING {
+            let path = Path::new(dir).join(name);
+            let text = std::fs::read_to_string(&path).expect("case");
+            assert!(
+                text.lines().any(|line| line.trim() == IMPORT),
+                "{} must hold `{IMPORT}`",
+                path.display()
+            );
+        }
+    }
+}
+
 fn rustc_version() -> String {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let output = std::process::Command::new(rustc)
@@ -81,6 +111,7 @@ fn platform_init_only_cases() {
     } else {
         CURRENT
     };
+    assert_trait_imports();
     let cases = trybuild::TestCases::new();
     for (name, expect) in CASES {
         if (name.starts_with("linux/") && !cfg!(target_os = "linux"))
