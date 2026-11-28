@@ -227,9 +227,13 @@ pub trait Platform: Sync {
     /// is read at runtime. A failed read must not panic. This crate's callers
     /// substitute no time for it: a send route's setup refuses with
     /// [`StartupError::ClockUnavailable`](crate::transport::error::StartupError::ClockUnavailable)
-    /// when the read that starts the route's message IDs fails; a later message
-    /// ID reuses the last good reading; a message-TTL check refuses the message,
-    /// since its expiry is unknown, and the receive path counts that refusal.
+    /// when the read that starts the route's message IDs fails;
+    /// [`TransportSetup::enter_runtime`](crate::transport::TransportSetup::enter_runtime)
+    /// refuses with
+    /// [`StartupError::InvalidConfig`](crate::transport::error::StartupError::InvalidConfig)
+    /// when its read fails; a later message ID reuses the last good reading; a
+    /// message-TTL check refuses the message, since its expiry is unknown, and
+    /// the receive path counts that refusal.
     fn unix_time_ms(&self) -> Option<u64>;
 
     /// Blocks the caller while `word` still holds `expected`, until a wake or `deadline`.

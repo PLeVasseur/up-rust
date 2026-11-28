@@ -438,7 +438,7 @@ the specification now states the rule without them.
 **`req~ssr-platform-entropy~2`** — Initialization entropy comes from a declared source (after the statement)
 
 - *Rationale.* Entropy is read once, to seed the message-ID generators (`PlatformInit::entropy` in `core/src/platform/mod.rs`), so a fixed or repeated seed could repeat IDs from one start to the next.
-- The shipped backends read the OS's source: `getrandom` on Linux, `getentropy` on macOS and `/dev/urandom` on QNX (`core/src/platform/linux.rs`, `core/src/platform/macos.rs`, `core/src/platform/qnx.rs`).
+- The shipped backends read the OS's source: `getrandom` on Linux, `getentropy` on macOS and `/dev/urandom` on QNX (`core/src/platform/linux/init.rs`, `core/src/platform/macos/init.rs`, `core/src/platform/qnx/init.rs`).
 
 **`req~ssr-platform-classified~1`** — Every runtime behaviour is classified (after the statement)
 

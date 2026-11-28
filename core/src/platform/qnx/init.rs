@@ -17,8 +17,10 @@
 //! `NATIVE_INIT` has no visibility qualifier, so only this module and its
 //! descendants can name it. Code elsewhere reaches the value only:
 //! - inside a new `TransportSetup` that `lending`, `try_lending`, `handoff` or
-//!   `try_handoff` builds; the setup keeps it privately and gives runtime
-//!   values only its runtime face;
+//!   `try_handoff` builds; the setup keeps it in a private field, hands its
+//!   initialization face to crate code that holds the setup
+//!   (`TransportSetup::platform_init`), and gives runtime values only its
+//!   runtime face;
 //! - in core's unit-test build, through `native_init_for_tests`.
 //!
 //! `NativeInit` can be named in the whole crate, but no value of it can be made
