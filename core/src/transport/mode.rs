@@ -1805,6 +1805,20 @@ impl TransportRuntime {
     ///   first read, which fixes the deadline, fails, this returns at once,
     ///   without a service pass or a wait.
     ///
+    /// Any notification after `token` gives `Ok(SignalWait::Notified)`,
+    /// including one from the caller's own operations between taking `token`
+    /// and this call: an arrival, a completion, freed capacity, or, while the
+    /// monotonic clock fails, a receive or a service pass (this wait's own
+    /// included) that sets a monitored route's
+    /// [`missing_sample`](super::report::DeadlineReport::missing_sample) when
+    /// it was not yet set. That last kind comes at most once for each route; a
+    /// route without a monitor, or whose `missing_sample` is already set,
+    /// notifies nothing. A loop that waits again takes a fresh token, and so,
+    /// while the clock keeps failing, reaches `Err` once nothing new is
+    /// notified. Notifications that keep
+    /// coming, such as frames that keep arriving, keep giving
+    /// `Ok(SignalWait::Notified)`.
+    ///
     /// A caller that retries at once after `Err` spins while the clock keeps
     /// failing. End the bounded operation the wait served, or report the cause.
     pub fn wait_checked(

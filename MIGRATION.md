@@ -149,10 +149,12 @@ failure it reports:
 A route whose read fails or steps back in a pass of the deadline service is
 not serviced in that pass: no deadline check is made for it on an unknown
 time. Its `DeadlineReport::missing_sample` is set (it now also means that the
-deadline service could not read the clock for a check of the route), and the
-transport's signal is notified, so a `TransportRuntime::wait` that is running
-that pass returns `SignalWait::Notified`. The deadline service is not notified,
-so a clock that keeps failing does not make it run again. The other routes of
+deadline service could not read the clock for a check of the route). When the
+read is the one that sets it, the transport's signal is notified, so a
+`TransportRuntime::wait` that is running that pass returns
+`SignalWait::Notified`. A route without a monitor, or one whose
+`missing_sample` is already set, notifies nothing. The deadline service is not
+notified, so a clock that keeps failing does not make it run again. The other routes of
 the pass are serviced with their own readings. The calls of an RPC client
 whose response route is skipped this way, and that are still waiting for a
 response, end in that pass as when their deadline passes (see "RPC calls end
@@ -161,10 +163,11 @@ or stepped-back read gives no service time, never an immediate pass.
 
 A pass of the deadline service takes no start reading, and its completion
 reading, which decides nothing, is taken through the transport's guard too,
-only when no route's read failed in the pass. Outside the backends, one read of
-the monotonic clock that a caller reaches still calls `now()`, so a failure
+only when no route's read failed in the pass. Outside the backends, two reads
+of the monotonic clock that a caller reaches still call `now()`, so a failure
 there is not acted on: `RuntimePort::arrival_now`, which changes at the final
-step. A route's setup reads no monotonic clock: a send route starts its message
+step, and the read with which `Signal::wait` sets its deadline (see "Waits
+recheck the time and can report a failed clock" below). A route's setup reads no monotonic clock: a send route starts its message
 IDs from the wall clock, and is refused when that read fails (see "Arrival
 samples report a failed clock" below). At the final step, move the body of
 `try_now` into `now`, delete `try_now`, and handle the `Result` wherever you
@@ -299,6 +302,13 @@ failed clock from a timeout uses `wait_checked`, which gives the cause:
      }
  }
 ```
+
+Any notification after the token gives `Ok(SignalWait::Notified)`, including
+one that `poll_routes` itself caused. While the clock fails, its receives
+notify the transport's signal at most once for each monitored route whose
+`DeadlineReport::missing_sample` they set, so this loop can go round once more
+for each such route before it reaches `Err`, and keeps going while frames keep
+arriving: see "Arrival samples report a failed clock" below.
 
 Inside the SDK, the transport's deadline worker waits through the same checked
 logic with the transport's guard. It does not retry a timed wait on a failed
@@ -464,28 +474,40 @@ What changes:
   notification listener's `try_recv`, an RPC server's `try_recv` of a request,
   and a carrier's `TransportRuntime::receive`) reads the clock through the
   transport's guard. When that read fails or steps back, no check is made: no
-  missed gap is counted on an unknown time, the route's `missing_sample` is
-  set, and the transport's signal is notified, but not the deadline service.
-  The receive returns what it took, as with a good read.
+  missed gap is counted on an unknown time, and the route's `missing_sample`
+  is set. The receive returns what it took, as with a good read. Which
+  receives notify the transport's signal is described below.
 * Building a send route (a publisher's, a notifier's, an RPC client's request
   route or an RPC server's response route) reads the wall clock to start the
   route's message IDs. When that read fails, the build is refused with
   `StartupError::ClockUnavailable { operation, failure: None }`; before, the
   IDs started from 0. The read comes before the route's admission claims
-  startup memory and before the binding prepares the route.
+  startup memory and before the binding prepares the route. For an RPC
+  server, whose request route is prepared before its response routes, the
+  refusal leaves the setup to discard (`SetupUsability::MustDiscard`).
 
 A frame whose time-to-live is 0 is still delivered and received while both
 clocks fail; only its arrival sample is missing.
 
-One consequence of the receive path's notification is a current limitation.
-While the monotonic clock fails, a caller that takes a wait token, receives,
-then waits on the transport sees the notification its own receive made:
-`TransportRuntime::wait` returns `SignalWait::Notified`, and
-`TransportRuntime::wait_checked` returns `Ok(SignalWait::Notified)` rather than
-`Err(failure)`. A loop like the one in "Waits recheck the time and can report a
-failed clock" above then runs again at once, for as long as the clock fails,
-without reaching its `Err` arm. On a monitored route the failure shows in
-`DeadlineReport::missing_sample`; the notification itself does not carry it.
+While the monotonic clock fails, a receive from a route whose deadline is
+monitored sets that route's `DeadlineReport::missing_sample` and, when it is
+the receive that sets it, notifies the transport's signal (not the deadline
+service), so that other waiters wake and can read it. A receive from a route
+without a monitor, or from one whose `missing_sample` is already set, notifies
+nothing; a pass of the deadline service whose read for a route fails follows
+the same rule. `missing_sample` stays set, so each route notifies this way at
+most once. A caller that takes a wait token, receives, then waits on the
+transport sees the notification its own receive made, if it made one:
+`TransportRuntime::wait_checked` returns `Ok(SignalWait::Notified)` rather
+than `Err(failure)`, and `TransportRuntime::wait` returns
+`SignalWait::Notified`. A loop like the one in "Waits recheck the time and can
+report a failed clock" above, which takes a fresh token on each round,
+therefore sees `Ok(SignalWait::Notified)` from its own receives at most once
+for each monitored route whose `missing_sample` they set, and then reaches its
+`Err` arm, unless other notifications keep coming: frames that keep arriving,
+completions or freed capacity. It serves those as usual, so it is not promised
+to reach `Err` while they come. The notification does not carry the failure;
+on a monitored route it shows in `DeadlineReport::missing_sample`.
 
 # The native platform value offers only the runtime face
 
