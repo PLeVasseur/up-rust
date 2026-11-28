@@ -1806,10 +1806,10 @@ impl TransportRuntime {
     ///   without a service pass or a wait.
     ///
     /// Any notification after `token` gives `Ok(SignalWait::Notified)`,
-    /// including one from the caller's own operations between taking `token`
-    /// and this call: an arrival, a completion, freed capacity, or, while the
-    /// monotonic clock fails, a receive or a service pass (this wait's own
-    /// included) that sets a monitored route's
+    /// including one from the caller's own operations after taking `token`,
+    /// before this call or during it: an arrival, a completion, freed
+    /// capacity, or, while the monotonic clock fails, a receive or a service
+    /// pass (this wait's own included) that sets a monitored route's
     /// [`missing_sample`](super::report::DeadlineReport::missing_sample) when
     /// it was not yet set. That last kind comes at most once for each route; a
     /// route without a monitor, or whose `missing_sample` is already set,
