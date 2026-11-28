@@ -99,8 +99,9 @@ struct BootState {
     start_ns: u64,
     // The highest device reading accepted so far. `try_now` reports a reading
     // below it as `SteppedBack`, never returns it in place of a reading, and
-    // raises it to each reading it returns. `now` still latches it, as before,
-    // until the final migration.
+    // raises it to each reading it returns. Until the final migration `now`
+    // latches it: `now` raises it to any higher device reading and returns it,
+    // so a lower reading returns the held value.
     max_ns: u64,
     stack_bytes: usize,
 }
@@ -299,10 +300,14 @@ pub unsafe fn delivery_continue() -> bool {
 /// remains sticky, and a target already past after programming pends dispatch.
 ///
 /// It reads the backend's own [`Platform::try_now`], not the element's guard,
-/// and does what `decision::rearm` decides. On a reading, the rule as before.
-/// On a failed read it pends only for a recorded request; otherwise it arms a
-/// bounded retry from raw device ticks (`device::arm_retry`) and pends nothing.
-/// If only the second read fails, the armed time stands and nothing more is
+/// and does what `decision::rearm` decides. On a reading it arms the earlier
+/// of the earliest service time and the earliest deadline, after the reading,
+/// of a waiter not yet notified (`u64::MAX` disarms), pending the dispatch
+/// first if a request is recorded or that time is not after the reading; it
+/// pends again if a second read shows the armed time has passed. On a failed
+/// read it pends only for a recorded request; otherwise it arms a bounded
+/// retry from raw device ticks (`device::arm_retry`) and pends nothing. If
+/// only the second read fails, the armed time stands and nothing more is
 /// pended.
 ///
 /// Why a failing clock does not storm the dispatch: every dispatch ends here,
