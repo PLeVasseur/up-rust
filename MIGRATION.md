@@ -138,7 +138,13 @@ failure it reports:
 * for an RPC call, through the transport's guard: the read that sets the call's
   deadline when it starts, a poll's read, and the read when a response to it is
   accepted (see "RPC calls end when their deadline clock cannot be read"
-  below).
+  below);
+* for arrivals and receives, through the transport's guard: the deadline check
+  made when a route is received from, the sample of a direct push arrival
+  (`RuntimePort::deliver` and `RuntimePort::deliver_frame`),
+  `RuntimePort::try_arrival_now`, and the fresh read with which
+  `RuntimePort::arrived` checks a binding's sample (see "Arrival samples report
+  a failed clock" below).
 
 A route whose read fails or steps back in a pass of the deadline service is
 not serviced in that pass: no deadline check is made for it on an unknown
@@ -155,15 +161,14 @@ or stepped-back read gives no service time, never an immediate pass.
 
 A pass of the deadline service takes no start reading, and its completion
 reading, which decides nothing, is taken through the transport's guard too,
-only when no route's read failed in the pass. Outside the backends, the SDK's
-other reads of the monotonic clock still call `now()`, so a failure there is
-not acted on yet: the receive path's deadline check, the arrival sample that
-`RuntimePort::deliver` and `RuntimePort::deliver_frame` take, and
-`RuntimePort::arrival_now`. A route's setup reads no monotonic clock: it seeds
-its message IDs from the wall clock, and still uses 0 when that read fails.
-Later steps move those reads and are described here when they land. At the
-final step, move the body of `try_now` into `now`, delete `try_now`, and handle
-the `Result` wherever you call `now()`.
+only when no route's read failed in the pass. Outside the backends, one read of
+the monotonic clock that a caller reaches still calls `now()`, so a failure
+there is not acted on: `RuntimePort::arrival_now`, which changes at the final
+step. A route's setup reads no monotonic clock: a send route starts its message
+IDs from the wall clock, and is refused when that read fails (see "Arrival
+samples report a failed clock" below). At the final step, move the body of
+`try_now` into `now`, delete `try_now`, and handle the `Result` wherever you
+call `now()`.
 
 # Setup is refused when a clock read it needs fails
 
@@ -218,6 +223,8 @@ When setup is now refused with it, on a failed or stepped-back read only:
   report itself ready times each wait from a reading through the backend's
   guard. If that read fails, the worker is cancelled and joined, as when its
   initialization fails, and preparation is refused.
+* Building a send route, on a failed wall-clock read: see "Arrival samples
+  report a failed clock" below. `failure` is then `None`.
 
 A transport with no monitored route is not refused for an unreadable monotonic
 clock: it has no deadline gap to start, so deadline arming at runtime entry
@@ -344,13 +351,17 @@ already holds:
   clock could not be read; its own documentation and message still name the
   wall clock.
 * Polling a call: `try_response`, on either form, still returns a response that
-  was complete before the read. Otherwise the call ends: `Err(CallError::TimedOut)`,
-  then and on every later poll.
+  was complete before the read. Otherwise a call still waiting for a response
+  ends: `Err(CallError::TimedOut)`, then and on every later poll. A call whose
+  response is being delivered when the read fails does not end: the poll
+  returns `Ok(None)`, and the delivery completes it.
 * A pass of the deadline service: the pass takes one reading for the client's
   response route, and every call of the client that is still waiting for a
   response depends on it. When that read fails, each of those calls ends in the
   pass, as when its deadline passes, and its next poll returns
-  `Err(CallError::TimedOut)`.
+  `Err(CallError::TimedOut)`. A pass counts each call it ends this way once,
+  as it counts a call whose deadline passed, so such calls are included in
+  the count that `TransportRuntime::service()` returns.
 * A response: its delivery reads the call's deadline clock when it accepts the
   response. If that read fails, the response is refused with
   `ReceiveError::NoMatchingCall` and counted under the response route's
@@ -382,6 +393,99 @@ A caller that matches on the refusal to start a call can name the new case:
 could not be read; a caller cannot tell the two apart from the error. A caller
 that starts a new call on `TimedOut` gets `NotSent(SendError::ClockUnavailable)`
 while the clock still fails, and should not retry that at once.
+
+# Arrival samples report a failed clock
+
+This concerns bindings that report arrivals through `RuntimePort` (from
+`up_rust::two_mode`, or `up-rust-core`'s `transport` module): `arrival_now`,
+`arrived`, `deliver` and `deliver_frame`. It also concerns code that receives
+from a route whose deadline is monitored, and code that builds send roles on a
+platform whose wall-clock read can fail. The platform contract makes a failed
+clock read fail closed, so that no arrival time, deadline decision or
+identifier seed comes from an unknown time, and makes a monotonic reading
+earlier than one already held a failed read. This step applies that to arrival
+samples, to the deadline check made when a route is received from, and to a
+send route's message-ID seed. One method is added; no signature changes.
+
+Added:
+
+* `RuntimePort::try_arrival_now(&self) -> Result<Monotonic, ClockFailure>`:
+  `arrival_now` as a read that reports failure. It reads the transport's
+  monotonic clock through the transport's clock guard, the read the SDK uses
+  for its own arrival samples, and returns `Err(ClockFailure::Read(_))` for a
+  failed read and `Err(ClockFailure::SteppedBack { held, read })` for a reading
+  earlier than one the guard holds. It is a bridge: the final step of this
+  migration changes `arrival_now` itself to return
+  `Result<Monotonic, ClockFailure>` and removes `try_arrival_now`. Until then
+  `arrival_now` is unchanged and not deprecated: it still calls
+  `Platform::now` and cannot report a failure.
+
+A binding that samples arrivals with `arrival_now` can move to the bridge now,
+and report a missing sample when the read fails, never a substitute time:
+
+```diff
+ use up_rust::two_mode::{InboundRoute, ReceiveError, RuntimePort};
+
+ fn on_queue_ingress(port: &RuntimePort, route: InboundRoute) -> Result<(), ReceiveError> {
+-    port.arrived(route, port.arrival_now())
++    match port.try_arrival_now() {
++        Ok(sampled) => port.arrived(route, sampled),
++        // No arrival time is known: record the arrival as a missing sample.
++        Err(_) => port.arrival_sample_missing(route),
++    }
+ }
+```
+
+At the final step, `try_arrival_now` is removed: call `arrival_now`, which then
+returns the same `Result`.
+
+What changes:
+
+* `RuntimePort::arrived(route, sampled)` checks the sample before it holds it.
+  A sample no later than the latest reading obtained through the transport's
+  clock guard is admitted. A later sample is compared with one fresh read of
+  the clock through that guard, and admitted if it is not later than that
+  reading. Otherwise the sample is not a reading of this clock: the arrival is
+  recorded as a missing sample (the route's `DeadlineReport::missing_sample`
+  is set) and no arrival time is recorded. A sample checked against a fresh
+  read that fails or steps back is recorded as missing too. The guard's mark
+  is never raised to a sample. `arrived` still returns `Ok(())` for a known
+  route. This applies when every clock read succeeds as well: before, any
+  sample was recorded. A binding that samples the transport's platform clock at
+  the arrival boundary, as `arrived` asks, sees no change, since its sample is
+  never later than a fresh read; one that passes times from another time base
+  gets missing samples.
+* `RuntimePort::deliver` and `deliver_frame` take a direct push arrival's sample
+  through the transport's clock guard. When that read fails or steps back, the
+  arrival is recorded as a missing sample instead of an arrival time. The frame
+  itself is delivered or refused as it would be with a good read: the sample
+  does not decide it.
+* The deadline check made when a route is received from (a subscriber's or
+  notification listener's `try_recv`, an RPC server's `try_recv` of a request,
+  and a carrier's `TransportRuntime::receive`) reads the clock through the
+  transport's guard. When that read fails or steps back, no check is made: no
+  missed gap is counted on an unknown time, the route's `missing_sample` is
+  set, and the transport's signal is notified, but not the deadline service.
+  The receive returns what it took, as with a good read.
+* Building a send route (a publisher's, a notifier's, an RPC client's request
+  route or an RPC server's response route) reads the wall clock to start the
+  route's message IDs. When that read fails, the build is refused with
+  `StartupError::ClockUnavailable { operation, failure: None }`; before, the
+  IDs started from 0. The read comes before the route's admission claims
+  startup memory and before the binding prepares the route.
+
+A frame whose time-to-live is 0 is still delivered and received while both
+clocks fail; only its arrival sample is missing.
+
+One consequence of the receive path's notification is a current limitation.
+While the monotonic clock fails, a caller that takes a wait token, receives,
+then waits on the transport sees the notification its own receive made:
+`TransportRuntime::wait` returns `SignalWait::Notified`, and
+`TransportRuntime::wait_checked` returns `Ok(SignalWait::Notified)` rather than
+`Err(failure)`. A loop like the one in "Waits recheck the time and can report a
+failed clock" above then runs again at once, for as long as the clock fails,
+without reaching its `Err` arm. On a monitored route the failure shows in
+`DeadlineReport::missing_sample`; the notification itself does not carry it.
 
 # Migrating from 0.9 to 0.10
 
