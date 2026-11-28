@@ -47,12 +47,14 @@ use core::fmt;
 
 use super::envelope::Envelope;
 use super::error::{ReceiveError, RouteDirection};
+use super::inbound::InboundDispatch;
 use super::mode::RuntimeCore;
 use super::qos::{Overflow, Qos, QosSupport, SendReport};
 use super::{
     Frame, InitializedTx, LoanError, PreparedTxStorage, ReceiveBudget, SendError, TxFrameLayout,
 };
 use crate::frame::header::RxHeader;
+use crate::platform::{ClockFailure, Monotonic};
 use crate::uattributes::{PayloadEncoding, UMessageType};
 use crate::ucode::UCode;
 use crate::uri::UUri;
@@ -732,19 +734,21 @@ pub struct InboundFrame<'a> {
 /// The caller code a report can run is limited to two kinds. One is a binding's
 /// frame destructor: for the frame the report hands over, when the SDK refuses
 /// it, or for a queued frame the SDK evicts to make room for it. The other is
-/// the platform's operations: a direct push arrival and `arrival_now` read the
-/// monotonic clock (`Platform::now`), a carrier route's delivery checks TTL
-/// against the wall clock (`Platform::unix_time_ms`), and the signal
-/// notifications can call `Platform::wake_all`. That holds wherever the report
+/// the platform's operations: a direct push arrival and `try_arrival_now` read
+/// the monotonic clock through the transport's clock guard
+/// (`Platform::try_now`), `arrival_now` reads it with `Platform::now`, a
+/// carrier route's delivery checks TTL against the wall clock
+/// (`Platform::unix_time_ms`), and the signal notifications can call
+/// `Platform::wake_all`. That holds wherever the report
 /// is made: a listener thread, or inside a binding call that an SDK operation
 /// made (`send`, `publish`, `receive`, `receive_bounded`, a frame's or loan's
 /// release), and addressed to this transport's routes or another's. A report
 /// may be made only from a context in which the platform permits those
 /// operations; an interrupt qualifies only on a platform that states it does.
-/// The platform trait does not yet declare per-operation contexts, and its
-/// monotonic read cannot report a failure: both are open interface items, not
-/// established here, and no context beyond a platform's own stated contract is
-/// claimed. Recorded requests run in `TransportRuntime::deliver_deferred_wakes`,
+/// The platform trait does not yet declare per-operation contexts: that is an
+/// open interface item, not established here, and no context beyond a
+/// platform's own stated contract is claimed. Recorded requests run in
+/// `TransportRuntime::deliver_deferred_wakes`,
 /// which an asynchronous layer calls from a context of its own.
 #[derive(Clone, Copy)]
 pub struct RuntimePort {
@@ -764,8 +768,28 @@ impl RuntimePort {
     /// Samples this transport's actual platform clock for a queue-ingress report.
     /// Call at the binding's real arrival boundary; taking an old queued sample
     /// and sampling now cannot reconstruct its original arrival time.
+    ///
+    /// This reads `Platform::now`, which cannot report a failed read; see
+    /// [`Self::try_arrival_now`] for the form that does.
     pub fn arrival_now(&self) -> crate::platform::Monotonic {
         self.core.shared.platform.now()
+    }
+
+    /// [`Self::arrival_now`] as a read that reports failure: samples this
+    /// transport's monotonic clock through the transport's clock guard, the
+    /// read the SDK uses for its own arrival samples.
+    ///
+    /// This is a migration bridge: a later step changes `arrival_now` itself
+    /// to return this `Result` and removes `try_arrival_now`.
+    ///
+    /// # Errors
+    /// [`ClockFailure::Read`] when the platform reports the read as failed, or
+    /// [`ClockFailure::SteppedBack`] when the reading is earlier than one the
+    /// guard already holds. No arrival time is known then: report the arrival
+    /// with [`Self::arrival_sample_missing`], not with a substitute time.
+    pub fn try_arrival_now(&self) -> Result<Monotonic, ClockFailure> {
+        let shared = &self.core.shared;
+        shared.clock_guard().read(shared.platform)
     }
 
     /// D7: report one actual arrival at a binding-owned receive queue, including
@@ -786,6 +810,16 @@ impl RuntimePort {
         let inbound = self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?;
         inbound.queue_arrived(sampled);
         Ok(())
+    }
+
+    /// A direct push arrival on `inbound`: its sample is one read through
+    /// the transport's clock guard. On a failed or stepped-back read the
+    /// arrival is recorded as a missing sample, with no time invented.
+    fn push_arrival(&self, inbound: &dyn InboundDispatch) {
+        match self.try_arrival_now() {
+            Ok(sampled) => inbound.queue_arrived(sampled),
+            Err(_) => inbound.common().queue_arrival_sample_missing(),
+        }
     }
 
     /// Records that the timestamp for a binding-queue arrival was unavailable.
@@ -836,7 +870,8 @@ impl RuntimePort {
     ) -> Result<(), ReceiveError> {
         let inbound = self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?;
         // Direct push arrival precedes SDK parsing, TTL and capacity refusal.
-        inbound.queue_arrived(self.core.shared.platform.now());
+        // Its sample's outcome does not decide the frame's delivery.
+        self.push_arrival(inbound);
         self.deliver_after_arrival(route, frame)
     }
 
@@ -850,7 +885,7 @@ impl RuntimePort {
         frame: F,
     ) -> Result<(), ReceiveError> {
         let inbound = self.core.inbound(route).ok_or(ReceiveError::UnknownRoute)?;
-        inbound.queue_arrived(self.core.shared.platform.now());
+        self.push_arrival(inbound);
         self.deliver_frame_after_arrival(route, frame)
     }
 

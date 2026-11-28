@@ -309,9 +309,9 @@ fn a_response_whose_acceptance_read_fails_completes_nothing() {
     assert_ne!(armed >> 8, 0, "a reused slot");
     let bytes = response(&call, 7);
     let received = f.client.response_counters();
-    // The delivery's first guarded read is the acceptance read: the port's
-    // arrival sample is an unguarded read, and parsing and admission read none.
-    CLOCK.fail_monotonic(1);
+    // The delivery's first two guarded reads are the port's arrival sample and
+    // the acceptance read (parsing and admission read none), so both fail.
+    CLOCK.fail_monotonic(2);
     assert_eq!(
         f.port().deliver(RESPONSES, copied(bytes)),
         Err(ReceiveError::NoMatchingCall)
@@ -340,7 +340,8 @@ fn a_retained_response_whose_acceptance_read_fails_completes_nothing() {
     let mut call = f.client.invoke(&1).unwrap();
     let armed = state(&call);
     let bytes = response(&call, 7);
-    CLOCK.fail_monotonic(1);
+    // As above: the arrival sample and the acceptance read both fail.
+    CLOCK.fail_monotonic(2);
     assert_eq!(
         f.port().deliver_frame(
             RESPONSES,

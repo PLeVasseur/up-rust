@@ -377,12 +377,14 @@ impl RxCommon {
         self.shared.notify();
     }
 
-    /// The deadline service's read of the clock for this route failed or
-    /// stepped back (`cause`), so this route's deadline check is not made on
-    /// an unknown time. Latches the route's sticky `missing_sample` health
-    /// fact through its monitor, as a missing arrival sample does (a route
-    /// without a monitor latches nothing), and notifies the transport's
-    /// signal, so that the route's waiters recheck and can read that fact.
+    /// A read of the clock for this route's deadline check failed or stepped
+    /// back (`cause`): the deadline service's read for the route in a pass, or
+    /// the receive path's read in `check_deadline`. So this route's deadline
+    /// check is not made on an unknown time. Latches the route's sticky
+    /// `missing_sample` health fact through its monitor, as a missing arrival
+    /// sample does (a route without a monitor latches nothing), and notifies
+    /// the transport's signal, so that the route's waiters recheck and can
+    /// read that fact.
     ///
     /// It never notifies the deadline service's signal, inside a pass or
     /// outside one: inside a pass the deadline service is the code that is
@@ -404,8 +406,19 @@ impl RxCommon {
             .check(sampled.0, &self.counters.deadline_missed)
     }
 
+    /// The receive path's deadline check of this route: reads the clock
+    /// through the transport's guard and checks the route's monitor with that
+    /// reading, as `check_deadline_at` does; returns whether that check
+    /// counted a miss. When the read fails or steps back, no check is made and
+    /// the cause goes to `clock_failed`; this then returns `false`.
     pub(crate) fn check_deadline(&self) -> bool {
-        self.check_deadline_at(self.shared.platform.now())
+        match self.shared.clock_guard().read(self.shared.platform) {
+            Ok(sampled) => self.check_deadline_at(sampled),
+            Err(cause) => {
+                self.clock_failed(cause);
+                false
+            }
+        }
     }
 
     /// Whether the frame's time-to-live has passed. Refuses and counts when the
