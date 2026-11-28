@@ -768,6 +768,16 @@ fn build_tx(
     if options.require_lending && !lending {
         return Err(StartupError::LendingRequired { route: name });
     }
+    // The route's message IDs start from a wall-clock reading. It is read
+    // first, so a refusal comes before this route's admission claims startup
+    // memory and before the binding prepares the route.
+    let first_millis = setup
+        .platform()
+        .unix_time_ms()
+        .ok_or(StartupError::ClockUnavailable {
+            operation: ID_SEED_READ,
+            failure: None,
+        })?;
     let route_kind_value = route_kind(RouteDirection::Send, Some(kind));
     let admission = admit_route(
         setup,
@@ -845,10 +855,7 @@ fn build_tx(
         max_token_len: options.max_token,
         allow_traceparent: options.allow_traceparent,
         alignment: admission.alignment,
-        ids: crate::transport::ids::IdGenerator::seeded(
-            read_seed(setup)?,
-            setup.platform().unix_time_ms().unwrap_or(0),
-        ),
+        ids: crate::transport::ids::IdGenerator::seeded(read_seed(setup)?, first_millis),
         qos: options.qos,
         counters: crate::transport::report::Counters::default(),
         heap: prepared.heap,
@@ -870,6 +877,10 @@ fn build_tx(
     setup.add_tx(route)?;
     Ok(route)
 }
+
+/// The setup read of the wall clock that starts a send route's message IDs,
+/// as a refusal names it.
+pub(crate) const ID_SEED_READ: &str = "the wall-clock read that starts a send route's message IDs";
 
 fn read_seed(setup: &TransportSetup) -> Result<[u8; 16], StartupError> {
     let mut seed = [0_u8; 16];
