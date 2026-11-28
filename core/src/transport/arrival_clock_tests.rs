@@ -41,6 +41,7 @@ use crate::transport::deadline_monitor::MonitorConfig;
 use crate::transport::deadline_service::service_pass;
 use crate::transport::deadline_timing::{ArmedDeadline, DeadlineTimingReport};
 use crate::transport::error::{SetupUsability, StartupError};
+use crate::transport::inbound::{PeerTable, RxCommon};
 use crate::transport::metadata::CoherentDeadline;
 use crate::transport::report::{DeadlineReport, RouteId};
 use crate::transport::tests::{NullHandoff, StaticFrame, TestUri, TestWire, ENCODING};
@@ -302,6 +303,62 @@ fn a_receive_whose_check_read_fails_makes_no_check_and_latches_missing_sample() 
         f.runtime.counters(f.route).deadline_missed,
         counters.deadline_missed + 1
     );
+}
+
+/// A receive-path deadline check whose read succeeds takes exactly one guarded
+/// read of the clock, and makes its check with that reading. `check_deadline`
+/// runs on a route state built here from the subscriber's route, but over the
+/// counted port's transport state, so [`Counted`] counts its reads; the route
+/// has a deadline monitor (origin `START_NS`, deadline `DEADLINE_NS`) and the
+/// clock is past the deadline. One `try_now` is counted, the check counts the
+/// missed gap, and `missing_sample` stays clear.
+///
+/// The count covers `check_deadline` alone, not the rest of a receive: a
+/// subscriber's own route state reads through its transport's platform, a
+/// `FaultPlatform`, which does not count reads.
+#[test]
+fn a_receive_path_deadline_check_whose_read_succeeds_takes_one_guarded_read() {
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    static PLACED: StartupRegion<16384> = StartupRegion::new();
+    let f = arrivals(&CLOCK, &MEMORY);
+    let placed = PLACED.claim().unwrap();
+    let base = f.runtime.core.rx[ROUTE.0 as usize].common();
+    let route = RxCommon::new(
+        base.name,
+        base.id,
+        base.binding_route,
+        base.kind,
+        base.source_filter.clone(),
+        base.sink_filter.clone(),
+        base.clients,
+        base.envelope,
+        base.admitted,
+        base.limits,
+        PeerTable::new_in(&placed, 1).unwrap(),
+        base.qos,
+        base.heap,
+        base.deviations,
+        f.counted_core.shared,
+    );
+    let armed = placed
+        .place(ArmedDeadline {
+            monitor: CoherentDeadline::try_new(
+                MonitorConfig::new(DEADLINE_NS, 0).unwrap(),
+                START_NS,
+            )
+            .unwrap(),
+            report: DeadlineTimingReport::pending(None),
+        })
+        .unwrap();
+    route.monitor.publish(armed).unwrap();
+    CLOCK.advance(DEADLINE_NS + 1);
+    let before = f.counted.reads();
+    assert!(route.check_deadline(), "the check counted the missed gap");
+    assert_eq!(f.counted.reads() - before, 1, "one guarded read");
+    let report = route.monitor.get().unwrap().monitor.report();
+    assert_eq!((report.origin_ns, report.missed_gaps), (START_NS, 1));
+    assert!(!report.missing_sample);
 }
 
 /// While the monotonic clock fails, the receive that first sets a monitored
