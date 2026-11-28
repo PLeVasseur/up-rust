@@ -160,18 +160,20 @@ impl Platform for Native {
             tv_nsec: 0,
         };
         // SAFETY: `clock_gettime` requires a valid clock id and a pointer to
-        // writable storage for one `timespec`, which it fills on success and
-        // does not retain. `CLOCK_MONOTONIC` is QNX's id for its monotonic
-        // clock. This relies on QNX declaring
+        // writable storage for one `timespec`, which it fills on success.
+        // This relies on the call not using the pointer after it returns; no
+        // QNX document available here states that. `CLOCK_MONOTONIC` is QNX's
+        // id for its monotonic clock. This relies on QNX declaring
         // `int clock_gettime(clockid_t, struct timespec *)` with `clockid_t`
         // an `int`, as this file's `extern` declaration does, and
         // `struct timespec { time_t tv_sec; long tv_nsec; }` with both fields
         // 64-bit on the 64-bit targets this backend is written for. The libc
-        // crate (0.2.191) declares QNX's ABI so; no QNX header is available
-        // here to confirm it. `Timespec` is this file's `#[repr(C)]`
+        // crate declares QNX's ABI so, in 0.2.189 (the version this
+        // workspace's Cargo.lock pins) and in 0.2.191; no QNX header is
+        // available here to confirm it. `Timespec` is this file's `#[repr(C)]`
         // `{ i64, i64 }`, so `&mut ts` points to a live, aligned, writable
         // `timespec` that outlives the call. On 32-bit i686, where `long` is
-        // 32 bits, QNX's struct is smaller than `Timespec`, and the call's
+        // 32 bits, QNX's struct is no larger than `Timespec`, and the call's
         // write still stays inside `ts`. The result is checked: on failure
         // `ts` is never used and the call's `errno` is reported.
         if unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) } != 0 {
