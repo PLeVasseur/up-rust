@@ -19,12 +19,14 @@
 //! `init_reach_probe`, under `cfg(up_rust_init_reach_probe = "<its path>")`. A
 //! child module can name everything its parent can, the parent's private items
 //! included. Each item below, selected by one more value of the same cfg, tries
-//! from there either to name a backend's private static `NATIVE_INIT` by its
-//! path or to build a `NativeInit` outside the backend's `init` module. The
-//! step builds core once for each module and item, and expects that build to
-//! fail with exactly one error, of the expected code, at the item's lines here.
-//! If the module could reach the value, the item would compile and the step
-//! would fail.
+//! from there to name a backend's private static `NATIVE_INIT` by its path, to
+//! build a `NativeInit` outside the backend's `init` module, or to use the
+//! backend's runtime value `Native` as a `&'static dyn PlatformInit`. The step
+//! builds core once for each module and item. For the first two kinds it
+//! expects that build to fail with exactly one error, of the expected code, at
+//! the item's lines here: if the module could reach the value, the item would
+//! compile and the step would fail. While `Native` implements `PlatformInit`,
+//! the step expects the third kind to compile.
 //!
 //! Without that cfg nothing of this file is compiled.
 
@@ -59,4 +61,18 @@ fn builds_the_type() {
 #[cfg(up_rust_init_reach_probe = "type:qnx")]
 fn builds_the_qnx_type() {
     let _ = crate::platform::qnx::init::NativeInit { _sealed: () };
+}
+
+// `NATIVE`, the runtime value of the backend compiled in, as an initialization
+// value.
+#[cfg(up_rust_init_reach_probe = "coerce")]
+fn coerces_the_runtime_value() {
+    let _: &'static dyn crate::platform::PlatformInit = &crate::platform::NATIVE;
+}
+
+// QNX's runtime value, for the QNX type-check build, where
+// `crate::platform::NATIVE` is the host backend's value.
+#[cfg(up_rust_init_reach_probe = "coerce:qnx")]
+fn coerces_the_qnx_runtime_value() {
+    let _: &'static dyn crate::platform::PlatformInit = &crate::platform::qnx::Native;
 }

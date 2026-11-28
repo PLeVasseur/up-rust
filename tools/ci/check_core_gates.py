@@ -1022,14 +1022,17 @@ class Gates:
     # core/src/init_reach_probe.rs becomes a child module of one listed module
     # under cfg(up_rust_init_reach_probe = "<module>"); a second value of that
     # cfg selects one probe item, which names a backend's private NATIVE_INIT by
-    # its path or builds a NativeInit outside the backend's init module. A child
-    # module sees everything its parent sees, so a module that could reach the
-    # value would compile the item. Rustc reports an identical diagnostic once
-    # and stops after name-resolution errors, so each build covers one module
-    # and one item, and must fail with exactly one error, of the item's code, at
-    # the item's lines in the probe. The codes (E0603 for a private path, E0451
-    # for a private field) are rustc's. Each configuration's control build
-    # enables every listed module and no item, and must compile.
+    # its path, builds a NativeInit outside the backend's init module, or
+    # coerces the backend's runtime value Native to &'static dyn PlatformInit. A
+    # child module sees everything its parent sees, so a module that could reach
+    # the value would compile the item. Rustc reports an identical diagnostic
+    # once and stops after name-resolution errors, so each build covers one
+    # module and one item, and must fail with exactly one error, of the item's
+    # code, at the item's lines in the probe. The codes (E0603 for a private
+    # path, E0451 for a private field) are rustc's. An item whose code is None
+    # must compile instead: the coercion, while Native implements PlatformInit.
+    # Each configuration's control build enables every listed module and no
+    # item, and must compile.
     INIT_REACH_COMMON = ("signal", "transport::mode", "transport::rpc", "transport::inbound",
                          "transport::deadline_service", "communication::two_mode")
     INIT_REACH_PROBE = CORE / "src" / "init_reach_probe.rs"
@@ -1082,9 +1085,9 @@ class Gates:
         configurations = [
             ("host", contract,
              self.INIT_REACH_COMMON + (f"platform::{backend}", "platform::prepared::native"),
-             ((f"value:{backend}", "E0603"), ("type", "E0451"))),
+             ((f"value:{backend}", "E0603"), ("type", "E0451"), ("coerce", None))),
             ("qnx", contract + ["--cfg", "check_qnx_backend"], ("platform::qnx",),
-             (("value:qnx", "E0603"), ("type:qnx", "E0451"))),
+             (("value:qnx", "E0603"), ("type:qnx", "E0451"), ("coerce:qnx", None))),
         ]
         targets = run(["rustup", "target", "list", "--installed", "--toolchain", self.toolchain]).stdout.split()
         chosen = [(target, model) for target, model in self.BARE_METAL if target in targets]
@@ -1094,7 +1097,7 @@ class Gates:
         for target, model in chosen:
             configurations.append((f"mcu-{target}", ["--target", target, "--cfg", f'up_rust_native32_model="{model}"'],
                                    ("platform::mcu", "platform::mcu::service"),
-                                   (("value:mcu", "E0603"), ("type", "E0451"))))
+                                   (("value:mcu", "E0603"), ("type", "E0451"), ("coerce", None))))
         probe = self.INIT_REACH_PROBE.resolve()
         failures = []
         builds = 0
@@ -1114,7 +1117,12 @@ class Gates:
                                                flags, [module, item])
                     builds += 1
                     errors = self._probe_errors(result.stderr)
-                    if result.returncode == 0:
+                    if code is None:
+                        if result.returncode != 0:
+                            failures.append(f"{config} {module} {item}: expected to compile, got {errors}")
+                        else:
+                            print(f"init-reach-probe {config} {module} {item}: compiles", flush=True)
+                    elif result.returncode == 0:
                         failures.append(f"{config} {module} {item}: compiles; the module can reach the initialization value")
                     elif len(errors) != 1 or errors[0] != (code, probe, errors[0][2]) or errors[0][2] not in lines:
                         failures.append(f"{config} {module} {item}: expected one {code} at "
@@ -1124,8 +1132,76 @@ class Gates:
         if failures:
             self.fail("init-reach-probe", "\n".join(failures))
         else:
-            self.ok("init-reach-probe", f"{builds} builds: every listed module fails every probe item with one error at its lines; "
+            self.ok("init-reach-probe", f"{builds} builds: every listed module gives every probe item its expected result "
+                    "(one error at its lines, or a build that compiles); "
                     f"each configuration's control compiles ({', '.join(config for config, _, _, _ in configurations)})")
+
+    # A caller's crate cannot reach a backend's initialization-only services
+    # through that backend's public native value. Core is built (metadata only)
+    # for each backend that no host test build compiles: the MCU backend for each
+    # installed bare-metal target and model, and the QNX backend on the host
+    # with check_qnx_backend. A probe crate, outside the core and depending on it
+    # alone, then calls entropy on that backend's Native with PlatformInit in
+    # scope, so a missing `impl PlatformInit for Native` is the only thing that
+    # can stop it. NATIVE_VALUE_EXPECT is rustc's code for the probe's one error
+    # at its call line, or None while Native implements PlatformInit and the
+    # probe must compile.
+    NATIVE_VALUE_PROBE = ("#![no_std]\n"
+                          "use up_rust_core::platform::PlatformInit as _;\n"
+                          "\n"
+                          "pub fn probe(out: &mut [u8]) {{\n"
+                          "    let _ = up_rust_core::platform::{backend}::Native.entropy(out);\n"
+                          "}}\n")
+    NATIVE_VALUE_CALL_LINE = 5
+    NATIVE_VALUE_EXPECT = None
+
+    def native_value_probe(self) -> None:
+        contract, unavailable = self._build_contract()
+        if unavailable:
+            self.fail("native-value-probe", unavailable)
+            return
+        configurations = [("qnx", "qnx", contract + ["--cfg", "check_qnx_backend"], [])]
+        targets = run(["rustup", "target", "list", "--installed", "--toolchain", self.toolchain]).stdout.split()
+        chosen = [(target, model) for target, model in self.BARE_METAL if target in targets]
+        if not chosen:
+            self.fail("native-value-probe", f"no bare-metal target is installed for {self.toolchain}: tried {[target for target, _ in self.BARE_METAL]}")
+            return
+        for target, model in chosen:
+            configurations.append((f"mcu-{target}", "mcu", ["--target", target, "--cfg", f'up_rust_native32_model="{model}"'],
+                                   ["--target", target]))
+        failures = []
+        for config, backend, core_flags, probe_flags in configurations:
+            out = self.target_dir / "native-value-probe" / config
+            out.mkdir(parents=True, exist_ok=True)
+            core = out / "libup_rust_core.rmeta"
+            built = run(self.rustc + ["--crate-name", "up_rust_core", "--crate-type", "rlib", "--edition", "2021",
+                                      "--emit=metadata", "--error-format=json", "-o", str(core)]
+                        + core_flags + [str(CORE / "src" / "lib.rs")], cwd=ROOT)
+            if built.returncode != 0:
+                failures.append(f"{config}: core does not build: {self._probe_errors(built.stderr)}")
+                continue
+            source = out / "probe.rs"
+            source.write_text(self.NATIVE_VALUE_PROBE.format(backend=backend), encoding="utf-8")
+            result = run(self.rustc + ["--crate-name", "native_value_probe", "--crate-type", "lib", "--edition", "2021",
+                                       "--emit=metadata", "--error-format=json", "-o", str(out / "libnative_value_probe.rmeta"),
+                                       "--extern", f"up_rust_core={core}"] + probe_flags + [str(source)], cwd=ROOT)
+            errors = self._probe_errors(result.stderr)
+            expect = self.NATIVE_VALUE_EXPECT
+            if expect is None:
+                if result.returncode != 0:
+                    failures.append(f"{config}: platform::{backend}::Native.entropy expected to compile, got {errors}")
+                else:
+                    print(f"native-value-probe {config}: platform::{backend}::Native.entropy compiles", flush=True)
+            elif result.returncode == 0:
+                failures.append(f"{config}: platform::{backend}::Native.entropy compiles; the native value offers entropy")
+            elif errors != [(expect, source.resolve(), self.NATIVE_VALUE_CALL_LINE)]:
+                failures.append(f"{config}: expected one {expect} at {source}:{self.NATIVE_VALUE_CALL_LINE}, got {errors}")
+            else:
+                print(f"native-value-probe {config}: {expect} at line {self.NATIVE_VALUE_CALL_LINE}", flush=True)
+        if failures:
+            self.fail("native-value-probe", "\n".join(failures))
+        else:
+            self.ok("native-value-probe", f"every probe gives its expected result ({', '.join(config for config, _, _, _ in configurations)})")
 
     # 6. A crate depending only on up-rust-core and up-rust-macros compiles, with the
     # derives on the core-only path.
@@ -1205,10 +1281,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--toolchain", default="stable")
     parser.add_argument("--target-dir", default=os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target")))
-    parser.add_argument("--only", choices=["manifest", "source_scan", "sysroot", "panic_link", "bare_metal", "qnx_typecheck", "init_reach_probe", "consumer"])
+    parser.add_argument("--only", choices=["manifest", "source_scan", "sysroot", "panic_link", "bare_metal", "qnx_typecheck", "init_reach_probe", "native_value_probe", "consumer"])
     args = parser.parse_args()
     gates = Gates(args.toolchain, pathlib.Path(args.target_dir) / "core-gates" / args.toolchain)
-    for name in ("manifest", "source_scan", "sysroot", "panic_link", "bare_metal", "qnx_typecheck", "init_reach_probe", "consumer"):
+    for name in ("manifest", "source_scan", "sysroot", "panic_link", "bare_metal", "qnx_typecheck", "init_reach_probe", "native_value_probe", "consumer"):
         if args.only is None or args.only == name:
             getattr(gates, name)()
     print(f"core gates on {args.toolchain}: {gates.failures} failure(s)", flush=True)
