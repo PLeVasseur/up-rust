@@ -187,9 +187,10 @@ impl HostDeadline {
     /// from false to true.
     ///
     /// Only this swap writes the flag after construction, and construction
-    /// and `rearm` need exclusive ownership, so of every call on one value
-    /// exactly one returns true, however calls race: a read-modify-write
-    /// reads the last value in the flag's modification order. The Release
+    /// and `rearm` need exclusive ownership, so after either of them the
+    /// first swap in the flag's modification order returns true and every
+    /// later one false, however calls race: a read-modify-write reads the
+    /// last value in that order. The Release
     /// half publishes the latch to `collect`'s Acquire load. The Acquire half
     /// orders a call that returns false after the swap that set the flag.
     pub fn sample_missing(&self) -> bool {

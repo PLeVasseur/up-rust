@@ -115,8 +115,9 @@ impl CoherentDeadline {
     /// Latch unavailable arrival evidence without inventing a timestamp or
     /// rearming the existing gap. This is a health observation, not an arrival.
     /// Returns whether this call set `missing_sample` (it was false). The read
-    /// and the write are one exclusive `apply`, so of calls racing on one
-    /// record exactly one returns true.
+    /// and the write are one exclusive `apply`, so after construction or
+    /// `arm` the first call returns true and every later one false, however
+    /// calls race.
     pub(crate) fn sample_missing(&self) -> bool {
         self.observe(None, true)
     }
