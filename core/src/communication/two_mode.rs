@@ -1172,7 +1172,9 @@ macro_rules! send_role {
             /// the partial effects [`BuildRefused`] describes.
             ///
             /// # Errors
-            /// Refuses the route for capability, naming it.
+            /// Refuses the route for capability, naming it. Refuses with
+            /// [`StartupError::ClockUnavailable`] (`failure: None`) when the wall-clock
+            /// read that starts the route's message IDs fails.
             #[inline(always)]
             pub fn build<M: WireMode>(self) -> Result<$setup<T, M>, StartupError>
             where
@@ -1190,7 +1192,9 @@ macro_rules! send_role {
             /// prepared, seeded values destroyed, setup usable or to discard.
             ///
             /// # Errors
-            /// Refuses the route for capability, naming it.
+            /// Refuses the route for capability, naming it. Refuses with
+            /// [`StartupError::ClockUnavailable`] (`failure: None`) when the wall-clock
+            /// read that starts the route's message IDs fails.
             #[inline(always)]
             pub fn try_build<M: WireMode>(self) -> Result<$setup<T, M>, BuildRefused<Self>>
             where
@@ -2647,7 +2651,12 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
     /// never dropped, with the partial effects [`BuildRefused`] describes.
     ///
     /// # Errors
-    /// Refuses the route for capability, naming it.
+    /// Refuses the route for capability, naming it. Refuses with
+    /// [`StartupError::ClockUnavailable`] (`failure: None`) when the wall-clock
+    /// read that starts a response route's message IDs fails. That read is
+    /// taken for each response route after the request route is
+    /// prepared, so that refusal leaves the setup to discard
+    /// ([`SetupUsability::MustDiscard`](crate::transport::SetupUsability::MustDiscard)).
     pub fn build<M: WireMode>(self) -> Result<RpcServerSetup<Req, Resp, M>, StartupError>
     where
         W: RpcRoleWire<Req, Resp, M>,
@@ -2665,7 +2674,12 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
     /// rollback. [`BuildRefused::disposition`] says what this attempt did.
     ///
     /// # Errors
-    /// Refuses the route for capability, naming it.
+    /// Refuses the route for capability, naming it. Refuses with
+    /// [`StartupError::ClockUnavailable`] (`failure: None`) when the wall-clock
+    /// read that starts a response route's message IDs fails. That read is
+    /// taken for each response route after the request route is
+    /// prepared, so that refusal leaves the setup to discard
+    /// ([`SetupUsability::MustDiscard`](crate::transport::SetupUsability::MustDiscard)).
     pub fn try_build<M: WireMode>(self) -> Result<RpcServerSetup<Req, Resp, M>, BuildRefused<Self>>
     where
         W: RpcRoleWire<Req, Resp, M>,
@@ -3166,7 +3180,9 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
     /// never dropped, with the partial effects [`BuildRefused`] describes.
     ///
     /// # Errors
-    /// Refuses the route for capability, naming it.
+    /// Refuses the route for capability, naming it. Refuses with
+    /// [`StartupError::ClockUnavailable`] (`failure: None`) when the wall-clock
+    /// read that starts the request route's message IDs fails.
     pub fn build<M: WireMode>(self) -> Result<RpcClientSetup<Req, Resp, M>, StartupError>
     where
         W: RpcRoleWire<Req, Resp, M>,
@@ -3184,7 +3200,9 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
     /// rollback. [`BuildRefused::disposition`] says what this attempt did.
     ///
     /// # Errors
-    /// Refuses the route for capability, naming it.
+    /// Refuses the route for capability, naming it. Refuses with
+    /// [`StartupError::ClockUnavailable`] (`failure: None`) when the wall-clock
+    /// read that starts the request route's message IDs fails.
     pub fn try_build<M: WireMode>(self) -> Result<RpcClientSetup<Req, Resp, M>, BuildRefused<Self>>
     where
         W: RpcRoleWire<Req, Resp, M>,

@@ -302,9 +302,10 @@ pub enum StartupError {
     /// rather than continued on a time that is not known.
     ///
     /// Returned where a setup step's contract requires a reading: the read
-    /// that starts a monitored route's first deadline gap, and the read that
-    /// times the native deadline worker's readiness wait. A setup step that
-    /// needs no reading is not refused for an unreadable clock.
+    /// that starts a monitored route's first deadline gap, the read that
+    /// times the native deadline worker's readiness wait, and the wall-clock
+    /// read that starts a send route's message IDs (`failure: None`). A setup
+    /// step that needs no reading is not refused for an unreadable clock.
     ClockUnavailable {
         /// The setup read that failed.
         operation: &'static str,
