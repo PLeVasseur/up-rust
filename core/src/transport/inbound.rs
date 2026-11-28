@@ -389,7 +389,7 @@ impl RxCommon {
     /// nothing new to report and notifies nothing. As the fact is sticky,
     /// this sink notifies at most once for each route, however often the
     /// route's reads fail: a caller loop that receives and then waits gets at
-    /// most that one notification per route from its own receives.
+    /// most that one notification per route from this sink.
     ///
     /// It never notifies the deadline service's signal, inside a pass or
     /// outside one: inside a pass the deadline service is the code that is
