@@ -321,6 +321,12 @@ pub enum SendError {
     /// A receive route's wire selection was given a wire type it did not admit.
     WireNotAdmitted,
     /// The wall clock could not be read, so the frame's expiry cannot be judged.
+    ///
+    /// Inside [`CallError::NotSent`] from `RpcClient::invoke` or
+    /// `RpcClient::invoke_in_place`, it means instead that the call's deadline
+    /// clock (the transport's monotonic clock, read through its clock guard)
+    /// could not be read, or gave a reading earlier than one the guard holds:
+    /// no deadline was set, no call slot was claimed and nothing was sent.
     ClockUnavailable,
     /// Called from caller code that the SDK is running inside native work
     /// (a binding method, an in-place initializer, a mixed route's wire, a

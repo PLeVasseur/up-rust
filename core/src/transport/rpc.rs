@@ -1707,7 +1707,10 @@ unsafe impl<Resp: Send + Sync, M: WireMode> Sync for Reply<'_, Resp, M> {}
 /// fails, their end (`CallTable::expire_on_failed_clock`).
 ///
 /// A call's deadline clock is the transport's monotonic clock. Moving it to
-/// wall time, as planned, means replacing this one body.
+/// wall time, as planned, means replacing this body, and also the service
+/// pass's expiry of a route's calls (`CallTable::expire`, from the pass's own
+/// reading) and `plan`'s use of `rpc_deadline`, which take the transport's
+/// monotonic reading directly.
 pub(crate) fn call_clock(shared: &super::mode::TransportShared) -> Result<Monotonic, ClockFailure> {
     shared.clock_guard().read(shared.platform)
 }

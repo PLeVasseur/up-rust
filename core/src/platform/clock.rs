@@ -73,11 +73,12 @@ pub enum ClockFailure {
 /// method: only the element reads through it.
 pub struct MonotonicGuard {
     // Only `read` reads the mark. Neither the field nor `read` carries a
-    // dead_code expectation: `read` has product callers (the wait helper; the
-    // transport's runtime wait; the deadline service's pass, for each route's
-    // read and its completion read; the service cycle's planning read and
-    // `plan`'s reads; setup's arming reads of the deadline monitors; the POSIX
-    // deadline worker's readiness wait and its park loop).
+    // dead_code expectation: `read` has product callers, because the
+    // element's reads of the monotonic clock go through a guard. The
+    // exceptions are reads that still call `Platform::now`, such as
+    // `RuntimePort::arrival_now`. `RuntimePort::arrived` also calls `read` to
+    // load the mark, with a platform that reads no clock. No list of the
+    // callers is kept here.
     #[cfg(all(up_rust_native32_model = "host", target_has_atomic = "64"))]
     mark: AtomicU64,
     #[cfg(not(all(up_rust_native32_model = "host", target_has_atomic = "64")))]

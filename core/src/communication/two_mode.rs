@@ -3468,6 +3468,8 @@ impl<Req: 'static, Resp: Send + Sync + 'static> RpcClient<Req, Resp> {
     ///
     /// # Errors
     /// `SlotsExhausted` when no call slot is free, `NotSent` on a send refusal.
+    /// `NotSent(SendError::ClockUnavailable)` when the call's deadline clock
+    /// cannot be read: no slot is claimed and nothing is sent.
     pub fn invoke(&self, request: &Req) -> Result<Call<Resp>, CallError> {
         let route = self.request;
         // R5-01: a serialized invoke inside native work is refused before a
@@ -3497,6 +3499,8 @@ impl<Req: StablePayloadInit, Resp: Send + Sync + 'static> RpcClient<Req, Resp, I
     /// # Errors
     /// `SlotsExhausted` when no call slot is free, `NotSent` on a send refusal,
     /// including a witness that does not belong to this loan.
+    /// `NotSent(SendError::ClockUnavailable)` when the call's deadline clock
+    /// cannot be read: no slot is claimed and nothing is sent.
     pub fn invoke_in_place<F>(&self, fill: F) -> Result<Call<Resp, InPlace>, CallError>
     where
         F: for<'a> FnOnce(InPlaceInit<'a, Req>) -> InitializedStablePayload<'a, Req>,

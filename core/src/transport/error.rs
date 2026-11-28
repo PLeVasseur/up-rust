@@ -490,6 +490,12 @@ pub enum ReceiveError {
     /// The route's fixed peer table is full.
     PeerTableFull,
     /// A response matched no outstanding call. It may be late or duplicated.
+    ///
+    /// Also returned when the read of the call's deadline clock as the
+    /// response was being accepted failed, or gave a reading earlier than one
+    /// the transport's clock guard holds: the outstanding call the response
+    /// matched, if any, then ended, and its poll gives
+    /// [`CallError::TimedOut`].
     NoMatchingCall,
     /// The route is not ready for this delivery form.
     Unsupported(&'static str),
@@ -556,7 +562,11 @@ pub enum CallError {
     SlotsExhausted,
     /// The request could not be sent.
     NotSent(SendError),
-    /// The deadline passed before a response arrived.
+    /// The call ended before a response to it was complete: its deadline
+    /// passed, or a read of its deadline clock failed or gave a reading
+    /// earlier than one the transport's clock guard holds (at a poll, in a
+    /// service pass for its response route, or as a response to it was being
+    /// accepted).
     TimedOut,
     /// The server restarted while this call was outstanding.
     PeerRestarted,

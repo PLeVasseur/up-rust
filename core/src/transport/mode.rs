@@ -87,8 +87,12 @@ pub(crate) struct TransportShared {
 }
 
 impl TransportShared {
-    /// The guard through which the runtime wait and the deadline worker read
-    /// the monotonic clock: the platform's [`Platform::monotonic_guard`], as it
+    /// The guard through which this transport's reads of the monotonic clock
+    /// go, from its runtime wait, deadline worker and service passes to its
+    /// RPC calls, receive-path deadline checks, arrival samples and the check
+    /// of a binding's sample (`RuntimePort::arrival_now`, which calls
+    /// `Platform::now`, is the
+    /// exception): the platform's [`Platform::monotonic_guard`], as it
     /// answered when the transport was assembled, else the transport's own
     /// guard. With the platform's guard the mark is shared with every other
     /// reader of that guard; with its own, only this transport's reads raise it.
