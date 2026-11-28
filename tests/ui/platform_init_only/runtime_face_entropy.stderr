@@ -1,0 +1,5 @@
+error[E0599]: no method named `entropy` found for reference `&'static (dyn Platform + 'static)` in the current scope
+ --> tests/ui/platform_init_only/runtime_face_entropy.rs:8:15
+  |
+8 |     let _ = p.entropy(&mut buf);
+  |               ^^^^^^^ method not found in `&'static (dyn Platform + 'static)`

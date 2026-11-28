@@ -1,0 +1,11 @@
+error[E0603]: struct `NativeInit` is private
+ --> tests/ui/platform_init_only/macos/native_init_type.rs:4:58
+  |
+4 |     let _ = core::mem::size_of::<up_rust_core::platform::NativeInit>();
+  |                                                          ^^^^^^^^^^ private struct
+  |
+note: the struct `NativeInit` is defined here
+ --> core/src/platform/mod.rs
+  |
+  | pub(crate) use macos::NativeInit;
+  |                ^^^^^^^^^^^^^^^^^
