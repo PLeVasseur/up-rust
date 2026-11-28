@@ -1,8 +1,8 @@
 //! The deadline service's pass and planning when a route's guarded clock read
 //! fails or steps back: the route gets no deadline decision on an unknown
-//! time, its `RxCommon::clock_failed` sink latches `missing_sample` and
-//! notifies only the transport's signal, and `plan` gives `ClockFailed`
-//! (DESIGN.md 2.c and 2.e).
+//! time, its `RxCommon::clock_failed` sink latches `missing_sample` and,
+//! when that call sets it, notifies only the transport's signal, and `plan`
+//! gives `ClockFailed` (DESIGN.md 2.c and 2.e).
 //!
 //! Every test runs over [`Recorder`] with routes that are in-crate monitor
 //! doubles ([`Monitored`]): a real `RxCommon` on the fixture's own transport,
@@ -382,6 +382,70 @@ fn a_cycle_whose_every_route_read_fails_moves_no_deadline_epoch_and_stores_no_re
     assert_eq!(shared.deadline_signal.inspect(before), None);
 }
 
+/// A pass notifies the transport's signal for a route whose read fails only
+/// when the sink sets that route's `missing_sample`: a second failing pass
+/// over the same latched route notifies nothing, and a pass in which the
+/// other routes' reads fail notifies for them. The deadline signal is never
+/// notified. Each token is taken just before its pass, so it sees only that
+/// pass's notifications.
+#[test]
+fn a_failing_pass_notifies_only_for_a_route_it_newly_latches() {
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<FIXTURE> = StartupRegion::new();
+    let f = routed(&R, &M, 0);
+    let shared = f.core.shared;
+    let deadline_token = shared.deadline_signal.token();
+    // The pass's guarded reads are one per route; route 1's is the second.
+    fail_read(&R, 2);
+    let token = shared.signal().token();
+    let _ = service_pass(f.core, Some(0));
+    assert_eq!(f.missing(), [false, true, false]);
+    assert_eq!(shared.signal().inspect(token), Some(SignalWait::Notified));
+    fail_read(&R, 2);
+    let token = shared.signal().token();
+    let _ = service_pass(f.core, Some(0));
+    assert_eq!(f.services(), [2, 0, 2]);
+    assert_eq!(f.missing(), [false, true, false]);
+    assert_eq!(shared.signal().inspect(token), None, "already latched");
+    R.clock.fail_monotonic(UNTIL_CLEARED);
+    let token = shared.signal().token();
+    let _ = service_pass(f.core, Some(0));
+    assert_eq!(f.missing(), [true, true, true]);
+    assert_eq!(shared.signal().inspect(token), Some(SignalWait::Notified));
+    let token = shared.signal().token();
+    let _ = service_pass(f.core, Some(0));
+    assert_eq!(shared.signal().inspect(token), None, "all latched");
+    R.clock.fail_monotonic(0);
+    assert_eq!(f.services(), [2, 0, 2]);
+    assert_eq!(shared.deadline_signal.inspect(deadline_token), None);
+}
+
+/// Two cycles whose every route read fails, the interrupt form then the
+/// ordinary one, as in
+/// `a_cycle_whose_every_route_read_fails_moves_no_deadline_epoch_and_stores_no_request`:
+/// the first latches every route and notifies the transport's signal; the
+/// second, with a transport token taken between them, notifies nothing.
+#[test]
+fn a_second_cycle_whose_every_route_read_fails_notifies_nothing() {
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<FIXTURE> = StartupRegion::new();
+    let f = routed(&R, &M, 0);
+    let shared = f.core.shared;
+    R.clock.fail_monotonic(UNTIL_CLEARED);
+    let before = shared.deadline_signal.token();
+    let first = shared.signal().token();
+    let done = cycle_in::<true>(f.core, Some(0)).unwrap();
+    assert_eq!(done.next, WaitRequest::ClockFailed { cause: READ_FAILED });
+    assert_eq!(f.missing(), [true, true, true]);
+    assert_eq!(shared.signal().inspect(first), Some(SignalWait::Notified));
+    let second = shared.signal().token();
+    let done = cycle(f.core, Some(0)).unwrap();
+    assert_eq!(done.next, WaitRequest::ClockFailed { cause: READ_FAILED });
+    assert_eq!(shared.signal().inspect(second), None);
+    assert_eq!(shared.deadline_signal.inspect(before), None);
+    R.clock.fail_monotonic(0);
+}
+
 /// The worker on a thread, over a recorder whose every guarded monotonic read
 /// fails (the pass's route reads, the planning reads and the wait's) and
 /// whose waits and wakes are the native backend's, bounded by the parent's
@@ -553,6 +617,30 @@ fn a_route_read_failing_in_the_runtime_waits_own_pass_ends_it_as_notified() {
     assert_eq!(R.waits(), 0);
     assert_eq!(R.reads.load(Ordering::SeqCst), 4);
     assert_eq!(f.services(), [0, 1, 1]);
+    assert_eq!(f.missing(), [true, false, false]);
+}
+
+/// Once route 0 is latched, its failing read in the runtime wait's own pass
+/// notifies nothing, so the wait goes on to its recheck read: when that read
+/// fails too, the wait returns the failure, not `Notified`.
+#[test]
+fn a_route_read_failing_again_in_the_runtime_waits_own_pass_lets_it_report_the_failure() {
+    static R: Recorder = Recorder::new();
+    static M: StartupRegion<FIXTURE> = StartupRegion::new();
+    let f = routed(&R, &M, 0);
+    let runtime = TransportRuntime { core: f.core };
+    let wait = || runtime.wait_checked(runtime.wait_token(), core::time::Duration::from_millis(1));
+    // Reads: 1 the wait's start read, 2 route 0 (fails), 3 and 4 the others.
+    fail_read(&R, 2);
+    assert_eq!(wait(), Ok(SignalWait::Notified));
+    assert_eq!(f.missing(), [true, false, false]);
+    // The same, then 5 the recheck read after the pass (fails).
+    fail_read(&R, 2);
+    fail_read(&R, 5);
+    assert_eq!(wait(), Err(READ_FAILED));
+    assert_eq!(R.reads.load(Ordering::SeqCst), 4 + 5);
+    assert_eq!(R.waits(), 0);
+    assert_eq!(f.services(), [0, 2, 2]);
     assert_eq!(f.missing(), [true, false, false]);
 }
 

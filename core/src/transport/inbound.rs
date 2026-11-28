@@ -382,9 +382,14 @@ impl RxCommon {
     /// the receive path's read in `check_deadline`. So this route's deadline
     /// check is not made on an unknown time. Latches the route's sticky
     /// `missing_sample` health fact through its monitor, as a missing arrival
-    /// sample does (a route without a monitor latches nothing), and notifies
+    /// sample does (a route without a monitor latches nothing). When this
+    /// call is the one that sets that fact (it was not yet set), it notifies
     /// the transport's signal, so that the route's waiters recheck and can
-    /// read that fact.
+    /// read it. A route without a monitor, or whose fact is already set, has
+    /// nothing new to report and notifies nothing. As the fact is sticky,
+    /// this sink notifies at most once for each route, however often the
+    /// route's reads fail: a caller loop that receives and then waits gets at
+    /// most that one notification per route from its own receives.
     ///
     /// It never notifies the deadline service's signal, inside a pass or
     /// outside one: inside a pass the deadline service is the code that is
@@ -392,13 +397,15 @@ impl RxCommon {
     /// only make it run again, and a clock that keeps failing would keep it
     /// running.
     pub(crate) fn clock_failed(&self, cause: ClockFailure) {
-        self.monitor.sample_missing();
+        let set = self.monitor.sample_missing();
         // The cause ends here. The route's record holds the sticky health
         // fact only, not why the read failed; this is the one place where a
         // count or report of the failure can take it.
         let _ = cause;
         // After the record's borrow has ended, as for the sinks above.
-        self.shared.notify();
+        if set {
+            self.shared.notify();
+        }
     }
 
     pub(crate) fn check_deadline_at(&self, sampled: Monotonic) -> bool {

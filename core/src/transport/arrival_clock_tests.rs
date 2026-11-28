@@ -38,13 +38,14 @@ use crate::platform::{ClockError, ClockFailure, Monotonic, MonotonicGuard, Platf
 use crate::signal::{Signal, SignalWait};
 use crate::transport::binding::{InboundRoute, PeerRef, ReplyToken, RuntimePort};
 use crate::transport::deadline_monitor::MonitorConfig;
+use crate::transport::deadline_service::service_pass;
 use crate::transport::deadline_timing::{ArmedDeadline, DeadlineTimingReport};
 use crate::transport::error::{SetupUsability, StartupError};
 use crate::transport::metadata::CoherentDeadline;
 use crate::transport::report::{DeadlineReport, RouteId};
 use crate::transport::tests::{NullHandoff, StaticFrame, TestUri, TestWire, ENCODING};
 use crate::transport::{
-    InboundFrame, PayloadBytes, ReceiveError, TransportRuntime, TransportSetup,
+    CallError, InboundFrame, PayloadBytes, ReceiveError, TransportRuntime, TransportSetup,
 };
 use crate::uattributes::UMessageType;
 use crate::uuid::UUID;
@@ -303,10 +304,12 @@ fn a_receive_whose_check_read_fails_makes_no_check_and_latches_missing_sample() 
     );
 }
 
-/// The current limitation the migration guide states: while the monotonic
-/// clock fails, a receive notifies the transport's signal, so a runtime wait
-/// whose token was taken before that receive returns `Ok(Notified)`, not the
-/// failure. Without the receive, the same wait returns the failure.
+/// While the monotonic clock fails, the receive that first sets a monitored
+/// route's `missing_sample` notifies the transport's signal, so a runtime
+/// wait whose token was taken before that receive returns `Ok(Notified)`,
+/// not the failure. Without the receive, the same wait returns the failure.
+/// A later receive from the same route notifies nothing:
+/// `a_monitored_route_notifies_on_its_first_failing_receive_only`.
 #[test]
 fn a_receive_while_the_clock_fails_is_seen_by_a_later_wait_as_a_notification() {
     static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
@@ -325,6 +328,346 @@ fn a_receive_while_the_clock_fails_is_seen_by_a_later_wait_as_a_notification() {
         Ok(SignalWait::Notified)
     );
     CLOCK.fail_monotonic(0);
+}
+
+/// A transport over its own clock with one subscriber whose route has no
+/// deadline monitor, in runtime mode.
+struct Unmonitored {
+    _memory: StartupMemory,
+    runtime: TransportRuntime,
+    subscriber: Subscriber<u32>,
+}
+
+fn unmonitored(
+    clock: &'static FaultPlatform,
+    region: &'static StartupRegion<REGION>,
+) -> Unmonitored {
+    let memory = region.claim().unwrap();
+    let setup = TransportSetup::handoff_on(&memory, clock, NullHandoff).unwrap();
+    let subscriber = Subscriber::<u32>::on(&setup, TestUri(2).get_resource_uri(0x8001))
+        .wire(TestWire { fail_encode: false })
+        .build()
+        .unwrap();
+    let runtime = setup.enter_runtime().unwrap();
+    let subscriber = subscriber.activate(&runtime).unwrap();
+    assert!(
+        runtime.deadline_report(subscriber.route_id()).is_none(),
+        "no monitor"
+    );
+    Unmonitored {
+        _memory: memory,
+        runtime,
+        subscriber,
+    }
+}
+
+impl Unmonitored {
+    fn take(&self) -> Option<u32> {
+        self.subscriber
+            .try_recv()
+            .unwrap()
+            .map(|received| *received)
+    }
+}
+
+/// The transport signal's epoch: each notification moves it by one. The
+/// epoch is private to `signal`, and on the host a fresh token's derived
+/// `Debug` text is the one view of it, so this reads it from that text.
+fn epoch(shared: &TransportShared) -> u32 {
+    let text = std::format!("{:?}", shared.signal().token());
+    text.split("epoch: ")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .and_then(|digits| digits.parse().ok())
+        .expect("WaitToken's Debug text names its epoch")
+}
+
+const READ_FAILED: ClockFailure = ClockFailure::Read(ClockError::Os { code: -1 });
+
+/// A route without a deadline monitor latches nothing when a receive's check
+/// read fails, so its receives notify nothing: while the clock fails, three
+/// receives leave the transport's epoch where it was, and a wait whose token
+/// was taken before them returns the failure.
+#[test]
+fn failing_receives_from_an_unmonitored_route_notify_nothing_and_the_wait_reports_the_failure() {
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    let f = unmonitored(&CLOCK, &MEMORY);
+    let shared = f.runtime.core.shared;
+    CLOCK.fail_monotonic(UNTIL_CLEARED);
+    let token = f.runtime.wait_token();
+    let service = shared.deadline_signal.token();
+    let before = epoch(shared);
+    for _ in 0..3 {
+        assert_eq!(f.take(), None);
+    }
+    assert_eq!(epoch(shared), before);
+    assert_eq!(shared.signal().inspect(token), None);
+    assert_eq!(shared.deadline_signal.inspect(service), None);
+    assert_eq!(
+        f.runtime.wait_checked(token, Duration::from_millis(1)),
+        Err(READ_FAILED)
+    );
+    CLOCK.fail_monotonic(0);
+}
+
+/// On a monitored route the first receive whose check read fails sets
+/// `missing_sample` and notifies the transport's signal once. A second such
+/// receive, with a token taken after the first, notifies nothing, so a wait
+/// on that token returns the failure. The deadline service's signal is
+/// notified neither time.
+#[test]
+fn a_monitored_route_notifies_on_its_first_failing_receive_only() {
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    let f = arrivals(&CLOCK, &MEMORY);
+    let shared = f.runtime.core.shared;
+    let service = shared.deadline_signal.token();
+    CLOCK.fail_monotonic(UNTIL_CLEARED);
+    let first = f.runtime.wait_token();
+    let before = epoch(shared);
+    assert_eq!(f.take(), None);
+    assert!(f.report().missing_sample);
+    assert_eq!(shared.signal().inspect(first), Some(SignalWait::Notified));
+    assert_eq!(epoch(shared), before.wrapping_add(1), "one notification");
+    let second = f.runtime.wait_token();
+    assert_eq!(f.take(), None);
+    assert_eq!(shared.signal().inspect(second), None, "already set");
+    assert_eq!(epoch(shared), before.wrapping_add(1));
+    assert_eq!(
+        f.runtime.wait_checked(second, Duration::from_millis(1)),
+        Err(READ_FAILED)
+    );
+    assert_eq!(shared.deadline_signal.inspect(service), None);
+    CLOCK.fail_monotonic(0);
+}
+
+/// The loop of the migration guide's "Waits recheck the time and can report
+/// a failed clock": take a token, receive, wait with `wait_checked`, and go
+/// round again on `Ok`. Returns the 1-based iteration whose wait gave `Err`,
+/// with the failure; `None` if none did within `cap` iterations.
+fn serve(
+    runtime: &TransportRuntime,
+    receive: impl Fn(),
+    cap: usize,
+) -> Option<(usize, ClockFailure)> {
+    for iteration in 1..=cap {
+        let token = runtime.wait_token();
+        receive();
+        match runtime.wait_checked(token, Duration::from_millis(1)) {
+            Ok(SignalWait::Notified | SignalWait::TimedOut) => {}
+            Ok(SignalWait::WrongSignal) => panic!("token from this runtime"),
+            Err(failure) => return Some((iteration, failure)),
+        }
+    }
+    None
+}
+
+/// That loop, capped at 16 iterations, while the monotonic clock fails and no
+/// frame arrives: over a route without a monitor it reaches its `Err` arm on
+/// the first iteration; over a monitored route, on the second, after the one
+/// notification of the receive that set `missing_sample`. Frames that keep
+/// arriving would keep notifying; this test sends none.
+#[test]
+fn the_guides_receive_then_wait_loop_reaches_err_while_the_clock_fails() {
+    static PLAIN_CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static PLAIN_MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    let plain = unmonitored(&PLAIN_CLOCK, &PLAIN_MEMORY);
+    PLAIN_CLOCK.fail_monotonic(UNTIL_CLEARED);
+    assert_eq!(
+        serve(&plain.runtime, || assert_eq!(plain.take(), None), 16),
+        Some((1, READ_FAILED))
+    );
+    PLAIN_CLOCK.fail_monotonic(0);
+    let monitored = arrivals(&CLOCK, &MEMORY);
+    CLOCK.fail_monotonic(UNTIL_CLEARED);
+    assert_eq!(
+        serve(
+            &monitored.runtime,
+            || assert_eq!(monitored.take(), None),
+            16
+        ),
+        Some((2, READ_FAILED))
+    );
+    CLOCK.fail_monotonic(0);
+}
+
+/// After the first failing receive has set `missing_sample` and notified, the
+/// clock recovers: the next receive's check counts the due gap and notifies
+/// nothing. The clock fails again: a failing receive notifies nothing, as the
+/// fact is still set. A push arrival whose sample read fails still notifies
+/// both signals, on every frame, since it records work; its frames are
+/// received while the clock fails.
+#[test]
+fn a_latched_route_stays_quiet_after_recovery_and_push_arrivals_still_notify() {
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    let f = arrivals(&CLOCK, &MEMORY);
+    let shared = f.runtime.core.shared;
+    CLOCK.advance(DEADLINE_NS + 1);
+    CLOCK.fail_monotonic(1);
+    let token = shared.signal().token();
+    assert_eq!(f.take(), None);
+    assert!(f.report().missing_sample);
+    assert_eq!(shared.signal().inspect(token), Some(SignalWait::Notified));
+    let token = shared.signal().token();
+    assert_eq!(f.take(), None);
+    let report = f.report();
+    assert_eq!((report.origin_ns, report.missed_gaps), (START_NS, 1));
+    assert!(report.missing_sample, "sticky");
+    assert_eq!(shared.signal().inspect(token), None);
+    CLOCK.fail_monotonic(UNTIL_CLEARED);
+    let token = shared.signal().token();
+    assert_eq!(f.take(), None);
+    assert_eq!(shared.signal().inspect(token), None, "still set");
+    for value in [1, 2] {
+        let token = shared.signal().token();
+        let service = shared.deadline_signal.token();
+        assert_eq!(
+            f.port().deliver(ROUTE, copied(publish(value, None))),
+            Ok(())
+        );
+        assert_eq!(shared.signal().inspect(token), Some(SignalWait::Notified));
+        assert_eq!(
+            shared.deadline_signal.inspect(service),
+            Some(SignalWait::Notified)
+        );
+    }
+    assert_eq!(f.take(), Some(1));
+    assert_eq!(f.take(), Some(2));
+    assert_eq!(f.report().origin_ns, START_NS);
+    CLOCK.fail_monotonic(0);
+}
+
+/// Failing receives racing on one monitored route, from eight threads: the
+/// transport's epoch moves by exactly one, the notification of the receive
+/// whose latch call set `missing_sample`. The test does not control the
+/// schedule; the oracle holds for every interleaving.
+#[test]
+fn racing_failing_receives_on_one_route_notify_once() {
+    const THREADS: usize = 8;
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    let f = arrivals(&CLOCK, &MEMORY);
+    let shared = f.runtime.core.shared;
+    CLOCK.fail_monotonic(UNTIL_CLEARED);
+    let before = epoch(shared);
+    let subscriber = &f.subscriber;
+    let start = std::sync::Barrier::new(THREADS);
+    let taken = std::thread::scope(|scope| {
+        let receivers: [_; THREADS] = core::array::from_fn(|_| {
+            scope.spawn(|| {
+                start.wait();
+                (0..4)
+                    .filter(|_| match subscriber.try_recv() {
+                        Ok(taken) => taken.is_some(),
+                        // A racing receive holds the route's one lease; the
+                        // check still ran (it follows the take attempt).
+                        Err(refused) => {
+                            assert_eq!(refused, ReceiveError::MaxHeldExceeded);
+                            false
+                        }
+                    })
+                    .count()
+            })
+        });
+        receivers
+            .into_iter()
+            .map(|receiver| receiver.join().unwrap())
+            .sum::<usize>()
+    });
+    assert_eq!(taken, 0);
+    assert_eq!(epoch(shared), before.wrapping_add(1));
+    assert!(f.report().missing_sample);
+    CLOCK.fail_monotonic(0);
+}
+
+/// A service pass over a real transport whose read for its one route, which
+/// has no monitor, fails: it ends nothing and notifies neither signal.
+#[test]
+fn a_failing_pass_over_an_unmonitored_route_notifies_nothing() {
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    let f = unmonitored(&CLOCK, &MEMORY);
+    let shared = f.runtime.core.shared;
+    CLOCK.fail_monotonic(UNTIL_CLEARED);
+    let token = shared.signal().token();
+    let service = shared.deadline_signal.token();
+    let before = epoch(shared);
+    assert_eq!(service_pass(f.runtime.core, None).completed_items, 0);
+    assert_eq!(epoch(shared), before);
+    assert_eq!(shared.signal().inspect(token), None);
+    assert_eq!(shared.deadline_signal.inspect(service), None);
+    CLOCK.fail_monotonic(0);
+}
+
+/// An RPC client whose response route has a published monitor. A first
+/// service pass whose read for that route fails latches `missing_sample` and
+/// notifies; a second notifies nothing. With a call pending, a failing pass
+/// on the already-latched route still ends the ARMED call `TIMED_OUT`, counts
+/// it in `completed_items`, and moves the transport's signal: that
+/// notification is the ended call's recorded wake, since the sink, as the
+/// second pass shows, adds none. The two passes without a call do not notify
+/// the deadline service. (The call's start does, to plan its deadline, so
+/// the third pass is not checked for it.)
+#[test]
+fn a_call_ended_on_a_failed_clock_on_a_latched_route_is_counted_and_still_notifies() {
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    let memory = MEMORY.claim().unwrap();
+    let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).unwrap();
+    let client = RpcClient::<u32, u32>::on(&setup, &TestUri(1), TestUri(2).get_resource_uri(1))
+        .wire(TestWire { fail_encode: false })
+        .ttl(Duration::from_millis(10))
+        .build()
+        .unwrap();
+    let armed = memory
+        .place(ArmedDeadline {
+            monitor: CoherentDeadline::try_new(
+                MonitorConfig::new(DEADLINE_NS, 0).unwrap(),
+                START_NS,
+            )
+            .unwrap(),
+            report: DeadlineTimingReport::pending(None),
+        })
+        .unwrap();
+    let runtime = setup.enter_runtime().unwrap();
+    let client = client.activate(&runtime).unwrap();
+    // The client's response route is the transport's only receive route.
+    let responses = runtime.core.rx[0];
+    responses.common().monitor.publish(armed).unwrap();
+    let missing = || {
+        runtime
+            .deadline_report(responses.id())
+            .unwrap()
+            .missing_sample
+    };
+    let shared = runtime.core.shared;
+    let service = shared.deadline_signal.token();
+    // Each pass's first guarded read is its one route's.
+    CLOCK.fail_monotonic(1);
+    let token = shared.signal().token();
+    assert_eq!(service_pass(runtime.core, None).completed_items, 0);
+    assert!(missing());
+    assert_eq!(shared.signal().inspect(token), Some(SignalWait::Notified));
+    CLOCK.fail_monotonic(1);
+    let token = shared.signal().token();
+    assert_eq!(service_pass(runtime.core, None).completed_items, 0);
+    assert_eq!(shared.signal().inspect(token), None, "already latched");
+    assert_eq!(shared.deadline_signal.inspect(service), None);
+    let mut call = client.invoke(&1).unwrap();
+    CLOCK.fail_monotonic(1);
+    let token = shared.signal().token();
+    assert_eq!(
+        service_pass(runtime.core, None).completed_items,
+        1,
+        "the ended call is counted"
+    );
+    assert_eq!(shared.signal().inspect(token), Some(SignalWait::Notified));
+    assert!(missing());
+    assert!(matches!(call.try_response(), Err(CallError::TimedOut)));
 }
 
 /// A direct push arrival whose sample read fails is not timestamped: the
