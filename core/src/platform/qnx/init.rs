@@ -160,6 +160,10 @@ impl PlatformInit for Native {
 /// # Errors
 /// As `TransportSetup::lending_on`.
 #[cfg(any(target_os = "nto", target_os = "qnx"))]
+#[allow(
+    clippy::result_large_err,
+    reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator"
+)]
 pub(crate) fn lending<S>(memory: &StartupMemory, binding: S) -> Result<TransportSetup, StartupError>
 where
     S: BindingSetup,
@@ -173,6 +177,10 @@ where
 /// # Errors
 /// As `TransportSetup::try_lending_on`.
 #[cfg(any(target_os = "nto", target_os = "qnx"))]
+#[allow(
+    clippy::result_large_err,
+    reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator"
+)]
 pub(crate) fn try_lending<S>(
     memory: &StartupMemory,
     binding: S,
@@ -189,6 +197,10 @@ where
 /// # Errors
 /// As `TransportSetup::handoff_on`.
 #[cfg(any(target_os = "nto", target_os = "qnx"))]
+#[allow(
+    clippy::result_large_err,
+    reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator"
+)]
 pub(crate) fn handoff<S>(memory: &StartupMemory, binding: S) -> Result<TransportSetup, StartupError>
 where
     S: BindingSetup,
@@ -202,6 +214,10 @@ where
 /// # Errors
 /// As `TransportSetup::try_handoff_on`.
 #[cfg(any(target_os = "nto", target_os = "qnx"))]
+#[allow(
+    clippy::result_large_err,
+    reason = "Setup-only; StartupError keeps its diagnosis inline because the core has no allocator"
+)]
 pub(crate) fn try_handoff<S>(
     memory: &StartupMemory,
     binding: S,
