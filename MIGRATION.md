@@ -487,6 +487,59 @@ failed clock" above then runs again at once, for as long as the clock fails,
 without reaching its `Err` arm. On a monitored route the failure shows in
 `DeadlineReport::missing_sample`; the notification itself does not carry it.
 
+# The native platform value offers only the runtime face
+
+This concerns code that uses the native platform value as an initialization
+value: `up_rust_core::platform::NATIVE`, or any other `Native` value, on Linux,
+macOS, QNX and the MCU backends. The platform contract requires that runtime
+code hold a platform value that offers neither initialization-only service,
+entropy nor prefault. While a public value implements `PlatformInit`, any code
+that holds it can call both, so the native value no longer implements it.
+
+Removed:
+
+* `impl PlatformInit for Native` on Linux, macOS, QNX and the MCU. `NATIVE` keeps
+  its name and type, and `Native` keeps `Platform` and its derives; neither
+  offers `entropy`, `prefault`, `prepare_deadline_service` or `runtime` any
+  longer. Passing either where a `&'static dyn PlatformInit` or a `PlatformInit`
+  bound is expected no longer compiles.
+
+A setup on the native platform is built with the `*_in` constructors, which take
+no platform argument and exist on the native targets. They perform the same
+initialization on the backend's own initialization value:
+
+```diff
+ use up_rust::two_mode::TransportSetup;
+-use up_rust_core::platform::NATIVE;
+
+-let lending = TransportSetup::lending_on(&memory, &NATIVE, lending_binding)?;
+-let handoff = TransportSetup::handoff_on(&memory, &NATIVE, handoff_binding)?;
++let lending = TransportSetup::lending_in(&memory, lending_binding)?;
++let handoff = TransportSetup::handoff_in(&memory, handoff_binding)?;
+```
+
+The `try_` forms move the same way: `try_lending_on(&memory, &NATIVE, binding)`
+becomes `try_lending_in(&memory, binding)`, and `try_handoff_on` becomes
+`try_handoff_in`. Each `*_in` constructor refuses exactly as its `*_on`
+counterpart did with `&NATIVE`, with the same `StartupError` or `SetupRefused`.
+`*_on` itself is unchanged and still takes an integrator's own initialization
+value, on every target.
+
+Direct calls of `Native.entropy(..)` and `Native.prefault(..)` (on `NATIVE` or any
+`Native` value) have no public replacement: entropy and prefault are setup's,
+and the `*_in` constructors and the setup they return use them. Runtime code is
+unaffected: `&NATIVE` still serves as a `&'static dyn Platform`.
+
+A public custom or test initialization value is not forbidden: `TestClock`
+(`test-util`) and the hook-only fault-injected backend still implement
+`PlatformInit`, and so may an integrator's own platform. The runtime face handed
+to runtime values must still offer neither service.
+
+Nothing changes at run time. In this repository, the tests and the link-time
+verification fixture that passed `&NATIVE` to `lending_on` or `handoff_on` use
+the `*_in` constructors, and the native backends' entropy and prefault tests
+moved into the core crate's own unit tests.
+
 # Migrating from 0.9 to 0.10
 
 Version 0.9 provides the classic message API (`UMessage`, `UMessageBuilder`,
