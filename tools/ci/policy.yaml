@@ -446,6 +446,12 @@ checks:
     timeout: 1800
     completion: libtest
     command: [cargo, "+{toolchain}", test, --locked, --all-features, --test, two_mode_trybuild]
+  - name: platform-init-only-trybuild
+    group: tests
+    roles: [current, msrv]
+    timeout: 1800
+    completion: libtest
+    command: [cargo, "+{toolchain}", test, --locked, --all-features, --test, platform_init_only_trybuild]
   - name: up-rust-tokio
     group: tests
     roles: [current, msrv]

@@ -266,6 +266,9 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/two-mode-trybuild.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_trybuild
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
+  python3 tools/ci/run_check.py --log "$log_root/platform-init-only-trybuild.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test platform_init_only_trybuild
+fi
+if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/up-rust-tokio.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-tokio --lib --tests
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == docs ) ]]; then
@@ -522,6 +525,9 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-trybuild.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_trybuild
+fi
+if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
+  python3 tools/ci/run_check.py --log "$log_root/platform-init-only-trybuild.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test platform_init_only_trybuild
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/up-rust-tokio.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-tokio --lib --tests
