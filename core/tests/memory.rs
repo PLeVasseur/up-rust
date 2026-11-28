@@ -261,3 +261,313 @@ fn concurrent_placement_never_shares_a_byte() {
         }
     }
 }
+
+// Placement checks on caller-provided regions of known geometry.
+
+const PAGE: usize = 4096;
+
+/// The address range of `bytes`, as `(start, end)`.
+fn bounds(bytes: &[MaybeUninit<u8>]) -> (usize, usize) {
+    let start = bytes.as_ptr() as usize;
+    (start, start + bytes.len())
+}
+
+/// Whether `len` bytes at `at` lie inside `(start, end)`.
+fn inside((start, end): (usize, usize), at: usize, len: usize) -> bool {
+    start <= at && at + len <= end
+}
+
+/// `len` bytes starting one byte past a 4096-byte boundary, carved from a larger
+/// leaked buffer. No address in them is a multiple of 4096, so no request
+/// aligned to 4096 fits, however much of the region is free.
+fn region_one_past_a_page(len: usize) -> &'static mut [MaybeUninit<u8>] {
+    assert!(len < PAGE - 1);
+    let buffer = leaked_bytes(2 * PAGE + len);
+    let start = buffer.as_ptr() as usize;
+    let offset = (PAGE - start % PAGE) % PAGE + 1;
+    let (_, rest) = buffer.split_at_mut(offset);
+    let (region, _) = rest.split_at_mut(len);
+    region
+}
+
+/// A zero-sized type aligned to a page; it has no drop glue.
+#[derive(Debug, PartialEq)]
+#[repr(align(4096))]
+struct PageAligned;
+
+/// 512 bytes aligned to 512; no drop glue.
+#[repr(C, align(512))]
+struct Wide([u8; 512]);
+
+#[test]
+fn a_zero_length_request_is_granted_an_empty_slice_inside_its_region() {
+    let region = leaked_bytes(PAGE);
+    let range = bounds(region);
+    let memory = StartupMemory::new(region).unwrap();
+    let before = memory.accounting();
+    let empty = memory.bytes(0).unwrap();
+    assert_eq!(empty.len(), 0);
+    assert!(inside(range, empty.as_ptr() as usize, 0));
+    assert_eq!(
+        memory.accounting(),
+        before,
+        "a zero-length request at alignment 1 consumes no byte"
+    );
+    let aligned = memory.aligned_bytes(0, 64).unwrap();
+    assert_eq!(aligned.len(), 0);
+    assert_eq!(aligned.as_ptr() as usize % 64, 0);
+    assert!(inside(range, aligned.as_ptr() as usize, 0));
+    let mut vec = memory.fixed_vec::<u64>(0).unwrap();
+    assert_eq!(vec.len(), 0);
+    assert_eq!(vec.push(1), Err(StartupError::TableFull));
+}
+
+#[test]
+fn a_zero_length_request_whose_alignment_padding_does_not_fit_is_refused_and_changes_nothing() {
+    let memory = StartupMemory::new(region_one_past_a_page(256)).unwrap();
+    let before = memory.accounting();
+    assert!(matches!(
+        memory.aligned_bytes(0, PAGE),
+        Err(StartupError::MemoryExhausted { requested: 0, .. })
+    ));
+    let refused = memory.try_place(PageAligned).unwrap_err();
+    assert!(matches!(
+        refused.error(),
+        StartupError::MemoryExhausted { requested: 0, .. }
+    ));
+    assert_eq!(refused.into_value(), PageAligned);
+    assert!(matches!(
+        memory.place(PageAligned),
+        Err(StartupError::MemoryExhausted { requested: 0, .. })
+    ));
+    assert_eq!(memory.accounting(), before, "the refusals consumed nothing");
+    assert!(
+        memory.bytes(16).is_ok(),
+        "the region still serves a request that fits"
+    );
+}
+
+#[test]
+fn an_over_aligned_request_is_aligned_and_lies_inside_its_region() {
+    let region = leaked_bytes(3 * PAGE);
+    let range = bounds(region);
+    let memory = StartupMemory::new(region).unwrap();
+    let page = memory.aligned_bytes(100, PAGE).unwrap();
+    let page_at = page.as_ptr() as usize;
+    assert_eq!(page_at % PAGE, 0);
+    assert_eq!(page.len(), 100);
+    assert!(inside(range, page_at, 100));
+    let wide = memory.place(Wide([3; 512])).unwrap();
+    let wide_at = core::ptr::from_ref(wide) as usize;
+    assert_eq!(wide_at % 512, 0);
+    assert!(inside(range, wide_at, size_of::<Wide>()));
+    assert!(wide_at >= page_at + 100, "placed after the earlier range");
+    assert!(wide.0.iter().all(|byte| *byte == 3));
+}
+
+#[test]
+fn an_over_aligned_request_that_cannot_fit_its_padding_is_refused_and_changes_nothing() {
+    let memory = StartupMemory::new(region_one_past_a_page(1024)).unwrap();
+    let before = memory.accounting();
+    for alignment in [PAGE, 2 * PAGE, 1 << 20] {
+        assert!(
+            matches!(
+                memory.aligned_bytes(1, alignment),
+                Err(StartupError::MemoryExhausted { requested: 1, .. })
+            ),
+            "alignment {alignment}"
+        );
+    }
+    assert_eq!(memory.accounting(), before, "the refusals consumed nothing");
+    assert!(
+        memory.bytes(16).is_ok(),
+        "the region still serves a request that fits"
+    );
+}
+
+#[test]
+fn an_alignment_that_is_not_a_power_of_two_is_refused_before_any_reservation() {
+    let memory = StartupMemory::new(leaked_bytes(PAGE)).unwrap();
+    let before = memory.accounting();
+    for alignment in [0, 3, 6, 100, usize::MAX] {
+        assert_eq!(
+            memory.aligned_bytes(8, alignment).map(|_| ()),
+            Err(StartupError::InvalidAlignment { alignment })
+        );
+    }
+    assert_eq!(memory.accounting(), before, "the refusals consumed nothing");
+    assert!(memory.aligned_bytes(8, 8).is_ok());
+}
+
+/// Counts its requests and supplies regions up to 16 MiB; it refuses larger ones.
+struct BoundedSource(AtomicUsize);
+
+impl RegionSource for BoundedSource {
+    fn region(&'static self, min_len: usize) -> Option<&'static mut [MaybeUninit<u8>]> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        (min_len <= 16 << 20).then(|| leaked_bytes(min_len.max(1024)))
+    }
+}
+
+#[test]
+fn size_arithmetic_that_overflows_is_refused_without_asking_the_source() {
+    static SOURCE: BoundedSource = BoundedSource(AtomicUsize::new(0));
+    let memory = StartupMemory::from_source(&SOURCE, PAGE).unwrap();
+    let asked = SOURCE.0.load(Ordering::SeqCst);
+    let before = memory.accounting();
+    assert!(matches!(
+        memory.bytes(usize::MAX),
+        Err(StartupError::MemoryExhausted { .. })
+    ));
+    assert!(matches!(
+        memory.aligned_bytes(usize::MAX - 8, 16),
+        Err(StartupError::MemoryExhausted { .. })
+    ));
+    assert!(matches!(
+        memory.fixed_vec::<u64>(usize::MAX / 4),
+        Err(StartupError::MemoryExhausted { .. })
+    ));
+    assert_eq!(
+        SOURCE.0.load(Ordering::SeqCst),
+        asked,
+        "a request whose size arithmetic overflows asks the source for nothing"
+    );
+    assert_eq!(memory.accounting(), before, "the refusals consumed nothing");
+}
+
+#[test]
+fn every_placement_lies_inside_the_region_it_came_from() {
+    // The region sits inside a larger buffer, so bytes on either side of it exist
+    // and a range that strayed past its ends would still be addressable here.
+    let (_, rest) = leaked_bytes(3 * PAGE).split_at_mut(PAGE);
+    let (region, _) = rest.split_at_mut(PAGE);
+    let range = bounds(region);
+    let memory = StartupMemory::new(region).unwrap();
+    let one = memory.place(1_u8).unwrap();
+    assert!(inside(range, core::ptr::from_ref(one) as usize, 1));
+    let two = memory.place(2_u64).unwrap();
+    assert!(inside(range, core::ptr::from_ref(two) as usize, 8));
+    let three = memory.place(3_u128).unwrap();
+    assert!(inside(range, core::ptr::from_ref(three) as usize, 16));
+    let wide = memory.place(Wide([0; 512])).unwrap();
+    assert!(inside(range, core::ptr::from_ref(wide) as usize, 512));
+    let bytes = memory.bytes(37).unwrap();
+    assert!(inside(range, bytes.as_ptr() as usize, 37));
+    let aligned = memory.aligned_bytes(10, 256).unwrap();
+    assert!(inside(range, aligned.as_ptr() as usize, 10));
+    let mut vec = memory.fixed_vec::<u32>(5).unwrap();
+    for value in 0..5 {
+        vec.push(value).unwrap();
+    }
+    assert!(inside(range, vec.as_slice().as_ptr() as usize, 20));
+    // Use up the region one byte at a time: every byte handed out is inside it.
+    let mut granted = 0_usize;
+    loop {
+        match memory.bytes(1) {
+            Ok(byte) => {
+                assert!(inside(range, byte.as_ptr() as usize, 1));
+                granted += 1;
+            }
+            Err(error) => {
+                assert!(matches!(error, StartupError::MemoryExhausted { .. }));
+                break;
+            }
+        }
+        assert!(
+            granted <= PAGE,
+            "more single bytes granted than the region holds"
+        );
+    }
+    assert!(granted > 0);
+}
+
+#[test]
+fn a_static_region_is_handed_out_once_whether_claimed_or_used_as_a_source() {
+    static CLAIMED_FIRST: StartupRegion<1024> = StartupRegion::new();
+    static SOURCE_FIRST: StartupRegion<1024> = StartupRegion::new();
+    let _claimed = CLAIMED_FIRST.claim().unwrap();
+    assert!(matches!(
+        StartupMemory::from_source(&CLAIMED_FIRST, 64),
+        Err(StartupError::MemoryExhausted { .. })
+    ));
+    let _sourced = StartupMemory::from_source(&SOURCE_FIRST, 64).unwrap();
+    assert_eq!(
+        SOURCE_FIRST.claim().unwrap_err(),
+        StartupError::RegionAlreadyClaimed
+    );
+}
+
+#[test]
+fn only_one_of_several_concurrent_claims_of_a_static_region_succeeds() {
+    static REGION: StartupRegion<1024> = StartupRegion::new();
+    let start = std::sync::Barrier::new(8);
+    let outcomes: Vec<Result<(), StartupError>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    REGION.claim().map(|memory| {
+                        // Keep the claimed memory for the rest of the process.
+                        Box::leak(Box::new(memory));
+                    })
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
+    assert!(outcomes
+        .iter()
+        .filter_map(|outcome| outcome.err())
+        .all(|error| error == StartupError::RegionAlreadyClaimed));
+}
+
+/// Supplies a usable first region, then only four-byte regions, too small for
+/// a region header. Counts its requests.
+struct ShortGrowthSource(AtomicUsize);
+
+impl RegionSource for ShortGrowthSource {
+    fn region(&'static self, min_len: usize) -> Option<&'static mut [MaybeUninit<u8>]> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Some(leaked_bytes(min_len.max(1024)));
+        }
+        let (short, _) = leaked_bytes(64).split_at_mut(4);
+        Some(short)
+    }
+}
+
+#[test]
+fn a_region_too_small_for_its_header_is_refused_from_every_interface() {
+    let (empty, _) = leaked_bytes(64).split_at_mut(0);
+    assert!(matches!(
+        StartupMemory::new(empty),
+        Err(StartupError::MemoryExhausted { .. })
+    ));
+    let (short, _) = leaked_bytes(64).split_at_mut(4);
+    assert!(matches!(
+        StartupMemory::new(short),
+        Err(StartupError::MemoryExhausted { .. })
+    ));
+    // A growth region is checked before anything is placed from it.
+    static SOURCE: ShortGrowthSource = ShortGrowthSource(AtomicUsize::new(0));
+    let memory = StartupMemory::from_source(&SOURCE, 1024).unwrap();
+    let before = memory.accounting();
+    assert!(matches!(
+        memory.bytes(1 << 16),
+        Err(StartupError::MemoryExhausted { .. })
+    ));
+    assert_eq!(
+        SOURCE.0.load(Ordering::SeqCst),
+        2,
+        "one growth request was made"
+    );
+    assert_eq!(
+        memory.accounting(),
+        before,
+        "the short growth region was not linked and nothing was placed"
+    );
+    assert!(memory.bytes(16).is_ok(), "the first region still serves");
+}
