@@ -16,9 +16,9 @@
 //! case builds a setup with the public `*_in` constructors and uses `NATIVE` as
 //! a `&'static dyn Platform`.
 //!
-//! While `Native` implements `PlatformInit`, every case that reaches a service
-//! through `Native` compiles and runs. The runtime face and `NativeInit` cases
-//! fail to compile.
+//! `Native` does not implement `PlatformInit`, so every case except the
+//! positive one fails to compile: a method call with `E0599`, a `PlatformInit`
+//! bound or coercion with `E0277`, and the `NativeInit` name with `E0603`.
 //!
 //! Cases are recorded per compiler role: `tests/ui/platform_init_only` on the
 //! current compiler and `tests/ui/platform_init_only_msrv` on the MSRV, as the
@@ -52,14 +52,14 @@ enum Expect {
 
 /// Every case of a role directory, by its path there, with its expected result.
 const CASES: &[(&str, Expect)] = &[
-    ("native_static_entropy.rs", Expect::Pass),
-    ("native_prefault_fn.rs", Expect::Pass),
-    ("native_unit_entropy.rs", Expect::Pass),
-    ("native_value_bound.rs", Expect::Pass),
-    ("native_static_as_dyn_init.rs", Expect::Pass),
-    ("linux/linux_native_entropy.rs", Expect::Pass),
+    ("native_static_entropy.rs", Expect::Fail),
+    ("native_prefault_fn.rs", Expect::Fail),
+    ("native_unit_entropy.rs", Expect::Fail),
+    ("native_value_bound.rs", Expect::Fail),
+    ("native_static_as_dyn_init.rs", Expect::Fail),
+    ("linux/linux_native_entropy.rs", Expect::Fail),
     ("runtime_face_entropy.rs", Expect::Fail),
-    ("two_mode_trait_bound.rs", Expect::Pass),
+    ("two_mode_trait_bound.rs", Expect::Fail),
     ("linux/native_init_type.rs", Expect::Fail),
     ("macos/native_init_type.rs", Expect::Fail),
     ("positive_in_constructors_and_runtime_face.rs", Expect::Pass),

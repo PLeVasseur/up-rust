@@ -22,11 +22,10 @@
 //! from there to name a backend's private static `NATIVE_INIT` by its path, to
 //! build a `NativeInit` outside the backend's `init` module, or to use the
 //! backend's runtime value `Native` as a `&'static dyn PlatformInit`. The step
-//! builds core once for each module and item. For the first two kinds it
-//! expects that build to fail with exactly one error, of the expected code, at
-//! the item's lines here: if the module could reach the value, the item would
-//! compile and the step would fail. While `Native` implements `PlatformInit`,
-//! the step expects the third kind to compile.
+//! builds core once for each module and item, and expects that build to fail
+//! with exactly one error, of the expected code, at the item's lines here. If
+//! the module could reach an initialization value, the item would compile and
+//! the step would fail.
 //!
 //! Without that cfg nothing of this file is compiled.
 

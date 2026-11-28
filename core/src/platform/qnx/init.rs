@@ -19,7 +19,6 @@
 //! - inside a new `TransportSetup` that `lending`, `try_lending`, `handoff` or
 //!   `try_handoff` builds; the setup keeps it privately and gives runtime
 //!   values only its runtime face;
-//! - through `Native`'s `PlatformInit` impl below, which delegates to it;
 //! - in core's unit-test build, through `native_init_for_tests`.
 //!
 //! `NativeInit` can be named in the whole crate, but no value of it can be made
@@ -125,33 +124,6 @@ impl PlatformInit for NativeInit {
     // The face is a `Native`, the backend's runtime value.
     fn runtime(&'static self) -> &'static dyn Platform {
         &Native
-    }
-}
-
-// Temporary: `Native` still implements `PlatformInit`, so that code passing
-// `&NATIVE` or another `Native` value as an initialization value keeps its
-// behaviour. Each initialization-only method delegates to `NATIVE_INIT`, and
-// `runtime` returns the `Native` value itself. This impl is to be removed,
-// leaving `Native` with the runtime face only.
-impl PlatformInit for Native {
-    fn entropy(&self, out: &mut [u8]) -> Result<(), PlatformError> {
-        NATIVE_INIT.entropy(out)
-    }
-
-    unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError> {
-        // SAFETY: the callee is `NativeInit`'s `PlatformInit::prefault`, so its
-        // contract is that trait method's `# Safety`, every obligation of which
-        // concerns `ptr`, `len` and the range they give. This function's own
-        // contract is the same `# Safety` (caller precondition). It passes the
-        // caller's `ptr` and `len` unchanged and touches neither the range nor
-        // anything else before the call, so each obligation holds at the call
-        // exactly as the caller supplied it, for the whole call. The result is
-        // returned unchanged; nothing is retained.
-        unsafe { NATIVE_INIT.prefault(ptr, len) }
-    }
-
-    fn runtime(&'static self) -> &'static dyn Platform {
-        self
     }
 }
 

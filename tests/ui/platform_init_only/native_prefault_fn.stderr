@@ -1,0 +1,5 @@
+error[E0277]: the trait bound `Native: PlatformInit` is not satisfied
+ --> tests/ui/platform_init_only/native_prefault_fn.rs:7:22
+  |
+7 |     let _prefault = <Native as PlatformInit>::prefault;
+  |                      ^^^^^^ the trait `PlatformInit` is not implemented for `Native`

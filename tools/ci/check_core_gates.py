@@ -1029,10 +1029,10 @@ class Gates:
     # once and stops after name-resolution errors, so each build covers one
     # module and one item, and must fail with exactly one error, of the item's
     # code, at the item's lines in the probe. The codes (E0603 for a private
-    # path, E0451 for a private field) are rustc's. An item whose code is None
-    # must compile instead: the coercion, while Native implements PlatformInit.
-    # Each configuration's control build enables every listed module and no
-    # item, and must compile.
+    # path, E0451 for a private field, E0277 for the coercion of a type that
+    # does not implement the trait) are rustc's. An item whose code is None
+    # must compile instead. Each configuration's control build enables every
+    # listed module and no item, and must compile.
     INIT_REACH_COMMON = ("signal", "transport::mode", "transport::rpc", "transport::inbound",
                          "transport::deadline_service", "communication::two_mode")
     INIT_REACH_PROBE = CORE / "src" / "init_reach_probe.rs"
@@ -1085,9 +1085,9 @@ class Gates:
         configurations = [
             ("host", contract,
              self.INIT_REACH_COMMON + (f"platform::{backend}", "platform::prepared::native"),
-             ((f"value:{backend}", "E0603"), ("type", "E0451"), ("coerce", None))),
+             ((f"value:{backend}", "E0603"), ("type", "E0451"), ("coerce", "E0277"))),
             ("qnx", contract + ["--cfg", "check_qnx_backend"], ("platform::qnx",),
-             (("value:qnx", "E0603"), ("type:qnx", "E0451"), ("coerce:qnx", None))),
+             (("value:qnx", "E0603"), ("type:qnx", "E0451"), ("coerce:qnx", "E0277"))),
         ]
         targets = run(["rustup", "target", "list", "--installed", "--toolchain", self.toolchain]).stdout.split()
         chosen = [(target, model) for target, model in self.BARE_METAL if target in targets]
@@ -1097,7 +1097,7 @@ class Gates:
         for target, model in chosen:
             configurations.append((f"mcu-{target}", ["--target", target, "--cfg", f'up_rust_native32_model="{model}"'],
                                    ("platform::mcu", "platform::mcu::service"),
-                                   (("value:mcu", "E0603"), ("type", "E0451"), ("coerce", None))))
+                                   (("value:mcu", "E0603"), ("type", "E0451"), ("coerce", "E0277"))))
         probe = self.INIT_REACH_PROBE.resolve()
         failures = []
         builds = 0
@@ -1144,8 +1144,8 @@ class Gates:
     # alone, then calls entropy on that backend's Native with PlatformInit in
     # scope, so a missing `impl PlatformInit for Native` is the only thing that
     # can stop it. NATIVE_VALUE_EXPECT is rustc's code for the probe's one error
-    # at its call line, or None while Native implements PlatformInit and the
-    # probe must compile.
+    # at its call line (E0599: no such method for Native), or None if the probe
+    # must compile.
     NATIVE_VALUE_PROBE = ("#![no_std]\n"
                           "use up_rust_core::platform::PlatformInit as _;\n"
                           "\n"
@@ -1153,7 +1153,7 @@ class Gates:
                           "    let _ = up_rust_core::platform::{backend}::Native.entropy(out);\n"
                           "}}\n")
     NATIVE_VALUE_CALL_LINE = 5
-    NATIVE_VALUE_EXPECT = None
+    NATIVE_VALUE_EXPECT = "E0599"
 
     def native_value_probe(self) -> None:
         contract, unavailable = self._build_contract()

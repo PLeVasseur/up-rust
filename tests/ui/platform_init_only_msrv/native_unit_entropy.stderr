@@ -1,0 +1,5 @@
+error[E0599]: no method named `entropy` found for struct `Native` in the current scope
+ --> tests/ui/platform_init_only_msrv/native_unit_entropy.rs:7:44
+  |
+7 |     let _ = up_rust_core::platform::Native.entropy(&mut buf);
+  |                                            ^^^^^^^ method not found in `Native`

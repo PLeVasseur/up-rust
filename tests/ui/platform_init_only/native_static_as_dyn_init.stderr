@@ -1,0 +1,7 @@
+error[E0277]: the trait bound `Native: PlatformInit` is not satisfied
+ --> tests/ui/platform_init_only/native_static_as_dyn_init.rs:5:40
+  |
+5 |     let _: &'static dyn PlatformInit = &NATIVE;
+  |                                        ^^^^^^^ the trait `PlatformInit` is not implemented for `Native`
+  |
+  = note: required for the cast from `&Native` to `&'static (dyn PlatformInit + 'static)`

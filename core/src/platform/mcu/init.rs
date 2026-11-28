@@ -22,13 +22,12 @@
 //! - as the `self` that `prepare_deadline_service` hands down the
 //!   deadline-worker preparation chain;
 //! - with `cfg(up_rust_mcu_service_control)`, inside the worker that
-//!   `prepare_control_worker` prepares for the image control;
-//! - through `Native`'s `PlatformInit` impl below, which delegates to it.
+//!   `prepare_control_worker` prepares for the image control.
 //!
 //! `NativeInit` can be named in the whole crate, but no value of it can be made
 //! outside this module: its one field is private here.
 
-use super::{ready, Native, BOOT, RUNTIME};
+use super::{ready, BOOT, RUNTIME};
 use crate::platform::{Platform, PlatformError, PlatformInit, PlatformOp};
 use crate::{
     memory::StartupMemory,
@@ -89,39 +88,6 @@ impl PlatformInit for NativeInit {
     ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError>
     {
         crate::transport::PreparedDeadlineService::prepare_native(memory, self, request)
-    }
-}
-
-// Temporary: `Native` still implements `PlatformInit`, so that code passing
-// `&NATIVE` or another `Native` value as an initialization value keeps its
-// behaviour. Each initialization-only method delegates to `NATIVE_INIT`, and
-// `runtime` returns the same canonical value. This impl is to be removed,
-// leaving `Native` with the runtime face only.
-impl PlatformInit for Native {
-    fn runtime(&'static self) -> &'static dyn Platform {
-        RUNTIME
-    }
-    fn entropy(&self, out: &mut [u8]) -> Result<(), PlatformError> {
-        NATIVE_INIT.entropy(out)
-    }
-    unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError> {
-        // SAFETY: the callee is `NativeInit`'s `PlatformInit::prefault`, so its
-        // contract is that trait method's `# Safety`, every obligation of which
-        // concerns `ptr`, `len` and the range they give. This function's own
-        // contract is the same `# Safety` (caller precondition). It passes the
-        // caller's `ptr` and `len` unchanged and touches neither the range nor
-        // anything else before the call, so each obligation holds at the call
-        // exactly as the caller supplied it, for the whole call. The result is
-        // returned unchanged; nothing is retained.
-        unsafe { NATIVE_INIT.prefault(ptr, len) }
-    }
-    fn prepare_deadline_service(
-        &'static self,
-        memory: &crate::memory::StartupMemory,
-        request: crate::transport::DeadlineServiceRequest,
-    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError>
-    {
-        NATIVE_INIT.prepare_deadline_service(memory, request)
     }
 }
 

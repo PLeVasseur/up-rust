@@ -1,0 +1,14 @@
+error[E0277]: the trait bound `up_rust_core::platform::Native: PlatformInit` is not satisfied
+ --> tests/ui/platform_init_only_msrv/two_mode_trait_bound.rs:9:16
+  |
+9 |     needs_init(&NATIVE);
+  |     ---------- ^^^^^^^ the trait `PlatformInit` is not implemented for `up_rust_core::platform::Native`
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: the trait `PlatformInit` is implemented for `TestClock`
+note: required by a bound in `needs_init`
+ --> tests/ui/platform_init_only_msrv/two_mode_trait_bound.rs:6:18
+  |
+6 | fn needs_init<T: PlatformInit>(_: &T) {}
+  |                  ^^^^^^^^^^^^ required by this bound in `needs_init`

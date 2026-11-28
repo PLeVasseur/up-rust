@@ -21,7 +21,6 @@ use up_rust_core::communication::LocalUriProvider;
 use up_rust_core::frame::header::WrittenHeader;
 use up_rust_core::memory::StartupRegion;
 use up_rust_core::payload::agreement::{NativeAgreement, NativeAgreementEntry};
-use up_rust_core::platform::NATIVE;
 use up_rust_core::transport::binding::{
     BindingRefusal, BindingRoute, BindingSetup, Capabilities, Flow, HandoffFailure, HandoffRuntime,
     InboundFrame, InboundRoute, LendingRuntime, OutgoingFrame, PayloadBytes, PeerRef,
@@ -642,7 +641,7 @@ fn traffic(
 
 fn setup_and_run(value: u32) -> Result<u64, ()> {
     let memory = HANDOFF_MEMORY.claim().map_err(|_| ())?;
-    let setup = TransportSetup::handoff_on(&memory, &NATIVE, LoopbackSetup).map_err(|_| ())?;
+    let setup = TransportSetup::handoff_in(&memory, LoopbackSetup).map_err(|_| ())?;
     let provider = Provider;
     let qos = Qos::DEFAULT
         .with_depth(4)
@@ -695,7 +694,7 @@ fn setup_and_run(value: u32) -> Result<u64, ()> {
     let handoff = handoff.wrapping_add(carry(tx, ingress, tx, egress, value));
 
     let memory = LENDING_MEMORY.claim().map_err(|_| ())?;
-    let setup = TransportSetup::lending_on(&memory, &NATIVE, LendSetup).map_err(|_| ())?;
+    let setup = TransportSetup::lending_in(&memory, LendSetup).map_err(|_| ())?;
     let publisher = Publisher::<u32>::on(&setup, &provider, 0x8001_u16)
         .wire(DoorWire)
         .max_token_len(8)

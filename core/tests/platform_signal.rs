@@ -22,13 +22,11 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use support::{assert_no_heap, CountingAllocator};
-use up_rust_core::platform::{Monotonic, Native, Platform, PlatformInit, PlatformOp, WaitResult};
+use up_rust_core::platform::{Monotonic, Native, Platform, WaitResult};
 use up_rust_core::signal::{Signal, SignalWait};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
-
-static NATIVE: Native = Native;
 
 fn deadline_in(milliseconds: u64) -> Monotonic {
     Native.now().saturating_add(milliseconds * 1_000_000)
@@ -126,37 +124,6 @@ fn wake_all_wakes_every_waiter() {
             "a waiter was not woken: it waited {waited} ns"
         );
     }
-}
-
-#[test]
-fn entropy_fills_the_buffer() {
-    let mut first = [0_u8; 512];
-    let mut second = [0_u8; 512];
-    Native.entropy(&mut first).unwrap();
-    Native.entropy(&mut second).unwrap();
-    assert_ne!(first, second);
-    assert_ne!(first, [0_u8; 512]);
-}
-
-#[test]
-fn prefault_touches_and_locks_a_small_region() {
-    let mut pages = vec![0xAA_u8; 3 * 4096].into_boxed_slice();
-    // SAFETY: the buffer is writable, owned here, and holds nothing we keep.
-    unsafe { Native.prefault(pages.as_mut_ptr(), pages.len()) }.unwrap();
-    assert!(pages.iter().all(|byte| *byte == 0 || *byte == 0xAA));
-}
-
-#[test]
-fn prefault_refuses_an_impossible_range() {
-    // SAFETY: the range overflows the address space, so it is refused before use.
-    let refused = unsafe { Native.prefault(usize::MAX as *mut u8, 64) }.unwrap_err();
-    assert_eq!(refused.op, PlatformOp::InvalidArgument);
-}
-
-#[test]
-fn the_runtime_face_is_usable_as_a_platform() {
-    let runtime: &'static dyn Platform = NATIVE.runtime();
-    assert!(runtime.now() >= Monotonic(0));
 }
 
 #[test]

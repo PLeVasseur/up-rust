@@ -1,0 +1,5 @@
+error[E0599]: no method named `entropy` found for struct `Native` in the current scope
+ --> tests/ui/platform_init_only/native_static_entropy.rs:7:20
+  |
+7 |     let _ = NATIVE.entropy(&mut buf);
+  |                    ^^^^^^^ method not found in `Native`

@@ -345,7 +345,6 @@ mod tests {
         assert!(same(NATIVE.monotonic_guard()));
         // Another Native value, and the runtime face handed to runtime code.
         assert!(same(Native.monotonic_guard()));
-        assert!(same(NATIVE.runtime().monotonic_guard()));
         assert!(same(native_init_for_tests().runtime().monotonic_guard()));
     }
 

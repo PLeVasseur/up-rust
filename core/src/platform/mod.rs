@@ -173,7 +173,13 @@ pub enum PlatformOp {
     InvalidArgument,
 }
 
-/// The native platform as a static, for constructors that need `&'static dyn`.
+/// The native platform's runtime value as a static, for code that needs a
+/// `&'static dyn Platform`.
+///
+/// It offers the runtime face only: [`Native`] does not implement
+/// [`PlatformInit`]. A setup on the native platform is built with
+/// [`TransportSetup::lending_in`](crate::transport::TransportSetup::lending_in)
+/// or one of its siblings.
 #[cfg(any(
     target_os = "linux",
     target_os = "macos",

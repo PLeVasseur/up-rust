@@ -21,7 +21,6 @@
 //!   values only its runtime face;
 //! - as the `self` that `prepare_deadline_service` hands down the
 //!   deadline-worker preparation chain;
-//! - through `Native`'s `PlatformInit` impl below, which delegates to it;
 //! - in core's unit-test build, through `native_init_for_tests`.
 //!
 //! `NativeInit` can be named in the whole crate, but no value of it can be made
@@ -29,7 +28,7 @@
 
 use core::ffi::{c_int, c_long, c_uint, c_void};
 
-use super::{errno, Native, RUNTIME};
+use super::{errno, RUNTIME};
 use crate::platform::{Platform, PlatformError, PlatformInit, PlatformOp};
 #[cfg(target_os = "linux")]
 use crate::{
@@ -106,51 +105,6 @@ impl PlatformInit for NativeInit {
             });
         }
         Ok(())
-    }
-
-    fn runtime(&'static self) -> &'static dyn Platform {
-        RUNTIME
-    }
-}
-
-// Temporary: `Native` still implements `PlatformInit`, so that code passing
-// `&NATIVE` or another `Native` value as an initialization value keeps its
-// behaviour. Each initialization-only method delegates to `NATIVE_INIT`, and
-// `runtime` returns the same canonical value. This impl is to be removed,
-// leaving `Native` with the runtime face only.
-impl PlatformInit for Native {
-    #[cfg(all(
-        target_env = "gnu",
-        target_pointer_width = "64",
-        any(
-            target_arch = "x86_64",
-            target_arch = "aarch64",
-            target_arch = "riscv64"
-        )
-    ))]
-    fn prepare_deadline_service(
-        &'static self,
-        memory: &crate::memory::StartupMemory,
-        request: crate::transport::DeadlineServiceRequest,
-    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError>
-    {
-        NATIVE_INIT.prepare_deadline_service(memory, request)
-    }
-
-    fn entropy(&self, out: &mut [u8]) -> Result<(), PlatformError> {
-        NATIVE_INIT.entropy(out)
-    }
-
-    unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError> {
-        // SAFETY: the callee is `NativeInit`'s `PlatformInit::prefault`, so its
-        // contract is that trait method's `# Safety`, every obligation of which
-        // concerns `ptr`, `len` and the range they give. This function's own
-        // contract is the same `# Safety` (caller precondition). It passes the
-        // caller's `ptr` and `len` unchanged and touches neither the range nor
-        // anything else before the call, so each obligation holds at the call
-        // exactly as the caller supplied it, for the whole call. The result is
-        // returned unchanged; nothing is retained.
-        unsafe { NATIVE_INIT.prefault(ptr, len) }
     }
 
     fn runtime(&'static self) -> &'static dyn Platform {
@@ -237,4 +191,45 @@ where
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn native_init_for_tests() -> &'static NativeInit {
     &NATIVE_INIT
+}
+
+// `NATIVE_INIT`'s services, measured on the running host.
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a failed call must fail its test")]
+    extern crate std;
+
+    use super::NATIVE_INIT;
+    use crate::platform::{Monotonic, Platform, PlatformInit, PlatformOp};
+
+    #[test]
+    fn entropy_fills_the_buffer() {
+        let mut first = [0_u8; 512];
+        let mut second = [0_u8; 512];
+        NATIVE_INIT.entropy(&mut first).unwrap();
+        NATIVE_INIT.entropy(&mut second).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first, [0_u8; 512]);
+    }
+
+    #[test]
+    fn prefault_touches_and_locks_a_small_region() {
+        let mut pages = std::vec![0xAA_u8; 3 * 4096].into_boxed_slice();
+        // SAFETY: the buffer is writable, owned here, and holds nothing we keep.
+        unsafe { NATIVE_INIT.prefault(pages.as_mut_ptr(), pages.len()) }.unwrap();
+        assert!(pages.iter().all(|byte| *byte == 0 || *byte == 0xAA));
+    }
+
+    #[test]
+    fn prefault_refuses_an_impossible_range() {
+        // SAFETY: the range overflows the address space, so it is refused before use.
+        let refused = unsafe { NATIVE_INIT.prefault(usize::MAX as *mut u8, 64) }.unwrap_err();
+        assert_eq!(refused.op, PlatformOp::InvalidArgument);
+    }
+
+    #[test]
+    fn the_runtime_face_is_usable_as_a_platform() {
+        let runtime: &'static dyn Platform = NATIVE_INIT.runtime();
+        assert!(runtime.now() >= Monotonic(0));
+    }
 }
