@@ -15,6 +15,10 @@
 //! fixes share, so each one can run against the commit the review reported on.
 //! Findings needing new API are in `two_mode_review_new_api.rs`, and compile-fail
 //! cases in `tests/ui/two_mode_merged`.
+//!
+//! The tests at the end of the file, on sealed startup memory and on startup
+//! storage kept through runtime mode, are not tied to a finding; they share
+//! these doubles.
 
 #![allow(
     clippy::unwrap_used,
@@ -929,4 +933,208 @@ fn l6_two_consumers_cannot_exceed_max_held() {
         .count();
     assert_eq!(leases, 1, "max_held(1) grants one lease, got {leases}");
     assert_eq!(refused, 1, "the other consumer is refused, not parked");
+}
+
+// Sealed startup memory, and startup storage kept through runtime mode.
+
+type MemoryError = up_rust_core::memory::StartupError;
+
+/// Counts the drops of the values it marks.
+#[derive(Debug)]
+struct DropCounted(&'static AtomicUsize);
+
+impl Drop for DropCounted {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Seals `memory`: its only setup enters runtime. Returns that runtime.
+fn seal_by_entering_runtime(memory: &StartupMemory, clock: &'static Clock) -> TransportRuntime {
+    let setup = TransportSetup::handoff_on(memory, clock, HandoffDouble(Shared::leak())).unwrap();
+    setup.enter_runtime().unwrap()
+}
+
+/// Once the only setup on a memory has entered runtime, each placement kind and
+/// a new setup on it are refused with `RegionSealed`. The refusals change no
+/// accounting figure, ask the memory's source for nothing, run no destructor,
+/// and hand back the refused value and binding.
+#[test]
+fn a_sealed_memory_refuses_placements_and_setups_and_asks_its_source_nothing() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    let (memory, source) = counting_memory();
+    let clock = Clock::leak(1_000_000_000, WALL);
+    let _runtime = seal_by_entering_runtime(&memory, clock);
+    let asked = source.0.load(Ordering::SeqCst);
+    let accounting = memory.accounting();
+    let sealed = Err(MemoryError::RegionSealed);
+    // 1 MiB exceeds the 64 KiB first region: unsealed, it would ask the source.
+    assert_eq!(memory.bytes(1 << 20).map(|_| ()), sealed);
+    assert_eq!(memory.bytes(0).map(|_| ()), sealed);
+    assert_eq!(memory.aligned_bytes(64, 4096).map(|_| ()), sealed);
+    assert_eq!(memory.fixed_vec::<u64>(4).map(|_| ()), sealed);
+    assert_eq!(memory.place(7_u64).map(|_| ()), sealed);
+    let refused = memory.try_place(DropCounted(&DROPS)).unwrap_err();
+    assert_eq!(refused.error(), MemoryError::RegionSealed);
+    let value = refused.into_value();
+    assert_eq!(
+        DROPS.load(Ordering::SeqCst),
+        0,
+        "the refusal ran no destructor"
+    );
+    drop(value);
+    let shared = Shared::leak();
+    let refused =
+        TransportSetup::try_handoff_on(&memory, clock, HandoffDouble(shared)).unwrap_err();
+    assert!(matches!(
+        refused.error(),
+        StartupError::Memory(MemoryError::RegionSealed)
+    ));
+    let HandoffDouble(returned) = refused.into_value();
+    assert!(core::ptr::eq(returned, shared), "the binding came back");
+    assert_eq!(
+        source.0.load(Ordering::SeqCst),
+        asked,
+        "no refusal asked the source for memory"
+    );
+    assert_eq!(
+        memory.accounting(),
+        accounting,
+        "no refusal changed the memory"
+    );
+}
+
+/// `StartupMemory::seal` seals the memory for a setup that is still alive: the
+/// setup's own handle then places no route, the setup does not enter runtime,
+/// and neither refusal asks the source for memory.
+#[test]
+fn a_setup_alive_when_its_memory_is_sealed_is_refused_routes_and_runtime_entry() {
+    let (memory, source) = counting_memory();
+    let clock = Clock::leak(1_000_000_000, WALL);
+    let setup = TransportSetup::handoff_on(&memory, clock, HandoffDouble(Shared::leak())).unwrap();
+    let _report = memory.seal();
+    let asked = source.0.load(Ordering::SeqCst);
+    assert!(matches!(
+        Subscriber::<u32>::on(&setup, uri(9, 0x8001))
+            .wire(wire())
+            .build(),
+        Err(StartupError::Memory(MemoryError::RegionSealed))
+    ));
+    assert!(matches!(
+        setup.enter_runtime(),
+        Err(StartupError::Memory(MemoryError::RegionSealed))
+    ));
+    assert_eq!(source.0.load(Ordering::SeqCst), asked);
+}
+
+/// A sealed memory stays sealed through the later operations a caller can apply
+/// to it here: refused setup starts, refused placements and traffic on the runtime that sealed it. After each, a placement
+/// and a setup start are still refused. This samples those operations; it does
+/// not enumerate every operation of the crate.
+#[test]
+fn a_sealed_memory_stays_sealed_after_refused_setups_placements_and_traffic() {
+    let (memory, source) = counting_memory();
+    let clock = Clock::leak(1_000_000_000, WALL);
+    let shared = Shared::leak();
+    let setup = TransportSetup::handoff_on(&memory, clock, HandoffDouble(shared)).unwrap();
+    let topic = uri(9, 0x8001);
+    let sub = Subscriber::<u32>::on(&setup, topic.clone())
+        .wire(wire())
+        .build()
+        .unwrap();
+    let runtime = setup.enter_runtime().unwrap();
+    let sub = sub.activate(&runtime).unwrap();
+    let asked = source.0.load(Ordering::SeqCst);
+    let still_sealed = |when: &str| {
+        assert_eq!(
+            memory.bytes(64).map(|_| ()),
+            Err(MemoryError::RegionSealed),
+            "placement {when}"
+        );
+        assert!(
+            matches!(
+                TransportSetup::handoff_on(&memory, clock, HandoffDouble(Shared::leak())),
+                Err(StartupError::Memory(MemoryError::RegionSealed))
+            ),
+            "setup start {when}"
+        );
+    };
+    still_sealed("after the last setup entered runtime");
+    for round in 0..3 {
+        assert!(
+            TransportSetup::try_handoff_on(&memory, clock, HandoffDouble(Shared::leak())).is_err()
+        );
+        assert!(memory.fixed_vec::<u8>(16).is_err());
+        still_sealed(&format!("after refused round {round}"));
+    }
+    let frame = publish_frame(&topic, uuid_at(WALL, 1), None, None, &5u32.to_le_bytes());
+    deliver(shared, 0, &frame, peer(7, 1)).unwrap();
+    assert_eq!(*sub.try_recv().unwrap().expect("the frame"), 5);
+    still_sealed("after traffic on the runtime");
+    assert_eq!(source.0.load(Ordering::SeqCst), asked);
+}
+
+/// Runtime mode keeps startup storage placed before it. Through traffic on the
+/// running transport and refused later setups, values placed before runtime stay
+/// unchanged and the memory's accounting neither shrinks nor grows, so no byte
+/// was given back or reissued. Runs over a
+/// static region, which has no source, and over a counting heap source, which is
+/// asked for nothing after entry. The oracles are accounting figures and placed
+/// values; a deallocation of a source's backing is not observed here.
+#[test]
+fn runtime_mode_keeps_startup_storage_placed_before_it() {
+    static REGION: up_rust_core::memory::StartupRegion<{ 1 << 20 }> =
+        up_rust_core::memory::StartupRegion::new();
+    let (counted, source) = counting_memory();
+    for (label, memory) in [
+        ("static region", REGION.claim().unwrap()),
+        ("heap source", counted),
+    ] {
+        let clock = Clock::leak(1_000_000_000, WALL);
+        let kept = memory.place([0xA5_u8; 256]).unwrap();
+        let words = memory.place([0x0123_4567_89AB_CDEF_u64; 16]).unwrap();
+        let shared = Shared::leak();
+        let setup = TransportSetup::handoff_on(&memory, clock, HandoffDouble(shared)).unwrap();
+        let topic = uri(9, 0x8001);
+        let sub = Subscriber::<u32>::on(&setup, topic.clone())
+            .wire(wire())
+            .build()
+            .unwrap();
+        let runtime = setup.enter_runtime().unwrap();
+        let sub = sub.activate(&runtime).unwrap();
+        let entered = memory.accounting();
+        let asked = source.0.load(Ordering::SeqCst);
+        for n in 1..=64_u32 {
+            let frame = publish_frame(
+                &topic,
+                uuid_at(WALL, u64::from(n)),
+                None,
+                None,
+                &n.to_le_bytes(),
+            );
+            deliver(shared, 0, &frame, peer(7, 1)).unwrap();
+            assert_eq!(*sub.try_recv().unwrap().expect("the frame"), n, "{label}");
+            if n % 16 == 0 {
+                assert!(
+                    TransportSetup::try_handoff_on(&memory, clock, HandoffDouble(Shared::leak()))
+                        .is_err(),
+                    "{label}: a later setup is refused"
+                );
+            }
+        }
+        assert!(
+            kept.iter().all(|byte| *byte == 0xA5),
+            "{label}: bytes placed before runtime changed"
+        );
+        assert!(
+            words.iter().all(|word| *word == 0x0123_4567_89AB_CDEF),
+            "{label}: words placed before runtime changed"
+        );
+        assert_eq!(
+            memory.accounting(),
+            entered,
+            "{label}: runtime mode gave back, reissued or took startup bytes"
+        );
+        assert_eq!(source.0.load(Ordering::SeqCst), asked, "{label}");
+    }
 }
