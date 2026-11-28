@@ -476,6 +476,42 @@ fn a_failed_acceptance_read_ends_a_call_only_on_its_full_identity() {
     assert_eq!(slot_state(table, index), with_phase(armed, TIMED_OUT));
 }
 
+/// A reading below the transport's guard's mark is a failed read of a call's
+/// deadline clock, though the backend reports no failure and no deadline has
+/// passed: after the platform steps back below a reading the guard holds,
+/// `call_clock` gives `SteppedBack`, a start is refused
+/// (`NotSent(SendError::ClockUnavailable)`) and a pending call's poll ends it
+/// `TimedOut`. Once the clock is back at the mark, a call starts again.
+#[test]
+fn a_reading_below_the_guards_mark_is_a_failed_call_read() {
+    use crate::platform::{ClockFailure, Monotonic};
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    let f = rpc(&CLOCK, &MEMORY, 2, false);
+    let mut call = f.client.invoke(&1).unwrap();
+    let armed = state(&call);
+    CLOCK.advance(1_000);
+    // The poll's read raises the guard's mark to `START_NS + 1_000`.
+    assert_eq!(take(&mut call).unwrap(), None);
+    CLOCK.step_back(500);
+    assert_eq!(
+        super::call_clock(f.runtime.core.shared),
+        Err(ClockFailure::SteppedBack {
+            held: Monotonic(START_NS + 1_000),
+            read: Monotonic(START_NS + 500),
+        })
+    );
+    assert!(matches!(
+        f.client.invoke(&2),
+        Err(CallError::NotSent(SendError::ClockUnavailable))
+    ));
+    assert!(matches!(take(&mut call), Err(CallError::TimedOut)));
+    assert_eq!(state(&call), with_phase(armed, TIMED_OUT));
+    CLOCK.advance(500);
+    let again = f.client.invoke(&3).unwrap();
+    assert_eq!(phase(state(&again)), ARMED);
+}
+
 /// Work that reads no clock is not refused while the clock fails: a TTL-0
 /// publish is accepted and received, with both the monotonic and the wall
 /// clock failing, on a transport whose RPC call that failure ends.
