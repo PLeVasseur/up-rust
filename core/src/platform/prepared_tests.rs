@@ -132,7 +132,7 @@ fn native_worker_prepares_before_activation_and_joins_on_initialization_cancel()
     // cap. Production stack size is queried from native attributes.
     static REGION: StartupRegion<{ 16 * 1024 * 1024 }> = StartupRegion::new();
     let memory = REGION.claim().unwrap();
-    let mut worker = native::prepare(&memory, &crate::platform::NATIVE).unwrap();
+    let mut worker = native::prepare(&memory, crate::platform::native_init_for_tests()).unwrap();
     assert!(worker.control.ready.load(Ordering::Acquire));
     assert_eq!(worker.control.command.load(Ordering::Acquire), PARKED);
     assert!(worker.control.core().is_none());
@@ -157,7 +157,7 @@ fn native_worker_prepares_before_activation_and_joins_on_initialization_cancel()
 ))]
 #[inline(never)]
 fn canonical_runtime_first() -> &'static dyn Platform {
-    crate::platform::PlatformInit::runtime(&crate::platform::NATIVE)
+    crate::platform::PlatformInit::runtime(crate::platform::native_init_for_tests())
 }
 #[cfg(any(
     target_os = "linux",
@@ -168,7 +168,7 @@ fn canonical_runtime_first() -> &'static dyn Platform {
 mod canonical_runtime_other_unit {
     #[inline(never)]
     pub(super) fn get() -> &'static dyn crate::platform::Platform {
-        crate::platform::PlatformInit::runtime(&crate::platform::NATIVE)
+        crate::platform::PlatformInit::runtime(crate::platform::native_init_for_tests())
     }
 }
 #[cfg(any(

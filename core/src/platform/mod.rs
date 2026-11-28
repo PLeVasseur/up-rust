@@ -49,6 +49,11 @@ pub mod mcu;
     up_rust_native32_model = "riscv32-sifive-e"
 ))]
 pub use mcu::Native;
+#[cfg(any(
+    up_rust_native32_model = "cortex-m7-an500",
+    up_rust_native32_model = "riscv32-sifive-e"
+))]
+pub(crate) use mcu::{handoff, lending, try_handoff, try_lending, NativeInit};
 // The MCU backend's decisions are pure functions; host test builds compile
 // them on their own, so that their unit tests run (lib-all).
 #[cfg(all(
@@ -65,18 +70,41 @@ use crate::platform::atomic::AtomicU32;
 
 #[cfg(any(target_os = "linux", check_linux_backend))]
 pub mod linux;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::native_init_for_tests;
 #[cfg(target_os = "linux")]
 pub use linux::Native;
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+pub(crate) use linux::NativeInit;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{handoff, lending, try_handoff, try_lending};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use macos::native_init_for_tests;
 #[cfg(target_os = "macos")]
 pub use macos::Native;
+#[cfg(all(target_os = "macos", target_pointer_width = "64"))]
+pub(crate) use macos::NativeInit;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{handoff, lending, try_handoff, try_lending};
 
 #[cfg(any(target_os = "nto", target_os = "qnx", check_qnx_backend))]
 pub mod qnx;
 #[cfg(any(target_os = "nto", target_os = "qnx"))]
 pub use qnx::Native;
+#[cfg(any(target_os = "nto", target_os = "qnx"))]
+pub(crate) use qnx::{handoff, lending, try_handoff, try_lending};
 
 /// A monotonic instant, in nanoseconds since an unspecified origin.
 ///

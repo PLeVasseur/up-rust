@@ -24,10 +24,16 @@ use crate::platform::atomic::AtomicU32;
 use core::ffi::{c_int, c_void};
 use core::num::NonZeroU64;
 
-use super::{
-    ClockError, Monotonic, MonotonicGuard, Platform, PlatformError, PlatformInit, PlatformOp,
-    WaitResult,
-};
+use super::{ClockError, Monotonic, MonotonicGuard, Platform, WaitResult};
+// `init`'s prefault body names these shared helpers through this module.
+use super::{aligned_bounds, page_mask, touch_pages};
+
+mod init;
+#[cfg(test)]
+pub(crate) use self::init::native_init_for_tests;
+#[cfg(target_pointer_width = "64")]
+pub(crate) use self::init::NativeInit;
+pub(crate) use self::init::{handoff, lending, try_handoff, try_lending};
 
 /// `OS_SYNC_WAIT_ON_ADDRESS_NONE` / `OS_SYNC_WAKE_BY_ADDRESS_NONE`: process-private.
 const SYNC_FLAGS_NONE: u32 = 0;
@@ -39,8 +45,6 @@ const CLOCK_UPTIME_RAW: u32 = 8;
 const CLOCK_REALTIME: u32 = 0;
 /// `ETIMEDOUT` on Darwin.
 const ETIMEDOUT: c_int = 60;
-/// `getentropy` refuses requests larger than this.
-const GETENTROPY_MAX: usize = 256;
 
 #[repr(C)]
 struct Timespec {
@@ -63,9 +67,6 @@ extern "C" {
     fn clock_gettime_nsec_np(clock_id: u32) -> u64;
     fn clock_gettime(clock_id: u32, tp: *mut Timespec) -> c_int;
     fn __error() -> *mut c_int;
-    fn getentropy(buf: *mut c_void, buflen: usize) -> c_int;
-    fn mlock(addr: *const c_void, len: usize) -> c_int;
-    fn getpagesize() -> c_int;
 }
 
 /// The native platform. Stateless: nothing to initialize, nothing to tear down.
@@ -74,9 +75,10 @@ pub struct Native;
 
 // One stored trait-object value, reused by setup, preparation and worker control.
 // Copying this reference preserves its data and metadata; independently coercing
-// Native at each call site would not guarantee equal vtable addresses. Native is
-// stateless, so every Native value uses this canonical runtime value. Equality is
-// request correlation only, never type/artifact/deployment authentication.
+// Native at each call site would not guarantee equal vtable addresses. Native and
+// `init::NativeInit` are stateless, and every value of either hands out this
+// canonical runtime value. Equality is request correlation only, never
+// type/artifact/deployment authentication.
 static RUNTIME: &dyn Platform = &Native;
 
 // The one guard over this backend's CLOCK_UPTIME_RAW. `const`-initialized: no
@@ -265,53 +267,6 @@ impl Platform for Native {
     /// This backend's one static guard: every native read in the process shares its mark.
     fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
         Some(&GUARD)
-    }
-}
-
-impl PlatformInit for Native {
-    #[cfg(target_pointer_width = "64")]
-    fn prepare_deadline_service(
-        &'static self,
-        memory: &crate::memory::StartupMemory,
-        request: crate::transport::DeadlineServiceRequest,
-    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError>
-    {
-        crate::transport::PreparedDeadlineService::prepare_native(memory, self, request)
-    }
-
-    fn entropy(&self, out: &mut [u8]) -> Result<(), PlatformError> {
-        for chunk in out.chunks_mut(GETENTROPY_MAX) {
-            // SAFETY: `chunk` is writable and at most GETENTROPY_MAX bytes.
-            if unsafe { getentropy(chunk.as_mut_ptr().cast(), chunk.len()) } != 0 {
-                return Err(PlatformError {
-                    op: PlatformOp::Entropy,
-                    code: errno(),
-                });
-            }
-        }
-        Ok(())
-    }
-
-    unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError> {
-        // SAFETY: plain libSystem call.
-        let page = unsafe { getpagesize() };
-        let mask = super::page_mask(usize::try_from(page).unwrap_or(0))?;
-        let (start, end, aligned_end) = super::aligned_bounds(ptr, len, mask)?;
-        // SAFETY: the caller promised the range is writable and owned.
-        unsafe { super::touch_pages(ptr as usize, end, mask.wrapping_add(1))? };
-        // SAFETY: `start..aligned_end` covers only pages the caller owns or shares
-        // with its own static storage; `mlock` does not write to it.
-        if unsafe { mlock(start as *const c_void, aligned_end.wrapping_sub(start)) } != 0 {
-            return Err(PlatformError {
-                op: PlatformOp::Prefault,
-                code: errno(),
-            });
-        }
-        Ok(())
-    }
-
-    fn runtime(&'static self) -> &'static dyn Platform {
-        RUNTIME
     }
 }
 

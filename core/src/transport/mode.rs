@@ -2800,7 +2800,7 @@ impl TransportSetup {
         S: BindingSetup,
         S::Running: LendingRuntime,
     {
-        Self::lending_on(memory, &crate::platform::NATIVE, binding)
+        crate::platform::lending(memory, binding)
     }
 
     /// As [`Self::lending_in`], but every refusal returns the binding
@@ -2821,7 +2821,7 @@ impl TransportSetup {
         S: BindingSetup,
         S::Running: LendingRuntime,
     {
-        Self::try_lending_on(memory, &crate::platform::NATIVE, binding)
+        crate::platform::try_lending(memory, binding)
     }
 
     /// Wraps a handoff binding in startup memory on the native platform.
@@ -2841,7 +2841,7 @@ impl TransportSetup {
         S: BindingSetup,
         S::Running: HandoffRuntime,
     {
-        Self::handoff_on(memory, &crate::platform::NATIVE, binding)
+        crate::platform::handoff(memory, binding)
     }
 
     /// As [`Self::handoff_in`], but every refusal returns the binding
@@ -2862,7 +2862,7 @@ impl TransportSetup {
         S: BindingSetup,
         S::Running: HandoffRuntime,
     {
-        Self::try_handoff_on(memory, &crate::platform::NATIVE, binding)
+        crate::platform::try_handoff(memory, binding)
     }
 
     /// Reserves, before any binding is taken, every slot a setup places: the

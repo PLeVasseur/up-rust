@@ -501,7 +501,7 @@ mod native;
 )]
 pub(crate) fn prepare(
     memory: &crate::memory::StartupMemory,
-    native: &'static crate::platform::Native,
+    native: &'static crate::platform::NativeInit,
     _signal: &'static crate::signal::Signal,
 ) -> Result<Worker, crate::transport::error::StartupError> {
     native::prepare(memory, native).map(Worker::Pthread)
@@ -517,7 +517,7 @@ mod tests;
 ))]
 pub(crate) fn prepare(
     memory: &crate::memory::StartupMemory,
-    native: &'static crate::platform::Native,
+    native: &'static crate::platform::NativeInit,
     signal: &'static crate::signal::Signal,
 ) -> Result<Worker, crate::transport::error::StartupError> {
     super::mcu::service::prepare(memory, native, signal).map(Worker::Mcu)

@@ -170,7 +170,7 @@ fn wait_credit(observed: &Observed, wanted: u32) -> Result<(), u32> {
 // bound; these attributes are not a stack-size proof.
 #[inline(never)]
 fn make_setup(memory: &crate::memory::StartupMemory) -> Result<TransportSetup, u32> {
-    TransportSetup::handoff_on(memory, &NATIVE, NullBinding).map_err(|_| 21_u32)
+    TransportSetup::handoff_in(memory, NullBinding).map_err(|_| 21_u32)
 }
 
 #[inline(never)]
@@ -178,7 +178,7 @@ fn make_worker(
     memory: &crate::memory::StartupMemory,
     setup: &TransportSetup,
 ) -> Result<crate::platform::mcu::service::Worker, u32> {
-    crate::platform::mcu::service::prepare(memory, &NATIVE, &setup.shared.deadline_signal)
+    crate::platform::mcu::prepare_control_worker(memory, &setup.shared.deadline_signal)
         .map_err(|_| 22_u32)
 }
 

@@ -30,19 +30,18 @@
 
 use crate::platform::atomic::{AtomicU32, Ordering};
 use core::cell::UnsafeCell;
-use core::ffi::{c_int, c_long, c_void};
+use core::ffi::c_int;
 
-use super::{
-    ClockError, Monotonic, MonotonicGuard, Platform, PlatformError, PlatformInit, PlatformOp,
-    WaitResult,
-};
+use super::{ClockError, Monotonic, MonotonicGuard, Platform, WaitResult};
+
+mod init;
+#[cfg(any(target_os = "nto", target_os = "qnx"))]
+pub(crate) use self::init::{handoff, lending, try_handoff, try_lending};
 
 const CLOCK_REALTIME: c_int = 0;
 const CLOCK_MONOTONIC: c_int = 2;
 const ETIMEDOUT: c_int = 260;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
-const SC_PAGESIZE: c_int = 11;
-const O_RDONLY: c_int = 0;
 
 #[repr(C)]
 struct Timespec {
@@ -92,11 +91,6 @@ extern "C" {
     fn pthread_cond_signal(cond: *mut SyncT) -> c_int;
     fn pthread_cond_broadcast(cond: *mut SyncT) -> c_int;
     fn __get_errno_ptr() -> *mut c_int;
-    fn open(path: *const u8, flags: c_int, ...) -> c_int;
-    fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
-    fn close(fd: c_int) -> c_int;
-    fn mlock(addr: *const c_void, len: usize) -> c_int;
-    fn sysconf(name: c_int) -> c_long;
 }
 
 struct Bucket {
@@ -249,74 +243,5 @@ impl Platform for Native {
     /// This backend's one static guard: every native read in the process shares its mark.
     fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
         Some(&GUARD)
-    }
-}
-
-impl PlatformInit for Native {
-    fn entropy(&self, out: &mut [u8]) -> Result<(), PlatformError> {
-        let failed = |code| PlatformError {
-            op: PlatformOp::Entropy,
-            code,
-        };
-        // SAFETY: the path is a valid NUL-terminated string.
-        let fd = unsafe { open(c"/dev/urandom".as_ptr().cast(), O_RDONLY) };
-        if fd < 0 {
-            return Err(failed(errno()));
-        }
-        let mut filled = 0_usize;
-        while filled < out.len() {
-            let rest = out.get_mut(filled..).ok_or(failed(0))?;
-            // SAFETY: `rest` is writable for `rest.len()` bytes.
-            let got = unsafe { read(fd, rest.as_mut_ptr().cast(), rest.len()) };
-            if got <= 0 {
-                let code = errno();
-                // SAFETY: `fd` is an open descriptor owned here.
-                unsafe { close(fd) };
-                return Err(failed(code));
-            }
-            filled = filled.wrapping_add(got.unsigned_abs());
-        }
-        // SAFETY: `fd` is an open descriptor owned here.
-        unsafe { close(fd) };
-        Ok(())
-    }
-
-    unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError> {
-        // SAFETY: plain libc call.
-        let page = unsafe { sysconf(SC_PAGESIZE) };
-        let page = usize::try_from(page).unwrap_or(0);
-        let invalid = PlatformError {
-            op: PlatformOp::InvalidArgument,
-            code: 0,
-        };
-        if page == 0 || !page.is_power_of_two() {
-            return Err(invalid);
-        }
-        let mask = page.wrapping_sub(1);
-        let start = (ptr as usize) & !mask;
-        let end = (ptr as usize).checked_add(len).ok_or(invalid)?;
-        let aligned_end = end.checked_add(mask).ok_or(invalid)? & !mask;
-        let mut cursor = ptr as usize;
-        while cursor < end {
-            // SAFETY: `cursor` stays in the caller's writable range.
-            unsafe { core::ptr::write_volatile(cursor as *mut u8, 0) };
-            cursor = cursor.checked_add(page).ok_or(invalid)?;
-        }
-        if len != 0 {
-            // SAFETY: `end - 1` is inside the range because `len != 0`.
-            unsafe { core::ptr::write_volatile(end.wrapping_sub(1) as *mut u8, 0) };
-        }
-        // SAFETY: the range covers pages the caller owns or shares with its static storage.
-        if unsafe { mlock(start as *const c_void, aligned_end.wrapping_sub(start)) } != 0 {
-            return Err(PlatformError {
-                op: PlatformOp::Prefault,
-                code: errno(),
-            });
-        }
-        Ok(())
-    }
-
-    fn runtime(&'static self) -> &'static dyn Platform {
-        self
     }
 }

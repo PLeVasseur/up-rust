@@ -5,10 +5,7 @@
 
 use super::atomic::AtomicU32;
 use super::exclusion::Exclusion;
-use super::{
-    ClockError, Monotonic, MonotonicGuard, Platform, PlatformError, PlatformInit, PlatformOp,
-    WaitResult,
-};
+use super::{ClockError, Monotonic, MonotonicGuard, Platform, WaitResult};
 use core::cell::UnsafeCell;
 mod decision;
 #[cfg(up_rust_native32_model = "cortex-m7-an500")]
@@ -17,6 +14,10 @@ mod device;
 #[cfg(up_rust_native32_model = "riscv32-sifive-e")]
 #[path = "mcu/rv32.rs"]
 mod device;
+mod init;
+#[cfg(up_rust_mcu_service_control)]
+pub(crate) use self::init::prepare_control_worker;
+pub(crate) use self::init::{handoff, lending, try_handoff, try_lending, NativeInit};
 pub(crate) mod service;
 mod wait;
 
@@ -227,50 +228,6 @@ impl Platform for Native {
     /// This backend's one static guard: every native read in the image shares its mark.
     fn monotonic_guard(&self) -> Option<&MonotonicGuard> {
         Some(&GUARD)
-    }
-}
-impl PlatformInit for Native {
-    fn runtime(&'static self) -> &'static dyn Platform {
-        RUNTIME
-    }
-    fn entropy(&self, out: &mut [u8]) -> Result<(), PlatformError> {
-        let error = PlatformError {
-            op: PlatformOp::Entropy,
-            code: 0,
-        };
-        // SAFETY: bounded slice copying and checked cursor arithmetic only;
-        // caller's exclusive slice cannot alias this private BOOT storage.
-        // No reference to the private state or seed cursor escapes the interval.
-        unsafe {
-            BOOT.with(|s| {
-                let bytes = s.resources.ok_or(error)?.entropy;
-                let end = s.entropy_used.checked_add(out.len()).ok_or(error)?;
-                let source = bytes.get(s.entropy_used..end).ok_or(error)?;
-                out.copy_from_slice(source);
-                s.entropy_used = end;
-                Ok(())
-            })
-        }
-    }
-    /// Resident-RAM images require no OS prefault operation. The trait's caller
-    /// extent/provenance contract is retained; this backend dereferences nothing.
-    unsafe fn prefault(&self, _: *mut u8, _: usize) -> Result<(), PlatformError> {
-        if ready() {
-            Ok(())
-        } else {
-            Err(PlatformError {
-                op: PlatformOp::Prefault,
-                code: 0,
-            })
-        }
-    }
-    fn prepare_deadline_service(
-        &'static self,
-        memory: &crate::memory::StartupMemory,
-        request: crate::transport::DeadlineServiceRequest,
-    ) -> Result<crate::transport::PreparedDeadlineService, crate::transport::error::StartupError>
-    {
-        crate::transport::PreparedDeadlineService::prepare_native(memory, self, request)
     }
 }
 

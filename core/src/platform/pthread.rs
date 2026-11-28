@@ -10,7 +10,7 @@ use super::{
 };
 use crate::memory::StartupMemory;
 use crate::platform::atomic::Ordering;
-use crate::platform::{MonotonicGuard, Native, Platform, PlatformInit};
+use crate::platform::{MonotonicGuard, NativeInit, Platform, PlatformInit};
 use crate::transport::error::StartupError;
 use crate::transport::{DeadlineServiceEntry, TimingGap};
 use core::ffi::{c_int, c_long, c_void};
@@ -190,7 +190,8 @@ fn with_join_cleanup(error: StartupError, code: i32) -> StartupError {
 /// # Safety-usable invariant
 /// Success returns the unique join capability for an already-created, parked
 /// thread. Its stack/control are permanent disjoint StartupMemory reservations;
-/// only this SDK's Native platform and worker_entry execute before activation.
+/// only this SDK's NativeInit, the Native runtime face it hands out, and
+/// worker_entry execute before activation.
 /// Failure never exposes an uninitialized handle or a shorter-lived pointer.
 #[allow(
     clippy::result_large_err,
@@ -198,7 +199,7 @@ fn with_join_cleanup(error: StartupError, code: i32) -> StartupError {
 )]
 pub(crate) fn prepare(
     memory: &StartupMemory,
-    native: &'static Native,
+    native: &'static NativeInit,
 ) -> Result<Worker, StartupError> {
     let mut attributes = Attributes::new(memory)?;
     let result = prepare_with_attributes(memory, native, &mut attributes);
@@ -223,7 +224,7 @@ pub(crate) fn prepare(
 )]
 fn prepare_with_attributes(
     memory: &StartupMemory,
-    native: &'static Native,
+    native: &'static NativeInit,
     attributes: &mut Attributes,
 ) -> Result<Worker, StartupError> {
     if !attributes.initialized {
@@ -254,8 +255,9 @@ fn prepare_with_attributes(
     // once created. No Rust reference aliases any worker stack frame.
     // SAFETY: aligned_bytes supplies unique, live, writable permanent bytes for
     // stack_bytes, with no objects/references yet placed there. The last use of
-    // stack precedes prefault. Native prefault overwrites/locks this reservation;
-    // it is initialization-only and cannot shorten its lifetime on failure.
+    // stack precedes prefault. NativeInit's prefault overwrites/locks this
+    // reservation; it is initialization-only and cannot shorten its lifetime on
+    // failure.
     if let Err(error) = unsafe { native.prefault(stack_ptr, stack_bytes) } {
         return Err(failure("worker stack prefault", error.code));
     }
@@ -310,8 +312,9 @@ fn prepare_with_attributes(
     // The readiness wait reads through the backend's shared guard (every
     // shipped backend gives one), else one of this wait's own.
     let own_guard = MonotonicGuard::new();
-    let guard = native.monotonic_guard().unwrap_or(&own_guard);
-    ready_or_refused(&mut worker, native, guard)?;
+    let platform = native.runtime();
+    let guard = platform.monotonic_guard().unwrap_or(&own_guard);
+    ready_or_refused(&mut worker, platform, guard)?;
     let code = control.init_error.load(Ordering::Relaxed);
     if code != 0 {
         let cleanup = match worker.cancel() {
@@ -408,9 +411,10 @@ unsafe extern "C" fn worker_entry(arg: *mut c_void) -> *mut c_void {
         .store(parameter.priority, Ordering::Relaxed);
     control.init_error.store(code, Ordering::Relaxed);
     // Touch this actual worker's clocks, untimed/timed wait, wakes and errno
-    // before readiness. Preparation only admits Native, so no caller callback
-    // participates. The helper does not prove every error/loader/TLS path warm;
-    // runtime resource qualification remains a separate obligation.
+    // before readiness. Preparation only admits NativeInit, whose runtime face
+    // is Native, so no caller callback participates. The helper does not prove
+    // every error/loader/TLS path warm; runtime resource qualification remains
+    // a separate obligation.
     crate::platform::NATIVE.prepare_worker_thread();
     #[cfg(test)]
     control.heap.calibrated.store(

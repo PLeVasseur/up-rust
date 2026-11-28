@@ -99,7 +99,7 @@ fn wait_for_credit(route: &ObservedRoute, expected: u32) {
 fn native_worker_counts_rearms_and_counts_without_application_service() {
     static REGION: StartupRegion<{ 16 * 1024 * 1024 }> = StartupRegion::new();
     let memory = REGION.claim().unwrap();
-    let mut worker = native::prepare(&memory, &NATIVE).unwrap();
+    let mut worker = native::prepare(&memory, crate::platform::native_init_for_tests()).unwrap();
     assert!(worker.control.heap.calibrated.load(Ordering::Relaxed));
     assert!(worker.control.core().is_none());
 

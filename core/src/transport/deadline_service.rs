@@ -92,13 +92,14 @@ impl PreparedDeadlineService {
     ))]
     pub(crate) fn prepare_native(
         memory: &StartupMemory,
-        native: &'static crate::platform::Native,
+        native: &'static crate::platform::NativeInit,
         request: DeadlineServiceRequest,
     ) -> Result<Self, StartupError> {
         // Correlation only: the independent deployment observer must authenticate
         // the actual platform/artifacts. No safe trait string establishes that.
-        // Native::runtime copies its one SDK-owned canonical trait-object value;
-        // setup and worker control use that same value, not fresh coercions.
+        // NativeInit::runtime copies its backend's one SDK-owned canonical
+        // trait-object value; setup and worker control use that same value, not
+        // fresh coercions.
         if !core::ptr::eq(request.shared.platform, native.runtime()) {
             return Err(timing::startup_error(TimingGap::WorkerRequestMismatch));
         }

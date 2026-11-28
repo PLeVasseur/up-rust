@@ -1,7 +1,8 @@
 //! Permanent MCU worker registrations. No runtime allocation or list removal.
-use super::{decision, device, Exclusion, Masked, Native, Platform, PlatformInit};
+use super::{decision, device, Exclusion, Masked, NativeInit, Platform};
 use crate::platform::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use crate::platform::prepared::WorkerObservation;
+use crate::platform::PlatformInit;
 use crate::transport::deadline_service;
 use crate::transport::error::StartupError;
 use crate::transport::mode::RuntimeCore;
@@ -131,7 +132,7 @@ impl Drop for Worker {
 
 pub(crate) fn prepare(
     memory: &crate::memory::StartupMemory,
-    native: &'static Native,
+    native: &'static NativeInit,
     signal: &'static crate::signal::Signal,
 ) -> Result<Worker, StartupError> {
     if !super::ready() {
