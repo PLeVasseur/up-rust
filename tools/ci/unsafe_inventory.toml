@@ -373,32 +373,32 @@ text = "unsafe { syscall(SYS_FUTEX, word_ptr(word), FUTEX_WAKE|FUTEX_PRIVATE_FLA
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/linux.rs"
-item = "impl PlatformInit for Native"
+file = "core/src/platform/linux/init.rs"
+item = "impl PlatformInit for NativeInit"
 text = "unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError>"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/linux.rs"
-item = "impl PlatformInit for Native::entropy"
+file = "core/src/platform/linux/init.rs"
+item = "impl PlatformInit for NativeInit::entropy"
 text = "unsafe { getrandom(chunk.as_mut_ptr().cast(), chunk.len(), 0) }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/linux.rs"
-item = "impl PlatformInit for Native::prefault"
+file = "core/src/platform/linux/init.rs"
+item = "impl PlatformInit for NativeInit::prefault"
 text = "unsafe { mlock(start as *const c_void, aligned_end.wrapping_sub(start)) }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/linux.rs"
-item = "impl PlatformInit for Native::prefault"
+file = "core/src/platform/linux/init.rs"
+item = "impl PlatformInit for NativeInit::prefault"
 text = "unsafe { super::touch_pages(ptr as usize, end, mask.wrapping_add(1))? }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/linux.rs"
-item = "impl PlatformInit for Native::prefault"
+file = "core/src/platform/linux/init.rs"
+item = "impl PlatformInit for NativeInit::prefault"
 text = "unsafe { sysconf(SC_PAGESIZE) }"
 reason = "row:platform"
 
@@ -451,32 +451,32 @@ text = "unsafe { os_sync_wake_by_address_any(word_ptr(word), 4, SYNC_FLAGS_NONE)
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/macos.rs"
-item = "impl PlatformInit for Native"
+file = "core/src/platform/macos/init.rs"
+item = "impl PlatformInit for NativeInit"
 text = "unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError>"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/macos.rs"
-item = "impl PlatformInit for Native::entropy"
+file = "core/src/platform/macos/init.rs"
+item = "impl PlatformInit for NativeInit::entropy"
 text = "unsafe { getentropy(chunk.as_mut_ptr().cast(), chunk.len()) }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/macos.rs"
-item = "impl PlatformInit for Native::prefault"
+file = "core/src/platform/macos/init.rs"
+item = "impl PlatformInit for NativeInit::prefault"
 text = "unsafe { getpagesize() }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/macos.rs"
-item = "impl PlatformInit for Native::prefault"
+file = "core/src/platform/macos/init.rs"
+item = "impl PlatformInit for NativeInit::prefault"
 text = "unsafe { mlock(start as *const c_void, aligned_end.wrapping_sub(start)) }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/macos.rs"
-item = "impl PlatformInit for Native::prefault"
+file = "core/src/platform/macos/init.rs"
+item = "impl PlatformInit for NativeInit::prefault"
 text = "unsafe { super::touch_pages(ptr as usize, end, mask.wrapping_add(1))? }"
 reason = "row:platform"
 
@@ -559,51 +559,51 @@ text = "unsafe { pthread_mutex_lock(bucket.mutex.get()); pthread_cond_signal(buc
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/qnx.rs"
-item = "impl PlatformInit for Native"
+file = "core/src/platform/qnx/init.rs"
+item = "impl PlatformInit for NativeInit"
 text = "unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError>"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/qnx.rs"
-item = "impl PlatformInit for Native::entropy"
+file = "core/src/platform/qnx/init.rs"
+item = "impl PlatformInit for NativeInit::entropy"
 text = "unsafe { close(fd) }"
 count = 2
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/qnx.rs"
-item = "impl PlatformInit for Native::entropy"
+file = "core/src/platform/qnx/init.rs"
+item = "impl PlatformInit for NativeInit::entropy"
 text = "unsafe { open(c\"/dev/urandom\".as_ptr().cast(), O_RDONLY) }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/qnx.rs"
-item = "impl PlatformInit for Native::entropy"
+file = "core/src/platform/qnx/init.rs"
+item = "impl PlatformInit for NativeInit::entropy"
 text = "unsafe { read(fd, rest.as_mut_ptr().cast(), rest.len()) }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/qnx.rs"
-item = "impl PlatformInit for Native::prefault"
+file = "core/src/platform/qnx/init.rs"
+item = "impl PlatformInit for NativeInit::prefault"
 text = "unsafe { core::ptr::write_volatile(cursor as *mut u8, 0) }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/qnx.rs"
-item = "impl PlatformInit for Native::prefault"
+file = "core/src/platform/qnx/init.rs"
+item = "impl PlatformInit for NativeInit::prefault"
 text = "unsafe { core::ptr::write_volatile(end.wrapping_sub(1) as *mut u8, 0) }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/qnx.rs"
-item = "impl PlatformInit for Native::prefault"
+file = "core/src/platform/qnx/init.rs"
+item = "impl PlatformInit for NativeInit::prefault"
 text = "unsafe { mlock(start as *const c_void, aligned_end.wrapping_sub(start)) }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/qnx.rs"
-item = "impl PlatformInit for Native::prefault"
+file = "core/src/platform/qnx/init.rs"
+item = "impl PlatformInit for NativeInit::prefault"
 text = "unsafe { sysconf(SC_PAGESIZE) }"
 reason = "row:platform"
 
@@ -1552,15 +1552,27 @@ text = "unsafe { std::ptr::read(&memory) }"
 reason = "test-only: StartupMemory tests: a placement through a surviving handle, and a region read back"
 
 [[site]]
-file = "core/tests/platform_signal.rs"
-item = "prefault_refuses_an_impossible_range"
-text = "unsafe { Native.prefault(usize::MAX as *mut u8, 64) }"
+file = "core/src/platform/linux/init.rs"
+item = "tests::prefault_refuses_an_impossible_range"
+text = "unsafe { NATIVE_INIT.prefault(usize::MAX as *mut u8, 64) }"
 reason = "test-only: prefault contract tests on the real platform"
 
 [[site]]
-file = "core/tests/platform_signal.rs"
-item = "prefault_touches_and_locks_a_small_region"
-text = "unsafe { Native.prefault(pages.as_mut_ptr(), pages.len()) }"
+file = "core/src/platform/macos/init.rs"
+item = "tests::prefault_refuses_an_impossible_range"
+text = "unsafe { NATIVE_INIT.prefault(usize::MAX as *mut u8, 64) }"
+reason = "test-only: prefault contract tests on the real platform"
+
+[[site]]
+file = "core/src/platform/linux/init.rs"
+item = "tests::prefault_touches_and_locks_a_small_region"
+text = "unsafe { NATIVE_INIT.prefault(pages.as_mut_ptr(), pages.len()) }"
+reason = "test-only: prefault contract tests on the real platform"
+
+[[site]]
+file = "core/src/platform/macos/init.rs"
+item = "tests::prefault_touches_and_locks_a_small_region"
+text = "unsafe { NATIVE_INIT.prefault(pages.as_mut_ptr(), pages.len()) }"
 reason = "test-only: prefault contract tests on the real platform"
 
 [[site]]
