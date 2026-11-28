@@ -225,7 +225,7 @@ impl Platform for Native {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::{read_clock, read_monotonic, Native, CLOCK_MONOTONIC};
+    use super::{native_init_for_tests, read_clock, read_monotonic, Native, CLOCK_MONOTONIC};
     use crate::platform::{ClockError, MonotonicGuard, Platform, PlatformInit, NATIVE};
     use core::ffi::c_int;
 
@@ -272,5 +272,6 @@ mod tests {
         // Another Native value, and the runtime face handed to runtime code.
         assert!(same(Native.monotonic_guard()));
         assert!(same(NATIVE.runtime().monotonic_guard()));
+        assert!(same(native_init_for_tests().runtime().monotonic_guard()));
     }
 }

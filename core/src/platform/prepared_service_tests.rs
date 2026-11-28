@@ -103,7 +103,7 @@ fn native_worker_counts_rearms_and_counts_without_application_service() {
     assert!(worker.control.heap.calibrated.load(Ordering::Relaxed));
     assert!(worker.control.core().is_none());
 
-    let setup = TransportSetup::handoff_on(&memory, &NATIVE, NullHandoff).unwrap();
+    let setup = TransportSetup::handoff_in(&memory, NullHandoff).unwrap();
     let subscriber = Subscriber::<u32>::on(&setup, TestUri(1).get_resource_uri(0x8001))
         .wire(TestWire { fail_encode: false })
         .build()

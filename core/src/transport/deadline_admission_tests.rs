@@ -184,10 +184,8 @@ fn native_prepared_request_substitution_is_refused_before_arm() {
     use crate::platform::PlatformInit;
     static REGION: StartupRegion<{ 16 * 1024 * 1024 }> = StartupRegion::new();
     let memory = REGION.claim().unwrap();
-    let first_setup =
-        TransportSetup::handoff_on(&memory, &crate::platform::NATIVE, NullHandoff).unwrap();
-    let other_setup =
-        TransportSetup::handoff_on(&memory, &crate::platform::NATIVE, NullHandoff).unwrap();
+    let first_setup = TransportSetup::handoff_in(&memory, NullHandoff).unwrap();
+    let other_setup = TransportSetup::handoff_in(&memory, NullHandoff).unwrap();
     let first = DeadlineServiceRequest {
         shared: first_setup.shared(),
         ..request(&memory)
@@ -196,7 +194,7 @@ fn native_prepared_request_substitution_is_refused_before_arm() {
         shared: other_setup.shared(),
         ..first
     };
-    let mut prepared = crate::platform::NATIVE
+    let mut prepared = crate::platform::native_init_for_tests()
         .prepare_deadline_service(&memory, first)
         .unwrap();
     assert_eq!(

@@ -272,7 +272,10 @@ impl Platform for Native {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_clock, read_monotonic, timed_wait, Native, TimedWait, CLOCK_UPTIME_RAW};
+    use super::{
+        native_init_for_tests, read_clock, read_monotonic, timed_wait, Native, TimedWait,
+        CLOCK_UPTIME_RAW,
+    };
     use crate::platform::atomic::AtomicU32;
     use crate::platform::{
         monotonic_from_timespec, ClockError, Monotonic, MonotonicGuard, Platform, PlatformInit,
@@ -344,6 +347,7 @@ mod tests {
         // Another Native value, and the runtime face handed to runtime code.
         assert!(same(Native.monotonic_guard()));
         assert!(same(NATIVE.runtime().monotonic_guard()));
+        assert!(same(native_init_for_tests().runtime().monotonic_guard()));
     }
 
     /// The timed wait's decision before this change, from a reading:

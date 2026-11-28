@@ -269,7 +269,6 @@ mod fixture_arena_model {
     extern crate std;
     use crate::communication::two_mode::Subscriber;
     use crate::memory::StartupRegion;
-    use crate::platform::NATIVE;
     use crate::transport::binding::{
         BindingRefusal, BindingSetup, Capabilities, HandoffRuntime, OutgoingFrame, PreparedRoute,
         RouteDeclaration, RouteKind,
@@ -400,7 +399,7 @@ mod fixture_arena_model {
             );
             last = now;
         };
-        let setup = TransportSetup::handoff_on(&memory, &NATIVE, NullBinding).unwrap();
+        let setup = TransportSetup::handoff_in(&memory, NullBinding).unwrap();
         phase("handoff_on", &memory);
         // Same-shape stand-in for the MCU worker's permanent service Node.
         let _node = memory
@@ -458,7 +457,7 @@ mod fixture_arena_model {
         static REGION: StartupRegion<{ 1 << 16 }> = StartupRegion::new();
         placement_trace::start();
         let memory = REGION.claim().unwrap();
-        let setup = TransportSetup::handoff_on(&memory, &NATIVE, NullBinding).unwrap();
+        let setup = TransportSetup::handoff_in(&memory, NullBinding).unwrap();
         let _node = memory
             .place(core::mem::MaybeUninit::<[u64; 9]>::uninit())
             .unwrap();
