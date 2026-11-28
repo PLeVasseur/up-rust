@@ -108,10 +108,9 @@ fn read_clock(clock: u32) -> Option<Timespec> {
     };
     // SAFETY: `clock_gettime` requires a clock id and a pointer to writable
     // storage for one `timespec`, which it fills on success.
-    // - The clock id: `try_now` passes `CLOCK_UPTIME_RAW`, `<time.h>`'s id 8.
-    //   The test passes an id no clock has; for that, POSIX and Darwin define
-    //   a failed call (EINVAL) that writes nothing: a reported error, not
-    //   undefined behaviour.
+    // - The clock id: any value is acceptable. A clock id libSystem knows fills
+    //   `ts`; for any other value POSIX and Darwin define a failed call with
+    //   EINVAL, a reported error, not undefined behaviour.
     // - The storage: `&mut ts` points to a live, aligned, writable `Timespec`
     //   that outlives the call, and no other reference to it exists while the
     //   call runs. `Timespec` is this file's `#[repr(C)]` declaration of
