@@ -373,6 +373,13 @@ checks:
     timeout: 600
     completion: libtest
     command: [cargo, "+{toolchain}", test, --locked, -p, up-rust-core, --test, platform_signal]
+  # Startup memory: checked placement, refusals, region sources and sealing.
+  - name: core-startup-memory
+    group: tests
+    roles: [current, msrv]
+    timeout: 600
+    completion: libtest
+    command: [cargo, "+{toolchain}", test, --locked, -p, up-rust-core, --test, memory]
   # Differential tests of the hand-written URI and UUID parsers against the
   # libraries they replaced.
   - name: core-parser-differential
@@ -440,6 +447,13 @@ checks:
     timeout: 1200
     completion: libtest
     command: [cargo, "+{toolchain}", test, --locked, --all-features, --test, two_mode_release_order]
+  # Regression tests of the two-mode runtime, among them sealing of shared startup memory.
+  - name: two-mode-review-regressions
+    group: tests
+    roles: [current, msrv]
+    timeout: 1200
+    completion: libtest
+    command: [cargo, "+{toolchain}", test, --locked, --all-features, --test, two_mode_review_regressions]
   - name: two-mode-trybuild
     group: tests
     roles: [current, msrv]

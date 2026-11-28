@@ -233,6 +233,9 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/core-platform-contract.log" --timeout 600 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-core --test platform_signal
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
+  python3 tools/ci/run_check.py --log "$log_root/core-startup-memory.log" --timeout 600 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-core --test memory
+fi
+if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/core-parser-differential.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test core_parser_differential
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
@@ -261,6 +264,9 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-release-order.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_release_order
+fi
+if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-review-regressions.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_review_regressions
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-trybuild.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_trybuild
@@ -494,6 +500,9 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
   python3 tools/ci/run_check.py --log "$log_root/core-platform-contract.log" --timeout 600 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-core --test platform_signal
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
+  python3 tools/ci/run_check.py --log "$log_root/core-startup-memory.log" --timeout 600 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-core --test memory
+fi
+if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/core-parser-differential.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test core_parser_differential
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
@@ -522,6 +531,9 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-release-order.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_release_order
+fi
+if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-review-regressions.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_review_regressions
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-trybuild.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_trybuild
