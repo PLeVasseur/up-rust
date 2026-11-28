@@ -2,21 +2,26 @@
 //! start read (`RpcClient::reserve`), a poll's read, a service pass's read
 //! for the call's route, and a response's acceptance-event read
 //! (`CallTable::begin_delivery`, on its copied and retained paths). Each read
-//! goes through `call_clock`, or, for the pass, through the same guard.
+//! goes through `call_clock`, or, for the pass, through the same guard. Two
+//! more tests keep a call pending while a read of the same clock by another
+//! reader fails.
 //!
 //! Every test but `a_failed_acceptance_read_ends_a_call_only_on_its_full_identity`,
 //! which works on a call table alone, builds a real RPC client on a transport
 //! over its own `FaultPlatform` and `NullHandoff` (which carries no frame), and
-//! enters runtime mode. A response is a whole frame built here with the call's own
-//! request ID, read from its slot, and is delivered through the route itself
-//! (the route's own pass) or through `RuntimePort` (a shared pass).
-//! `fail_monotonic(n)` fails the next `n` calls of `try_now`, which each
-//! guarded read makes once; a test that fails a single read says why that read
-//! is the first on its path. Nothing here runs the deadline worker.
+//! enters runtime mode. The two tests of a failed read taken by another reader
+//! build a second such transport over the same `FaultPlatform`, whose
+//! platform guard both transports share. A response is a whole frame built
+//! here with the call's own request ID, read from its slot, and is delivered
+//! through the route itself (the route's own pass) or through `RuntimePort` (a
+//! shared pass). `fail_monotonic(n)` fails the next `n` calls of `try_now`,
+//! which each guarded read makes once; a test that fails a single read says
+//! why that read is the first on its path. Nothing here runs the deadline
+//! worker.
 //!
-//! What these tests do not show: a call pending across a failed read that it
-//! did not take itself; a comparison of a good reading with a call's deadline
-//! at the acceptance event (no such comparison is made).
+//! What these tests do not show: a failed read taken by another reader other
+//! than another transport's runtime wait; a comparison of a good reading with
+//! a call's deadline at the acceptance event (no such comparison is made).
 
 #![allow(
     clippy::unwrap_used,
@@ -33,6 +38,7 @@ use crate::communication::LocalUriProvider;
 use crate::frame::header::{write_header, TxHeaderParts};
 use crate::memory::{StartupMemory, StartupRegion};
 use crate::platform::fault::{FaultPlatform, UNTIL_CLEARED};
+use crate::platform::{MonotonicGuard, Platform};
 use crate::transport::binding::{InboundRoute, PeerRef, ReplyToken, RuntimePort};
 use crate::transport::deadline_service::service_pass;
 use crate::transport::tests::{NullHandoff, StaticFrame, TestUri, TestWire, ENCODING};
@@ -56,6 +62,12 @@ const TTL: Duration = Duration::from_millis(10);
 const RESPONSES: InboundRoute = InboundRoute(0);
 /// The subscriber of `a_ttl_zero_frame_is_accepted_while_the_clock_fails`.
 const SUBSCRIBED: InboundRoute = InboundRoute(1);
+/// The failed reads armed for a failure that another reader sees: more than
+/// any of those tests takes, so that the reads left over can be counted.
+const WINDOW: u32 = 8;
+/// What a guarded read gives while `fail_monotonic` fails it.
+const READ_FAILED: crate::platform::ClockFailure =
+    crate::platform::ClockFailure::Read(crate::platform::ClockError::Os { code: -1 });
 
 /// A transport over `clock` with one RPC client (`max_in_flight` calls) and,
 /// with `subscriber`, one subscriber, in runtime mode.
@@ -600,4 +612,128 @@ fn with_a_clock_that_always_reads_rpc_outcomes_are_unchanged() {
     );
     assert_eq!(f.client.response_counters().refused, refused + 1);
     assert!(matches!(take(&mut by_pass), Err(CallError::TimedOut)));
+}
+
+/// The call's transport and a second transport, both over `clock`, whose
+/// platform guard is `guard`: each reads the clock through that one guard.
+fn on_one_guard(
+    clock: &'static FaultPlatform,
+    guard: &'static MonotonicGuard,
+    regions: [&'static StartupRegion<REGION>; 2],
+) -> (Rpc, Rpc) {
+    let f = rpc(clock, regions[0], 1, false);
+    let other = rpc(clock, regions[1], 1, false);
+    for runtime in [&f.runtime, &other.runtime] {
+        assert!(
+            core::ptr::eq(runtime.core.shared.clock_guard(), guard),
+            "each transport reads through the platform's guard"
+        );
+    }
+    (f, other)
+}
+
+/// How many of the failed reads armed with `fail_monotonic(WINDOW)` are left.
+/// It reads the clock directly (`try_now`, through no guard) until a read
+/// succeeds, at most `WINDOW + 1` times, so afterwards no failure is armed
+/// and the clock reads again.
+fn failed_reads_left(clock: &FaultPlatform) -> u32 {
+    let left = (0..=WINDOW)
+        .take_while(|_| clock.try_now().is_err())
+        .count();
+    u32::try_from(left).unwrap()
+}
+
+/// A failed read of the clock taken by another reader does not end a pending
+/// call, and the call's response, once the clock reads again, completes it.
+/// The call is ARMED on one transport. The other reader is the runtime wait
+/// (`wait_checked`) of a second transport over the same platform. It shares
+/// the call's guard because both transports take the platform's guard, one
+/// static guard for the clock, as a shipped native backend gives. (The call's
+/// own transport's wait is not used: its service pass reads the clock for the
+/// call's route, on the call's behalf.) While the clock fails, that wait's
+/// first read fails and the wait returns the failure. The clock then
+/// recovers, and the response, delivered through the route's own pass and
+/// accepted on a good read, completes the call with its value.
+///
+/// That the call made no read while the clock failed: `WINDOW` failed reads
+/// are armed, and exactly one of them is used before the clock recovers. The
+/// wait returned a read's failure, which only a read of its own gives, so
+/// that one read was the wait's and none was the call's. The call's state
+/// word is also unchanged.
+///
+/// The response is accepted on a good reading of the call's deadline clock,
+/// and that reading is not compared with the call's deadline. So the response
+/// here arrives before that deadline (the clock does not move): this test
+/// does not show what a response accepted after the deadline does.
+#[test]
+fn a_call_pending_across_another_readers_failed_read_completes_on_its_response() {
+    static GUARD: MonotonicGuard = MonotonicGuard::new();
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS).with_shared_guard(&GUARD);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    static OTHER: StartupRegion<REGION> = StartupRegion::new();
+    let (f, other) = on_one_guard(&CLOCK, &GUARD, [&MEMORY, &OTHER]);
+    let mut call = f.client.invoke(&1).unwrap();
+    let armed = state(&call);
+    assert_eq!(phase(armed), ARMED);
+    let deadline = call.table.slots[call.index as usize]
+        .metadata
+        .snapshot()
+        .deadline;
+    let received = f.client.response_counters();
+    let token = other.runtime.wait_token();
+    CLOCK.fail_monotonic(WINDOW);
+    assert_eq!(other.runtime.wait_checked(token, TTL), Err(READ_FAILED));
+    assert_eq!(
+        WINDOW - failed_reads_left(&CLOCK),
+        1,
+        "the one read while the clock failed was the wait's: the call made none"
+    );
+    assert_eq!(state(&call), armed, "the call is not ended");
+    assert!(
+        CLOCK.now().0 < deadline,
+        "the response arrives before the call's deadline"
+    );
+    deliver_own(&call, response(&call, 7)).unwrap();
+    assert_eq!(phase(state(&call)), COMPLETE);
+    assert_eq!(f.client.response_counters().carried, received.carried + 1);
+    assert_eq!(f.client.response_counters().refused, received.refused);
+    assert_eq!(take(&mut call).unwrap(), Some(7));
+}
+
+/// The contrast: the same schedule, except that the call polls while the
+/// clock fails. The poll's read is the call's own, and its failure ends the
+/// call `TimedOut`. The count of the test above sees that read: two of the
+/// armed failed reads are used, the wait's and the poll's. After the clock
+/// recovers, the response is refused and the call stays ended. A failed read
+/// of the call's own in a service pass, or at its response's acceptance
+/// event, ends it as well:
+/// `a_failed_route_read_in_a_pass_ends_both_armed_calls_of_that_route` and
+/// `a_response_whose_acceptance_read_fails_completes_nothing`.
+#[test]
+fn a_call_that_polls_during_another_readers_failed_read_is_ended() {
+    static GUARD: MonotonicGuard = MonotonicGuard::new();
+    static CLOCK: FaultPlatform = FaultPlatform::new(START_NS, WALL_MS).with_shared_guard(&GUARD);
+    static MEMORY: StartupRegion<REGION> = StartupRegion::new();
+    static OTHER: StartupRegion<REGION> = StartupRegion::new();
+    let (f, other) = on_one_guard(&CLOCK, &GUARD, [&MEMORY, &OTHER]);
+    let mut call = f.client.invoke(&1).unwrap();
+    let armed = state(&call);
+    let received = f.client.response_counters();
+    let token = other.runtime.wait_token();
+    CLOCK.fail_monotonic(WINDOW);
+    assert_eq!(other.runtime.wait_checked(token, TTL), Err(READ_FAILED));
+    assert!(matches!(take(&mut call), Err(CallError::TimedOut)));
+    assert_eq!(
+        WINDOW - failed_reads_left(&CLOCK),
+        2,
+        "the wait's read and the poll's"
+    );
+    assert_eq!(state(&call), with_phase(armed, TIMED_OUT));
+    assert_eq!(
+        deliver_own(&call, response(&call, 7)),
+        Err(ReceiveError::NoMatchingCall)
+    );
+    assert_eq!(f.client.response_counters().refused, received.refused + 1);
+    assert_eq!(f.client.response_counters().carried, received.carried);
+    assert!(matches!(take(&mut call), Err(CallError::TimedOut)));
 }
