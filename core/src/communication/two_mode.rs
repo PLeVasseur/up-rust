@@ -4408,3 +4408,8 @@ pub(crate) mod retirement_integration_tests {
     include!("rpc_ownership_regressions.rs");
     include!("native_reentry_cases.rs");
 }
+
+// The core gate's init-reach probe (see `init_reach_probe.rs`).
+#[cfg(up_rust_init_reach_probe = "communication::two_mode")]
+#[path = "../init_reach_probe.rs"]
+mod init_reach_probe;

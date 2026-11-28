@@ -278,3 +278,8 @@ pub(super) fn next() -> (u64, bool) {
     }
     (due, requested)
 }
+
+// The core gate's init-reach probe (see `init_reach_probe.rs`).
+#[cfg(up_rust_init_reach_probe = "platform::mcu::service")]
+#[path = "../../init_reach_probe.rs"]
+mod init_reach_probe;

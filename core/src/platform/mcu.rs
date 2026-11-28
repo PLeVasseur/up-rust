@@ -335,3 +335,8 @@ fn rearm() {
         decision::Rearm::Retry => device::arm_retry(),
     }
 }
+
+// The core gate's init-reach probe (see `init_reach_probe.rs`).
+#[cfg(up_rust_init_reach_probe = "platform::mcu")]
+#[path = "../init_reach_probe.rs"]
+mod init_reach_probe;

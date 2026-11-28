@@ -3633,3 +3633,8 @@ mod deadline_wait_tests;
 ))]
 #[path = "arrival_clock_tests.rs"]
 mod arrival_clock_tests;
+
+// The core gate's init-reach probe (see `init_reach_probe.rs`).
+#[cfg(up_rust_init_reach_probe = "transport::mode")]
+#[path = "../init_reach_probe.rs"]
+mod init_reach_probe;

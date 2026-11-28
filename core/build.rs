@@ -5,6 +5,8 @@
 //! Automatic host selection does not establish bounded waiting or qualification.
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(up_rust_mcu_service_control)");
+    // The core gate's init-reach probe step (tools/ci/check_core_gates.py).
+    println!("cargo:rustc-check-cfg=cfg(up_rust_init_reach_probe, values(any()))");
     if matches!(
         std::env::var("TARGET").as_deref(),
         Ok("aarch64-apple-darwin"

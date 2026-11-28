@@ -2285,3 +2285,8 @@ mod gcr_transition_regressions {
 #[cfg(all(test, target_has_atomic = "64"))]
 #[path = "rpc_clock_tests.rs"]
 mod clock_tests;
+
+// The core gate's init-reach probe (see `init_reach_probe.rs`).
+#[cfg(up_rust_init_reach_probe = "transport::rpc")]
+#[path = "../init_reach_probe.rs"]
+mod init_reach_probe;

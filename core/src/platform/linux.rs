@@ -275,3 +275,8 @@ mod tests {
         assert!(same(native_init_for_tests().runtime().monotonic_guard()));
     }
 }
+
+// The core gate's init-reach probe (see `init_reach_probe.rs`).
+#[cfg(up_rust_init_reach_probe = "platform::linux")]
+#[path = "../init_reach_probe.rs"]
+mod init_reach_probe;

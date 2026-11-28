@@ -420,3 +420,8 @@ mod tests {
         assert_eq!(Native.wait(&word, 0, Some(elapsed)), WaitResult::TimedOut);
     }
 }
+
+// The core gate's init-reach probe (see `init_reach_probe.rs`).
+#[cfg(up_rust_init_reach_probe = "platform::macos")]
+#[path = "../init_reach_probe.rs"]
+mod init_reach_probe;

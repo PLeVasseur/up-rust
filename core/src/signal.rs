@@ -730,3 +730,8 @@ mod tests {
         assert_saw(&P, &SIG, 3, 0, 0);
     }
 }
+
+// The core gate's init-reach probe (see `init_reach_probe.rs`).
+#[cfg(up_rust_init_reach_probe = "signal")]
+#[path = "init_reach_probe.rs"]
+mod init_reach_probe;

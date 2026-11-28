@@ -465,3 +465,8 @@ unsafe extern "C" fn worker_entry(arg: *mut c_void) -> *mut c_void {
         let _ = guard.read(control.platform);
     }
 }
+
+// The core gate's init-reach probe (see `init_reach_probe.rs`).
+#[cfg(up_rust_init_reach_probe = "platform::prepared::native")]
+#[path = "../init_reach_probe.rs"]
+mod init_reach_probe;
