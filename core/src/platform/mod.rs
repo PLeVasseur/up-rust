@@ -218,8 +218,12 @@ pub trait Platform: Sync {
     /// The wall clock, in milliseconds since the Unix epoch, or `None` if it cannot be read.
     ///
     /// UUIDv7 timestamps and message TTLs are defined in wall time, so this clock
-    /// is read at runtime. A failed read must not panic: callers reuse the last
-    /// good time for IDs and skip and count TTL checks.
+    /// is read at runtime. A failed read must not panic. This crate's callers
+    /// substitute no time for it: a send route's setup refuses with
+    /// [`StartupError::ClockUnavailable`](crate::transport::error::StartupError::ClockUnavailable)
+    /// when the read that starts the route's message IDs fails; a later message
+    /// ID reuses the last good reading; a message-TTL check refuses the message,
+    /// since its expiry is unknown, and the receive path counts that refusal.
     fn unix_time_ms(&self) -> Option<u64>;
 
     /// Blocks the caller while `word` still holds `expected`, until a wake or `deadline`.
