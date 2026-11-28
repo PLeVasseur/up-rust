@@ -3619,3 +3619,13 @@ mod setup_entry_tests;
 ))]
 #[path = "deadline_wait_tests.rs"]
 mod deadline_wait_tests;
+
+// Arrival samples, the receive path's deadline check and a send route's
+// message-ID seed when a clock read fails, on the fault-injected backend.
+#[cfg(all(
+    test,
+    target_has_atomic = "64",
+    any(target_os = "linux", target_os = "macos")
+))]
+#[path = "arrival_clock_tests.rs"]
+mod arrival_clock_tests;
