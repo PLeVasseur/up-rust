@@ -557,6 +557,16 @@ struct Chain {
 // SAFETY: every field is an atomic or a shared reference to a `Sync` value.
 unsafe impl Sync for Chain {}
 
+impl Chain {
+    /// The one seal routine: the caller's [`StartupMemory::seal`], the last
+    /// [`SetupClaim`] both end initialization through it.
+    /// Atomics only: it runs no caller code and cannot panic. It does not
+    /// short-circuit on a memory already sealed.
+    fn seal(&self) {
+        self.sealed.store(true, Ordering::Release);
+    }
+}
+
 /// Handle for placing startup objects. Not `Copy`, so only `seal` can end the caller's use.
 ///
 /// The caller's handle serves initialization only: once any transport using this
@@ -591,7 +601,7 @@ impl Drop for SetupClaim {
     fn drop(&mut self) {
         let last = self.chain.setups.fetch_sub(1, Ordering::AcqRel) == 1;
         if last && self.chain.runtime_started.load(Ordering::Acquire) {
-            self.chain.sealed.store(true, Ordering::Release);
+            self.chain.seal();
         }
     }
 }
@@ -1118,7 +1128,7 @@ impl StartupMemory {
     /// earlier and take the storage report.
     #[must_use]
     pub fn seal(self) -> MemoryReport {
-        self.chain.sealed.store(true, Ordering::Release);
+        self.chain.seal();
         self.report()
     }
 }
