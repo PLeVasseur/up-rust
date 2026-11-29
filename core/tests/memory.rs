@@ -800,12 +800,14 @@ fn a_single_threaded_growth_script_lands_refuses_and_requests_as_recorded() {
 /// A growing placement whose source first grows the same memory itself: the
 /// outer `bytes(600)` asks the source, whose callback places `bytes(700)`
 /// through the same handle, which asks again and links its region first. The
-/// outer placement lands in the region of the nested request, after the
-/// nested placement, and two later `bytes(700)` both succeed with no further
-/// request. The figures are those of a 64-bit target.
+/// outer placement lands at the start of the region returned for its own
+/// request, linked after the nested one. Of two later `bytes(700)`, the first
+/// lands after the nested placement and the second, which neither region can
+/// hold, asks the source again and is refused with the room left in the outer
+/// placement's region. The figures are those of a 64-bit target.
 #[cfg(target_pointer_width = "64")]
 #[test]
-fn a_growth_whose_source_grows_the_same_memory_first_places_in_the_nested_region() {
+fn a_growth_whose_source_grows_the_same_memory_first_places_in_its_own_region() {
     use Answer::{GrowFirst, Nothing, Slice};
 
     let source = Scripted::leak(&[
@@ -824,10 +826,10 @@ fn a_growth_whose_source_grows_the_same_memory_first_places_in_the_nested_region
     assert_eq!(
         outer,
         Landed::At {
-            request: 2,
-            offset: 732
+            request: 1,
+            offset: 32
         },
-        "the outer placement follows the nested one in the nested request's region"
+        "the outer placement lands in the region returned for its own request"
     );
     let later = [
         source.landed(memory.bytes(700)),
@@ -838,14 +840,14 @@ fn a_growth_whose_source_grows_the_same_memory_first_places_in_the_nested_region
         [
             Landed::At {
                 request: 2,
-                offset: 1332
+                offset: 732
             },
-            Landed::At {
-                request: 1,
-                offset: 32
-            }
+            Landed::Refused(StartupError::MemoryExhausted {
+                requested: 700,
+                remaining: 392
+            })
         ]
     );
-    assert_eq!(source.requests(), [272, 641, 741]);
-    assert_eq!(figures(memory), (3, 3584, 2844, 144));
+    assert_eq!(source.requests(), [272, 641, 741, 741]);
+    assert_eq!(figures(memory), (3, 3584, 2144, 144));
 }

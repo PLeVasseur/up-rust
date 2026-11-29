@@ -478,10 +478,11 @@ impl RegionHeader {
 ///
 /// [`FreshRegion`] is a safe capability, not a raw pointer: its sole
 /// constructor places the header in storage it consumes exclusively, and
-/// linking consumes it. Its field is private to this module, so no other code
-/// can name the header, start a walk from it, or link it twice.
+/// [`FreshRegion::publish_after`] consumes it. Its field is private to this
+/// module, so no other code can name the header, start a walk from it, or link
+/// it twice.
 mod fresh {
-    use super::{RegionHeader, StartupError};
+    use super::{Chain, RegionHeader, StartupError};
     use crate::platform::atomic::Ordering;
     use core::mem::MaybeUninit;
     use core::ptr;
@@ -495,6 +496,16 @@ mod fresh {
         // `RegionHeader.next` holds its address; and this value is the only
         // capability that can publish it.
         header: &'static RegionHeader,
+    }
+
+    /// What [`FreshRegion::publish_after`] did. In both cases the region is
+    /// linked.
+    pub(super) enum Published {
+        /// The placement reserved in the region before it was linked.
+        Placed(*mut MaybeUninit<u8>),
+        /// Nothing was reserved in the region: none was asked for, or it did
+        /// not fit.
+        Linked,
     }
 
     impl FreshRegion {
@@ -536,15 +547,42 @@ mod fresh {
             })
         }
 
-        /// Publishes this region after the last region reachable from `start`,
-        /// consuming the capability.
+        /// Reserves `take`, a size and an alignment, in this region if it is
+        /// given, then publishes the region after the last region reachable
+        /// from `start`, consuming the capability. If the reservation was made
+        /// and the region is linked directly after `start`, `chain.current`
+        /// then advances from `start` to it; if it no longer holds `start`, it
+        /// is left as it is.
+        ///
+        /// No other code can reach the header before it is published (field
+        /// invariant), so the reservation depends only on the region's
+        /// geometry and `take`: a region with room for it always holds it, and
+        /// later placements, which bump the published cursor, start above it.
+        /// The advance makes later placements start from this region, as they
+        /// would after finding `start` full; without it, a later placement that
+        /// fits `start`'s remainder would land there.
         ///
         /// A region obtained by a growth that lost the race to link after
         /// `start` is linked after the winner instead of being abandoned, so it
         /// stays usable capacity and is counted by every report (P04).
         /// Lock-free: each failed compare-exchange observes a link another
         /// thread published; there is no finite per-caller step bound.
-        pub(super) fn link_after(self, start: &'static RegionHeader) {
+        ///
+        /// # Safety-usable invariant
+        /// On return the region is linked. `Placed(p)` carries the postcondition
+        /// of `RegionHeader::bump`'s `Ok(p)` for this region, a permanent
+        /// M-region: a unique reservation of `size` bytes, disjoint from the
+        /// header and from every range the region issues later, accessible
+        /// through no other live capability, aligned to `align` when that is a
+        /// nonzero power of two. `Linked` reserved nothing: `take` was `None`,
+        /// or the region could not hold it.
+        pub(super) fn publish_after(
+            self,
+            start: &'static RegionHeader,
+            chain: &Chain,
+            take: Option<(usize, usize)>,
+        ) -> Published {
+            let placed = take.and_then(|(size, align)| self.header.bump(size, align).ok());
             let region = ptr::from_ref(self.header).cast_mut();
             let mut tail = start;
             loop {
@@ -556,17 +594,40 @@ mod fresh {
                 ) {
                     // RegionHeader.next invariant maintained: set once, only from
                     // null, to a header that is fully initialized before this
-                    // Release (field invariant above, program order), permanent,
-                    // in bytes no other live capability accesses, and not
-                    // reachable before (field invariant). Unique publication:
-                    // the field is private to this module, `place` is the only
-                    // constructor and each call places a distinct header, the
-                    // type is neither Copy nor Clone, and `self` is consumed
-                    // here. So the header gets exactly one predecessor, its own
-                    // `next` is null, and no cycle forms. A `FreshRegion` that
-                    // is dropped or forgotten instead is never published: its
-                    // header stays unreachable and its bytes stay consumed.
-                    Ok(_) => return,
+                    // Release (field invariant above, program order; the bump
+                    // above changed only its atomic cursor, keeping the cursor
+                    // invariant), permanent, in bytes no other live capability
+                    // accesses, and not reachable before (field invariant).
+                    // Unique publication: the field is private to this module,
+                    // `place` is the only constructor and each call places a
+                    // distinct header, the type is neither Copy nor Clone, and
+                    // `self` is consumed here. So the header gets exactly one
+                    // predecessor, its own `next` is null, and no cycle forms. A
+                    // `FreshRegion` that is dropped or forgotten instead is never
+                    // published: its header stays unreachable and its bytes stay
+                    // consumed.
+                    Ok(_) => {
+                        let Some(placed) = placed else {
+                            return Published::Linked;
+                        };
+                        if ptr::eq(tail, start) {
+                            // Chain.current invariant maintained: the exchange
+                            // succeeds only while `chain.current` holds `start`,
+                            // which is then reachable from `chain.first` (that
+                            // invariant), and so is the region just linked after
+                            // it. The region is a fully initialized permanent
+                            // M-region header, published by this Release; its
+                            // bytes are header bytes, which no issued range
+                            // covers (RegionHeader::place, bump).
+                            let _ = chain.current.compare_exchange(
+                                ptr::from_ref(start).cast_mut(),
+                                region,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            );
+                        }
+                        return Published::Placed(placed);
+                    }
                     Err(existing) => {
                         // SAFETY:
                         // Operation: `&*existing`, a shared reference to a header.
@@ -905,8 +966,10 @@ impl StartupMemory {
     /// consumed capability is no longer live and only the receiving memory's
     /// checked cursor manages that region's interior, so this is logical
     /// uniqueness among live capabilities, not disjointness from every
-    /// historical range. Errors expose no new access; a region the source
-    /// supplied stays linked. The only caller code run is a custom source's
+    /// historical range. `Ok` comes from a bump on a linked region, or from a
+    /// bump made on a region obtained for this request before it was linked
+    /// (`FreshRegion::publish_after`). Errors expose no new access; a region
+    /// the source supplied stays linked. The only caller code run is a custom source's
     /// `region`, which may panic or reenter this memory; a fixed memory runs none.
     fn reserve(&self, size: usize, align: usize) -> Result<*mut MaybeUninit<u8>, StartupError> {
         let chain = self.chain;
@@ -928,7 +991,7 @@ impl StartupMemory {
             };
             // A region already linked after `current` (a concurrent growth, or a
             // region linked after losing a race) is used before the source is
-            // asked again, so no linked capacity is skipped. The chain is finite
+            // asked, so no linked capacity is skipped. The chain is finite
             // and only grows at its tail, so this walk ends.
             if let Next::Region(linked) = current.next() {
                 // `linked` was published with Release after initialization
@@ -956,11 +1019,16 @@ impl StartupMemory {
             // caller code. A shorter region is still linked as usable capacity,
             // and this request is refused, so a source that keeps returning
             // short regions cannot keep setup looping (`req~ssr-mode-bounded-startup~2`).
+            // A region at least `needed` long holds the placement, which is
+            // reserved there before the region is linked. So a placement asks
+            // the source at most once, and a growing placement lands in the
+            // region returned for it.
             let short = bytes.len() < needed;
-            fresh::FreshRegion::place(bytes)?.link_after(current);
-            if short {
-                return Err(refused);
-            }
+            let take = if short { None } else { Some((size, align)) };
+            return match fresh::FreshRegion::place(bytes)?.publish_after(current, chain, take) {
+                fresh::Published::Placed(ptr) => Ok(ptr),
+                fresh::Published::Linked => Err(refused),
+            };
         }
     }
 
@@ -1692,7 +1760,7 @@ mod placement_disposition_tests {
             512 + 2048 + 1024,
             "the race loser is usable capacity"
         );
-        // The loser's capacity is used before the source is asked again.
+        // Linked capacity is used before the source is asked again.
         let _ = memory.bytes(900).unwrap();
         assert_eq!(RACE_CALLS.load(SeqCst), 3);
     }

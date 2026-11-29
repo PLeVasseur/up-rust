@@ -14,6 +14,42 @@ Existing `Event::publisher` and `Deployment::publisher` factories return
 heap-free migrations. Native ownership may legitimately use a separate family.
 Neither this rename nor source line counts establish application acceptance.
 
+# A growing placement lands in the region returned for its request
+
+This concerns code whose `RegionSource` callback places into the startup memory it
+is supplying before it returns, and code that grows one source-backed memory from
+several threads at once and relies on where placements land or how many requests
+they make.
+
+Changed:
+
+* A placement that makes a `StartupMemory` grow now reserves its bytes in the
+  region the source returned for it before that region is linked into the memory,
+  and then returns. Before, the region was linked first, and the placement was
+  retried from the memory's current region. A placement therefore asks its source
+  at most once.
+* When the callback grows the same memory before it returns, the outer placement
+  now lands in the region returned for its own request, which is linked after the
+  nested one. Before, it landed wherever the retry first found room, for example
+  after the nested placement in the nested request's region. Such a callback can
+  therefore change where later placements land, how many requests they make, and,
+  with a source that runs out, whether a later placement succeeds, in either
+  direction. For example, with a first region of 512 bytes, 1024 bytes returned for
+  an outer `bytes(600)` and 2048 for a `bytes(700)` that its callback places first,
+  followed by two more `bytes(700)`: before, all four succeeded with three requests; now the last
+  asks a fourth time and is refused `MemoryExhausted` when the source returns
+  `None`.
+* When several threads grow one memory, a placement keeps the room it reserved in
+  the region returned for it; another placement can use only the rest of that
+  region.
+
+Unchanged: single-threaded placement whose callbacks do not place into the same
+memory, including where each placement lands, its outcome, the size of each
+request and the `accounting()` figures; a region shorter than requested, which is
+still linked as capacity while its placement is refused; a region too small for its
+header, which is refused and not linked; every signature and error variant; and
+when a memory is sealed and what a sealed memory refuses.
+
 # `enter_runtime_all` seals the startup memories of the setups it pulls
 
 This concerns code that calls `enter_runtime_all` (`up_rust::two_mode::enter_runtime_all`,
@@ -66,7 +102,7 @@ Changed:
   slots but not the link is refused there with `MemoryExhausted`, and `try_*_on`
   returns the binding.
 
-Measured cost of the link:
+Cost of the link, measured except where a row says planned:
 
 | | before | after |
 |---|---|---|
@@ -74,11 +110,17 @@ Measured cost of the link:
 | `accounting().used` of one `handoff_on` or `lending_on` setup, macOS arm64 | 320 bytes | 336 bytes |
 | fixed memory that holds exactly three handoff setups, macOS arm64, 64-byte aligned | 1040 bytes | 1088 bytes; at 1040 the third setup is refused `MemoryExhausted` |
 | source requests of `from_source(1024)` and six setups, macOS arm64 | `[1040, 168, 128, 160, 168, 128, 160, 168, 128, 160]` | `[1040, 160, 168, 128, 160, 168, 128, 160, 168, 128, 160]` |
-| MCU worker-control fixture, exact 32-bit plan | Cortex-M7 6987, RV32 7035 bytes | Cortex-M7 7003, RV32 7035 bytes |
+| MCU worker-control fixture, planned (exact 32-bit plan, not measured on the targets) | Cortex-M7 6987, RV32 7035 bytes | Cortex-M7 7003, RV32 7035 bytes |
 | `size_of::<TransportSetup>()`, macOS arm64 | 560 bytes | 560 bytes |
 
 Alignment padding decides the per-target figures, so measure on the target rather
 than adding the link's size.
+
+The MCU row is a plan, not a measurement: it replays the fixture's host placement
+trace with the 32-bit layouts that the target compiler reports. Its "before"
+figures replay the code before this change. The constants then recorded in
+`core/src/transport/mcu_service_control.rs`, Cortex-M7 6963 and RV32 6995 bytes,
+had been planned for an earlier version of the flow.
 
 Unchanged: the signature and bounds of `enter_runtime_all`, every error variant, the
 order of construction refusals, the ordinary destruction of inputs, collectors and
