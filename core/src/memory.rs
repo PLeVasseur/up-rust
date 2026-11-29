@@ -55,6 +55,13 @@ pub enum StartupError {
     /// [`enter_runtime_all`](crate::transport::enter_runtime_all) that pulled a
     /// setup using the memory returned, or through the caller's own handle once
     /// any transport using it has entered runtime.
+    ///
+    /// A new setup is also refused once a seal call on its memory has begun,
+    /// before that call returns. Such a refusal leaves the memory sealed: a
+    /// placement or setup through any handle that is ordered after the
+    /// refusal, such as a later one on the refused thread, is refused too. A
+    /// refusal of a new setup through the caller's handle because a transport
+    /// entered runtime seals nothing, as for a placement.
     RegionSealed,
     /// A fixed-capacity table is full.
     TableFull,
@@ -669,8 +676,25 @@ struct Chain {
     /// write after construction is a `fetch_or` of one flag, so a flag is never
     /// cleared and setting one leaves the other as it is. No safety argument
     /// relies on this field.
+    ///
+    /// Each flag is first written in `setups` (`S_CLOSED`, `S_RUNTIME`) and
+    /// only then here. `SEALED` is written by `Chain::seal`, after its own
+    /// `S_CLOSED` write, and by a setup refused because it read `S_CLOSED`;
+    /// `RUNTIME` by `StartupMemory::note_runtime_started`, after its own
+    /// `S_RUNTIME` write, and by a caller-handle setup refused because it read
+    /// `S_RUNTIME`.
     state: AtomicUsize,
-    /// Setups sharing this memory that have not yet entered runtime.
+    /// Setup recording: `S_CLOSED` once a seal call on this memory has begun
+    /// (it writes `SEALED` next), `S_RUNTIME` once a transport sharing it has
+    /// entered runtime, and above them, in units of `S_UNIT`, the setups
+    /// recorded by `share_for_setup` whose [`SetupClaim`] has not yet ended.
+    /// Every write after construction is a read-modify-write: a recording
+    /// compare-exchange, which never carries into the flags, a claim's
+    /// `fetch_sub` of one unit, or a `fetch_or` of one flag. So the flags are
+    /// never cleared, and a release write here is ordered before every later
+    /// acquiring read of this word, read-modify-writes included. `S_CLOSED` is
+    /// written only by `Chain::seal` and `S_RUNTIME` only by
+    /// `note_runtime_started`. No safety argument relies on this field.
     setups: AtomicUsize,
 }
 
@@ -694,16 +718,33 @@ const UNIT: usize = 1 << 2;
 )]
 const COUNT_MAX: usize = usize::MAX >> 2;
 
+/// `Chain.setups`: a seal call on the memory has begun, so no setup is
+/// recorded.
+const S_CLOSED: usize = 1 << 0;
+/// `Chain.setups`: a transport sharing the memory has entered runtime, so the
+/// caller's handle records no setup.
+const S_RUNTIME: usize = 1 << 1;
+/// One recorded setup in `Chain.setups`'s count field, the bits above the two
+/// flags.
+const S_UNIT: usize = 1 << 2;
+/// The largest value of `Chain.setups`'s count field.
+const S_COUNT_MAX: usize = usize::MAX >> 2;
+
 // Layout facts, checked on every target this crate is built for: the two
 // flags of `Chain.state` lie below its count field, which can hold at least
-// one unit; `Chain` is six words and word-aligned (the first region's
-// bookkeeping and the first request of `StartupMemory::from_source` include
-// it); a header address leaves its low bit clear; and `FROZEN` and
-// `MAX_RETAINED` are the values their documentation states.
+// one unit, and so do the two distinct flags of `Chain.setups`; `Chain` is
+// six words and word-aligned (the first region's bookkeeping and the first
+// request of `StartupMemory::from_source` include it); a header address
+// leaves its low bit clear; and `FROZEN` and `MAX_RETAINED` are the values
+// their documentation states.
 const _: () = {
     assert!(SEALED | RUNTIME == UNIT - 1);
     assert!((COUNT_MAX << 2) | (UNIT - 1) == usize::MAX);
     assert!(COUNT_MAX >= 1);
+    assert!(S_CLOSED | S_RUNTIME == S_UNIT - 1);
+    assert!((S_COUNT_MAX << 2) | (S_UNIT - 1) == usize::MAX);
+    assert!(S_COUNT_MAX >= 1);
+    assert!(S_CLOSED & S_RUNTIME == 0);
     assert!(size_of::<Chain>() == 6 * size_of::<usize>());
     assert!(align_of::<Chain>() == align_of::<usize>());
     assert!(align_of::<RegionHeader>() >= 2);
@@ -718,12 +759,48 @@ const fn refused(state: usize, setup: bool) -> bool {
     state & SEALED != 0 || (!setup && state & RUNTIME != 0)
 }
 
+/// One recording step on `Chain.setups`: the word with one more setup
+/// recorded, or the refusal. In order: a seal call has begun (`S_CLOSED`)
+/// refuses every handle; a runtime entry (`S_RUNTIME`) refuses the caller's
+/// handle (`caller`); a full count refuses with `TableFull` instead of
+/// carrying into the flags. A recorded word keeps both flags.
+const fn record_step(setups: usize, caller: bool) -> Result<usize, StartupError> {
+    if setups & S_CLOSED != 0 || (caller && setups & S_RUNTIME != 0) {
+        Err(StartupError::RegionSealed)
+    } else if setups >> 2 == S_COUNT_MAX {
+        Err(StartupError::TableFull)
+    } else {
+        // Cannot wrap: the count is below `S_COUNT_MAX`.
+        Ok(setups.wrapping_add(S_UNIT))
+    }
+}
+
+/// Whether `old`, the `Chain.setups` value a claim's drop subtracted its unit
+/// from, held exactly one recorded setup, whatever its flags: that claim was
+/// the last.
+const fn is_last(old: usize) -> bool {
+    old >> 2 == 1
+}
+
 impl Chain {
     /// The one seal routine: the caller's [`StartupMemory::seal`], the last
     /// [`SetupClaim`] and a group return all end initialization through it.
     /// Atomics only: it runs no caller code and cannot panic. It does not
     /// short-circuit on a memory already sealed.
+    ///
+    /// Invariant: `S_CLOSED` is written in `setups` before `SEALED` is written
+    /// in `state`, here and on every path that writes `SEALED` (the only other
+    /// one is a setup refused after reading `S_CLOSED`). That makes every
+    /// recorded setup happen before the memory's first `SEALED` write, and so
+    /// before anything that completes sealing after it, and makes a recording
+    /// attempt that happens after that write fail. A step added to sealing
+    /// keeps these two writes first.
     fn seal(&self) {
+        // AcqRel. Acquire: this call acquires every recorded setup, each a
+        // release that precedes this write in `setups`. Release: a setup
+        // refused after reading `S_CLOSED` acquires this write before its own
+        // `SEALED` write, which can be the memory's first.
+        self.setups.fetch_or(S_CLOSED, Ordering::AcqRel);
         self.state.fetch_or(SEALED, Ordering::AcqRel);
     }
 }
@@ -753,6 +830,10 @@ pub struct StartupMemory {
 /// before any transport started leaves the memory open. Claims are not the only
 /// seal: [`StartupMemory::seal`] and a group return ([`GroupSeal`]) seal the
 /// memory whatever claims are still alive.
+///
+/// A claim is created only by a recording that is ordered before sealing of
+/// its memory began. Once sealing has begun no claim is created on that
+/// memory, so its set of claims only shrinks.
 pub(crate) struct SetupClaim {
     chain: &'static Chain,
 }
@@ -765,8 +846,13 @@ impl fmt::Debug for SetupClaim {
 
 impl Drop for SetupClaim {
     fn drop(&mut self) {
-        let last = self.chain.setups.fetch_sub(1, Ordering::AcqRel) == 1;
-        if last && self.chain.state.load(Ordering::Acquire) & RUNTIME != 0 {
+        // One read-modify-write gives both the count and `S_RUNTIME`. A runtime
+        // entry writes `S_RUNTIME` before its own claim ends, so a last claim
+        // that ends after it reads the flag. AcqRel: Release orders this
+        // claim's end before the seal of a later last claim; no role is known
+        // for Acquire, which is kept.
+        let old = self.chain.setups.fetch_sub(S_UNIT, Ordering::AcqRel);
+        if is_last(old) && old & S_RUNTIME != 0 {
             self.chain.seal();
         }
     }
@@ -1234,28 +1320,79 @@ impl StartupMemory {
     }
 
     /// Records that a transport sharing this memory entered runtime, so it is
-    /// sealed when the last setup still using it ends.
+    /// sealed when the last setup still using it ends, and the caller's handle
+    /// starts no setup from then on.
     pub(crate) fn note_runtime_started(&self) {
+        // `S_RUNTIME` first, so a caller-handle recording either precedes it in
+        // `setups` or is refused. AcqRel. Acquire: the entry acquires every
+        // caller-handle recording before its `RUNTIME` write, which can be the
+        // memory's first. Release: a setup refused after reading `S_RUNTIME`
+        // acquires this write before its own `RUNTIME` write.
+        self.chain.setups.fetch_or(S_RUNTIME, Ordering::AcqRel);
         self.chain.state.fetch_or(RUNTIME, Ordering::AcqRel);
     }
 
     /// A second handle on the same memory, kept by the setup that places into it,
     /// with the claim that seals the memory after the last such setup ends.
     ///
-    /// Starting a setup is initialization, so it is refused wherever a placement
-    /// through `self` is. A transport entering runtime between the check and the
-    /// claim is ordered after this setup's start; a seal in between refuses this
-    /// setup's first placement. The caller's handle can also seal memory early:
-    /// `seal` takes `self`.
+    /// Starting a setup is initialization: it is refused wherever a placement
+    /// through `self` is, and also once a seal call on the memory has begun or,
+    /// on the caller's handle, a transport using it has entered runtime, when
+    /// that is ordered before this call, even if the seal call has not yet
+    /// returned. A setup that is not refused is recorded, by one
+    /// compare-exchange, before sealing of the memory begins, and so before any
+    /// seal completes. A refusal because a seal has begun leaves the memory
+    /// sealed: every later placement or setup through any handle that is
+    /// ordered after the refusal is refused too. A caller-handle refusal because
+    /// of a runtime entry seals nothing, and setup handles already shared keep
+    /// placing. The caller's handle can also seal memory early: `seal` takes
+    /// `self`.
     ///
     /// # Errors
-    /// [`StartupError::RegionSealed`] once the memory is sealed or, on the caller's
-    /// handle, once a transport using this memory has entered runtime.
+    /// [`StartupError::RegionSealed`] in the cases above.
+    /// [`StartupError::TableFull`] when the memory already records as many
+    /// live setups as its count can hold (`usize::MAX >> 2`), which no memory
+    /// reaches in practice; nothing is recorded or changed.
     pub(crate) fn share_for_setup(&self) -> Result<(StartupMemory, SetupClaim), StartupError> {
+        // Acquire: a refusal here is ordered after the flag write it read.
         if self.past_initialization() {
             return Err(StartupError::RegionSealed);
         }
-        self.chain.setups.fetch_add(1, Ordering::AcqRel);
+        let setups = &self.chain.setups;
+        // Acquire, on this load and on a failed compare-exchange: when the value
+        // read has `S_CLOSED`, the `SEALED` write below can be the memory's
+        // first, and this thread then acquires every recorded setup before it.
+        let mut seen = setups.load(Ordering::Acquire);
+        loop {
+            let next = match record_step(seen, !self.setup) {
+                Ok(next) => next,
+                Err(StartupError::RegionSealed) if seen & S_CLOSED != 0 => {
+                    // Write the flag the sealer is about to write, so the
+                    // refusal is ordered after the memory's first `SEALED`
+                    // write. AcqRel. Acquire: ordered after that first write.
+                    // Release: when this write is the first, a later Acquire
+                    // reader of `SEALED` is ordered after it.
+                    self.chain.state.fetch_or(SEALED, Ordering::AcqRel);
+                    return Err(StartupError::RegionSealed);
+                }
+                Err(StartupError::RegionSealed) => {
+                    // The same for a runtime entry, which is about to write
+                    // `RUNTIME`; the same orderings, for its first write.
+                    self.chain.state.fetch_or(RUNTIME, Ordering::AcqRel);
+                    return Err(StartupError::RegionSealed);
+                }
+                Err(error) => return Err(error),
+            };
+            // The recording. Strong, so it fails only when `setups` changed.
+            // Release: this recording is ordered before every later Acquire
+            // read-modify-write or read of `setups`, the seal's `S_CLOSED`
+            // write and a refused setup's read of `S_CLOSED` among them. No role
+            // is known for Acquire on success, which is kept.
+            match setups.compare_exchange(seen, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(current) => seen = current,
+            }
+        }
         Ok((
             StartupMemory {
                 chain: self.chain,
