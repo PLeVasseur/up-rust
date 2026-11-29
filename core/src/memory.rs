@@ -1042,7 +1042,11 @@ impl Chain {
     /// freeze, or from a load that read `FROZEN`, and no bump succeeds on a
     /// frozen word. The walk visits exactly the final chain: it ends only at
     /// a closed tail, and a closed word is never linked. Called only after
-    /// this thread wrote or read `SEALED` with Acquire, so that only requests
+    /// this thread wrote or read `SEALED` with Acquire, or read, with Acquire,
+    /// a frozen cursor or a closed tail (the restart in
+    /// [`Self::figures_with_sealed`]). Every freeze and close is made by this
+    /// sweep, after such a write or read, and is a Release write, so either
+    /// way the start of sealing is ordered before this call and only requests
     /// in progress when sealing began can fail its close. Atomics only: it
     /// runs no caller code, allocates nothing, cannot panic and never waits.
     fn sweep_to_tail(&self) -> (MemoryAccounting, &'static RegionHeader, usize) {
@@ -2872,10 +2876,6 @@ mod placement_disposition_tests {
     }
 }
 
-/// Test-only placement trace for the ARENA-001 exact planner. When a test
-/// starts it on its own thread, every successful typed placement, slice or
-/// aligned byte reservation records its element type, size, alignment, count
-/// and absolute start address. Product and target builds contain none of it.
 /// Test-only pause points in the startup-memory mechanism. Compiled only for
 /// this crate's own unit tests; no feature enables them, `up_rust_test_hooks`
 /// included, so no other build contains a point or its call.
@@ -2989,6 +2989,33 @@ pub(crate) mod hooks {
         HOOKS.with(|hooks| matches!(hooks.borrow().get(point as usize), Some(Some(_))))
     }
 
+    /// Runs `report` on this thread with a no-op hook at each of `H6`, `H7`
+    /// and `H10`, removes those three hooks, and returns the report's result
+    /// with whether none of them ran. A hook this thread had at one of those
+    /// points is replaced. `H6` runs only where a sweep is about to freeze a
+    /// cursor, `H7` only where a sweep is about to close an open tail, and
+    /// `H10` only where a plain walk has passed a cursor that is not frozen.
+    /// So when a figures report gives `true`, every cursor it read was
+    /// already frozen and the tail was already closed: it read the final
+    /// encodings with loads and completed no part of a seal's sweep.
+    pub(crate) fn loads_only<R>(report: impl FnOnce() -> R) -> (R, bool) {
+        const WATCHED: [Point; 3] = [Point::H6, Point::H7, Point::H10];
+        for point in WATCHED {
+            set(point, || {});
+        }
+        let result = report();
+        let none_ran = WATCHED.iter().all(|&point| pending(point));
+        HOOKS.with(|hooks| {
+            let mut hooks = hooks.borrow_mut();
+            for point in WATCHED {
+                if let Some(slot) = hooks.get_mut(point as usize) {
+                    *slot = None;
+                }
+            }
+        });
+        (result, none_ran)
+    }
+
     /// Takes the hook at `point` out of this thread's table, then runs it.
     pub(super) fn run(point: Point) {
         if !ARMED.with(core::cell::Cell::get) {
@@ -3010,6 +3037,10 @@ pub(crate) mod hooks {
 #[path = "memory_seal_tests.rs"]
 mod seal_tests;
 
+/// Test-only placement trace for the ARENA-001 exact planner. When a test
+/// starts it on its own thread, every successful typed placement, slice or
+/// aligned byte reservation records its element type, size, alignment, count
+/// and absolute start address. Product and target builds contain none of it.
 #[cfg(test)]
 pub(crate) mod placement_trace {
     extern crate std;

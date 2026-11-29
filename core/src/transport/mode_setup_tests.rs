@@ -671,10 +671,13 @@ mod setup_recording {
     /// Sealing completes before the transition that performs it returns: a
     /// caller-handle growth is admitted and parks before its source call (H3);
     /// then the only setup on the memory enters runtime by `enter_runtime`
-    /// (its last claim seals the memory) or by `enter_runtime_all`. The
-    /// figures taken right after that call returns are final: released, the
-    /// growth is refused with `RegionSealed`, the figures do not change, and
-    /// its slice is retained and settled.
+    /// (its last claim seals the memory) or by `enter_runtime_all`. Right
+    /// after that call returns the figures are read by a report that must
+    /// find every cursor frozen and the tail closed, so that it only loads
+    /// them (`hooks::loads_only`); a report that helps would finish a sweep
+    /// left undone itself. They are final: released, the growth is refused
+    /// with `RegionSealed`, the figures do not change, and its slice is
+    /// retained and settled.
     #[test]
     fn the_figures_are_fixed_when_a_runtime_entry_returns() {
         use crate::memory::hooks::{self, Point};
@@ -705,7 +708,11 @@ mod setup_recording {
                 } else {
                     let _runtime = setup.enter_runtime().require_fixture();
                 }
-                let fixed = observer.accounting();
+                let (fixed, loads_only) = hooks::loads_only(|| observer.accounting());
+                assert!(
+                    loads_only,
+                    "group={group}: every cursor is frozen and the tail closed when the call returns"
+                );
                 release_tx.send(()).require_fixture();
                 assert_eq!(
                     q.join().require_fixture(),

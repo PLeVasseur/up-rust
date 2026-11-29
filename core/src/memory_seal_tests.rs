@@ -1029,7 +1029,9 @@ fn take_report(memory: &StartupMemory, kind: Report) -> String {
 /// region) or a frozen cursor (a short region linked after the first, which
 /// stays current). It restarts as the seal's sweep and gives the final
 /// figures, with `sealed: true` in `Debug`; returning its partial walk would
-/// give the first region's figures from before the 16 bytes.
+/// give the first region's figures from before the 16 bytes. In the frozen
+/// variant the tail is closed too, so a walk that went past the frozen cursor
+/// would still restart at the tail; the next test has the frozen cursor alone.
 #[test]
 fn a_report_that_meets_a_seal_while_walking_restarts_and_gives_the_final_figures() {
     for frozen in [false, true] {
@@ -1065,6 +1067,68 @@ fn a_report_that_meets_a_seal_while_walking_restarts_and_gives_the_final_figures
                 }
             });
         }
+    }
+}
+
+/// The frozen-cursor trigger alone. As in the frozen variant above, a report
+/// walks the first of two regions and parks there (H10), and 16 bytes are
+/// then placed in that first region. A sealer thread then seals and parks
+/// at the open tail before its close (H7): every cursor is frozen and the
+/// tail is still open. The report resumes and meets only the frozen second
+/// cursor. It restarts as the seal's sweep, closes the tail itself and gives
+/// the final figures, with `sealed: true` in `Debug`; a walk that went past
+/// the frozen cursor would end at the open tail with the first region's
+/// figures from before the 16 bytes. Released, the sealer's close fails and
+/// it reports the same figures.
+#[test]
+fn a_report_that_meets_a_frozen_cursor_at_an_open_tail_restarts_and_gives_the_final_figures() {
+    for kind in [Report::Accounting, Report::Observer, Report::Debug] {
+        let (memory, source) = grown(vec![slice(SHORT)]);
+        let (setup, _claim) = memory.share_for_setup().unwrap();
+        assert!(matches!(
+            setup.bytes(GROW),
+            Err(StartupError::MemoryExhausted { .. })
+        ));
+        assert_eq!(memory.accounting().regions, 2);
+        let (short_start, short_len) = *source.returned().first().unwrap();
+        let (report_park, report_parked) = rendezvous();
+        let (seal_park, seal_parked) = rendezvous();
+        let chain = memory.chain;
+        let reporter = &memory;
+        std::thread::scope(|scope| {
+            let a = scope.spawn(move || {
+                hooks::set(Point::H10, report_park.hook());
+                take_report(reporter, kind)
+            });
+            report_parked.wait();
+            let placed = setup.bytes(16).unwrap().as_ptr() as usize;
+            assert!(
+                !(short_start..short_start + short_len).contains(&placed),
+                "the 16 bytes land in the first region"
+            );
+            let s = scope.spawn(move || {
+                hooks::set(Point::H7, seal_park.hook());
+                chain.seal()
+            });
+            seal_parked.wait();
+            report_parked.release();
+            let seen = a.join().unwrap();
+            seal_parked.release();
+            let sealer = report_of(s.join().unwrap());
+            assert_eq!(
+                seen,
+                take_report(&memory, kind),
+                "{kind:?}: the final figures"
+            );
+            if let Report::Debug = kind {
+                assert!(seen.ends_with("sealed: true }"), "{seen}");
+            }
+            assert_eq!(
+                sealer,
+                report_of(memory.accounting()),
+                "{kind:?}: the sealer's report"
+            );
+        });
     }
 }
 
@@ -1127,11 +1191,14 @@ fn a_last_claim_seal_completes_while_another_is_in_progress_and_both_report_alik
 }
 
 /// Each seal path fixes the figures when it returns: Q's growth is admitted
-/// and parks before its call (H3); the memory is sealed by `path`, and the
-/// figures are taken right after that returns. Released, Q is refused with
-/// `RegionSealed`, its slice is retained, and the figures are unchanged. For
-/// the last claim, Q grows through the caller's handle, admitted before the
-/// runtime entry.
+/// and parks before its call (H3); the memory is sealed by `path`, and right
+/// after that returns the figures are read by a report that must find every
+/// cursor frozen and the tail closed, so that it only loads them
+/// (`hooks::loads_only`). A path that returned before its sweep finished
+/// fails there; a report that helps would finish the sweep itself. Released,
+/// Q is refused with `RegionSealed`, its slice is retained, and the figures
+/// are unchanged. For the last claim, Q grows through the caller's handle,
+/// admitted before the runtime entry.
 #[test]
 fn every_seal_path_fixes_the_figures_when_it_returns() {
     for path in [Path::Explicit, Path::Group, Path::LastClaim] {
@@ -1174,7 +1241,11 @@ fn every_seal_path_fixes_the_figures_when_it_returns() {
             });
             parked.wait();
             seal();
-            let fixed = observer.accounting();
+            let (fixed, loads_only) = hooks::loads_only(|| observer.accounting());
+            assert!(
+                loads_only,
+                "{path:?}: every cursor is frozen and the tail closed when the path returns"
+            );
             parked.release();
             assert_eq!(
                 q.join().unwrap(),
