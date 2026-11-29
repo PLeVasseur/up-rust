@@ -539,8 +539,23 @@ impl RegionSource for ShortGrowthSource {
     }
 }
 
+/// Supplies a first region too small for a region header.
+struct ShortFirstSource(AtomicUsize);
+
+impl RegionSource for ShortFirstSource {
+    fn region(&'static self, _: usize) -> Option<&'static mut [MaybeUninit<u8>]> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let (short, _) = leaked_bytes(64).split_at_mut(4);
+        Some(short)
+    }
+}
+
+/// A region too small for its header is refused with `MemoryExhausted` by
+/// `StartupMemory::new` (empty and four bytes), as the first region of
+/// `from_source`, and as a growth region, which is not linked. A static
+/// region too small for its header is checked separately, above.
 #[test]
-fn a_region_too_small_for_its_header_is_refused_from_every_interface() {
+fn a_region_too_small_for_its_header_is_refused_by_new_from_source_and_as_a_growth_region() {
     let (empty, _) = leaked_bytes(64).split_at_mut(0);
     assert!(matches!(
         StartupMemory::new(empty),
@@ -551,6 +566,16 @@ fn a_region_too_small_for_its_header_is_refused_from_every_interface() {
         StartupMemory::new(short),
         Err(StartupError::MemoryExhausted { .. })
     ));
+    static FIRST: ShortFirstSource = ShortFirstSource(AtomicUsize::new(0));
+    assert!(matches!(
+        StartupMemory::from_source(&FIRST, 1024),
+        Err(StartupError::MemoryExhausted { .. })
+    ));
+    assert_eq!(
+        FIRST.0.load(Ordering::SeqCst),
+        1,
+        "from_source asked for one first region"
+    );
     // A growth region is checked before anything is placed from it.
     static SOURCE: ShortGrowthSource = ShortGrowthSource(AtomicUsize::new(0));
     let memory = StartupMemory::from_source(&SOURCE, 1024).unwrap();
