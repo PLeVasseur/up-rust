@@ -56,8 +56,9 @@ pub enum StartupError {
     /// setup using the memory returned, or through the caller's own handle once
     /// any transport using it has entered runtime.
     ///
-    /// A new setup is also refused once a seal call on its memory has begun,
-    /// before that call returns. Such a refusal leaves the memory sealed: a
+    /// A new setup is also refused once a seal call on its memory has begun
+    /// and is ordered before the setup's start, even before that call
+    /// returns. Such a refusal leaves the memory sealed: a
     /// placement or setup through any handle that is ordered after the
     /// refusal, such as a later one on the refused thread, is refused too. A
     /// refusal of a new setup through the caller's handle because a transport
@@ -149,12 +150,16 @@ impl<T> fmt::Display for Refused<T> {
 ///
 /// Every figure counts bytes inside regions linked into this memory. A region
 /// obtained while a concurrent growth won the linking race is linked after it
-/// and counted here as ordinary capacity; core abandons no region it obtained.
-/// Not measured here, because core cannot observe it: bytes a [`RegionSource`]
-/// keeps outside the slices it returned (excess allocation capacity, allocator
-/// metadata, or a returned slice too small to hold a region header, which is
-/// refused and never linked), and the physical footprint of the backing.
-/// A source that can observe those reports them itself.
+/// and counted here as ordinary capacity. A slice that a source returned to a
+/// request still in progress when the memory was sealed, and that was not
+/// linked before the seal closed the memory, is not counted here: it is
+/// retained and reported by [`StartupMemory::retained_unlinked_bytes`].
+/// Not measured here: bytes a [`RegionSource`] keeps outside the slices it
+/// returned (excess allocation capacity, allocator metadata), a returned
+/// slice too small to hold a region header whose request ended while the
+/// memory was unsealed (refused, never linked, and reported only in that
+/// refusal, since no word holds it), and the physical footprint of the
+/// backing. A source that can observe those reports them itself.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct MemoryAccounting {
@@ -334,14 +339,29 @@ struct RegionHeader {
     base: *mut MaybeUninit<u8>,
     // Safety invariant: immutable extent of the same M-region.
     capacity: usize,
-    // Safety invariant: <=capacity, monotone; every nonempty range this header
-    // issued lies below cursor, disjoint from every other range it issued and
-    // from its own bytes. This header never reissues or reclaims a byte below
-    // cursor.
+    // Safety invariant: the word is a byte count, <=capacity and monotone,
+    // with `FROZEN` added once a seal's sweep has frozen it. `FROZEN` is set
+    // only by `fetch_or` and never cleared; the only other writer is the bump
+    // compare-exchange, which expects a word without `FROZEN` and writes a
+    // larger count without it, so no range is issued once the word is frozen
+    // and the count never changes after that. Every nonempty range this
+    // header issued lies below the count, disjoint from every other range it
+    // issued and from its own bytes. This header never reissues or reclaims a
+    // byte below the count. Every load decodes the word through
+    // `RegionHeader::cursor`, so no arithmetic sees `FROZEN`.
     cursor: AtomicUsize,
-    // Safety invariant: null or a fully initialized permanent header whose
-    // nonatomic fields are immutable. Nonnull publication is from null, once,
-    // with Release; readers use Acquire before dereference. A header is the
+    // Safety invariant: null (`Next::Open`), an odd word `(k << 1) | 1`
+    // without provenance (`Next::Closed`, a tail closed by a seal's sweep,
+    // with `k` retained bytes, `k <= MAX_RETAINED`), or a fully initialized
+    // permanent header whose nonatomic fields are immutable. Its writers are
+    // three compare-exchanges that each expect exactly one decoded value: a
+    // link, from null, once, with Release, to a header; the close, from null
+    // to `CLOSED(0)`; and a retained add, from `CLOSED(k)` to `CLOSED(k2)`
+    // with `k <= k2 <= MAX_RETAINED`. So a header link is never replaced and
+    // a closed word only grows; an odd word is never a header address (a
+    // header's alignment is at least 2) and is never dereferenced. Every load
+    // and every compare-exchange failure value is decoded by `decode_next`
+    // before any use; readers use Acquire before dereference. A header is the
     // `next` of at most one header and is not reachable from itself.
     next: AtomicPtr<RegionHeader>,
 }
@@ -351,22 +371,15 @@ struct RegionHeader {
 // are atomics or immutable.
 unsafe impl Sync for RegionHeader {}
 
-/// The top bit of a cursor word. No cursor value has it: a cursor is at most
-/// its region's capacity, which is at most `isize::MAX` (`RegionHeader.cursor`
-/// and M-region). Nothing sets it.
-#[allow(
-    dead_code,
-    reason = "read only by the layout assertions, which Rust 1.88 does not count as a use"
-)]
+/// The top bit of a cursor word, set by a seal's sweep to freeze the cursor.
+/// No byte count has it: a cursor is at most its region's capacity, which is
+/// at most `isize::MAX` (`RegionHeader.cursor` and M-region).
 const FROZEN: usize = 1 << (usize::BITS - 1);
 
-/// The largest `k` of an odd `next` word `(k << 1) | 1`. An odd word is never
-/// a header address, because a header's alignment is at least 2. No `next`
-/// holds an odd word.
-#[allow(
-    dead_code,
-    reason = "read only by the layout assertions, which Rust 1.88 does not count as a use"
-)]
+/// The largest `k` of a closed `next` word `(k << 1) | 1`, `isize::MAX`. An
+/// odd word is never a header address, because a header's alignment is at
+/// least 2. A retained figure that reaches it stays there: it is then a lower
+/// bound, not an exact total.
 const MAX_RETAINED: usize = usize::MAX >> 1;
 
 /// A region's cursor, as [`RegionHeader::cursor`] reads it.
@@ -374,34 +387,99 @@ const MAX_RETAINED: usize = usize::MAX >> 1;
 struct Cursor {
     /// The offset from `base` of the first byte this header has not issued.
     bytes: usize,
+    /// A seal's sweep has frozen the cursor: it issues no range again.
+    frozen: bool,
 }
 
 /// A region's `next` link, as [`RegionHeader::next`] reads it.
 #[derive(Clone, Copy)]
 enum Next {
-    /// No region is linked after this one.
+    /// No region is linked after this one, and the memory is not closed.
     Open,
     /// The region linked after this one.
     Region(ptr::NonNull<RegionHeader>),
+    /// This region is the tail of a memory closed by a seal's sweep: nothing
+    /// is linked after it again. `retained` bytes, at most `MAX_RETAINED`,
+    /// were returned to requests still in progress at sealing and not linked.
+    Closed { retained: usize },
+}
+
+/// Decodes a `RegionHeader.next` word: null, an odd closed word, or a header
+/// address. The only way a `Next` is formed, for loads and for
+/// compare-exchange failure values alike. Forms no reference.
+fn decode_next(word: *mut RegionHeader) -> Next {
+    match ptr::NonNull::new(word) {
+        None => Next::Open,
+        Some(_) if word.addr() & 1 != 0 => Next::Closed {
+            retained: word.addr() >> 1,
+        },
+        Some(region) => Next::Region(region),
+    }
+}
+
+/// The closed `next` word that holds `retained` bytes, clamped to
+/// `MAX_RETAINED` before the shift, so it never wraps. It has no provenance
+/// and is never dereferenced.
+fn encode_closed(retained: usize) -> *mut RegionHeader {
+    ptr::without_provenance_mut((retained.min(MAX_RETAINED) << 1) | 1)
+}
+
+/// Why [`RegionHeader::bump`] reserved nothing.
+#[derive(Clone, Copy)]
+enum BumpRefused {
+    /// The cursor is frozen: the memory is sealed.
+    Frozen,
+    /// The range does not fit; the bytes left in the region.
+    Full { remaining: usize },
 }
 
 impl RegionHeader {
-    /// This region's cursor, loaded with Acquire. Every plain load of a cursor
-    /// goes through here.
+    /// This region's cursor, loaded with Acquire and decoded. Every plain load
+    /// of a cursor goes through here.
     fn cursor(&self) -> Cursor {
+        let word = self.cursor.load(Ordering::Acquire);
         Cursor {
-            bytes: self.cursor.load(Ordering::Acquire),
+            bytes: word & !FROZEN,
+            frozen: word & FROZEN != 0,
         }
     }
 
-    /// The link after this region, loaded with Acquire. Every plain load of a
-    /// `next` goes through here. A `Region` was published with Release after
-    /// its header was initialized (`RegionHeader.next`), so this load
-    /// synchronizes with that publication.
+    /// The link after this region, loaded with Acquire and decoded. Every
+    /// plain load of a `next` goes through here. A `Region` was published
+    /// with Release after its header was initialized (`RegionHeader.next`),
+    /// so this load synchronizes with that publication.
     fn next(&self) -> Next {
-        match ptr::NonNull::new(self.next.load(Ordering::Acquire)) {
-            None => Next::Open,
-            Some(region) => Next::Region(region),
+        decode_next(self.next.load(Ordering::Acquire))
+    }
+
+    /// Adds `len` bytes to the retained figure of this closed tail, whose
+    /// payload was last read as `retained`. The sum saturates at
+    /// `MAX_RETAINED`, so the payload only grows and never wraps. Lock-free:
+    /// a failed compare-exchange reads another thread's add.
+    fn retain(&self, mut retained: usize, len: usize) {
+        loop {
+            let total = retained.saturating_add(len).min(MAX_RETAINED);
+            if total == retained {
+                // Nothing to add, or the figure is already at its cap.
+                return;
+            }
+            // AcqRel / Acquire: no property found depends on it (finality is
+            // ordered by this add, then the request's release, then an
+            // Acquire read of the count); kept so no release-sequence
+            // reasoning is needed on a link word.
+            match self.next.compare_exchange(
+                encode_closed(retained),
+                encode_closed(total),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(word) => match decode_next(word) {
+                    Next::Closed { retained: now } => retained = now,
+                    // A closed word is never replaced by another kind.
+                    Next::Open | Next::Region(_) => return,
+                },
+            }
         }
     }
 
@@ -441,7 +519,8 @@ impl RegionHeader {
         }))
     }
 
-    /// Bumps the cursor for `size` bytes at `align`. `Err` carries the bytes left.
+    /// Bumps the cursor for `size` bytes at `align`. `Err` says whether the
+    /// cursor is frozen or the range does not fit, with the bytes left.
     /// # Safety-usable invariant
     /// Ok(p) uniquely reserves size bytes in this M-region, disjoint from every
     /// previous nonempty range this header issued and from this header's own
@@ -451,33 +530,56 @@ impl RegionHeader {
     /// alignment guarantee is not a requirement for safely calling the function.
     /// Bytes may be uninitialized; storage remains live forever. Zero-size
     /// reservations can share an aligned address but grant no overlapping bytes.
-    fn bump(&self, size: usize, align: usize) -> Result<*mut MaybeUninit<u8>, usize> {
+    /// Ok is returned only by a compare-exchange that replaced an unfrozen
+    /// word, so it precedes any freeze of this cursor in its modification order.
+    fn bump(&self, size: usize, align: usize) -> Result<*mut MaybeUninit<u8>, BumpRefused> {
         let mask = align.wrapping_sub(1);
         loop {
-            let used = self.cursor().bytes;
+            // Acquire: a refusal through `FROZEN` reads from the freezing
+            // sweep's Release, so the seal's start is ordered before it.
+            let cursor = self.cursor();
+            if cursor.frozen {
+                return Err(BumpRefused::Frozen);
+            }
+            let used = cursor.bytes;
             let remaining = self.capacity.saturating_sub(used);
+            let full = BumpRefused::Full { remaining };
             let addr = (self.base as usize).wrapping_add(used);
             let padding = addr.wrapping_neg() & mask;
             let Some(start) = used.checked_add(padding) else {
-                return Err(remaining);
+                return Err(full);
             };
             let Some(end) = start.checked_add(size) else {
-                return Err(remaining);
+                return Err(full);
             };
             if end > self.capacity {
-                return Err(remaining);
+                return Err(full);
             }
+            // Made even when `end == used` (a zero-size range with no
+            // padding): the exchange expects the unfrozen word, so it is the
+            // step that refuses against a concurrent freeze. Never skip it.
             if self
                 .cursor
                 .compare_exchange(used, end, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
                 // SAFETY: `start..end` is inside the region and the compare-exchange
-                // gave this caller exclusive ownership of it, because the cursor
-                // never moves backward.
+                // gave this caller exclusive ownership of it, because the cursor's
+                // byte count never moves backward (RegionHeader.cursor: a freeze
+                // adds only `FROZEN`, and this exchange expected the unfrozen
+                // word `used`).
                 return Ok(unsafe { self.base.add(start) });
             }
         }
+    }
+
+    /// Freezes this cursor and returns its final byte count. A cursor already
+    /// read as frozen needs no write.
+    fn freeze(&self) -> usize {
+        // AcqRel. Release: a placement refused through `FROZEN` reads this
+        // write, so the seal's start, sequenced before it, is ordered before
+        // that refusal. Acquire: no property found depends on it; kept.
+        self.cursor.fetch_or(FROZEN, Ordering::AcqRel) & !FROZEN
     }
 }
 
@@ -489,7 +591,7 @@ impl RegionHeader {
 /// module, so no other code can name the header, start a walk from it, or link
 /// it twice.
 mod fresh {
-    use super::{Chain, RegionHeader, StartupError};
+    use super::{decode_next, Chain, Next, RegionHeader, StartupError};
     use crate::platform::atomic::Ordering;
     use core::mem::MaybeUninit;
     use core::ptr;
@@ -505,14 +607,23 @@ mod fresh {
         header: &'static RegionHeader,
     }
 
-    /// What [`FreshRegion::publish_after`] did. In both cases the region is
-    /// linked.
+    /// What [`FreshRegion::publish_after`] did.
     pub(super) enum Published {
-        /// The placement reserved in the region before it was linked.
+        /// The region is linked, and the placement reserved in it before it
+        /// was linked.
         Placed(*mut MaybeUninit<u8>),
-        /// Nothing was reserved in the region: none was asked for, or it did
-        /// not fit.
+        /// The region is linked, and nothing was reserved in it: none was
+        /// asked for, or it did not fit.
         Linked,
+        /// The region is not linked: the walk reached a tail closed by a
+        /// seal's sweep. `tail` is that published, closed tail, and
+        /// `retained` its payload as the failed link read it. The region's
+        /// header stays unreachable and its bytes stay consumed; nothing
+        /// reserved in it is returned.
+        Closed {
+            tail: &'static RegionHeader,
+            retained: usize,
+        },
     }
 
     impl FreshRegion {
@@ -573,16 +684,22 @@ mod fresh {
         /// `start` is linked after the winner instead of being abandoned, so it
         /// stays usable capacity and is counted by every report (P04).
         /// Lock-free: each failed compare-exchange observes a link another
-        /// thread published; there is no finite per-caller step bound.
+        /// thread published, or a tail a seal closed, which ends the walk.
+        ///
+        /// A walk that reaches a tail closed by a seal's sweep links nothing
+        /// and returns `Closed`: the region was not linked before the close.
         ///
         /// # Safety-usable invariant
-        /// On return the region is linked. `Placed(p)` carries the postcondition
-        /// of `RegionHeader::bump`'s `Ok(p)` for this region, a permanent
-        /// M-region: a unique reservation of `size` bytes, disjoint from the
-        /// header and from every range the region issues later, accessible
-        /// through no other live capability, aligned to `align` when that is a
-        /// nonzero power of two. `Linked` reserved nothing: `take` was `None`,
-        /// or the region could not hold it.
+        /// `Placed(p)` and `Linked`: the region is linked. `Placed(p)` carries
+        /// the postcondition of `RegionHeader::bump`'s `Ok(p)` for this region,
+        /// a permanent M-region: a unique reservation of `size` bytes, disjoint
+        /// from the header and from every range the region issues later,
+        /// accessible through no other live capability, aligned to `align` when
+        /// that is a nonzero power of two. `Linked` reserved nothing: `take`
+        /// was `None`, or the region could not hold it. `Closed`: the region is
+        /// not linked and never will be; its header is unreachable, its bytes
+        /// stay consumed, and no pointer into it leaves this function. `tail`
+        /// is a published header whose `next` was read closed with Acquire.
         pub(super) fn publish_after(
             self,
             start: &'static RegionHeader,
@@ -635,24 +752,34 @@ mod fresh {
                         }
                         return Published::Placed(placed);
                     }
-                    Err(existing) => {
-                        // SAFETY:
-                        // Operation: `&*existing`, a shared reference to a header.
-                        // Contract: `existing` must be nonnull, aligned and point to
-                        // an initialized `RegionHeader` that is live for `'static`
-                        // and not mutated except through its atomics.
-                        // Evidence: the compare-exchange failed, so `existing` is
-                        // the nonnull current value of `tail.next`. By the
-                        // RegionHeader.next invariant a nonnull link is a fully
-                        // initialized permanent header published with Release,
-                        // and this Acquire failure load synchronizes with it.
-                        // Headers are never freed and their nonatomic fields are
-                        // immutable after placement.
-                        // Postcondition: `tail` advances one link; `self.header`
-                        // is not reachable from it (field invariant), so the walk
-                        // cannot reach the region being linked.
-                        tail = unsafe { &*existing };
-                    }
+                    Err(word) => match decode_next(word) {
+                        Next::Region(linked) => {
+                            let existing = linked.as_ptr();
+                            // SAFETY:
+                            // Operation: `&*existing`, a shared reference to a header.
+                            // Contract: `existing` must be nonnull, aligned and point to
+                            // an initialized `RegionHeader` that is live for `'static`
+                            // and not mutated except through its atomics.
+                            // Evidence: the compare-exchange failed, so `word` is the
+                            // current value of `tail.next`, and `decode_next` gave
+                            // `Region`: nonnull and even, so not a closed word. By the
+                            // RegionHeader.next invariant such a word is a fully
+                            // initialized permanent header published with Release,
+                            // and this Acquire failure load synchronizes with it.
+                            // Headers are never freed and their nonatomic fields are
+                            // immutable after placement.
+                            // Postcondition: `tail` advances one link; `self.header`
+                            // is not reachable from it (field invariant), so the walk
+                            // cannot reach the region being linked.
+                            tail = unsafe { &*existing };
+                        }
+                        // Closed by a seal's sweep: `self` is dropped unpublished
+                        // and `placed` with it.
+                        Next::Closed { retained } => return Published::Closed { tail, retained },
+                        // A strong compare-exchange fails only on a value other
+                        // than null; retry on that word if one were read.
+                        Next::Open => {}
+                    },
                 }
             }
         }
@@ -670,12 +797,18 @@ struct Chain {
     // earlier whose capability was moved into a source and consumed as a region.
     current: AtomicPtr<RegionHeader>,
     source: Option<&'static dyn RegionSource>,
-    /// Initialization state: `SEALED` once the memory is sealed, `RUNTIME`
-    /// once any setup sharing this memory has entered runtime, and above them
-    /// a count field in units of `UNIT`, which nothing changes from 0. Every
-    /// write after construction is a `fetch_or` of one flag, so a flag is never
-    /// cleared and setting one leaves the other as it is. No safety argument
-    /// relies on this field.
+    /// Initialization state: `SEALED` once the memory's sealing has begun,
+    /// `RUNTIME` once any setup sharing this memory has entered runtime, and
+    /// above them, in units of `UNIT`, the source requests in progress: each
+    /// admitted by a compare-exchange that refuses on the flags and at
+    /// `COUNT_MAX`, and released exactly once by its [`Admitted`] guard. Every
+    /// write after construction is a read-modify-write: an admission, a
+    /// release of one unit, or a `fetch_or` of one flag. A count step adds or
+    /// subtracts `UNIT`, so it never changes a flag; a flag is never cleared,
+    /// and setting one leaves the other as it is. So a release write here is
+    /// ordered before every later Acquire read of this word, and the first
+    /// `SEALED` write reads exactly the requests still in progress. No safety
+    /// argument relies on this field.
     ///
     /// Each flag is first written in `setups` (`S_CLOSED`, `S_RUNTIME`) and
     /// only then here. `SEALED` is written by `Chain::seal`, after its own
@@ -706,16 +839,8 @@ const SEALED: usize = 1 << 0;
 /// `Chain.state`: a transport sharing the memory has entered runtime.
 const RUNTIME: usize = 1 << 1;
 /// One unit of `Chain.state`'s count field, the bits above the two flags.
-#[allow(
-    dead_code,
-    reason = "read only by the layout assertions, which Rust 1.88 does not count as a use"
-)]
 const UNIT: usize = 1 << 2;
 /// The largest value of `Chain.state`'s count field.
-#[allow(
-    dead_code,
-    reason = "read only by the layout assertions, which Rust 1.88 does not count as a use"
-)]
 const COUNT_MAX: usize = usize::MAX >> 2;
 
 /// `Chain.setups`: a seal call on the memory has begun, so no setup is
@@ -782,6 +907,86 @@ const fn is_last(old: usize) -> bool {
     old >> 2 == 1
 }
 
+/// One admission step on `Chain.state`: the word with one more request in
+/// progress, or the refusal. In order: a handle past initialization in that
+/// word ([`refused`]) gets `RegionSealed`; a full count gets `exhausted`
+/// instead of carrying into the flags. An admitted word keeps both flags.
+const fn admit_step(
+    state: usize,
+    setup: bool,
+    exhausted: StartupError,
+) -> Result<usize, StartupError> {
+    if refused(state, setup) {
+        Err(StartupError::RegionSealed)
+    } else if state >> 2 == COUNT_MAX {
+        Err(exhausted)
+    } else {
+        // Cannot wrap: the count is below `COUNT_MAX`.
+        Ok(state.wrapping_add(UNIT))
+    }
+}
+
+/// One source request in progress on a memory: from its admission, the
+/// compare-exchange in `StartupMemory::admit`, until the memory has finished
+/// handling what the request returned. Released exactly once: by its drop
+/// (`fetch_sub` of one `UNIT`, Release) on every exit, unwinding included,
+/// or by [`Self::release_or_retain`], which consumes it. Private: never
+/// exposed, leaked or forgotten elsewhere.
+///
+/// A memory that is sealed with no request in progress therefore has every
+/// returned slice it does not link already counted in its retained figure:
+/// each count, linking or retained add is sequenced before its request's
+/// release.
+struct Admitted {
+    chain: &'static Chain,
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        // Release: everything this request did, its retained add included,
+        // is ordered before an Acquire read that sees the count without it,
+        // such as a `settled` read or the first `SEALED` write.
+        self.chain.state.fetch_sub(UNIT, Ordering::Release);
+    }
+}
+
+impl Admitted {
+    /// Ends this request for a slice of `len` bytes that cannot hold a region
+    /// header. If the memory is unsealed when the request is released, the
+    /// slice is only reported in the placement's refusal. Otherwise the
+    /// request was in progress when sealing began: the slice is added to the
+    /// retained figure of the closed tail (after this call's own sweep, so a
+    /// tail exists), and only then is the request released. Exactly one
+    /// release either way.
+    fn release_or_retain(self, len: usize) {
+        let state = &self.chain.state;
+        // Acquire, on this load and on a failed compare-exchange: a read of
+        // `SEALED` starts a sweep, which must be ordered after every request
+        // released before sealing began.
+        let mut seen = state.load(Ordering::Acquire);
+        while seen & SEALED == 0 {
+            // Release on success: as the drop's release. Wrapping is safe to
+            // write: this guard's own unit is in the count.
+            match state.compare_exchange(
+                seen,
+                seen.wrapping_sub(UNIT),
+                Ordering::Release,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    // Released here: the drop must not release again.
+                    core::mem::forget(self);
+                    return;
+                }
+                Err(now) => seen = now,
+            }
+        }
+        let (_, tail, retained) = self.chain.sweep_to_tail();
+        tail.retain(retained, len);
+        // `self` drops here: the release, after the retained add.
+    }
+}
+
 impl Chain {
     /// The one seal routine: the caller's [`StartupMemory::seal`], the last
     /// [`SetupClaim`] and a group return all end initialization through it.
@@ -795,13 +1000,236 @@ impl Chain {
     /// before anything that completes sealing after it, and makes a recording
     /// attempt that happens after that write fail. A step added to sealing
     /// keeps these two writes first.
-    fn seal(&self) {
+    ///
+    /// After them the call sweeps the memory to its tail
+    /// ([`Self::sweep_to_tail`]) and returns the figures that fixes: the
+    /// memory's final linked figures, the same for every seal call. It never
+    /// waits: at most `3(R + k) + k + 4` atomic operations, where `R` is the
+    /// number of regions linked when its `SEALED` write ran and `k` the
+    /// number of requests in progress then. Only those `k` requests can still
+    /// link a region, each at most once, so only they can fail its close.
+    fn seal(&self) -> MemoryAccounting {
         // AcqRel. Acquire: this call acquires every recorded setup, each a
         // release that precedes this write in `setups`. Release: a setup
         // refused after reading `S_CLOSED` acquires this write before its own
         // `SEALED` write, which can be the memory's first.
         self.setups.fetch_or(S_CLOSED, Ordering::AcqRel);
+        // The start of sealing when it is the memory's first `SEALED` write:
+        // no request is admitted after it. AcqRel. Acquire: every request
+        // released before it, and all it did, is ordered before this call's
+        // sweep, so only requests still in progress can fail its close.
+        // Release: an Acquire reader of `SEALED` is ordered after it.
         self.state.fetch_or(SEALED, Ordering::AcqRel);
+        self.sweep_to_tail().0
+    }
+
+    /// The seal's sweep, from `first` to the tail: freezes each cursor not
+    /// yet frozen, sums each region's figures from its final cursor, and
+    /// closes the tail if it is open. Returns the final linked figures, the
+    /// closed tail, and the tail's retained payload as this call read it.
+    ///
+    /// Every call performs the whole sweep, also when another call has done
+    /// it: returning early would let a second sealer report before the first
+    /// sweep finished. Each cursor value used is final: it comes from the
+    /// freeze, or from a load that read `FROZEN`, and no bump succeeds on a
+    /// frozen word. The walk visits exactly the final chain: it ends only at
+    /// a closed tail, and a closed word is never linked. Called only after
+    /// this thread wrote or read `SEALED` with Acquire, so that only requests
+    /// in progress when sealing began can fail its close. Atomics only: it
+    /// runs no caller code, allocates nothing, cannot panic and never waits.
+    fn sweep_to_tail(&self) -> (MemoryAccounting, &'static RegionHeader, usize) {
+        let mut accounting = MemoryAccounting::default();
+        let first = self.first.load(Ordering::Acquire);
+        let mut next = first;
+        loop {
+            // SAFETY:
+            // Operation: `&*next`, a shared `'static` reference to a header.
+            // Contract: `next` must be nonnull, aligned and point to an
+            // initialized `RegionHeader` that is live for `'static` and not
+            // mutated except through its atomics.
+            // Evidence: `next` is `Chain.first`'s value (Chain.first invariant:
+            // a nonnull initialized permanent header, loaded with Acquire
+            // above), or the pointer of a `Next::Region` that `decode_next`
+            // formed from a word of some header's `next` read with Acquire (a
+            // load, or the close compare-exchange's failure value). By the
+            // RegionHeader.next invariant a nonnull even word is a fully
+            // initialized permanent header published with Release, which that
+            // Acquire read synchronizes with; a closed (odd) word is never a
+            // `Region`. Headers are never freed or reissued, and their
+            // nonatomic fields are immutable after placement.
+            // Postcondition: only shared reads of immutable fields and atomic
+            // operations follow; every link is published once to an
+            // unreachable header, so the chain is acyclic and the walk ends.
+            let region: &'static RegionHeader = unsafe { &*next };
+            // Acquire pre-load: a cursor already frozen is final and needs no
+            // write.
+            let cursor = region.cursor();
+            let used = if cursor.frozen {
+                cursor.bytes
+            } else {
+                region.freeze()
+            };
+            self.add_region(&mut accounting, region, ptr::eq(next, first), used);
+            let mut seen = region.next();
+            loop {
+                match seen {
+                    Next::Region(linked) => {
+                        next = linked.as_ptr();
+                        break;
+                    }
+                    Next::Closed { retained } => return (accounting, region, retained),
+                    Next::Open => {
+                        // The close. AcqRel / Acquire. Release: a walk or
+                        // helper that reads `CLOSED` is ordered after this
+                        // sweep's start. Acquire on failure: the failure value
+                        // can be a header, which is dereferenced next.
+                        match region.next.compare_exchange(
+                            ptr::null_mut(),
+                            encode_closed(0),
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        ) {
+                            Ok(_) => return (accounting, region, 0),
+                            Err(word) => seen = decode_next(word),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The linked figures with whether they are final: one Acquire load of
+    /// `state`, then the sweep if it reads `SEALED`; otherwise a plain walk,
+    /// which restarts as the sweep if it reads a frozen cursor or a closed
+    /// tail. A restart discards the walk's partial sums and happens at most
+    /// once. So a call that finds that sealing has begun returns the final
+    /// linked figures with `true`; a call that finds no sign of it returns
+    /// what its walk read with `false`. Shared by every figures report of a
+    /// memory and of its observers.
+    fn figures_with_sealed(&self) -> (MemoryAccounting, bool) {
+        // Acquire: a read of `SEALED` starts a sweep, which must be ordered
+        // after every request released before sealing began.
+        if self.state.load(Ordering::Acquire) & SEALED != 0 {
+            return (self.sweep_to_tail().0, true);
+        }
+        match self.walk() {
+            Some(accounting) => (accounting, false),
+            None => (self.sweep_to_tail().0, true),
+        }
+    }
+
+    /// One walk of the chain computing every accounting figure together
+    /// (RSR-06), or `None` as soon as it reads a frozen cursor or a closed
+    /// tail: then sealing has begun, and its sums may not be final.
+    /// Lock-free: the chain can grow behind the walk, and each extra region
+    /// it passes is another thread's completed link.
+    fn walk(&self) -> Option<MemoryAccounting> {
+        let mut accounting = MemoryAccounting::default();
+        let first = self.first.load(Ordering::Acquire);
+        let mut next = first;
+        loop {
+            // SAFETY:
+            // Operation: `&*next`, a shared reference to a header.
+            // Contract: `next` must be nonnull, aligned and point to an
+            // initialized `RegionHeader` that is live for `'static` and not
+            // mutated except through its atomics.
+            // Evidence: `next` is `Chain.first`'s value (Chain.first invariant:
+            // a nonnull initialized permanent header, loaded with Acquire
+            // above), or the pointer of a `Next::Region` that `decode_next`
+            // formed from a header's `next` loaded with Acquire. By the
+            // RegionHeader.next invariant a nonnull even word is a fully
+            // initialized permanent header published with Release, which that
+            // Acquire load synchronizes with; a closed (odd) word is never a
+            // `Region`. Headers are never freed or reissued, and their
+            // nonatomic fields are immutable after placement.
+            // Postcondition: only shared reads of immutable fields and atomics
+            // follow; every link is published once to an unreachable header,
+            // so the chain is acyclic and the walk ends.
+            let region: &RegionHeader = unsafe { &*next };
+            let cursor = region.cursor();
+            if cursor.frozen {
+                return None;
+            }
+            self.add_region(&mut accounting, region, ptr::eq(next, first), cursor.bytes);
+            match region.next() {
+                Next::Region(linked) => next = linked.as_ptr(),
+                Next::Open => return Some(accounting),
+                Next::Closed { .. } => return None,
+            }
+        }
+    }
+
+    /// Adds one region's figures, from one cursor read `used`.
+    ///
+    /// Per region the figures are related: its bookkeeping (`end - base`
+    /// below) is exactly where its cursor started when the region was placed,
+    /// because the header, and in the first region the chain record, were
+    /// bumped before any application range; the cursor only grows and never
+    /// passes the capacity (RegionHeader.cursor invariant). So overhead <=
+    /// used <= capacity holds per region with the single cursor read, and
+    /// saturating sums, which preserve that order, keep it for the totals.
+    fn add_region(
+        &self,
+        accounting: &mut MemoryAccounting,
+        region: &RegionHeader,
+        is_first: bool,
+        used: usize,
+    ) {
+        let base = region.base.addr();
+        // The header sits at an aligned offset from `base`; the first region
+        // also holds the chain record right after it.
+        let end = if is_first {
+            ptr::from_ref(self).addr().wrapping_add(size_of::<Chain>())
+        } else {
+            ptr::from_ref(region)
+                .addr()
+                .wrapping_add(size_of::<RegionHeader>())
+        };
+        accounting.regions = accounting.regions.saturating_add(1);
+        accounting.capacity = accounting.capacity.saturating_add(region.capacity);
+        accounting.used = accounting.used.saturating_add(used);
+        accounting.overhead = accounting.overhead.saturating_add(end.wrapping_sub(base));
+    }
+
+    /// The retained figure: the tail's closed payload, or 0 while the tail is
+    /// open, with whether it is settled. Loads only: no read-modify-write,
+    /// caller code or panic.
+    fn retained_unlinked(&self) -> RetainedUnlinked {
+        // Acquire, and first: when it reads `SEALED` with no request in
+        // progress, every request's release, and the retained add sequenced
+        // before it, is ordered before this load, so the tail read below
+        // includes every add.
+        let state = self.state.load(Ordering::Acquire);
+        let mut next = self.current.load(Ordering::Acquire);
+        let bytes = loop {
+            // SAFETY:
+            // Operation: `&*next`, a shared reference to a header.
+            // Contract: `next` must be nonnull, aligned and point to an
+            // initialized `RegionHeader` that is live for `'static` and not
+            // mutated except through its atomics.
+            // Evidence: `next` is `Chain.current`'s value (Chain.current
+            // invariant: a nonnull initialized permanent header reachable from
+            // `first`, published with Release, loaded with Acquire above), or
+            // the pointer of a `Next::Region` that `decode_next` formed from a
+            // header's `next` loaded with Acquire. By the RegionHeader.next
+            // invariant a nonnull even word is a fully initialized permanent
+            // header published with Release, which that Acquire load
+            // synchronizes with; a closed (odd) word is never a `Region`.
+            // Headers are never freed or reissued, and their nonatomic fields
+            // are immutable after placement.
+            // Postcondition: only atomic loads follow; the chain is acyclic
+            // (RegionHeader.next), so the walk ends.
+            let region: &RegionHeader = unsafe { &*next };
+            match region.next() {
+                Next::Region(linked) => next = linked.as_ptr(),
+                Next::Open => break 0,
+                Next::Closed { retained } => break retained,
+            }
+        };
+        RetainedUnlinked {
+            bytes,
+            settled: state & SEALED != 0 && state >> 2 == 0,
+        }
     }
 }
 
@@ -918,17 +1346,21 @@ impl Drop for GroupSeal {
 
 impl fmt::Debug for StartupMemory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let report = self.report();
-        f.debug_struct("StartupMemory")
-            .field("regions", &report.regions)
-            .field("capacity", &report.capacity)
-            .field("used", &report.used)
-            .field(
-                "sealed",
-                &(self.chain.state.load(Ordering::Acquire) & SEALED != 0),
-            )
-            .finish()
+        debug_figures(self.chain, "StartupMemory", f)
     }
+}
+
+/// The `Debug` text of a memory's handle or observer: its linked figures and
+/// whether they are final (`sealed`), from one figures report, so `sealed:
+/// true` always comes with the final linked figures.
+fn debug_figures(chain: &Chain, name: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let (figures, sealed) = chain.figures_with_sealed();
+    f.debug_struct(name)
+        .field("regions", &figures.regions)
+        .field("capacity", &figures.capacity)
+        .field("used", &figures.used)
+        .field("sealed", &sealed)
+        .finish()
 }
 
 /// What `seal` reports, as input to the storage estimate (ISO 26262-6 7.4.13).
@@ -996,9 +1428,13 @@ impl StartupMemory {
         let region_ptr = ptr::from_ref(region).cast_mut();
         let chain_ptr = region
             .bump(size_of::<Chain>(), align_of::<Chain>())
-            .map_err(|remaining| StartupError::MemoryExhausted {
+            .map_err(|refused| StartupError::MemoryExhausted {
                 requested: size_of::<Chain>(),
-                remaining: remaining.min(capacity),
+                remaining: match refused {
+                    BumpRefused::Full { remaining } => remaining.min(capacity),
+                    // A header just placed is never frozen.
+                    BumpRefused::Frozen => 0,
+                },
             })?;
         // SAFETY: `bump` returned exclusive, aligned, in-bounds storage for one
         // `Chain`, valid for `'static` because the region is never reclaimed.
@@ -1054,9 +1490,22 @@ impl StartupMemory {
     /// uniqueness among live capabilities, not disjointness from every
     /// historical range. `Ok` comes from a bump on a linked region, or from a
     /// bump made on a region obtained for this request before it was linked
-    /// (`FreshRegion::publish_after`). Errors expose no new access; a region
-    /// the source supplied stays linked. The only caller code run is a custom source's
-    /// `region`, which may panic or reenter this memory; a fixed memory runs none.
+    /// (`FreshRegion::publish_after`). Errors expose no new access. A region
+    /// the source supplied stays linked, except (a) a slice returned to a
+    /// request still in progress when the memory is sealed, and not linked
+    /// before the close, which is retained and counted in the retained figure,
+    /// a slice too small for a header included; and (b) a slice too small for
+    /// a header whose request is released while the memory is unsealed, which
+    /// is retained and reported in its refusal. The only caller code run is a
+    /// custom source's `region`, which may panic or reenter this memory; a
+    /// fixed memory runs none.
+    ///
+    /// A request to the source is made only after its admission
+    /// (`Self::admit`), the last step before the call: a compare-exchange on
+    /// `Chain.state` that refuses once sealing has begun or, for the caller's
+    /// handle, once a transport has entered runtime. So every request is
+    /// admitted before the memory's first `SEALED` write in that word's
+    /// modification order, and no request is admitted after it.
     fn reserve(&self, size: usize, align: usize) -> Result<*mut MaybeUninit<u8>, StartupError> {
         let chain = self.chain;
         if self.past_initialization() {
@@ -1069,7 +1518,8 @@ impl StartupMemory {
             let current = unsafe { &*current_ptr };
             let remaining = match current.bump(size, align) {
                 Ok(ptr) => return Ok(ptr),
-                Err(remaining) => remaining,
+                Err(BumpRefused::Frozen) => return Err(StartupError::RegionSealed),
+                Err(BumpRefused::Full { remaining }) => remaining,
             };
             let refused = StartupError::MemoryExhausted {
                 requested: size,
@@ -1079,17 +1529,22 @@ impl StartupMemory {
             // region linked after losing a race) is used before the source is
             // asked, so no linked capacity is skipped. The chain is finite
             // and only grows at its tail, so this walk ends.
-            if let Next::Region(linked) = current.next() {
-                // `linked` was published with Release after initialization
-                // (RegionHeader.next invariant) and read with Acquire, so it
-                // meets Chain.current's invariant.
-                let _ = chain.current.compare_exchange(
-                    current_ptr,
-                    linked.as_ptr(),
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                );
-                continue;
+            match current.next() {
+                Next::Region(linked) => {
+                    // `linked` was published with Release after initialization
+                    // (RegionHeader.next invariant) and read with Acquire, so it
+                    // meets Chain.current's invariant.
+                    let _ = chain.current.compare_exchange(
+                        current_ptr,
+                        linked.as_ptr(),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                    continue;
+                }
+                // A seal's sweep closed the tail: no region is linked again.
+                Next::Closed { .. } => return Err(StartupError::RegionSealed),
+                Next::Open => {}
             }
             let Some(source) = chain.source else {
                 return Err(refused);
@@ -1100,6 +1555,10 @@ impl StartupMemory {
                 .and_then(|value| value.checked_add(size_of::<RegionHeader>()))
                 .and_then(|value| value.checked_add(align_of::<RegionHeader>()))
                 .ok_or(refused)?;
+            // The admission, the last step before the call. From here the
+            // request is in progress until `admitted` is released, on every
+            // exit below, unwinding from the call included.
+            let admitted = self.admit(refused)?;
             let bytes = source.region(needed).ok_or(refused)?;
             // `RegionSource` promises at least `needed` bytes, but it is safe
             // caller code. A shorter region is still linked as usable capacity,
@@ -1109,12 +1568,54 @@ impl StartupMemory {
             // reserved there before the region is linked. So a placement asks
             // the source at most once, and a growing placement lands in the
             // region returned for it.
-            let short = bytes.len() < needed;
+            let len = bytes.len();
+            let short = len < needed;
             let take = if short { None } else { Some((size, align)) };
-            return match fresh::FreshRegion::place(bytes)?.publish_after(current, chain, take) {
+            let fresh = match fresh::FreshRegion::place(bytes) {
+                Ok(fresh) => fresh,
+                Err(error) => {
+                    // Too small for a header. An empty slice has nothing to
+                    // retain; `admitted` drops with the return.
+                    if len != 0 {
+                        admitted.release_or_retain(len);
+                    }
+                    return Err(error);
+                }
+            };
+            return match fresh.publish_after(current, chain, take) {
                 fresh::Published::Placed(ptr) => Ok(ptr),
                 fresh::Published::Linked => Err(refused),
+                fresh::Published::Closed { tail, retained } => {
+                    // The request was in progress when sealing began: the
+                    // slice is retained and counted, and only then released.
+                    tail.retain(retained, len);
+                    drop(admitted);
+                    Err(StartupError::RegionSealed)
+                }
             };
+        }
+    }
+
+    /// Admits one source request for a placement that needs one: a strong
+    /// compare-exchange loop on `Chain.state` over [`admit_step`]. Refuses
+    /// with `RegionSealed` once this handle is past initialization in that
+    /// word, or with `exhausted` when the count is full, making no request.
+    /// Lock-free: a failed exchange reads another admission or release, or a
+    /// flag write.
+    fn admit(&self, exhausted: StartupError) -> Result<Admitted, StartupError> {
+        let state = &self.chain.state;
+        // Acquire, on this load and on a failed compare-exchange: a refusal
+        // that reads a flag is ordered after the write that set it.
+        let mut seen = state.load(Ordering::Acquire);
+        loop {
+            let next = admit_step(seen, self.setup, exhausted)?;
+            // AcqRel on success. Release: this admission is ordered before the
+            // memory's first `SEALED` write, which reads it in the count.
+            // Acquire: no property found depends on it; kept.
+            match state.compare_exchange(seen, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Ok(Admitted { chain: self.chain }),
+                Err(now) => seen = now,
+            }
         }
     }
 
@@ -1369,7 +1870,14 @@ impl StartupMemory {
                 Err(StartupError::RegionSealed) if seen & S_CLOSED != 0 => {
                     // Write the flag the sealer is about to write, so the
                     // refusal is ordered after the memory's first `SEALED`
-                    // write. AcqRel. Acquire: ordered after that first write.
+                    // write. This write never sweeps: a seal it starts is
+                    // completed by the sealer's own sweep, which follows its
+                    // `SEALED` write. AcqRel. Acquire, in two roles: the
+                    // refusal is ordered after that first write; and when this
+                    // write is itself the first, the start of sealing, every
+                    // request released before it is ordered before it and the
+                    // count it reads holds exactly the requests still in
+                    // progress, as at the sealer's own `SEALED` write.
                     // Release: when this write is the first, a later Acquire
                     // reader of `SEALED` is ordered after it.
                     self.chain.state.fetch_or(SEALED, Ordering::AcqRel);
@@ -1427,17 +1935,8 @@ impl StartupMemory {
         })
     }
 
-    fn report(&self) -> MemoryReport {
-        let walked = self.walk();
-        MemoryReport {
-            used: walked.used,
-            capacity: walked.capacity,
-            regions: walked.regions,
-        }
-    }
-
     /// The linked regions' logical capacity, consumption and SDK bookkeeping,
-    /// each named by what it measures. Reads atomics only: no allocation,
+    /// each named by what it measures. Uses atomics only: no allocation,
     /// callback or panic. Usable at any time, including after runtime started.
     ///
     /// All four figures come from one traversal, so `overhead <= used <=
@@ -1445,68 +1944,53 @@ impl StartupMemory {
     /// grow concurrently. Under concurrency the result is not a snapshot of one
     /// instant: each region's consumption is read once as the walk passes it,
     /// and a region linked after the walk passed the tail is in no figure.
+    ///
+    /// A call that finds that sealing has begun (it reads the sealed state, a
+    /// frozen cursor or a closed tail) returns the memory's final linked
+    /// figures, the same that every seal of the memory reports: it completes
+    /// the seal's sweep itself, freezing cursors and closing the tail where a
+    /// seal call has not yet, so it may write those atomics. A call that finds
+    /// no sign of sealing can return figures from before the seal completed,
+    /// even after a seal call returned on another thread, unless that return
+    /// is ordered before the call. Bytes retained and not linked are not
+    /// counted here: see [`Self::retained_unlinked_bytes`].
     #[must_use]
     pub fn accounting(&self) -> MemoryAccounting {
-        self.walk()
+        self.chain.figures_with_sealed().0
     }
 
-    /// One walk of the chain computing every accounting figure together (RSR-06).
+    /// Bytes retained for the process, never linked, never placed from:
+    /// slices that a memory source returned to a request that was still in
+    /// progress when the memory was sealed, and that were not linked before
+    /// its close. A request is in progress until this memory has linked the
+    /// slice, added it here, or refused the placement with the slice in the
+    /// refusal. Slices too small to hold a region header are included.
     ///
-    /// Per region the figures are related: its bookkeeping (`end - base`
-    /// below) is exactly where its cursor started when the region was placed,
-    /// because the header, and in the first region the chain record, were
-    /// bumped before any application range; the cursor only grows and never
-    /// passes the capacity (RegionHeader.cursor invariant). So overhead <=
-    /// used <= capacity holds per region with the single cursor read taken
-    /// here, and saturating sums, which preserve that order, keep it for the
-    /// totals.
-    fn walk(&self) -> MemoryAccounting {
-        let mut accounting = MemoryAccounting::default();
-        let first = self.chain.first.load(Ordering::Acquire);
-        let chain_end = core::ptr::from_ref(self.chain)
-            .addr()
-            .wrapping_add(size_of::<Chain>());
-        let mut next = first;
-        // SAFETY:
-        // Operation: `<*mut RegionHeader>::as_ref`, which creates `&RegionHeader`
-        // when the pointer is nonnull.
-        // Contract (std `pointer::as_ref`): the pointer is null, or it is aligned,
-        // dereferenceable for a `RegionHeader`, points to an initialized value,
-        // and the referent is not mutated (outside `UnsafeCell`) for the
-        // returned lifetime.
-        // Evidence: `next` is either `Chain.first` (Chain.first invariant:
-        // nonnull initialized permanent header, loaded with Acquire above) or a
-        // value loaded with Acquire from a header's `next` (RegionHeader.next
-        // invariant: null or a fully initialized permanent header published
-        // with Release, which that Acquire load synchronizes with). Headers are
-        // never freed or reissued, and their nonatomic fields are immutable
-        // after placement; only atomics change. Null ends the loop; every link
-        // is published once to an unreachable header (RegionHeader.next), so
-        // the chain is acyclic and the walk reaches null.
-        // Postcondition: none; only shared reads of atomics and immutable
-        // fields follow, and address arithmetic forms no pointer.
-        while let Some(region) = unsafe { next.as_ref() } {
-            let used = region.cursor().bytes;
-            let base = region.base.addr();
-            // The header sits at an aligned offset from `base`; the first region
-            // also holds the chain record right after it.
-            let end = if ptr::eq(next, first) {
-                chain_end
-            } else {
-                ptr::from_ref(region)
-                    .addr()
-                    .wrapping_add(size_of::<RegionHeader>())
-            };
-            accounting.regions = accounting.regions.saturating_add(1);
-            accounting.capacity = accounting.capacity.saturating_add(region.capacity);
-            accounting.used = accounting.used.saturating_add(used);
-            accounting.overhead = accounting.overhead.saturating_add(end.wrapping_sub(base));
-            next = match region.next() {
-                Next::Region(linked) => linked.as_ptr(),
-                Next::Open => ptr::null_mut(),
-            };
-        }
-        accounting
+    /// The figure is not part of [`MemoryAccounting`] or [`MemoryReport`],
+    /// and it is not the physical footprint of the backing. It is 0 until
+    /// sealing has begun, and can grow after a seal returns, while requests
+    /// in progress at sealing are still being handled. `settled` reports
+    /// that none is: it is true once this call's Acquire read of the
+    /// memory's state finds it sealed with no request in progress, and then
+    /// the figure is final: no later call returns a larger value. It is
+    /// exact below `isize::MAX`; it saturates there, and a value of
+    /// `isize::MAX` means at least that many bytes. A request whose source
+    /// call never returns stays in progress, so the figure then never
+    /// settles. Each call is a sample: successive calls on one thread never
+    /// decrease. `settled` does not say that a seal's sweep has finished or
+    /// that writes to placed storage are done. Loads only: no allocation,
+    /// callback or panic.
+    #[must_use]
+    pub fn retained_unlinked_bytes(&self) -> RetainedUnlinked {
+        self.chain.retained_unlinked()
+    }
+
+    /// A read-only view of this memory's figures that stays usable after
+    /// [`Self::seal`] consumes the handle. It can neither place nor seal, so
+    /// it holds nothing open.
+    #[must_use]
+    pub fn observer(&self) -> MemoryObserver {
+        MemoryObserver { chain: self.chain }
     }
 
     /// Ends initialization for this memory and reports consumption. Afterward no
@@ -1518,10 +2002,65 @@ impl StartupMemory {
     /// [`enter_runtime_all`](crate::transport::enter_runtime_all) that pulled one of
     /// them returns; call this for a memory no setup uses, or to end placement
     /// earlier and take the storage report.
+    ///
+    /// The report is the memory's final linked figures, fixed when this call
+    /// returns: the same that every other seal of the memory reports, and
+    /// that every later [`Self::accounting`] ordered after this return
+    /// gives. Slices retained and not linked are reported apart, by
+    /// [`MemoryObserver::retained_unlinked_bytes`] on an observer taken
+    /// before this call.
     #[must_use]
     pub fn seal(self) -> MemoryReport {
-        self.chain.seal();
-        self.report()
+        let figures = self.chain.seal();
+        MemoryReport {
+            used: figures.used,
+            capacity: figures.capacity,
+            regions: figures.regions,
+        }
+    }
+}
+
+/// Bytes a memory retains and never links, with whether the figure is final:
+/// what [`StartupMemory::retained_unlinked_bytes`] and
+/// [`MemoryObserver::retained_unlinked_bytes`] report.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct RetainedUnlinked {
+    /// The retained bytes, saturating at `isize::MAX`, where the figure is a
+    /// lower bound.
+    pub bytes: usize,
+    /// No request that was in progress at sealing is still in progress, so
+    /// `bytes` is final.
+    pub settled: bool,
+}
+
+/// A read-only view of one [`StartupMemory`]'s figures, from
+/// [`StartupMemory::observer`]. `Copy`, `Send` and `Sync`; it outlives
+/// [`StartupMemory::seal`]. It can neither place nor seal, so it holds
+/// nothing open.
+#[derive(Clone, Copy)]
+pub struct MemoryObserver {
+    chain: &'static Chain,
+}
+
+impl fmt::Debug for MemoryObserver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        debug_figures(self.chain, "MemoryObserver", f)
+    }
+}
+
+impl MemoryObserver {
+    /// As [`StartupMemory::accounting`] on the observed memory, helping
+    /// included.
+    #[must_use]
+    pub fn accounting(&self) -> MemoryAccounting {
+        self.chain.figures_with_sealed().0
+    }
+
+    /// As [`StartupMemory::retained_unlinked_bytes`] on the observed memory.
+    #[must_use]
+    pub fn retained_unlinked_bytes(&self) -> RetainedUnlinked {
+        self.chain.retained_unlinked()
     }
 }
 
