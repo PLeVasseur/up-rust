@@ -14,6 +14,74 @@ Existing `Event::publisher` and `Deployment::publisher` factories return
 heap-free migrations. Native ownership may legitimately use a separate family.
 Neither this rename nor source line counts establish application acceptance.
 
+# A seal closes a startup memory to new requests and fixes its figures
+
+This concerns code that places into a source-backed startup memory on one thread
+while another thread seals that memory or enters runtime on it, a `RegionSource`
+callback that seals or places into the memory it is supplying, code that reads
+`accounting()` or the `Debug` text of a memory while or after it is sealed, and code
+that matches every error a placement returns.
+
+Changed:
+
+* A request to the memory's source is admitted by one atomic read-modify-write on
+  the memory's state, the last step before the source is called. No request is
+  admitted once sealing of the memory has begun, or, through the caller's handle,
+  once a transport using the memory has entered runtime; such a placement is refused
+  with `RegionSealed` and asks the source nothing. Before, a placement whose check
+  passed just before a seal could ask the source after that seal had returned. A
+  placement that fits a region already linked makes no request and is not newly
+  ordered by this.
+* A seal now freezes every region of the memory and closes its last region, so once
+  a seal call returns no placement takes effect, no region is linked and no linked
+  figure changes. A placement that finds a frozen region or a closed memory is
+  refused with `RegionSealed`, zero-size placements included.
+* A request admitted before sealing began can still start, run or return after a
+  seal call has returned. When the region it returns was not linked before the seal
+  closed the memory, its placement is refused with `RegionSealed` after it asked the
+  source, and the region is retained for the process: never linked, never placed
+  from, and counted by the new `retained_unlinked_bytes`. A region too small for its
+  header returned to such a request is refused with `MemoryExhausted`, as before,
+  and counted there too. A short region linked before the close is linked and
+  counted, and its placement refused with `MemoryExhausted`, as before. This changes
+  the run-time refusal of a placement from a sealed memory (`req~ssr-mode-backstop~1`,
+  under the locally accepted, not yet adopted, revision 5 of
+  `req~ssr-memory-sealed`): such a refused placement can leave regions linked before
+  the close and memory retained, instead of changing nothing; it is still refused
+  with a named error.
+* A `RegionSource` callback that seals the memory it is supplying now makes its own
+  placement fail with `RegionSealed`, and the region it returns is retained, not
+  linked. Before, that region was linked and the placement could succeed after the
+  seal.
+* `seal(self)` reports the memory's final linked figures, the same as every other
+  seal of that memory. `accounting()` gives those figures whenever it finds that
+  sealing has begun: it then completes the seal's sweep itself, so it may write
+  atomics, where before it only read them. `Debug` prints `sealed: true` only
+  together with the final figures.
+* New: `StartupMemory::retained_unlinked_bytes` returns `RetainedUnlinked { bytes,
+  settled }` (`non_exhaustive`). `bytes` saturates at `isize::MAX`, where it is a
+  lower bound. `settled` is true once the memory is sealed and no request admitted
+  before sealing began is still in progress; the figure is then final.
+  `StartupMemory::observer` returns a `MemoryObserver`, `Copy`, `Send` and `Sync`,
+  whose `accounting()` and `retained_unlinked_bytes()` stay usable after
+  `seal(self)`. Both types are re-exported from `up_rust_std::startup`,
+  `up_rust::startup` and `up_rust::two_mode`.
+* A placement that grows the memory makes two more atomic read-modify-writes on the
+  memory's state. A seal call, including the one the last setup's `enter_runtime`
+  makes, costs atomic operations in proportion to the regions linked and the
+  requests in progress; it never waits for a request.
+* The number of requests in progress at once has a width, `usize::MAX >> 2`. At it,
+  a placement is refused with `MemoryExhausted` without asking the source. No
+  memory reaches this in practice.
+
+Unchanged: single-threaded behaviour whose callbacks neither seal nor place into the
+same memory, including where each placement lands, its outcome, the size of each
+request and the `accounting()` figures; a region too small for its header returned
+while the memory is unsealed, which is refused with `MemoryExhausted` and not
+counted; which operations seal a memory; `MemoryReport` and `MemoryAccounting`;
+every existing signature and error variant; and the size of a startup memory's
+bookkeeping.
+
 # A setup is refused once a seal of its memory has begun
 
 This concerns code that starts setups (`TransportSetup::lending_on`, `handoff_on`
@@ -49,11 +117,13 @@ Changed:
   thread changed the memory's setup count or flags meanwhile. The last setup to end
   no longer loads the memory's state word.
 
-Unchanged: single-threaded behaviour; which operations seal a memory; the order of
-a setup constructor's checks (a local setup's zero-capacity check first, then the
-memory's refusal, before a mode setup's `recover_predecessor` and before any
-reservation); every signature and error variant; and the size of a startup
-memory's bookkeeping.
+Unchanged: single-threaded behaviour, apart from the unreachable `TableFull`;
+which operations seal a memory; the order of a setup constructor's checks (a local
+setup's zero-capacity check first, then the memory's refusal, before a mode setup's
+`recover_predecessor` and before any reservation); a setup recorded before a seal of
+its memory began, which is still refused at its first placement, after the
+binding's `recover_predecessor` has run, when that seal completes first; every
+signature and error variant; and the size of a startup memory's bookkeeping.
 
 # A growing placement lands in the region returned for its request
 
