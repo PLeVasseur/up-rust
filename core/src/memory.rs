@@ -344,7 +344,60 @@ struct RegionHeader {
 // are atomics or immutable.
 unsafe impl Sync for RegionHeader {}
 
+/// The top bit of a cursor word. No cursor value has it: a cursor is at most
+/// its region's capacity, which is at most `isize::MAX` (`RegionHeader.cursor`
+/// and M-region). Nothing sets it.
+#[allow(
+    dead_code,
+    reason = "read only by the layout assertions, which Rust 1.88 does not count as a use"
+)]
+const FROZEN: usize = 1 << (usize::BITS - 1);
+
+/// The largest `k` of an odd `next` word `(k << 1) | 1`. An odd word is never
+/// a header address, because a header's alignment is at least 2. No `next`
+/// holds an odd word.
+#[allow(
+    dead_code,
+    reason = "read only by the layout assertions, which Rust 1.88 does not count as a use"
+)]
+const MAX_RETAINED: usize = usize::MAX >> 1;
+
+/// A region's cursor, as [`RegionHeader::cursor`] reads it.
+#[derive(Clone, Copy)]
+struct Cursor {
+    /// The offset from `base` of the first byte this header has not issued.
+    bytes: usize,
+}
+
+/// A region's `next` link, as [`RegionHeader::next`] reads it.
+#[derive(Clone, Copy)]
+enum Next {
+    /// No region is linked after this one.
+    Open,
+    /// The region linked after this one.
+    Region(ptr::NonNull<RegionHeader>),
+}
+
 impl RegionHeader {
+    /// This region's cursor, loaded with Acquire. Every plain load of a cursor
+    /// goes through here.
+    fn cursor(&self) -> Cursor {
+        Cursor {
+            bytes: self.cursor.load(Ordering::Acquire),
+        }
+    }
+
+    /// The link after this region, loaded with Acquire. Every plain load of a
+    /// `next` goes through here. A `Region` was published with Release after
+    /// its header was initialized (`RegionHeader.next`), so this load
+    /// synchronizes with that publication.
+    fn next(&self) -> Next {
+        match ptr::NonNull::new(self.next.load(Ordering::Acquire)) {
+            None => Next::Open,
+            Some(region) => Next::Region(region),
+        }
+    }
+
     /// Writes a header at the start of `bytes` and returns it.
     /// # Safety-usable invariant
     /// Success permanently consumes the input's exclusive storage, initializes
@@ -394,7 +447,7 @@ impl RegionHeader {
     fn bump(&self, size: usize, align: usize) -> Result<*mut MaybeUninit<u8>, usize> {
         let mask = align.wrapping_sub(1);
         loop {
-            let used = self.cursor.load(Ordering::Acquire);
+            let used = self.cursor().bytes;
             let remaining = self.capacity.saturating_sub(used);
             let addr = (self.base as usize).wrapping_add(used);
             let padding = addr.wrapping_neg() & mask;
@@ -549,15 +602,60 @@ struct Chain {
     // earlier whose capability was moved into a source and consumed as a region.
     current: AtomicPtr<RegionHeader>,
     source: Option<&'static dyn RegionSource>,
-    sealed: AtomicBool,
+    /// Initialization state: `SEALED` once the memory is sealed, `RUNTIME`
+    /// once any setup sharing this memory has entered runtime, and above them
+    /// a count field in units of `UNIT`, which nothing changes from 0. Every
+    /// write after construction is a `fetch_or` of one flag, so a flag is never
+    /// cleared and setting one leaves the other as it is. No safety argument
+    /// relies on this field.
+    state: AtomicUsize,
     /// Setups sharing this memory that have not yet entered runtime.
     setups: AtomicUsize,
-    /// Whether any setup sharing this memory has entered runtime.
-    runtime_started: AtomicBool,
 }
 
 // SAFETY: every field is an atomic or a shared reference to a `Sync` value.
 unsafe impl Sync for Chain {}
+
+/// `Chain.state`: the memory is sealed for every handle.
+const SEALED: usize = 1 << 0;
+/// `Chain.state`: a transport sharing the memory has entered runtime.
+const RUNTIME: usize = 1 << 1;
+/// One unit of `Chain.state`'s count field, the bits above the two flags.
+#[allow(
+    dead_code,
+    reason = "read only by the layout assertions, which Rust 1.88 does not count as a use"
+)]
+const UNIT: usize = 1 << 2;
+/// The largest value of `Chain.state`'s count field.
+#[allow(
+    dead_code,
+    reason = "read only by the layout assertions, which Rust 1.88 does not count as a use"
+)]
+const COUNT_MAX: usize = usize::MAX >> 2;
+
+// Layout facts, checked on every target this crate is built for: the two
+// flags of `Chain.state` lie below its count field, which can hold at least
+// one unit; `Chain` is six words and word-aligned (the first region's
+// bookkeeping and the first request of `StartupMemory::from_source` include
+// it); a header address leaves its low bit clear; and `FROZEN` and
+// `MAX_RETAINED` are the values their documentation states.
+const _: () = {
+    assert!(SEALED | RUNTIME == UNIT - 1);
+    assert!((COUNT_MAX << 2) | (UNIT - 1) == usize::MAX);
+    assert!(COUNT_MAX >= 1);
+    assert!(size_of::<Chain>() == 6 * size_of::<usize>());
+    assert!(align_of::<Chain>() == align_of::<usize>());
+    assert!(align_of::<RegionHeader>() >= 2);
+    assert!(FROZEN == isize::MAX as usize + 1);
+    assert!(MAX_RETAINED == isize::MAX as usize);
+};
+
+/// Whether a handle is past initialization in `state`: the memory is sealed,
+/// or `setup` is false (the caller's handle) and a transport using the memory
+/// has entered runtime.
+const fn refused(state: usize, setup: bool) -> bool {
+    state & SEALED != 0 || (!setup && state & RUNTIME != 0)
+}
 
 impl Chain {
     /// The one seal routine: the caller's [`StartupMemory::seal`], the last
@@ -565,7 +663,7 @@ impl Chain {
     /// Atomics only: it runs no caller code and cannot panic. It does not
     /// short-circuit on a memory already sealed.
     fn seal(&self) {
-        self.sealed.store(true, Ordering::Release);
+        self.state.fetch_or(SEALED, Ordering::AcqRel);
     }
 }
 
@@ -607,7 +705,7 @@ impl fmt::Debug for SetupClaim {
 impl Drop for SetupClaim {
     fn drop(&mut self) {
         let last = self.chain.setups.fetch_sub(1, Ordering::AcqRel) == 1;
-        if last && self.chain.runtime_started.load(Ordering::Acquire) {
+        if last && self.chain.state.load(Ordering::Acquire) & RUNTIME != 0 {
             self.chain.seal();
         }
     }
@@ -678,7 +776,10 @@ impl fmt::Debug for StartupMemory {
             .field("regions", &report.regions)
             .field("capacity", &report.capacity)
             .field("used", &report.used)
-            .field("sealed", &self.chain.sealed.load(Ordering::Relaxed))
+            .field(
+                "sealed",
+                &(self.chain.state.load(Ordering::Acquire) & SEALED != 0),
+            )
             .finish()
     }
 }
@@ -758,9 +859,8 @@ impl StartupMemory {
             first: AtomicPtr::new(region_ptr),
             current: AtomicPtr::new(region_ptr),
             source,
-            sealed: AtomicBool::new(false),
+            state: AtomicUsize::new(0),
             setups: AtomicUsize::new(0),
-            runtime_started: AtomicBool::new(false),
         });
         Ok(Self {
             chain,
@@ -783,9 +883,9 @@ impl StartupMemory {
 
     /// Whether this handle is past initialization: the memory is sealed, or this is
     /// the caller's handle and a transport using the memory has entered runtime.
+    /// One Acquire load reads both flags.
     fn past_initialization(&self) -> bool {
-        self.chain.sealed.load(Ordering::Acquire)
-            || (!self.setup && self.chain.runtime_started.load(Ordering::Acquire))
+        refused(self.chain.state.load(Ordering::Acquire), self.setup)
     }
 
     /// The single bounds, alignment and exclusivity check (R42), across regions.
@@ -830,14 +930,13 @@ impl StartupMemory {
             // region linked after losing a race) is used before the source is
             // asked again, so no linked capacity is skipped. The chain is finite
             // and only grows at its tail, so this walk ends.
-            let linked = current.next.load(Ordering::Acquire);
-            if !linked.is_null() {
+            if let Next::Region(linked) = current.next() {
                 // `linked` was published with Release after initialization
                 // (RegionHeader.next invariant) and read with Acquire, so it
                 // meets Chain.current's invariant.
                 let _ = chain.current.compare_exchange(
                     current_ptr,
-                    linked,
+                    linked.as_ptr(),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 );
@@ -1069,7 +1168,7 @@ impl StartupMemory {
     /// Records that a transport sharing this memory entered runtime, so it is
     /// sealed when the last setup still using it ends.
     pub(crate) fn note_runtime_started(&self) {
-        self.chain.runtime_started.store(true, Ordering::Release);
+        self.chain.state.fetch_or(RUNTIME, Ordering::AcqRel);
     }
 
     /// A second handle on the same memory, kept by the setup that places into it,
@@ -1182,7 +1281,7 @@ impl StartupMemory {
         // Postcondition: none; only shared reads of atomics and immutable
         // fields follow, and address arithmetic forms no pointer.
         while let Some(region) = unsafe { next.as_ref() } {
-            let used = region.cursor.load(Ordering::Acquire);
+            let used = region.cursor().bytes;
             let base = region.base.addr();
             // The header sits at an aligned offset from `base`; the first region
             // also holds the chain record right after it.
@@ -1197,7 +1296,10 @@ impl StartupMemory {
             accounting.capacity = accounting.capacity.saturating_add(region.capacity);
             accounting.used = accounting.used.saturating_add(used);
             accounting.overhead = accounting.overhead.saturating_add(end.wrapping_sub(base));
-            next = region.next.load(Ordering::Acquire);
+            next = match region.next() {
+                Next::Region(linked) => linked.as_ptr(),
+                Next::Open => ptr::null_mut(),
+            };
         }
         accounting
     }
