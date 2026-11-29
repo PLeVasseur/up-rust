@@ -457,6 +457,8 @@ impl RegionHeader {
     /// `MAX_RETAINED`, so the payload only grows and never wraps. Lock-free:
     /// a failed compare-exchange reads another thread's add.
     fn retain(&self, mut retained: usize, len: usize) {
+        #[cfg(test)]
+        hooks::run(hooks::Point::H8);
         loop {
             let total = retained.saturating_add(len).min(MAX_RETAINED);
             if total == retained {
@@ -731,6 +733,8 @@ mod fresh {
                     // published: its header stays unreachable and its bytes stay
                     // consumed.
                     Ok(_) => {
+                        #[cfg(test)]
+                        super::hooks::run(super::hooks::Point::H4);
                         let Some(placed) = placed else {
                             return Published::Linked;
                         };
@@ -1014,12 +1018,16 @@ impl Chain {
         // refused after reading `S_CLOSED` acquires this write before its own
         // `SEALED` write, which can be the memory's first.
         self.setups.fetch_or(S_CLOSED, Ordering::AcqRel);
+        #[cfg(test)]
+        hooks::run(hooks::Point::HS3);
         // The start of sealing when it is the memory's first `SEALED` write:
         // no request is admitted after it. AcqRel. Acquire: every request
         // released before it, and all it did, is ordered before this call's
         // sweep, so only requests still in progress can fail its close.
         // Release: an Acquire reader of `SEALED` is ordered after it.
         self.state.fetch_or(SEALED, Ordering::AcqRel);
+        #[cfg(test)]
+        hooks::run(hooks::Point::H5);
         self.sweep_to_tail().0
     }
 
@@ -1067,6 +1075,8 @@ impl Chain {
             let used = if cursor.frozen {
                 cursor.bytes
             } else {
+                #[cfg(test)]
+                hooks::run(hooks::Point::H6);
                 region.freeze()
             };
             self.add_region(&mut accounting, region, ptr::eq(next, first), used);
@@ -1079,6 +1089,8 @@ impl Chain {
                     }
                     Next::Closed { retained } => return (accounting, region, retained),
                     Next::Open => {
+                        #[cfg(test)]
+                        hooks::run(hooks::Point::H7);
                         // The close. AcqRel / Acquire. Release: a walk or
                         // helper that reads `CLOSED` is ordered after this
                         // sweep's start. Acquire on failure: the failure value
@@ -1151,6 +1163,8 @@ impl Chain {
                 return None;
             }
             self.add_region(&mut accounting, region, ptr::eq(next, first), cursor.bytes);
+            #[cfg(test)]
+            hooks::run(hooks::Point::H10);
             match region.next() {
                 Next::Region(linked) => next = linked.as_ptr(),
                 Next::Open => return Some(accounting),
@@ -1511,13 +1525,19 @@ impl StartupMemory {
         if self.past_initialization() {
             return Err(StartupError::RegionSealed);
         }
+        #[cfg(test)]
+        hooks::run(hooks::Point::H1);
         loop {
             let current_ptr = chain.current.load(Ordering::Acquire);
             // SAFETY: `current` always points to a region header placed by
             // `RegionHeader::place`, valid for `'static`.
             let current = unsafe { &*current_ptr };
             let remaining = match current.bump(size, align) {
-                Ok(ptr) => return Ok(ptr),
+                Ok(ptr) => {
+                    #[cfg(test)]
+                    hooks::run(hooks::Point::H4);
+                    return Ok(ptr);
+                }
                 Err(BumpRefused::Frozen) => return Err(StartupError::RegionSealed),
                 Err(BumpRefused::Full { remaining }) => remaining,
             };
@@ -1546,6 +1566,8 @@ impl StartupMemory {
                 Next::Closed { .. } => return Err(StartupError::RegionSealed),
                 Next::Open => {}
             }
+            #[cfg(test)]
+            hooks::run(hooks::Point::H2);
             let Some(source) = chain.source else {
                 return Err(refused);
             };
@@ -1559,7 +1581,12 @@ impl StartupMemory {
             // request is in progress until `admitted` is released, on every
             // exit below, unwinding from the call included.
             let admitted = self.admit(refused)?;
-            let bytes = source.region(needed).ok_or(refused)?;
+            #[cfg(test)]
+            hooks::run(hooks::Point::H3);
+            let bytes = source.region(needed);
+            #[cfg(test)]
+            hooks::run(hooks::Point::H9);
+            let bytes = bytes.ok_or(refused)?;
             // `RegionSource` promises at least `needed` bytes, but it is safe
             // caller code. A shorter region is still linked as usable capacity,
             // and this request is refused, so a source that keeps returning
@@ -1609,6 +1636,9 @@ impl StartupMemory {
         let mut seen = state.load(Ordering::Acquire);
         loop {
             let next = admit_step(seen, self.setup, exhausted)?;
+            #[cfg(test)]
+            hooks::run(hooks::Point::Admit);
+
             // AcqRel on success. Release: this admission is ordered before the
             // memory's first `SEALED` write, which reads it in the count.
             // Acquire: no property found depends on it; kept.
@@ -1830,6 +1860,8 @@ impl StartupMemory {
         // memory's first. Release: a setup refused after reading `S_RUNTIME`
         // acquires this write before its own `RUNTIME` write.
         self.chain.setups.fetch_or(S_RUNTIME, Ordering::AcqRel);
+        #[cfg(test)]
+        hooks::run(hooks::Point::HS4);
         self.chain.state.fetch_or(RUNTIME, Ordering::AcqRel);
     }
 
@@ -1859,6 +1891,8 @@ impl StartupMemory {
         if self.past_initialization() {
             return Err(StartupError::RegionSealed);
         }
+        #[cfg(test)]
+        hooks::run(hooks::Point::HS1);
         let setups = &self.chain.setups;
         // Acquire, on this load and on a failed compare-exchange: when the value
         // read has `S_CLOSED`, the `SEALED` write below can be the memory's
@@ -1891,6 +1925,8 @@ impl StartupMemory {
                 }
                 Err(error) => return Err(error),
             };
+            #[cfg(test)]
+            hooks::run(hooks::Point::HS2);
             // The recording. Strong, so it fails only when `setups` changed.
             // Release: this recording is ordered before every later Acquire
             // read-modify-write or read of `setups`, the seal's `S_CLOSED`
@@ -2272,7 +2308,9 @@ impl StartupMemory {
     /// feature: with `Some(words)`, first stores both of this memory's
     /// initialization words exactly as `words` gives them (`count` at most
     /// `usize::MAX >> 2`); then returns both words as read. A preset is for a
-    /// memory of the test's own on which no claim is alive.
+    /// memory of the test's own on which no claim is alive and no request is
+    /// in progress; a preset stores `Chain.state`'s request count as 0. Not
+    /// for concurrent use.
     pub(crate) fn recording_words(&self, preset: Option<RecordingWords>) -> RecordingWords {
         if let Some(words) = preset {
             assert!(words.count <= S_COUNT_MAX, "{words:?}");
@@ -2359,8 +2397,10 @@ mod setup_recording_tests {
 
     /// Two setups; one enters runtime and ends, which seals nothing because
     /// the other is still recorded. When the other ends it is the last claim
-    /// with `S_RUNTIME` set, whatever the other flag, and the memory is sealed:
-    /// `S_CLOSED` and `SEALED` are set and the caller's handle is refused.
+    /// with `S_RUNTIME` set (and `S_CLOSED` clear; the case with `S_CLOSED`
+    /// set is `a_last_claim_after_an_explicit_seal_changes_no_figure`), and the
+    /// memory is sealed: `S_CLOSED` and `SEALED` are set and the caller's
+    /// handle is refused.
     #[test]
     fn the_last_claim_seals_after_a_runtime_entry_and_an_earlier_claim_does_not() {
         let memory = fresh_memory();
@@ -2535,7 +2575,8 @@ mod setup_recording_tests {
     /// reads the recorded count. The successful recordings, plus the sealer's
     /// own setup, must equal that count, and every recorder must end refused
     /// with `RegionSealed`. A recording that is not ordered before the seal's
-    /// `S_CLOSED` write would make the sum exceed the count read. The
+    /// `S_CLOSED` write would make the sum exceed the count read when it lands
+    /// after that read. The
     /// interleavings are those the scheduler happens to produce; this can miss
     /// a defect that needs a rarer one.
     #[test]
@@ -2835,6 +2876,129 @@ mod placement_disposition_tests {
 /// starts it on its own thread, every successful typed placement, slice or
 /// aligned byte reservation records its element type, size, alignment, count
 /// and absolute start address. Product and target builds contain none of it.
+/// Test-only pause points in the startup-memory mechanism. Compiled only for
+/// this crate's own unit tests; no feature enables them, `up_rust_test_hooks`
+/// included, so no other build contains a point or its call.
+///
+/// Each point runs at most one closure, installed for the current thread and
+/// taken out before it runs, so a closure that seals, places or starts a setup
+/// cannot run itself again. A closure receives nothing from the mechanism: no
+/// pointer and no value. Each point sits where the mechanism's invariants
+/// hold, between two of its atomic steps, and stands for the concurrent event
+/// its documentation names. A hook run on the same thread reproduces an
+/// interleaving of those steps, not a stale read: ordering claims rest on the
+/// model and on review, not on the tests that use these points.
+#[cfg(test)]
+pub(crate) mod hooks {
+    extern crate std;
+    use std::boxed::Box;
+    use std::cell::RefCell;
+
+    /// A pause point, named by the design's hook numbers.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum Point {
+        /// `reserve`, after the early state check passed: a seal completing
+        /// between that check and the bump.
+        H1,
+        /// `reserve`, after the tail read open, before the admission: a seal
+        /// between the walk and the admission.
+        H2,
+        /// `reserve`, after the admission, before the source call: an admitted
+        /// request preempted before its call (a late start).
+        H3,
+        /// After a placement's deciding compare-exchange (the bump in
+        /// `reserve`, or the link in `publish_after`, before the advance) and
+        /// before it returns: a decided placement returning after a seal.
+        H4,
+        /// `Chain::seal`, after its `SEALED` write, before its sweep: a seal in
+        /// progress.
+        H5,
+        /// `Chain::sweep_to_tail`, between a cursor's pre-load and its freeze:
+        /// a freeze racing a bump.
+        H6,
+        /// `Chain::sweep_to_tail`, at an open tail, before the close: a link
+        /// racing the close.
+        H7,
+        /// `RegionHeader::retain`, before the retained add: the add against
+        /// its request's release and an observer.
+        H8,
+        /// `reserve`, after the source call returned, before what it returned
+        /// is handled: a request whose call returned before a seal and whose
+        /// handling is late.
+        H9,
+        /// `Chain::walk`, after a region's figures are added, before its
+        /// `next` load: a seal completing while a report walks.
+        H10,
+        /// `StartupMemory::admit`, between its read of `state` and the
+        /// admission compare-exchange: a seal between the admission's read
+        /// and its write.
+        Admit,
+        /// `share_for_setup`, after the early state check passed, before the
+        /// `setups` load: a seal or runtime entry between the check and the
+        /// recording.
+        HS1,
+        /// `share_for_setup`, between a read of `setups` and the recording
+        /// compare-exchange: another write to `setups` racing the recording.
+        HS2,
+        /// `Chain::seal`, between its `S_CLOSED` and `SEALED` writes: a seal
+        /// call preempted after it closed recording.
+        HS3,
+        /// `note_runtime_started`, between its `S_RUNTIME` and `RUNTIME`
+        /// writes: a runtime entry preempted after its first write.
+        HS4,
+    }
+
+    const POINTS: usize = 15;
+
+    /// One installed closure, or none.
+    type Slot = Option<Box<dyn FnMut()>>;
+
+    std::thread_local! {
+        static HOOKS: RefCell<[Slot; POINTS]> =
+            RefCell::new([const { None }; POINTS]);
+    }
+
+    /// Installs `hook` at `point` for this thread, replacing one not yet run.
+    pub(crate) fn set(point: Point, hook: impl FnMut() + 'static) {
+        HOOKS.with(|hooks| {
+            if let Some(slot) = hooks.borrow_mut().get_mut(point as usize) {
+                *slot = Some(Box::new(hook));
+            }
+        });
+    }
+
+    /// Removes every hook of this thread that has not run.
+    pub(crate) fn clear() {
+        HOOKS.with(|hooks| {
+            for hook in hooks.borrow_mut().iter_mut() {
+                *hook = None;
+            }
+        });
+    }
+
+    /// Whether a hook is still installed at `point` for this thread.
+    pub(crate) fn pending(point: Point) -> bool {
+        HOOKS.with(|hooks| matches!(hooks.borrow().get(point as usize), Some(Some(_))))
+    }
+
+    /// Takes the hook at `point` out of this thread's table, then runs it.
+    pub(super) fn run(point: Point) {
+        let hook = HOOKS.with(|hooks| {
+            hooks
+                .borrow_mut()
+                .get_mut(point as usize)
+                .and_then(Option::take)
+        });
+        if let Some(mut hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "memory_seal_tests.rs"]
+mod seal_tests;
+
 #[cfg(test)]
 pub(crate) mod placement_trace {
     extern crate std;
