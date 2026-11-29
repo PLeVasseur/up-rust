@@ -117,6 +117,92 @@ Sizes that depend on a scheduler, an allocator's metadata or a stack belong to t
 supported configuration's package. Stack sizing remains a final-image obligation
 (`aou~seooc-target-environment~4`).
 
+## Requests in progress when a startup memory is sealed
+
+This section states what `up-rust-core`, and `up-rust-std` on the hosts, do at
+this source revision in each configuration that the core README lists: the
+AArch64 and x86-64 hosts, Cortex-M7 (`thumbv7em-none-eabihf`) and RV32 with the
+A extension (`riscv32imac-unknown-none-elf`). Each statement describes the code.
+None is evidence that a requirement is met. Revision 5 of `req~ssr-memory-sealed`,
+locally accepted and not yet adopted, asks the element for these statements; the
+embedded specification is still at revision 4.
+
+The mechanism is one source on all four configurations:
+
+- A request to a memory's source is admitted by one atomic read-modify-write on
+  the memory's state word, the last step before the source is called. Sealing
+  begins with the memory's first write of its sealed flag to that word, and no
+  request is admitted after it.
+- An admitted request is in progress until the memory has finished handling it:
+  the source returned nothing, the memory linked the returned slice, retained it,
+  or refused the placement with the slice in the refusal, or the placement ended
+  by unwinding.
+- Sealing completes when every region's cursor is frozen and the memory's last
+  region is closed, by a seal call's sweep or by a report or a request's handling
+  that completes that sweep. After that no placement takes effect, no region is
+  linked and no linked figure changes.
+
+### After sealing has completed
+
+Can a request that was in progress when sealing began start its source call,
+run, return memory, or be handled by the memory, after sealing has completed?
+The answer is the same on all four configurations:
+
+| Memory | Answer |
+| --- | --- |
+| Fixed: `StartupRegion::claim`, `StartupMemory::new` | No. It has no source and makes no request. |
+| A `StartupRegion` as the one-shot source of `StartupMemory::from_source` | Yes, but such a call returns nothing: the region was taken by the first request, so the late call fails its claim and returns `None`. The placement is refused with `MemoryExhausted` and nothing is retained. |
+| A caller's `RegionSource` | Yes. A call can start, run, return a slice and be handled after a seal made on another thread or execution context has completed. It can return, and be handled, after a seal that its own callback made. A slice not linked before the seal closed the memory is retained for the process and counted by `retained_unlinked_bytes`, and its placement is refused with `RegionSealed`. |
+| `up-rust-std`'s `LeakedHeapRegions` (hosts only) | Yes, as for a caller's source: the late call allocates from the global allocator after the seal has completed, possibly while transports run. Its region is never freed and is counted by `LeakedHeapRegions::retained`, and by `retained_unlinked_bytes` when it was not linked. |
+| An admitted startup-provisioning helper | No configuration selects one, and no source in this SDK is one. A source admitted as one would be reached in the same way as a caller's source, so a request in progress at sealing could reach it after the relevant transition. |
+
+None of this happens in single-threaded use whose source callbacks do not seal
+the memory: no request is then in progress when sealing begins. On Cortex-M7 and
+RV32, the SDK-owned images provide no RTOS or multicore support, so another
+execution context there is an interrupt or trap handler that places into or seals
+the memory, or one that the integrator adds.
+
+### Whether a request is still in progress, and the cap
+
+- `retained_unlinked_bytes()`, on a `StartupMemory` or a `MemoryObserver`,
+  returns `RetainedUnlinked { bytes, settled }`. `settled` is how the memory
+  reports that no request in progress at sealing is still in progress: it is true
+  when that call's Acquire read of the state word finds the sealed flag with a
+  count of zero requests. The figure is then final: no later call gives a larger
+  one.
+- A request whose source call never returns stays in progress, and the figure
+  then never settles. Nothing waits for it.
+- The figure is capped at `isize::MAX`: 2^63 − 1 bytes on the 64-bit hosts and
+  2^31 − 1 bytes on Cortex-M7 and RV32. Below the cap it is exact. A value at the
+  cap is a lower bound on the retained bytes, not their total.
+
+### Memory models
+
+- **Language.** The orderings are stated under Rust's memory model, whose atomics
+  follow the C++20 memory model. The sealing mechanism uses only
+  `core::sync::atomic` operations with Acquire, Release or AcqRel ordering, and
+  no fence.
+- **Reading of "ordered".** One event is ordered after another when the other
+  happens before it under that model, or when both are operations on one atomic
+  word and it reads the other's write, or a write after it in that word's
+  modification order. Each admission and the sealed flag's first write are
+  read-modify-writes on the memory's state word, so that word's modification
+  order orders every admission before that write. Each setup recording and a seal
+  call's closing write are read-modify-writes on the memory's setup word, ordered
+  the same way, and the seal call writes the sealed flag and sweeps after its
+  closing write. A report is ordered after the completion of sealing when, for
+  example, the return of the seal call that completed it happens before the report.
+- **Platforms.** AArch64 under the Armv8-A memory model; x86-64 under the x86-TSO
+  model; Cortex-M7 under the Armv7-M memory model, on one core; RV32 with the A
+  extension under the RVWMO model, on one hart. The orderings hold on a
+  platform only if the compiler lowers each atomic operation to code that keeps
+  Rust's guarantees on it. That lowering is not verified for any of these targets
+  here.
+- **What runs.** The interleaving tests of this mechanism are host tests. Nothing
+  in this repository executes them on Cortex-M7 or RV32, and a host test does not
+  verify these orderings on any target: they rest on a model of the mechanism and
+  on review.
+
 ## Native paths
 
 Allocator-aware collections are setup tools. A fixed-region allocator does not

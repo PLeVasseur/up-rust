@@ -42,7 +42,8 @@ Changed:
   source, and the region is retained for the process: never linked, never placed
   from, and counted by the new `retained_unlinked_bytes`. A region too small for its
   header returned to such a request is refused with `MemoryExhausted`, as before,
-  and counted there too. A short region linked before the close is linked and
+  and counted there too; handling it first completes the seal's sweep where no seal
+  call has yet. A short region linked before the close is linked and
   counted, and its placement refused with `MemoryExhausted`, as before. This changes
   the run-time refusal of a placement from a sealed memory (`req~ssr-mode-backstop~1`,
   under the locally accepted, not yet adopted, revision 5 of
@@ -54,9 +55,12 @@ Changed:
   linked. Before, that region was linked and the placement could succeed after the
   seal.
 * `seal(self)` reports the memory's final linked figures, the same as every other
-  seal of that memory. `accounting()` gives those figures whenever it finds that
-  sealing has begun: it then completes the seal's sweep itself, so it may write
-  atomics, where before it only read them. `Debug` prints `sealed: true` only
+  seal of that memory. `accounting()` and the `Debug` text, of a memory or of its
+  `MemoryObserver`, give those figures whenever they find that sealing has begun,
+  and whenever they are ordered after a seal call's return. Finding the seal, they
+  complete its sweep themselves where no seal call has yet, so they may write
+  atomics, where before they only read them, until they are ordered after a seal
+  call's return; from then on they only read. `Debug` prints `sealed: true` only
   together with the final figures.
 * New: `StartupMemory::retained_unlinked_bytes` returns `RetainedUnlinked { bytes,
   settled }` (`non_exhaustive`). `bytes` saturates at `isize::MAX`, where it is a
@@ -74,13 +78,18 @@ Changed:
   a placement is refused with `MemoryExhausted` without asking the source. No
   memory reaches this in practice.
 
-Unchanged: single-threaded behaviour whose callbacks neither seal nor place into the
-same memory, including where each placement lands, its outcome, the size of each
+Unchanged: non-reentrant single-threaded behaviour, whose callbacks neither seal nor
+place into the same memory, including where each placement lands, its outcome, the size of each
 request and the `accounting()` figures; a region too small for its header returned
 while the memory is unsealed, which is refused with `MemoryExhausted` and not
 counted; which operations seal a memory; `MemoryReport` and `MemoryAccounting`;
 every existing signature and error variant; and the size of a startup memory's
 bookkeeping.
+
+What each configuration does with a request in progress when a memory is sealed,
+how it reports that none is still in progress, the cap on the retained figure and
+the memory models under which these orderings are stated are in
+`docs/component-guidance/memory-and-providers.md`.
 
 # A setup is refused once a seal of its memory has begun
 
