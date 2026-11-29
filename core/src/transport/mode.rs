@@ -2716,8 +2716,10 @@ impl TransportSetup {
     ///
     /// # Errors
     /// Refuses when memory is exhausted, when it starts no more setups
-    /// (`RegionSealed`: sealed, or a transport using it has entered runtime), or when
-    /// the binding cannot recover a predecessor.
+    /// (`RegionSealed`: sealed or a seal of it has begun, or a transport using it
+    /// has entered runtime), when it already records as many live setups as its
+    /// count can hold (`TableFull`, unreachable in practice), or when the binding
+    /// cannot recover a predecessor.
     pub fn lending_on<S>(
         memory: &StartupMemory,
         init: &'static dyn PlatformInit,

@@ -14,6 +14,47 @@ Existing `Event::publisher` and `Deployment::publisher` factories return
 heap-free migrations. Native ownership may legitimately use a separate family.
 Neither this rename nor source line counts establish application acceptance.
 
+# A setup is refused once a seal of its memory has begun
+
+This concerns code that starts setups (`TransportSetup::lending_on`, `handoff_on`
+and their `try_` forms, or `LocalTransportSetup::new_in` and `try_new_in`) on a
+startup memory while another thread seals that memory or enters runtime on it, and
+code that matches every error a setup constructor returns.
+
+Changed:
+
+* A setup is refused with `RegionSealed` once a seal call on its memory has begun
+  and is ordered before the setup's start, including while that seal call has not
+  yet returned. A setup that is not refused is recorded before sealing of the
+  memory begins, so it is ordered before every seal of that memory completes. Before,
+  a setup whose check passed just before a seal could be recorded after the seal
+  had completed; it was then refused at its first placement, after the binding's
+  `recover_predecessor` had run. Now it is refused at its start, before
+  `recover_predecessor`, and the `try_` forms return the binding untouched.
+* A setup refused because a seal has begun leaves the memory sealed: a placement or
+  setup through any handle that is ordered after that refusal, such as a later one
+  on the same thread, is refused too.
+* Through the caller's handle, a setup is likewise refused once a transport using
+  the memory has entered runtime and that entry is ordered before the setup's start,
+  even when the setup's first check ran earlier. Such a refusal seals nothing.
+* The setup constructors can return `TableFull`, as
+  `StartupError::Memory(TableFull)` from a mode setup and
+  `LocalError::Memory(TableFull)` from a local setup, when the memory already
+  records `usize::MAX >> 2` setups that have not ended. No memory reaches this in
+  practice. Before, the count was not checked.
+* Each seal call, whether by `StartupMemory::seal`, by the last setup ending after a
+  runtime entry or by the return of `enter_runtime_all`, and each runtime entry
+  makes one more atomic read-modify-write. A setup's start records with a
+  compare-exchange loop instead of one atomic add; it retries only when another
+  thread changed the memory's setup count or flags meanwhile. The last setup to end
+  no longer loads the memory's state word.
+
+Unchanged: single-threaded behaviour; which operations seal a memory; the order of
+a setup constructor's checks (a local setup's zero-capacity check first, then the
+memory's refusal, before a mode setup's `recover_predecessor` and before any
+reservation); every signature and error variant; and the size of a startup
+memory's bookkeeping.
+
 # A growing placement lands in the region returned for its request
 
 This concerns code whose `RegionSource` callback places into the startup memory it
