@@ -51,8 +51,10 @@ pub enum StartupError {
     /// A second [`StartupRegion::claim`].
     RegionAlreadyClaimed,
     /// A placement or a new setup after [`StartupMemory::seal`], after the last
-    /// setup sharing the memory ended once a transport had started, or through the
-    /// caller's own handle once any transport using it has entered runtime.
+    /// setup sharing the memory ended once a transport had started, after an
+    /// [`enter_runtime_all`](crate::transport::enter_runtime_all) that pulled a
+    /// setup using the memory returned, or through the caller's own handle once
+    /// any transport using it has entered runtime.
     RegionSealed,
     /// A fixed-capacity table is full.
     TableFull,
@@ -559,7 +561,7 @@ unsafe impl Sync for Chain {}
 
 impl Chain {
     /// The one seal routine: the caller's [`StartupMemory::seal`], the last
-    /// [`SetupClaim`] both end initialization through it.
+    /// [`SetupClaim`] and a group return all end initialization through it.
     /// Atomics only: it runs no caller code and cannot panic. It does not
     /// short-circuit on a memory already sealed.
     fn seal(&self) {
@@ -572,7 +574,10 @@ impl Chain {
 /// The caller's handle serves initialization only: once any transport using this
 /// memory has entered runtime it places nothing and starts no setup
 /// (`RegionSealed`), whatever other setups are still alive. A setup started before
-/// then keeps placing through its own handle until it enters runtime.
+/// then keeps placing through its own handle until it enters runtime, unless the
+/// memory is sealed first: by [`Self::seal`], or by the return of an
+/// [`enter_runtime_all`](crate::transport::enter_runtime_all) that pulled a setup
+/// using it, whatever that setup's outcome.
 pub struct StartupMemory {
     chain: &'static Chain,
     /// A setup's own handle, from `share_for_setup`; the caller's handle otherwise.
@@ -586,7 +591,9 @@ pub struct StartupMemory {
 /// `enter_runtime` (R2, R3): no placement and no new setup after that, so a setup
 /// kept alive, or forgotten, cannot hold initialization open for it. Every setup
 /// started before then is served until it enters runtime, and a setup dropped
-/// before any transport started leaves the memory open.
+/// before any transport started leaves the memory open. Claims are not the only
+/// seal: [`StartupMemory::seal`] and a group return ([`GroupSeal`]) seal the
+/// memory whatever claims are still alive.
 pub(crate) struct SetupClaim {
     chain: &'static Chain,
 }
@@ -602,6 +609,64 @@ impl Drop for SetupClaim {
         let last = self.chain.setups.fetch_sub(1, Ordering::AcqRel) == 1;
         if last && self.chain.runtime_started.load(Ordering::Acquire) {
             self.chain.seal();
+        }
+    }
+}
+
+/// One setup's node in a group return's list of memories to seal.
+///
+/// Each `TransportSetup` reserves exactly one, from its own startup memory,
+/// and owns it exclusively until `enter_runtime_all` moves it into that
+/// call's [`GroupSeal`]. A node therefore joins at most one list, once.
+pub(crate) struct GroupLink {
+    next: Option<&'static mut GroupLink>,
+    chain: &'static Chain,
+}
+
+impl fmt::Debug for GroupLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GroupLink").finish_non_exhaustive()
+    }
+}
+
+/// The memories one `enter_runtime_all` call has pulled a setup from, sealed
+/// when this value is dropped.
+///
+/// The list is threaded through the setups' own [`GroupLink`]s, so building,
+/// walking and sealing it allocates nothing and has no length limit. Each
+/// call keeps its own value on its stack: overlapping and nested calls seal
+/// only the memories of the setups each one pulled.
+pub(crate) struct GroupSeal {
+    head: Option<&'static mut GroupLink>,
+}
+
+impl fmt::Debug for GroupSeal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GroupSeal").finish_non_exhaustive()
+    }
+}
+
+impl GroupSeal {
+    pub(crate) const fn new() -> Self {
+        Self { head: None }
+    }
+
+    /// Adds one setup's link, so this value's drop seals that setup's memory.
+    pub(crate) fn add(&mut self, link: &'static mut GroupLink) {
+        link.next = self.head.take();
+        self.head = Some(link);
+    }
+}
+
+impl Drop for GroupSeal {
+    /// Seals every listed memory, once per link (a memory listed twice is
+    /// sealed twice, which changes nothing). Atomics and moves only: it runs
+    /// no caller code and cannot panic.
+    fn drop(&mut self) {
+        let mut next = self.head.take();
+        while let Some(link) = next {
+            link.chain.seal();
+            next = link.next.take();
         }
     }
 }
@@ -983,6 +1048,24 @@ impl StartupMemory {
         self.slice::<T>(count)
     }
 
+    /// Reserves and initializes this setup's [`GroupLink`] on this memory.
+    ///
+    /// A reservation like the setup's other slots: on a source-backed memory
+    /// that must grow, it runs the source's `region` (caller code), which may
+    /// reenter this memory or panic; a fixed memory runs no caller code. An
+    /// error initializes nothing, and a region the source supplied stays
+    /// linked, as for any placement.
+    ///
+    /// # Errors
+    /// As any placement: [`StartupError::RegionSealed`] or
+    /// [`StartupError::MemoryExhausted`].
+    pub(crate) fn reserve_group_link(&self) -> Result<&'static mut GroupLink, StartupError> {
+        Ok(self.reserve_slot::<GroupLink>()?.write(GroupLink {
+            next: None,
+            chain: self.chain,
+        }))
+    }
+
     /// Records that a transport sharing this memory entered runtime, so it is
     /// sealed when the last setup still using it ends.
     pub(crate) fn note_runtime_started(&self) {
@@ -1124,7 +1207,9 @@ impl StartupMemory {
     /// [`StartupError::RegionSealed`].
     ///
     /// A memory shared with setups is sealed anyway once the last of them has
-    /// entered runtime; call this for a memory no setup uses, or to end placement
+    /// entered runtime, or when an
+    /// [`enter_runtime_all`](crate::transport::enter_runtime_all) that pulled one of
+    /// them returns; call this for a memory no setup uses, or to end placement
     /// earlier and take the storage report.
     #[must_use]
     pub fn seal(self) -> MemoryReport {

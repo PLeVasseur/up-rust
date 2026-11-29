@@ -380,6 +380,10 @@ impl LocalTransportSetup {
     /// execution-context backend must govern this SDK instance (R5-01): the
     /// built-in one is installed here where the target has it, and otherwise
     /// the role is refused by name with the reason.
+    ///
+    /// On a sealed memory the envelope preparation is refused, and this returns
+    /// `LocalError::Refused("native envelope preparation")`: the `RegionSealed`
+    /// cause is not kept.
     pub fn native<T: StablePayload>(
         &self,
         wire: NativeWire,
@@ -412,6 +416,11 @@ impl LocalTransportSetup {
     }
     /// Consumes initialization, reserves permanent runtime state and seals SDK
     /// setup memory when the last setup ends. Runtime-handle Drop owns no backing.
+    ///
+    /// Refused with `LocalError::Memory(RegionSealed)`, before the binding is
+    /// activated, once the memory is sealed, including by the return of an
+    /// `enter_runtime_all` that pulled a transport setup using it. A new local
+    /// setup on such a memory is refused the same way.
     pub fn enter_runtime(mut self) -> Result<LocalTransportRuntime, LocalError> {
         // Partial mappings for this local mechanism only: it checks no clock, QoS, waiver or
         // strict-mode entry condition, and its errors name no route or setter.

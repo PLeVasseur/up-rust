@@ -58,7 +58,7 @@ use super::{
     InitializedTx, PreparedTxStorage, ReceiveBudget, ReceiveError, SendError, TxFrameLayout,
 };
 use crate::frame::header::{TxHeaderParts, UFrameHeaderError, WrittenHeader};
-use crate::memory::{FixedVec, SetupClaim, StartupMemory};
+use crate::memory::{FixedVec, GroupLink, GroupSeal, SetupClaim, StartupMemory};
 use crate::platform::context::{self, NativeScope};
 use crate::platform::{ClockFailure, Monotonic, MonotonicGuard, Platform, PlatformInit};
 use crate::signal::{Signal, SignalWait, WaitToken};
@@ -242,11 +242,13 @@ pub(crate) struct TxRoute {
     pub(crate) binding_resources: Option<&'static super::BindingResources>,
 }
 
-/// Slots a setup reserves before it takes its binding (OP-35b).
+/// Slots a setup reserves before it takes its binding (OP-35b), and its
+/// group link, reserved last.
 struct SetupSlots {
     signal: &'static mut MaybeUninit<Signal>,
     shared: &'static mut MaybeUninit<TransportShared>,
     core: &'static mut MaybeUninit<CoreCell>,
+    group: &'static mut GroupLink,
 }
 
 /// What a send route does with its payload. Set by the code that builds the
@@ -2182,17 +2184,60 @@ impl TransportRuntime {
 ///
 /// Collects into whatever container the caller names, typically a `Vec` on `std`.
 ///
+/// # Sealing
+/// When this call returns, with `Ok` or with `Err`, the [`StartupMemory`] of
+/// every setup it pulled from `setups` is sealed for every handle: from then on
+/// no placement, route build, setup start or runtime entry on that memory
+/// succeeds (`RegionSealed`). A pulled setup that refused counts, so a refused
+/// call leaves its memories sealed as well, and a new initialization needs a
+/// fresh memory. Memories no pulled setup uses are untouched.
+///
+/// Only pulled setups decide what is sealed. A setup this call never pulled,
+/// because it stays in a borrowed iterator, a lazy input never produced it,
+/// or a refusal or the collector ended the iteration first, seals nothing
+/// itself; nor does one built outside this call. Any of them, a local setup,
+/// or a setup another call holds, is refused once it uses a memory this call
+/// sealed. This call pulls no setup beyond what the collector asks for, and
+/// drains nothing.
+///
+/// The memories are sealed after `collect` has returned, so a later setup on
+/// a memory still enters in the same call. Calls on other threads, and calls
+/// nested inside caller code that this call runs (the input's `next`, the
+/// collector's `from_iter`, a binding's `start`, a [`RegionSource`]), each seal
+/// the memories of the setups they pulled, when they return; a setup pulled
+/// after a nested call sealed its memory is refused by its own entry.
+///
+/// If caller code panics and the panic unwinds out of this call, the memories
+/// of the setups pulled so far are sealed as this call's frame unwinds, after
+/// the frames inside it: the input, the collector and their values are
+/// dropped first, as far as their ordinary destruction runs. A value forgotten
+/// or kept by caller code is not dropped, and a destructor that does not
+/// return delays the seal. An abort, a `panic = "abort"` build, or a
+/// destructor that panics during the unwind ends the process with no seal
+/// made.
+///
+/// Each setup reserved, at construction, one link from its own memory for
+/// this list. Building, walking and sealing the list allocates nothing and
+/// has no length limit.
+///
 /// # Errors
 /// As [`TransportSetup::enter_runtime`], for the first transport that refuses.
+///
+/// [`RegionSource`]: crate::memory::RegionSource
 pub fn enter_runtime_all<C, I>(setups: I) -> Result<C, StartupError>
 where
     I: IntoIterator<Item = TransportSetup>,
     C: FromIterator<TransportRuntime>,
 {
-    setups
+    let mut group = GroupSeal::new();
+    let entered = setups
         .into_iter()
-        .map(TransportSetup::enter_runtime)
-        .collect()
+        .map(|setup| setup.enter_runtime_in(&mut group))
+        .collect();
+    // Seals every memory a pulled setup uses, after `collect` has returned
+    // either way; during unwinding the same drop runs as this frame unwinds.
+    drop(group);
+    entered
 }
 
 struct SetupInner {
@@ -2422,6 +2467,14 @@ impl CoreCell {
 // target. This compile-time assertion introduces no runtime branch or limit.
 const _: () = assert!(core::mem::size_of::<CoreCell>() != 0);
 
+// The group link keeps `TransportSetup` `Send`: `&'static mut GroupLink` is
+// `Send` because a `GroupLink` holds only such references and a `&'static Chain`,
+// and `Chain` is `Sync`. (`TransportSetup` is not `Sync`: it holds a `RefCell`.)
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<TransportSetup>();
+};
+
 /// A transport in initialization mode. Only setup exists here.
 ///
 /// One line constructs this from a binding, and nothing after that line names a
@@ -2433,6 +2486,10 @@ pub struct TransportSetup {
     memory: StartupMemory,
     /// Seals `memory` when the last setup sharing it has entered runtime.
     _claim: SetupClaim,
+    /// This setup's node for `enter_runtime_all`, which takes it once, before
+    /// this setup's entry, so that call's return seals `memory`. `Some` until
+    /// then.
+    group: Option<&'static mut GroupLink>,
     init: &'static dyn PlatformInit,
     shared: &'static TransportShared,
     binding: &'static dyn ErasedBinding,
@@ -2684,7 +2741,8 @@ impl TransportSetup {
     ///    any storage is reserved; a later refusal keeps whatever they did,
     ///    including to the returned binding;
     /// 2. a custom `RegionSource`, if startup memory grows while the four setup
-    ///    slots are reserved; slots reserved before a refusal stay consumed;
+    ///    slots, and after them this setup's link for [`enter_runtime_all`], are
+    ///    reserved; slots reserved before a refusal stay consumed;
     /// 3. after the binding is placed, and so after the last refusal,
     ///    `init`'s [`PlatformInit::runtime`].
     ///
@@ -2881,12 +2939,17 @@ impl TransportSetup {
 
     /// Reserves, before any binding is taken, every slot a setup places: the
     /// binding's cell, then the default signal, the shared state and the core
-    /// cell, in the order and sizes of the placements they replace.
+    /// cell, in the order and sizes of the placements they replace; then, last,
+    /// the setup's group link, which it initializes. Each reservation refuses
+    /// with its own error, so a construction that has room for the four slots
+    /// but not the link refuses at the link.
     ///
     /// # Safety-usable invariant
     /// Ok returns the sole capabilities to four distinct permanent, aligned
-    /// slots holding no initialized value (`reserve_slot`); an error grants no
-    /// access, and slots reserved before it stay unused and are never reissued.
+    /// slots holding no initialized value (`reserve_slot`), and the sole
+    /// reference to a fifth, the initialized group link (`reserve_group_link`);
+    /// an error grants no access, and slots reserved before it stay unused and
+    /// are never reissued.
     fn reserve_setup<C: 'static>(
         memory: &StartupMemory,
     ) -> Result<(&'static mut MaybeUninit<C>, SetupSlots), StartupError> {
@@ -2894,12 +2957,14 @@ impl TransportSetup {
         let signal = memory.reserve_slot::<Signal>()?;
         let shared = memory.reserve_slot::<TransportShared>()?;
         let core = memory.reserve_slot::<CoreCell>()?;
+        let group = memory.reserve_group_link()?;
         Ok((
             cell,
             SetupSlots {
                 signal,
                 shared,
                 core,
+                group,
             },
         ))
     }
@@ -2937,6 +3002,7 @@ impl TransportSetup {
             id: core.identity(),
             memory,
             _claim: claim,
+            group: Some(slots.group),
             init,
             shared: &*shared,
             binding,
@@ -3413,12 +3479,26 @@ impl TransportSetup {
         Ok(())
     }
 
+    /// [`Self::enter_runtime`] for one setup [`enter_runtime_all`] pulled: its
+    /// link joins that call's `group` before any check that can refuse, so a
+    /// refused setup's memory is sealed by that call's return too. `group` is
+    /// `Some` from construction until this, its only take, which consumes the
+    /// setup.
+    fn enter_runtime_in(mut self, group: &mut GroupSeal) -> Result<TransportRuntime, StartupError> {
+        if let Some(link) = self.group.take() {
+            group.add(link);
+        }
+        self.enter_runtime()
+    }
+
     /// Enters runtime mode. Consumes this value.
     ///
     /// After this, the caller's handle of this transport's [`StartupMemory`] places
     /// nothing and starts no setup. Once the last setup still sharing that memory has
-    /// entered runtime, it is sealed for every handle. A refused placement or setup
-    /// asks for no memory.
+    /// entered runtime, it is sealed for every handle. It is also sealed for every
+    /// handle when an [`enter_runtime_all`] that pulled a setup on it returns,
+    /// whether that setup entered or refused. A refused placement or setup asks for
+    /// no memory.
     ///
     /// # Errors
     /// Names the first route whose wire needs the heap, a route whose
@@ -3426,6 +3506,9 @@ impl TransportSetup {
     /// A binding that fails to start is reported; startup failure is a restart.
     /// If binding preparation began but route admission did not complete, discard
     /// and recreate the setup; the binding has no rollback contract.
+    /// [`StartupError::Memory`] with `RegionSealed` once this setup's memory is
+    /// sealed, for example by an earlier [`enter_runtime_all`] that pulled another
+    /// setup on it.
     pub fn enter_runtime(self) -> Result<TransportRuntime, StartupError> {
         self.check_runtime_entry()?;
         let binding_name = self.binding.name();
