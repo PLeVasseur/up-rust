@@ -32,7 +32,8 @@ pub use up_rust_core::communication::two_mode::{
 };
 pub use up_rust_core::communication::LocalUriProvider;
 pub use up_rust_core::memory::{
-    FixedVec, MemoryReport, RegionSource, StartupMemory, StartupRegion,
+    FixedVec, MemoryObserver, MemoryReport, RegionSource, RetainedUnlinked, StartupMemory,
+    StartupRegion,
 };
 pub use up_rust_core::payload::agreement::{AgreementError, NativeAgreement, NativeAgreementEntry};
 pub use up_rust_core::payload::loan::BorrowError;

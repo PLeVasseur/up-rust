@@ -21,8 +21,8 @@ use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use up_rust_core::memory::{
-    FixedVec, FixedVecIter, MemoryAccounting, MemoryReport, Refused, RegionSource, StartupError,
-    StartupMemory, StartupRegion,
+    FixedVec, FixedVecIter, MemoryAccounting, MemoryObserver, MemoryReport, Refused, RegionSource,
+    RetainedUnlinked, StartupError, StartupMemory, StartupRegion,
 };
 
 /// Minimum region size: small startup placements share one allocation.

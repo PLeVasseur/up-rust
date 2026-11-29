@@ -17,6 +17,7 @@
 //! preserve the existing facade paths; the dependency-free core is unchanged.
 
 pub use up_rust_std::startup::{
-    heap_startup_memory, FixedVec, FixedVecIter, LeakedHeapRegions, MemoryReport, RegionSource,
-    StartupError, StartupMemory, StartupRegion, LEAKED_HEAP_REGIONS,
+    heap_startup_memory, FixedVec, FixedVecIter, LeakedHeapRegions, MemoryObserver, MemoryReport,
+    RegionSource, RetainedUnlinked, StartupError, StartupMemory, StartupRegion,
+    LEAKED_HEAP_REGIONS,
 };
