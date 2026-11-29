@@ -1711,6 +1711,364 @@ impl<T: 'static> Iterator for FixedVecIter<T> {
     }
 }
 
+/// Test only: a memory's two initialization words, as fields.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct RecordingWords {
+    /// `Chain.setups`'s count field.
+    pub(crate) count: usize,
+    /// `S_CLOSED` in `Chain.setups`.
+    pub(crate) closed: bool,
+    /// `S_RUNTIME` in `Chain.setups`.
+    pub(crate) runtime: bool,
+    /// `SEALED` in `Chain.state`.
+    pub(crate) sealed: bool,
+    /// `RUNTIME` in `Chain.state`.
+    pub(crate) state_runtime: bool,
+}
+
+#[cfg(test)]
+impl StartupMemory {
+    /// Test only, compiled for this crate's own unit tests and enabled by no
+    /// feature: with `Some(words)`, first stores both of this memory's
+    /// initialization words exactly as `words` gives them (`count` at most
+    /// `usize::MAX >> 2`); then returns both words as read. A preset is for a
+    /// memory of the test's own on which no claim is alive.
+    pub(crate) fn recording_words(&self, preset: Option<RecordingWords>) -> RecordingWords {
+        if let Some(words) = preset {
+            assert!(words.count <= S_COUNT_MAX, "{words:?}");
+            let setups = (words.count << 2)
+                | if words.closed { S_CLOSED } else { 0 }
+                | if words.runtime { S_RUNTIME } else { 0 };
+            let state = if words.sealed { SEALED } else { 0 }
+                | if words.state_runtime { RUNTIME } else { 0 };
+            self.chain.setups.store(setups, Ordering::SeqCst);
+            self.chain.state.store(state, Ordering::SeqCst);
+        }
+        let setups = self.chain.setups.load(Ordering::SeqCst);
+        let state = self.chain.state.load(Ordering::SeqCst);
+        RecordingWords {
+            count: setups >> 2,
+            closed: setups & S_CLOSED != 0,
+            runtime: setups & S_RUNTIME != 0,
+            sealed: state & SEALED != 0,
+            state_runtime: state & RUNTIME != 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod setup_recording_tests {
+    //! Setup recording on `Chain.setups`, on one thread: the step function,
+    //! the last-claim decision, and `share_for_setup` on preset words. These
+    //! fix each interleaving by presetting a word; none runs a concurrent seal
+    //! or runtime entry, except the stress test at the end, which samples
+    //! interleavings and guarantees none.
+    #![allow(clippy::unwrap_used)]
+    extern crate std;
+    use super::*;
+    use std::boxed::Box;
+    use std::time::{Duration, Instant};
+    use std::vec::Vec;
+
+    /// A fresh memory of its own for each test, leaked like a static one.
+    fn fresh_memory() -> StartupMemory {
+        Box::leak(Box::new(StartupRegion::<4096>::new()))
+            .claim()
+            .unwrap()
+    }
+
+    fn word(count: usize, closed: bool, runtime: bool) -> usize {
+        (count << 2) | if closed { S_CLOSED } else { 0 } | if runtime { S_RUNTIME } else { 0 }
+    }
+
+    /// `record_step` for each flag combination, both handle kinds and the
+    /// counts 0, 1, `S_COUNT_MAX - 1` and `S_COUNT_MAX`: `S_CLOSED` refuses
+    /// both kinds and comes before the width; `S_RUNTIME` refuses only the
+    /// caller's handle; the full count gives `TableFull`; otherwise the step
+    /// adds one unit and keeps both flags. `is_last` is true exactly for a
+    /// count of 1, whatever the flags.
+    #[test]
+    fn record_step_refuses_by_flag_then_width_and_is_last_reads_only_the_count() {
+        for closed in [false, true] {
+            for runtime in [false, true] {
+                for count in [0, 1, S_COUNT_MAX - 1, S_COUNT_MAX] {
+                    let s = word(count, closed, runtime);
+                    for caller in [false, true] {
+                        let expected = if closed || (caller && runtime) {
+                            Err(StartupError::RegionSealed)
+                        } else if count == S_COUNT_MAX {
+                            Err(StartupError::TableFull)
+                        } else {
+                            Ok(word(count + 1, closed, runtime))
+                        };
+                        assert_eq!(
+                            record_step(s, caller),
+                            expected,
+                            "closed={closed} runtime={runtime} count={count} caller={caller}"
+                        );
+                    }
+                    assert_eq!(
+                        is_last(s),
+                        count == 1,
+                        "is_last: closed={closed} runtime={runtime} count={count}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Two setups; one enters runtime and ends, which seals nothing because
+    /// the other is still recorded. When the other ends it is the last claim
+    /// with `S_RUNTIME` set, whatever the other flag, and the memory is sealed:
+    /// `S_CLOSED` and `SEALED` are set and the caller's handle is refused.
+    #[test]
+    fn the_last_claim_seals_after_a_runtime_entry_and_an_earlier_claim_does_not() {
+        let memory = fresh_memory();
+        let (a, a_claim) = memory.share_for_setup().unwrap();
+        let (_b, b_claim) = memory.share_for_setup().unwrap();
+        a.note_runtime_started();
+        drop(a_claim);
+        let after_a = memory.recording_words(None);
+        assert_eq!(
+            after_a,
+            RecordingWords {
+                count: 1,
+                runtime: true,
+                state_runtime: true,
+                ..RecordingWords::default()
+            },
+            "an earlier claim's end seals nothing"
+        );
+        drop(b_claim);
+        let after_b = memory.recording_words(None);
+        assert!(
+            after_b.sealed && after_b.closed && after_b.count == 0,
+            "the last claim sealed the memory: {after_b:?}"
+        );
+        assert_eq!(memory.bytes(1).err(), Some(StartupError::RegionSealed));
+    }
+
+    /// An explicit seal, then the last claim of a setup that entered runtime
+    /// ends and seals again. Nothing panics, the words stay sealed with a
+    /// count of 0, and the figures equal the explicit seal's report. That the
+    /// second seal ran is not observed here; it changes nothing observable.
+    #[test]
+    fn a_last_claim_after_an_explicit_seal_changes_no_figure() {
+        let memory = fresh_memory();
+        let (setup, claim) = memory.share_for_setup().unwrap();
+        let _ = setup.bytes(24).unwrap();
+        setup.note_runtime_started();
+        let report = memory.seal();
+        drop(claim);
+        let words = setup.recording_words(None);
+        assert!(
+            words.sealed && words.closed && words.count == 0,
+            "{words:?}"
+        );
+        let accounting = setup.accounting();
+        assert_eq!(
+            (accounting.used, accounting.capacity, accounting.regions),
+            (report.used, report.capacity, report.regions)
+        );
+    }
+
+    /// With no runtime entry, the last claim's end leaves the memory open.
+    #[test]
+    fn the_last_claim_without_a_runtime_entry_leaves_the_memory_open() {
+        let memory = fresh_memory();
+        let (_setup, claim) = memory.share_for_setup().unwrap();
+        drop(claim);
+        assert_eq!(memory.recording_words(None), RecordingWords::default());
+        assert!(memory.bytes(1).is_ok(), "still open");
+    }
+
+    /// `S_CLOSED` preset with `SEALED` clear, the state between a seal call's
+    /// two writes. Through each handle kind the recording reads `S_CLOSED` and
+    /// refuses with `RegionSealed`, records nothing and writes `SEALED`. Then
+    /// both the caller's handle and a setup handle shared before the preset
+    /// refuse a placement.
+    #[test]
+    fn a_setup_refused_through_s_closed_writes_sealed_and_records_nothing() {
+        for through_setup_handle in [false, true] {
+            let memory = fresh_memory();
+            let (setup, claim) = memory.share_for_setup().unwrap();
+            drop(claim);
+            assert!(memory.bytes(1).is_ok() && setup.bytes(1).is_ok());
+            let preset = RecordingWords {
+                closed: true,
+                ..RecordingWords::default()
+            };
+            let _ = memory.recording_words(Some(preset));
+            let refused = if through_setup_handle {
+                setup.share_for_setup()
+            } else {
+                memory.share_for_setup()
+            };
+            assert_eq!(
+                refused.err(),
+                Some(StartupError::RegionSealed),
+                "through_setup_handle={through_setup_handle}"
+            );
+            assert_eq!(
+                memory.recording_words(None),
+                RecordingWords {
+                    sealed: true,
+                    ..preset
+                },
+                "the refusal wrote SEALED and recorded nothing"
+            );
+            assert_eq!(memory.bytes(1).err(), Some(StartupError::RegionSealed));
+            assert_eq!(setup.bytes(1).err(), Some(StartupError::RegionSealed));
+        }
+    }
+
+    /// `S_RUNTIME` preset with `RUNTIME` clear, the state between a runtime
+    /// entry's two writes. The caller's handle refuses with `RegionSealed`,
+    /// records nothing and writes `RUNTIME`, so its own placement is refused,
+    /// while the memory stays unsealed. A setup handle shared before the
+    /// preset still records and places. Its claim is then the last one ended
+    /// with `S_RUNTIME` set, so it seals the memory.
+    #[test]
+    fn a_caller_setup_refused_through_s_runtime_writes_runtime_and_a_setup_handle_records() {
+        let memory = fresh_memory();
+        let (setup, claim) = memory.share_for_setup().unwrap();
+        drop(claim);
+        let preset = RecordingWords {
+            runtime: true,
+            ..RecordingWords::default()
+        };
+        let _ = memory.recording_words(Some(preset));
+        assert_eq!(
+            memory.share_for_setup().err(),
+            Some(StartupError::RegionSealed)
+        );
+        assert_eq!(
+            memory.recording_words(None),
+            RecordingWords {
+                state_runtime: true,
+                ..preset
+            },
+            "the refusal wrote RUNTIME and recorded nothing"
+        );
+        assert_eq!(memory.bytes(1).err(), Some(StartupError::RegionSealed));
+        let (_second, second_claim) = setup.share_for_setup().unwrap();
+        assert_eq!(memory.recording_words(None).count, 1);
+        assert!(setup.bytes(1).is_ok(), "a setup handle still places");
+        drop(second_claim);
+        let words = memory.recording_words(None);
+        assert!(
+            words.sealed && words.closed && words.count == 0,
+            "{words:?}"
+        );
+    }
+
+    /// A count preset at `S_COUNT_MAX`: both handle kinds refuse with
+    /// `TableFull`, and neither word changes.
+    #[test]
+    fn a_full_setup_count_refuses_with_table_full_and_changes_neither_word() {
+        let memory = fresh_memory();
+        let (setup, claim) = memory.share_for_setup().unwrap();
+        drop(claim);
+        let preset = RecordingWords {
+            count: S_COUNT_MAX,
+            ..RecordingWords::default()
+        };
+        let _ = memory.recording_words(Some(preset));
+        assert_eq!(
+            memory.share_for_setup().err(),
+            Some(StartupError::TableFull)
+        );
+        assert_eq!(setup.share_for_setup().err(), Some(StartupError::TableFull));
+        assert_eq!(memory.recording_words(None), preset);
+    }
+
+    const STRESS_ROUNDS: usize = if cfg!(miri) { 2 } else { 200 };
+    const STRESS_RECORDERS: usize = 3;
+    /// Bound on each wait for the recorders, so a stuck thread fails the test.
+    const STRESS_WAIT_LIMIT: Duration = Duration::from_secs(60);
+    /// Bound on the recordings of one recorder in one round.
+    const STRESS_RECORDING_LIMIT: usize = 1 << 20;
+
+    /// Stress, evidence and not proof: in each round, recorder threads call
+    /// `share_for_setup` on the caller's handle in a loop and hold every claim,
+    /// while a sealer, once each recorder has recorded once, seals and then
+    /// reads the recorded count. The successful recordings, plus the sealer's
+    /// own setup, must equal that count, and every recorder must end refused
+    /// with `RegionSealed`. A recording that is not ordered before the seal's
+    /// `S_CLOSED` write would make the sum exceed the count read. The
+    /// interleavings are those the scheduler happens to produce; this can miss
+    /// a defect that needs a rarer one.
+    #[test]
+    fn every_successful_recording_is_counted_by_the_seal_that_refuses_the_rest() {
+        for round in 0..STRESS_ROUNDS {
+            let memory = fresh_memory();
+            let (sealer, sealer_claim) = memory.share_for_setup().unwrap();
+            let started = std::sync::atomic::AtomicUsize::new(0);
+            let mut held = Vec::new();
+            let (recorded, counted) = std::thread::scope(|scope| {
+                let recorders: Vec<_> = (0..STRESS_RECORDERS)
+                    .map(|_| {
+                        let memory = &memory;
+                        let started = &started;
+                        scope.spawn(move || {
+                            let mut claims = Vec::new();
+                            let refusal = loop {
+                                match memory.share_for_setup() {
+                                    Ok((_, claim)) => {
+                                        if claims.is_empty() {
+                                            started.fetch_add(1, Ordering::SeqCst);
+                                        }
+                                        claims.push(claim);
+                                        assert!(
+                                            claims.len() < STRESS_RECORDING_LIMIT,
+                                            "round {round}: no refusal after {} recordings",
+                                            claims.len()
+                                        );
+                                    }
+                                    Err(error) => break error,
+                                }
+                            };
+                            (refusal, claims)
+                        })
+                    })
+                    .collect();
+                let deadline = Instant::now() + STRESS_WAIT_LIMIT;
+                while started.load(Ordering::SeqCst) < STRESS_RECORDERS {
+                    assert!(
+                        Instant::now() < deadline,
+                        "round {round}: {} of {STRESS_RECORDERS} recorders started within {STRESS_WAIT_LIMIT:?}",
+                        started.load(Ordering::SeqCst)
+                    );
+                    std::thread::yield_now();
+                }
+                let _ = sealer.seal();
+                let counted = memory.recording_words(None).count;
+                let mut recorded = 1; // the sealer's own setup
+                for recorder in recorders {
+                    let (refusal, claims) = recorder.join().unwrap();
+                    assert_eq!(refusal, StartupError::RegionSealed, "round {round}");
+                    recorded += claims.len();
+                    held.push(claims);
+                }
+                (recorded, counted)
+            });
+            assert_eq!(
+                recorded, counted,
+                "round {round}: successful recordings against the count read after the seal"
+            );
+            assert_eq!(
+                memory.recording_words(None).count,
+                counted,
+                "round {round}: no recording after the seal"
+            );
+            // No runtime entry, so ending the claims seals nothing more.
+            drop(held);
+            drop(sealer_claim);
+        }
+    }
+}
+
 #[cfg(test)]
 mod append_moved_tests {
     #![allow(clippy::unwrap_used)]

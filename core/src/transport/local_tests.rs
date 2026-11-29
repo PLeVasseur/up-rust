@@ -346,3 +346,142 @@ fn preflight_commit_does_not_reserve_after_binding_activation() {
         Err(crate::memory::StartupError::RegionSealed)
     ));
 }
+
+/// A local binding with a chosen held-owner capacity that counts its drops
+/// and activations.
+struct CapacityBinding {
+    capacity: usize,
+    drops: Rc<Cell<usize>>,
+    activated: Rc<Cell<usize>>,
+}
+impl Drop for CapacityBinding {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
+}
+impl LocalBindingSetup for CapacityBinding {
+    type Running = Running;
+    fn held_capacity(&self) -> usize {
+        self.capacity
+    }
+    fn activate(self) -> Result<Running, LocalError> {
+        self.activated.set(self.activated.get() + 1);
+        Ok(Running)
+    }
+}
+
+/// A memory of its own with `preset` stored in its two initialization
+/// words, and no claim alive on it.
+fn preset_local_memory(preset: crate::memory::RecordingWords) -> StartupMemory {
+    let memory = Box::leak(Box::new(crate::memory::StartupRegion::<8192>::new()))
+        .claim()
+        .require_fixture();
+    let _ = memory.recording_words(Some(preset));
+    memory
+}
+
+/// Calls `try_new_in` with a fresh binding of `capacity`, requires a refusal,
+/// and returns its error and the returned binding's drop and activation
+/// counts, read before the returned binding is dropped.
+fn local_refusal(memory: &StartupMemory, capacity: usize) -> (LocalError, usize, usize) {
+    let drops = Rc::new(Cell::new(0));
+    let activated = Rc::new(Cell::new(0));
+    let refused = LocalTransportSetup::try_new_in(
+        memory,
+        CapacityBinding {
+            capacity,
+            drops: drops.clone(),
+            activated: activated.clone(),
+        },
+    )
+    .err()
+    .require_fixture();
+    let (error, binding) = refused.into_parts();
+    let counts = (drops.get(), activated.get());
+    drop(binding);
+    (error, counts.0, counts.1)
+}
+
+/// A local setup whose recording would cross the completion of its memory's
+/// sealing is refused at construction. The interleaving is fixed by a preset:
+/// `S_CLOSED` set and `SEALED` clear, the state between a seal call's two
+/// writes. `try_new_in` refuses with `LocalError::Memory(RegionSealed)`, the
+/// binding comes back undropped and unactivated, and the memory is then
+/// sealed with no setup recorded, so the refusal is ordered after the seal
+/// began. This does not run a concurrent seal.
+#[test]
+fn a_local_setup_whose_recording_would_cross_a_seal_in_progress_is_refused_at_construction() {
+    let preset = crate::memory::RecordingWords {
+        closed: true,
+        ..Default::default()
+    };
+    let memory = preset_local_memory(preset);
+    assert_eq!(
+        local_refusal(&memory, 2),
+        (
+            LocalError::Memory(crate::memory::StartupError::RegionSealed),
+            0,
+            0
+        )
+    );
+    assert_eq!(
+        memory.recording_words(None),
+        crate::memory::RecordingWords {
+            sealed: true,
+            ..preset
+        },
+        "sealed by the refusal, nothing recorded"
+    );
+}
+
+/// A memory whose setup count is preset at its width refuses a local setup
+/// with `LocalError::Memory(TableFull)`, with the binding returned, and
+/// neither initialization word changes.
+#[test]
+fn a_full_setup_count_refuses_a_local_setup_with_table_full() {
+    let preset = crate::memory::RecordingWords {
+        count: usize::MAX >> 2,
+        ..Default::default()
+    };
+    let memory = preset_local_memory(preset);
+    assert_eq!(
+        local_refusal(&memory, 2),
+        (
+            LocalError::Memory(crate::memory::StartupError::TableFull),
+            0,
+            0
+        )
+    );
+    assert_eq!(memory.recording_words(None), preset);
+}
+
+/// Error precedence at a local setup's start: a zero held-owner capacity is
+/// refused first, on a memory sealed by `StartupMemory::seal` and on memories
+/// preset with `S_CLOSED` or a full count, and the recording word is not
+/// touched (a preset memory's words are unchanged, so no `SEALED` was
+/// written by a refused recording).
+#[test]
+fn a_zero_capacity_local_setup_is_refused_before_its_memory_is_consulted() {
+    let zero = (LocalError::Refused("zero held-owner capacity"), 0, 0);
+    let sealed = Box::leak(Box::new(crate::memory::StartupRegion::<8192>::new()))
+        .claim()
+        .require_fixture();
+    let (handle, claim) = sealed.share_for_setup().require_fixture();
+    drop(claim);
+    let _ = sealed.seal();
+    assert_eq!(local_refusal(&handle, 0), zero, "sealed");
+    for preset in [
+        crate::memory::RecordingWords {
+            closed: true,
+            ..Default::default()
+        },
+        crate::memory::RecordingWords {
+            count: usize::MAX >> 2,
+            ..Default::default()
+        },
+    ] {
+        let memory = preset_local_memory(preset);
+        assert_eq!(local_refusal(&memory, 0), zero, "{preset:?}");
+        assert_eq!(memory.recording_words(None), preset, "{preset:?}");
+    }
+}

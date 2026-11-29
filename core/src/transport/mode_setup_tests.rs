@@ -326,3 +326,215 @@ mod setup_ownership {
         assert!(refused.into_builder().is_some(), "refused before placement");
     }
 }
+
+// Setup recording through the mode setup constructors, on memories whose
+// recording word is preset: each refusal from `share_for_setup` comes before
+// the binding's `recover_predecessor`, and returns the binding untouched.
+mod setup_recording {
+    extern crate std;
+    use super::*;
+    use crate::memory::{RecordingWords, StartupError as MemoryError};
+    use crate::transport::binding::{BindingRefusal, Capabilities, PreparedRoute, RouteKind};
+    use crate::transport::error::SetupRefused;
+    use crate::transport::tests::PushLending;
+    use crate::transport::{BindingRoute, QosSupport, RouteDeclaration, RuntimePort};
+    use crate::wire::RuntimeHeap;
+    use core::marker::PhantomData;
+    use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::boxed::Box;
+
+    /// The runtime forms of the two constructor kinds.
+    trait Running: Send + Sync + 'static {
+        fn make() -> Self;
+    }
+    impl Running for NullHandoff {
+        fn make() -> Self {
+            NullHandoff
+        }
+    }
+    impl Running for PushLending {
+        fn make() -> Self {
+            PushLending
+        }
+    }
+
+    /// A binding that counts its `recover_predecessor` calls and its drops.
+    struct Tracked<R> {
+        recovered: &'static AtomicUsize,
+        drops: &'static AtomicUsize,
+        running: PhantomData<fn() -> R>,
+    }
+    impl<R> Drop for Tracked<R> {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, SeqCst);
+        }
+    }
+    impl<R: Running> BindingSetup for Tracked<R> {
+        type Running = R;
+        fn name(&self) -> &'static str {
+            "tracked"
+        }
+        fn capabilities(&self) -> Capabilities {
+            NullHandoff.capabilities()
+        }
+        fn qos_support(&self, kind: RouteKind) -> QosSupport {
+            NullHandoff.qos_support(kind)
+        }
+        fn recover_predecessor(&mut self) -> Result<(), BindingRefusal> {
+            self.recovered.fetch_add(1, SeqCst);
+            Ok(())
+        }
+        fn prepare_route(
+            &mut self,
+            _: &RouteDeclaration<'_>,
+        ) -> Result<PreparedRoute, BindingRefusal> {
+            Ok(PreparedRoute::new(BindingRoute(0), RuntimeHeap::None))
+        }
+        fn into_running(self, _: RuntimePort) -> Result<R, BindingRefusal> {
+            Ok(R::make())
+        }
+    }
+
+    fn fresh_memory() -> StartupMemory {
+        Box::leak(Box::new(StartupRegion::<{ 1 << 12 }>::new()))
+            .claim()
+            .require_fixture()
+    }
+
+    /// A memory with `preset` stored in its two initialization words, and no
+    /// claim alive on it.
+    fn preset_memory(preset: RecordingWords) -> StartupMemory {
+        let memory = fresh_memory();
+        let _ = memory.recording_words(Some(preset));
+        memory
+    }
+
+    /// Calls `construct` with a fresh tracked binding, requires a refusal, and
+    /// returns its error and the returned binding's recovery and drop counts,
+    /// read before the returned binding is dropped.
+    fn refusal<R: Running>(
+        construct: impl FnOnce(Tracked<R>) -> Result<TransportSetup, SetupRefused<Tracked<R>>>,
+    ) -> Refusal {
+        let recovered: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+        let drops: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+        let refused = construct(Tracked {
+            recovered,
+            drops,
+            running: PhantomData,
+        })
+        .err()
+        .require_fixture();
+        let (error, binding) = refused.into_parts();
+        let counts = (recovered.load(SeqCst), drops.load(SeqCst));
+        drop(binding);
+        (error, counts.0, counts.1)
+    }
+
+    /// A refusal's error, and the returned binding's recovery and drop counts.
+    type Refusal = (StartupError, usize, usize);
+
+    fn lending(memory: &StartupMemory) -> Refusal {
+        refusal::<PushLending>(|binding| TransportSetup::try_lending_on(memory, &CLOCK, binding))
+    }
+
+    fn handoff(memory: &StartupMemory) -> Refusal {
+        refusal::<NullHandoff>(|binding| TransportSetup::try_handoff_on(memory, &CLOCK, binding))
+    }
+
+    /// A mode setup constructor, called with a fresh tracked binding.
+    type ModeSetup = fn(&StartupMemory) -> Refusal;
+
+    const MODE_SETUPS: [(&str, ModeSetup); 2] =
+        [("try_lending_on", lending), ("try_handoff_on", handoff)];
+
+    /// The constructor kind's expected refusal, with the binding returned
+    /// unrecovered and undropped.
+    fn refused_untouched(error: MemoryError) -> Refusal {
+        (StartupError::Memory(error), 0, 0)
+    }
+
+    /// A setup whose recording would cross the completion of its memory's
+    /// sealing is refused at construction. The interleaving is fixed by a
+    /// preset: `S_CLOSED` set and `SEALED` clear, the state between a seal
+    /// call's two writes. For each mode constructor the error is
+    /// `RegionSealed`, the binding comes back with no `recover_predecessor`
+    /// call and no drop, and the memory is then sealed with no setup recorded,
+    /// so the refusal is ordered after the seal began. This does not run a
+    /// concurrent seal.
+    #[test]
+    fn a_mode_setup_whose_recording_would_cross_a_seal_in_progress_is_refused_at_construction() {
+        for (name, construct) in MODE_SETUPS {
+            let preset = RecordingWords {
+                closed: true,
+                ..RecordingWords::default()
+            };
+            let memory = preset_memory(preset);
+            assert_eq!(
+                construct(&memory),
+                refused_untouched(MemoryError::RegionSealed),
+                "{name}"
+            );
+            assert_eq!(
+                memory.recording_words(None),
+                RecordingWords {
+                    sealed: true,
+                    ..preset
+                },
+                "{name}: sealed by the refusal, nothing recorded"
+            );
+        }
+    }
+
+    /// A memory whose setup count is preset at its width refuses a mode setup
+    /// with `TableFull`, before `recover_predecessor`, with the binding
+    /// returned, and neither initialization word changes.
+    #[test]
+    fn a_full_setup_count_refuses_a_mode_setup_with_table_full_before_recovery() {
+        for (name, construct) in MODE_SETUPS {
+            let preset = RecordingWords {
+                count: usize::MAX >> 2,
+                ..RecordingWords::default()
+            };
+            let memory = preset_memory(preset);
+            assert_eq!(
+                construct(&memory),
+                refused_untouched(MemoryError::TableFull),
+                "{name}"
+            );
+            assert_eq!(memory.recording_words(None), preset, "{name}");
+        }
+    }
+
+    /// Error precedence at a mode setup's start: on a memory sealed by
+    /// `StartupMemory::seal`, `RegionSealed` comes before `recover_predecessor`
+    /// (no call); with `S_CLOSED` and a full count both preset, `RegionSealed`
+    /// comes before `TableFull`; and with `S_RUNTIME` and a full count preset,
+    /// the caller's handle gives `RegionSealed`.
+    #[test]
+    fn a_mode_setup_is_refused_by_sealing_before_its_width_and_before_recovery() {
+        for (name, construct) in MODE_SETUPS {
+            let memory = fresh_memory();
+            let (setup, claim) = memory.share_for_setup().require_fixture();
+            drop(claim);
+            let _ = memory.seal();
+            assert_eq!(
+                construct(&setup),
+                refused_untouched(MemoryError::RegionSealed),
+                "{name}: sealed"
+            );
+            for (closed, runtime) in [(true, false), (false, true)] {
+                let memory = preset_memory(RecordingWords {
+                    count: usize::MAX >> 2,
+                    closed,
+                    runtime,
+                    ..RecordingWords::default()
+                });
+                assert_eq!(
+                    construct(&memory),
+                    refused_untouched(MemoryError::RegionSealed),
+                    "{name}: closed={closed} runtime={runtime}, full count"
+                );
+            }
+        }
+    }
+}
