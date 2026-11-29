@@ -528,6 +528,47 @@ fn overlapping_calls_on_two_threads_each_seal_their_own_memories() {
     );
 }
 
+/// Overlapping calls on two threads that pull setups from one memory: the
+/// first call parks in its binding's `start`, after its setup's placements;
+/// the second call's return seals the memory, so a setup kept outside is
+/// refused a route while the first call is still parked; the first call then
+/// resumes and its setup enters (oracle: one membership per memory).
+#[test]
+fn the_first_of_two_overlapping_calls_on_one_memory_to_return_seals_it() {
+    let shared_memory: &'static StartupMemory = Box::leak(Box::new(memory()));
+    let parked = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let outside = handoff(shared_memory);
+    let second_setup = handoff(shared_memory);
+    let (first_parked, first_resume) = (parked.clone(), resume.clone());
+    let first_setup = hooked(shared_memory, move || {
+        first_parked.wait();
+        first_resume.wait();
+        Ok(())
+    });
+    let first = std::thread::scope(|scope| {
+        let first = scope.spawn(move || {
+            enter_runtime_all::<Vec<TransportRuntime>, _>(vec![first_setup]).map(|v| v.len())
+        });
+        let second = scope.spawn(move || {
+            parked.wait();
+            let entered =
+                enter_runtime_all::<Vec<TransportRuntime>, _>(vec![second_setup]).map(|v| v.len());
+            let sealed_while_parked = sealed(route(&outside));
+            resume.wait();
+            (entered, sealed_while_parked)
+        });
+        let (entered, sealed_while_parked) = second.join().unwrap();
+        assert_eq!(entered, Ok(1), "the second call entered its setup");
+        assert!(
+            sealed_while_parked,
+            "the second call's return sealed the memory while the first was parked"
+        );
+        first.join().unwrap()
+    });
+    assert_eq!(first, Ok(1), "the parked call's setup entered");
+}
+
 /// Unwinding (oracle M-G-unwind; M-G-ok for the refused variants). With
 /// `catch_unwind` around the call, the memory of each pulled setup is sealed
 /// when the unwind leaves it:
