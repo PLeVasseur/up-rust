@@ -596,3 +596,256 @@ fn a_region_too_small_for_its_header_is_refused_by_new_from_source_and_as_a_grow
     );
     assert!(memory.bytes(16).is_ok(), "the first region still serves");
 }
+
+// Growth scripts. A scripted source answers each request from a list and
+// records it; every slice it returns is cut from a parent memory at a 64-byte
+// boundary, so a placement's offset inside its slice does not depend on where
+// the parent's bytes lie.
+
+/// One answer of a [`Scripted`] source, in request order.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// A slice of this many bytes.
+    Slice(usize),
+    /// First a nested `bytes(nested)` through the same memory, then a slice of
+    /// `then` bytes.
+    GrowFirst { nested: usize, then: usize },
+    /// `None`.
+    Nothing,
+}
+
+/// A region source that follows a script and records, per request in the
+/// order the requests began, the `min_len` asked for and the slice returned.
+struct Scripted {
+    answers: std::sync::Mutex<std::collections::VecDeque<Answer>>,
+    requests: std::sync::Mutex<Vec<usize>>,
+    /// `(start address, length)` of the slice returned to each request.
+    slices: std::sync::Mutex<Vec<Option<(usize, usize)>>>,
+    parent: &'static StartupMemory,
+    /// The memory this source backs, for `Answer::GrowFirst`.
+    memory: std::sync::OnceLock<&'static StartupMemory>,
+}
+
+impl Scripted {
+    fn leak(answers: &[Answer]) -> &'static Self {
+        Box::leak(Box::new(Self {
+            answers: std::sync::Mutex::new(answers.iter().copied().collect()),
+            requests: std::sync::Mutex::new(Vec::new()),
+            slices: std::sync::Mutex::new(Vec::new()),
+            parent: Box::leak(Box::new(StartupMemory::new(leaked_bytes(1 << 16)).unwrap())),
+            memory: std::sync::OnceLock::new(),
+        }))
+    }
+
+    fn requests(&self) -> Vec<usize> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    /// Where `bytes` starts: the request whose slice holds it, and its offset
+    /// from that slice's start.
+    fn landed(&self, result: Result<&mut [MaybeUninit<u8>], StartupError>) -> Landed {
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(error) => return Landed::Refused(error),
+        };
+        let at = bytes.as_ptr() as usize;
+        let slices = self.slices.lock().unwrap();
+        for (request, slice) in slices.iter().enumerate() {
+            if let Some((start, len)) = *slice {
+                if at >= start && at + bytes.len() <= start + len {
+                    return Landed::At {
+                        request,
+                        offset: at - start,
+                    };
+                }
+            }
+        }
+        panic!("a placement outside every slice this source returned");
+    }
+}
+
+impl RegionSource for Scripted {
+    fn region(&'static self, min_len: usize) -> Option<&'static mut [MaybeUninit<u8>]> {
+        let request = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(min_len);
+            self.slices.lock().unwrap().push(None);
+            requests.len() - 1
+        };
+        let answer = self.answers.lock().unwrap().pop_front();
+        let len = match answer {
+            Some(Answer::Slice(len)) => len,
+            Some(Answer::GrowFirst { nested, then }) => {
+                // No lock is held here: the nested growth asks this source again.
+                let _ = self.memory.get().unwrap().bytes(nested).unwrap();
+                then
+            }
+            Some(Answer::Nothing) | None => return None,
+        };
+        let slice = self.parent.aligned_bytes(len, 64).unwrap();
+        let mut slices = self.slices.lock().unwrap();
+        *slices.get_mut(request).unwrap() = Some((slice.as_ptr() as usize, len));
+        Some(slice)
+    }
+}
+
+/// Where a placement landed, or its refusal.
+#[derive(Debug, PartialEq)]
+enum Landed {
+    /// In the slice returned to request `request`, at `offset` bytes from its start.
+    At {
+        request: usize,
+        offset: usize,
+    },
+    Refused(StartupError),
+}
+
+/// `(regions, capacity, used, overhead)` of `memory.accounting()`.
+fn figures(memory: &StartupMemory) -> (usize, usize, usize, usize) {
+    let a = memory.accounting();
+    (a.regions, a.capacity, a.used, a.overhead)
+}
+
+/// A single-threaded growth script on one memory, with no reentry, records
+/// for every step where the placement landed (the request whose slice holds
+/// it, and the offset there) or its refusal with `requested` and `remaining`,
+/// then `accounting()`; and, at the end, the size of every source request.
+/// The expected values are exact. The script covers a small placement after a
+/// growth that the old region's remainder could still hold; a short region
+/// (one byte below the request's size, though the placement would fit in it)
+/// and placements after it, before and after the old region is full; a region
+/// too small for its header; `None`; and alignments 1, 8 and 16.
+///
+/// The figures are those of a 64-bit target, where a region header takes 32
+/// bytes and the chain record 48, so the test is compiled only there.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_single_threaded_growth_script_lands_refuses_and_requests_as_recorded() {
+    use Answer::{Nothing, Slice};
+    use Landed::{At, Refused};
+    use StartupError::MemoryExhausted;
+
+    let source = Scripted::leak(&[
+        Slice(256),
+        Slice(200),
+        Slice(140),
+        Slice(16),
+        Nothing,
+        Slice(256),
+    ]);
+    let memory = StartupMemory::from_source(source, 200).unwrap();
+    let mut steps = Vec::new();
+    let mut step = |name: &'static str, result, memory: &StartupMemory| {
+        steps.push((name, source.landed(result), figures(memory)));
+    };
+    step("bytes(100)", memory.bytes(100), &memory);
+    step(
+        "aligned(100, 16) grows",
+        memory.aligned_bytes(100, 16),
+        &memory,
+    );
+    step("bytes(8)", memory.bytes(8), &memory);
+    step("aligned(24, 8)", memory.aligned_bytes(24, 8), &memory);
+    step("bytes(100), short region", memory.bytes(100), &memory);
+    step("bytes(8) after the short region", memory.bytes(8), &memory);
+    step("bytes(64)", memory.bytes(64), &memory);
+    step("bytes(100), headerless region", memory.bytes(100), &memory);
+    step("bytes(100), None", memory.bytes(100), &memory);
+    step("aligned(40, 16)", memory.aligned_bytes(40, 16), &memory);
+    step(
+        "aligned(200, 16) grows",
+        memory.aligned_bytes(200, 16),
+        &memory,
+    );
+    step("bytes(1)", memory.bytes(1), &memory);
+    let exhausted = |requested, remaining| {
+        Refused(MemoryExhausted {
+            requested,
+            remaining,
+        })
+    };
+    let at = |request, offset| At { request, offset };
+    assert_eq!(
+        steps,
+        vec![
+            ("bytes(100)", at(0, 80), (1, 256, 180, 80)),
+            ("aligned(100, 16) grows", at(1, 32), (2, 456, 312, 112)),
+            ("bytes(8)", at(1, 132), (2, 456, 320, 112)),
+            ("aligned(24, 8)", at(1, 144), (2, 456, 348, 112)),
+            (
+                "bytes(100), short region",
+                exhausted(100, 32),
+                (3, 596, 380, 144)
+            ),
+            (
+                "bytes(8) after the short region",
+                at(1, 168),
+                (3, 596, 388, 144)
+            ),
+            ("bytes(64)", at(2, 32), (3, 596, 452, 144)),
+            (
+                "bytes(100), headerless region",
+                exhausted(32, 16),
+                (3, 596, 452, 144)
+            ),
+            ("bytes(100), None", exhausted(100, 44), (3, 596, 452, 144)),
+            ("aligned(40, 16)", at(2, 96), (3, 596, 492, 144)),
+            ("aligned(200, 16) grows", at(5, 32), (4, 852, 724, 176)),
+            ("bytes(1)", at(5, 232), (4, 852, 725, 176)),
+        ]
+    );
+    assert_eq!(source.requests(), [216, 156, 141, 141, 141, 256]);
+}
+
+/// A growing placement whose source first grows the same memory itself: the
+/// outer `bytes(600)` asks the source, whose callback places `bytes(700)`
+/// through the same handle, which asks again and links its region first. The
+/// outer placement lands in the region of the nested request, after the
+/// nested placement, and two later `bytes(700)` both succeed with no further
+/// request. The figures are those of a 64-bit target.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_growth_whose_source_grows_the_same_memory_first_places_in_the_nested_region() {
+    use Answer::{GrowFirst, Nothing, Slice};
+
+    let source = Scripted::leak(&[
+        Slice(512),
+        GrowFirst {
+            nested: 700,
+            then: 1024,
+        },
+        Slice(2048),
+        Nothing,
+    ]);
+    let memory: &'static StartupMemory =
+        Box::leak(Box::new(StartupMemory::from_source(source, 256).unwrap()));
+    let _ = source.memory.set(memory);
+    let outer = source.landed(memory.bytes(600));
+    assert_eq!(
+        outer,
+        Landed::At {
+            request: 2,
+            offset: 732
+        },
+        "the outer placement follows the nested one in the nested request's region"
+    );
+    let later = [
+        source.landed(memory.bytes(700)),
+        source.landed(memory.bytes(700)),
+    ];
+    assert_eq!(
+        later,
+        [
+            Landed::At {
+                request: 2,
+                offset: 1332
+            },
+            Landed::At {
+                request: 1,
+                offset: 32
+            }
+        ]
+    );
+    assert_eq!(source.requests(), [272, 641, 741]);
+    assert_eq!(figures(memory), (3, 3584, 2844, 144));
+}
