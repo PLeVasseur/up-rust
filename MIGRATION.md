@@ -14,6 +14,147 @@ Existing `Event::publisher` and `Deployment::publisher` factories return
 heap-free migrations. Native ownership may legitimately use a separate family.
 Neither this rename nor source line counts establish application acceptance.
 
+# `enter_runtime_all` seals the startup memories of the setups it pulls
+
+This concerns code that calls `enter_runtime_all` (`up_rust::two_mode::enter_runtime_all`,
+from `up-rust-core`) and keeps using a startup memory after it returns: through a
+setup that stayed outside the call, a local setup, the caller's own handle after a
+refused call, or a retry on the same memory. It also concerns code that sizes a
+startup memory to hold an exact number of setups.
+
+Changed:
+
+* When `enter_runtime_all` returns, with `Ok` or with `Err`, the `StartupMemory` of
+  every setup it pulled from its input is sealed for every handle. From then on a
+  placement, a route build, a new setup and a runtime entry on that memory are
+  refused with `RegionSealed`. Before, such a memory was sealed only by
+  `StartupMemory::seal` or once the last setup sharing it had entered runtime, so a
+  setup kept alive outside the call kept initialization open for itself.
+* A pulled setup that refused counts. After a refused call the memory is sealed even
+  when no transport on it entered runtime, so the caller's handle no longer places
+  there. A new initialization needs a fresh memory; startup failure is still a
+  restart.
+* Only pulled setups decide. A setup left in a borrowed iterator
+  (`setups.by_ref().take(n)`), never produced by a lazy input, or not reached because a
+  refusal or the collector stopped first, seals nothing itself. It is refused only
+  when it shares a memory with a pulled setup. A setup kept alive or forgotten does
+  not hold a sealed memory open. A collector that stops early, such as
+  one that keeps the first runtime, seals only the memories of the setups it pulled.
+  The call pulls no more setups than before and drains nothing.
+* The seal happens after `collect` returns, so every setup of one call on one memory
+  still enters. Calls on other threads, and calls nested in caller code that the call
+  runs (the input's `next`, the collector's `from_iter`, a binding's `start`, a
+  `RegionSource`), each seal the memories of their own pulled setups when they
+  return. A setup pulled after a nested call sealed its memory is refused by its own
+  entry.
+* A local setup on a sealed memory: `LocalTransportSetup::enter_runtime` and
+  `LocalTransportSetup::try_new_in` are refused with `LocalError::Memory(RegionSealed)`,
+  and `LocalTransportSetup::native` with `LocalError::Refused("native envelope
+  preparation")`.
+* If a panic unwinds out of the call, the memories of the setups pulled so far are
+  sealed as its frame unwinds, after the input, the collector and their values have
+  been dropped, as far as their ordinary destruction runs. A value that caller code
+  forgets is not dropped, and a destructor that does not return delays the seal. An
+  abort, a `panic = "abort"` build or a destructor that panics during the unwind ends
+  the process with no seal made.
+* Each `TransportSetup` reserves one more slot from its own startup memory, its group
+  link, after its four other slots and before it takes the binding. On a
+  source-backed memory this reservation can grow the memory, so the source's
+  `region` (caller code, which may reenter the memory or panic) can run at one more
+  point of construction, and growth can come earlier with other request sizes. The
+  first request of `from_source` is unchanged. A construction with room for the four
+  slots but not the link is refused there with `MemoryExhausted`, and `try_*_on`
+  returns the binding.
+
+Measured cost of the link:
+
+| | before | after |
+|---|---|---|
+| link | none | 16 bytes, alignment 8, on 64-bit targets (macOS and Linux arm64); 8 bytes, alignment 4, on the Cortex-M7 and RV32 models |
+| `accounting().used` of one `handoff_on` or `lending_on` setup, macOS arm64 | 320 bytes | 336 bytes |
+| fixed memory that holds exactly three handoff setups, macOS arm64, 64-byte aligned | 1040 bytes | 1088 bytes; at 1040 the third setup is refused `MemoryExhausted` |
+| source requests of `from_source(1024)` and six setups, macOS arm64 | `[1040, 168, 128, 160, 168, 128, 160, 168, 128, 160]` | `[1040, 160, 168, 128, 160, 168, 128, 160, 168, 128, 160]` |
+| MCU worker-control fixture, exact 32-bit plan | Cortex-M7 6987, RV32 7035 bytes | Cortex-M7 7003, RV32 7035 bytes |
+| `size_of::<TransportSetup>()`, macOS arm64 | 560 bytes | 560 bytes |
+
+Alignment padding decides the per-target figures, so measure on the target rather
+than adding the link's size.
+
+Unchanged: the signature and bounds of `enter_runtime_all`, every error variant, the
+order of construction refusals, the ordinary destruction of inputs, collectors and
+setups, `StartupMemory::seal`, and the seal when the last setup on a memory has
+entered runtime. A transport that entered keeps its startup storage.
+
+Build every route on every setup that shares a memory before the call that enters
+any of them, and enter them in one call:
+
+```diff
+ let a = TransportSetup::handoff_on(&memory, init, binding_a)?;
+ let b = TransportSetup::handoff_on(&memory, init, binding_b)?;
+-let mut runtimes: Vec<TransportRuntime> = enter_runtime_all(vec![a])?;
+-let sub = Subscriber::<u32>::on(&b, topic).wire(wire).build()?; // served before
+-runtimes.push(b.enter_runtime()?);
++let sub = Subscriber::<u32>::on(&b, topic).wire(wire).build()?;
++let runtimes: Vec<TransportRuntime> = enter_runtime_all(vec![a, b])?; // seals `memory`
+```
+
+After a refused call, do not retry on the same memory:
+
+```diff
+ match enter_runtime_all::<Vec<TransportRuntime>, _>(setups) {
+     Ok(runtimes) => run(runtimes),
+-    Err(error) => retry_on(&memory, error), // placed and built setups again
++    Err(error) => restart(error), // `memory` is sealed; a new attempt needs a fresh one
+ }
+```
+
+A borrowed input seals only what it pulled, and what shares a memory with it:
+
+```diff
+ let mut setups = vec![a_on_m1, b_on_m1, c_on_m2].into_iter();
+ let first: Vec<TransportRuntime> = enter_runtime_all(setups.by_ref().take(1))?;
+-// `b_on_m1` and `c_on_m2` are still served here.
++// `b_on_m1` shares M1 with the pulled `a_on_m1`: refused `RegionSealed`.
++// `c_on_m2` is still served; enter it in a later call.
+```
+
+Enter a local setup that shares the memory before the call:
+
+```diff
+ let local = LocalTransportSetup::new_in(&memory, local_binding)?;
+-let runtimes: Vec<TransportRuntime> = enter_runtime_all(vec![setup])?;
+-let local_runtime = local.enter_runtime()?;
++let local_runtime = local.enter_runtime()?;
++let runtimes: Vec<TransportRuntime> = enter_runtime_all(vec![setup])?;
+```
+
+Size a memory that must hold an exact number of setups from `accounting()` measured
+on the target:
+
+```diff
+-let memory = StartupMemory::new(three_setups_of_1040_bytes)?;
++let memory = StartupMemory::new(three_setups_of_1088_bytes)?; // each setup's link included
+```
+
+A lazy input and an early-stopping collector behave as before for every setup the
+call does not pull; only the pulled setup's memory is sealed:
+
+```rust,ignore
+// `First` keeps the first runtime and stops pulling.
+let setups = memories.iter().map(|m| TransportSetup::handoff_on(m, init, make()).unwrap());
+let First(runtime) = enter_runtime_all(setups)?;
+// One setup was constructed and entered; only `memories[0]` is sealed.
+```
+
+A caught panic leaves the pulled setups' memories sealed too (`panic = "unwind"`):
+
+```rust,ignore
+let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    enter_runtime_all::<Vec<TransportRuntime>, _>(setups)
+}));
+// Returned or unwound: every memory a pulled setup used is sealed.
+```
+
 # The platform clock read reports failure
 
 This concerns code that implements `Platform` (`up_rust::two_mode::Platform`,
