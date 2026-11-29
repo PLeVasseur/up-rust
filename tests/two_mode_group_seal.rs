@@ -910,6 +910,32 @@ fn a_memory_one_byte_short_of_a_setup_refuses_it_and_returns_the_binding() {
     assert!(core::ptr::eq(back, shared), "the binding came back");
 }
 
+/// The group link is a setup's last reservation. A fixed memory one byte
+/// short of a setup's whole reservation refuses the setup with
+/// `MemoryExhausted` whose `requested` is the link's size, two words, and
+/// returns the binding: every slot before the link fitted. Were the link
+/// reserved earlier, it would fit and the refusal would name the size of the
+/// last slot reserved instead.
+#[test]
+fn a_memory_one_byte_short_of_a_setup_refuses_it_at_the_group_link_by_the_links_size() {
+    let probe = fixed(4096);
+    let _setup = handoff(&probe);
+    let short = fixed(probe.accounting().used - 1);
+    let shared = Shared::leak();
+    let refused =
+        TransportSetup::try_handoff_on(&short, clock(), HandoffDouble(shared)).unwrap_err();
+    match refused.error() {
+        StartupError::Memory(MemoryError::MemoryExhausted { requested, .. }) => assert_eq!(
+            *requested,
+            2 * core::mem::size_of::<usize>(),
+            "the refused reservation is the two-word group link"
+        ),
+        other => panic!("expected MemoryExhausted, got {other:?}"),
+    }
+    let HandoffDouble(back) = refused.into_value();
+    assert!(core::ptr::eq(back, shared), "the binding came back");
+}
+
 /// Startup cost of one setup, printed for the record; nothing is asserted
 /// beyond the constructions succeeding. Prints, on this target: the size of
 /// `TransportSetup`; the `accounting().used` delta of three `handoff_on` and
