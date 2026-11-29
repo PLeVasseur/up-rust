@@ -269,6 +269,9 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/two-mode-review-regressions.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_review_regressions
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-group-seal.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_group_seal
+fi
+if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-trybuild.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_trybuild
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
@@ -534,6 +537,9 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-review-regressions.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_review_regressions
+fi
+if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-group-seal.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_group_seal
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-trybuild.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_trybuild

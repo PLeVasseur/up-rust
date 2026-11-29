@@ -454,6 +454,13 @@ checks:
     timeout: 1200
     completion: libtest
     command: [cargo, "+{toolchain}", test, --locked, --all-features, --test, two_mode_review_regressions]
+  # enter_runtime_all seals the startup memories of the setups it pulls, and only those.
+  - name: two-mode-group-seal
+    group: tests
+    roles: [current, msrv]
+    timeout: 1200
+    completion: libtest
+    command: [cargo, "+{toolchain}", test, --locked, --all-features, --test, two_mode_group_seal]
   - name: two-mode-trybuild
     group: tests
     roles: [current, msrv]
