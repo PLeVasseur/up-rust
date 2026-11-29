@@ -537,4 +537,185 @@ mod setup_recording {
             }
         }
     }
+
+    /// Seals `memory` through a group return, as `enter_runtime_all` does on
+    /// return, from a setup of its own whose link it reserves first.
+    fn group_seal(memory: &StartupMemory) -> impl FnOnce() {
+        let (setup, claim) = memory.share_for_setup().require_fixture();
+        let link = setup.reserve_group_link().require_fixture();
+        move || {
+            let mut group = crate::memory::GroupSeal::new();
+            group.add(link);
+            drop(group);
+            drop(claim);
+        }
+    }
+
+    /// The two-thread form of the crossing refusal, for each mode constructor:
+    /// the constructor's recording parks after its early check (HS1); a seal
+    /// call (a group return's) parks between its `S_CLOSED` and `SEALED`
+    /// writes (HS3) and, from there, lets the constructor resume. The
+    /// constructor is refused with `RegionSealed` before `recover_predecessor`
+    /// (no call), with the binding returned undropped; then the seal completes.
+    #[test]
+    fn a_mode_setup_racing_a_seal_in_progress_is_refused_before_recovery() {
+        use crate::memory::hooks::{self, Point};
+        use std::sync::mpsc;
+        let wait = std::time::Duration::from_secs(10);
+        for (name, construct) in MODE_SETUPS {
+            let memory = fresh_memory();
+            let seal = group_seal(&memory);
+            let (arrived_tx, arrived_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel::<()>();
+            let (done_tx, done_rx) = mpsc::channel();
+            let memory = &memory;
+            std::thread::scope(|scope| {
+                let q = scope.spawn(move || {
+                    hooks::set(Point::HS1, move || {
+                        arrived_tx.send(()).require_fixture();
+                        release_rx.recv_timeout(wait).require_fixture();
+                    });
+                    let refusal = construct(memory);
+                    done_tx.send(()).require_fixture();
+                    refusal
+                });
+                arrived_rx.recv_timeout(wait).require_fixture();
+                hooks::set(Point::HS3, move || {
+                    release_tx.send(()).require_fixture();
+                    done_rx.recv_timeout(wait).require_fixture();
+                });
+                seal();
+                assert_eq!(
+                    q.join().require_fixture(),
+                    refused_untouched(MemoryError::RegionSealed),
+                    "{name}"
+                );
+            });
+            assert_eq!(
+                memory.bytes(1).err(),
+                Some(MemoryError::RegionSealed),
+                "{name}"
+            );
+        }
+    }
+
+    /// TR-group. Two threads: a `try_lending_on` on a memory parks after its
+    /// early check (HS1), then an `enter_runtime_all` over another setup on
+    /// that memory returns; the parked call is refused with `RegionSealed`,
+    /// with the binding returned and `recover_predecessor` never called. One
+    /// thread: the group return's seal call, with a setup outside the call
+    /// still alive so that it is the only seal, runs `try_lending_on` between
+    /// its two writes (HS3); that call is refused the same way.
+    #[test]
+    fn a_mode_setup_racing_a_group_return_is_refused_before_recovery() {
+        use crate::memory::hooks::{self, Point};
+        use std::sync::mpsc;
+        use std::vec::Vec;
+        let wait = std::time::Duration::from_secs(10);
+
+        let memory = fresh_memory();
+        let entering = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).require_fixture();
+        let (arrived_tx, arrived_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let memory_ref = &memory;
+        std::thread::scope(|scope| {
+            let q = scope.spawn(move || {
+                hooks::set(Point::HS1, move || {
+                    arrived_tx.send(()).require_fixture();
+                    release_rx.recv_timeout(wait).require_fixture();
+                });
+                lending(memory_ref)
+            });
+            arrived_rx.recv_timeout(wait).require_fixture();
+            let entered: Vec<TransportRuntime> =
+                crate::transport::enter_runtime_all([entering]).require_fixture();
+            assert_eq!(entered.len(), 1);
+            release_tx.send(()).require_fixture();
+            assert_eq!(
+                q.join().require_fixture(),
+                refused_untouched(MemoryError::RegionSealed)
+            );
+        });
+
+        let memory: &'static StartupMemory = Box::leak(Box::new(fresh_memory()));
+        let _outside = TransportSetup::handoff_on(memory, &CLOCK, NullHandoff).require_fixture();
+        let entering = TransportSetup::handoff_on(memory, &CLOCK, NullHandoff).require_fixture();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        hooks::set(Point::HS3, move || {
+            seen_tx.send(lending(memory)).require_fixture()
+        });
+        let entered: Vec<TransportRuntime> =
+            crate::transport::enter_runtime_all([entering]).require_fixture();
+        assert_eq!(entered.len(), 1);
+        assert_eq!(
+            seen_rx.recv_timeout(wait).require_fixture(),
+            refused_untouched(MemoryError::RegionSealed)
+        );
+    }
+
+    /// A source whose first region is 64 KiB and whose later requests each
+    /// get a fresh 4 KiB slice.
+    struct Growing;
+    impl crate::memory::RegionSource for Growing {
+        fn region(
+            &'static self,
+            min_len: usize,
+        ) -> Option<&'static mut [core::mem::MaybeUninit<u8>]> {
+            let len = min_len.max(4096);
+            Some(Box::leak(
+                std::vec![core::mem::MaybeUninit::uninit(); len].into_boxed_slice(),
+            ))
+        }
+    }
+
+    /// Sealing completes before the transition that performs it returns: a
+    /// caller-handle growth is admitted and parks before its source call (H3);
+    /// then the only setup on the memory enters runtime by `enter_runtime`
+    /// (its last claim seals the memory) or by `enter_runtime_all`. The
+    /// figures taken right after that call returns are final: released, the
+    /// growth is refused with `RegionSealed`, the figures do not change, and
+    /// its slice is retained and settled.
+    #[test]
+    fn the_figures_are_fixed_when_a_runtime_entry_returns() {
+        use crate::memory::hooks::{self, Point};
+        use std::sync::mpsc;
+        use std::vec::Vec;
+        let wait = std::time::Duration::from_secs(10);
+        for group in [false, true] {
+            static SOURCE: Growing = Growing;
+            let memory = StartupMemory::from_source(&SOURCE, 1 << 16).require_fixture();
+            let observer = memory.observer();
+            let setup = TransportSetup::handoff_on(&memory, &CLOCK, NullHandoff).require_fixture();
+            let (arrived_tx, arrived_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel::<()>();
+            let caller = &memory;
+            std::thread::scope(|scope| {
+                let q = scope.spawn(move || {
+                    hooks::set(Point::H3, move || {
+                        arrived_tx.send(()).require_fixture();
+                        release_rx.recv_timeout(wait).require_fixture();
+                    });
+                    caller.bytes(1 << 17).map(|_| ())
+                });
+                arrived_rx.recv_timeout(wait).require_fixture();
+                if group {
+                    let entered: Vec<TransportRuntime> =
+                        crate::transport::enter_runtime_all([setup]).require_fixture();
+                    assert_eq!(entered.len(), 1);
+                } else {
+                    let _runtime = setup.enter_runtime().require_fixture();
+                }
+                let fixed = observer.accounting();
+                release_tx.send(()).require_fixture();
+                assert_eq!(
+                    q.join().require_fixture(),
+                    Err(MemoryError::RegionSealed),
+                    "group={group}"
+                );
+                assert_eq!(observer.accounting(), fixed, "group={group}");
+                let retained = observer.retained_unlinked_bytes();
+                assert!(retained.settled && retained.bytes > 0, "group={group}");
+            });
+        }
+    }
 }

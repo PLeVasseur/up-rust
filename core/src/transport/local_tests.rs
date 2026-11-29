@@ -485,3 +485,70 @@ fn a_zero_capacity_local_setup_is_refused_before_its_memory_is_consulted() {
         assert_eq!(memory.recording_words(None), preset, "{preset:?}");
     }
 }
+
+/// TR-local and the two-thread form of the crossing refusal for
+/// `try_new_in`. One thread: a seal (a group return's) completes between the
+/// setup's early check and its recording (HS1). Two threads: the recording
+/// parks after its early check (HS1) while a seal call parks between its
+/// `S_CLOSED` and `SEALED` writes (HS3) and lets it resume. Either way
+/// `try_new_in` is refused with `LocalError::Memory(RegionSealed)`, the
+/// binding comes back undropped and unactivated, and the memory is sealed.
+#[test]
+fn a_local_setup_racing_a_seal_is_refused_with_its_binding_returned() {
+    use crate::memory::hooks::{self, Point};
+    use std::sync::mpsc;
+    let wait = std::time::Duration::from_secs(10);
+    let sealed = (
+        LocalError::Memory(crate::memory::StartupError::RegionSealed),
+        0,
+        0,
+    );
+    let group_seal = |memory: &StartupMemory| {
+        let (setup, claim) = memory.share_for_setup().require_fixture();
+        let link = setup.reserve_group_link().require_fixture();
+        move || {
+            let mut group = crate::memory::GroupSeal::new();
+            group.add(link);
+            drop(group);
+            drop(claim);
+        }
+    };
+
+    let memory = preset_local_memory(crate::memory::RecordingWords::default());
+    let mut seal = Some(group_seal(&memory));
+    hooks::set(Point::HS1, move || seal.take().require_fixture()());
+    assert_eq!(local_refusal(&memory, 2), sealed, "one thread");
+    assert_eq!(
+        memory.bytes(1).err(),
+        Some(crate::memory::StartupError::RegionSealed)
+    );
+
+    let memory = preset_local_memory(crate::memory::RecordingWords::default());
+    let seal = group_seal(&memory);
+    let (arrived_tx, arrived_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel();
+    let memory_ref = &memory;
+    std::thread::scope(|scope| {
+        let q = scope.spawn(move || {
+            hooks::set(Point::HS1, move || {
+                arrived_tx.send(()).require_fixture();
+                release_rx.recv_timeout(wait).require_fixture();
+            });
+            let refusal = local_refusal(memory_ref, 2);
+            done_tx.send(()).require_fixture();
+            refusal
+        });
+        arrived_rx.recv_timeout(wait).require_fixture();
+        hooks::set(Point::HS3, move || {
+            release_tx.send(()).require_fixture();
+            done_rx.recv_timeout(wait).require_fixture();
+        });
+        seal();
+        assert_eq!(q.join().require_fixture(), sealed, "two threads");
+    });
+    assert_eq!(
+        memory.bytes(1).err(),
+        Some(crate::memory::StartupError::RegionSealed)
+    );
+}
