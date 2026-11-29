@@ -851,3 +851,83 @@ fn a_growth_whose_source_grows_the_same_memory_first_places_in_its_own_region() 
     assert_eq!(source.requests(), [272, 641, 741, 741]);
     assert_eq!(figures(memory), (3, 3584, 2144, 144));
 }
+
+thread_local! {
+    /// `(start address, length)` of each slice [`Exact`] returned to this thread.
+    static RETURNED: std::cell::RefCell<Vec<(usize, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Returns a fresh slice of exactly `min_len` bytes to every request, and
+/// records it for the requesting thread.
+struct Exact;
+
+impl RegionSource for Exact {
+    fn region(&'static self, min_len: usize) -> Option<&'static mut [MaybeUninit<u8>]> {
+        let slice = leaked_bytes(min_len);
+        RETURNED.with(|returned| {
+            returned
+                .borrow_mut()
+                .push((slice.as_ptr() as usize, slice.len()))
+        });
+        Some(slice)
+    }
+}
+
+/// Four threads each make many `bytes(64)` placements on one memory whose
+/// source returns exactly the length requested, so no placement fits in
+/// another's region after that region's own placement. Oracle, per
+/// placement: it succeeds, its thread's source was asked exactly once during
+/// it, and it lies inside the slice returned to that request. A placement
+/// whose bytes another thread could take between its region's linking and
+/// its own reservation fails this oracle when that happens. This is stress,
+/// not a fixed interleaving, so it can miss a defect that needs a rarer one.
+#[test]
+fn concurrent_growths_each_ask_once_and_land_in_the_region_returned_for_them() {
+    const THREADS: usize = 4;
+    let rounds = if cfg!(miri) { 20 } else { 20_000 };
+    static SOURCE: Exact = Exact;
+    let memory: &'static StartupMemory =
+        Box::leak(Box::new(StartupMemory::from_source(&SOURCE, 0).unwrap()));
+    let start = std::sync::Barrier::new(THREADS);
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    let mut failures = Vec::new();
+                    for round in 0..rounds {
+                        RETURNED.with(|returned| returned.borrow_mut().clear());
+                        let placed = memory.bytes(64);
+                        let returned = RETURNED.with(|returned| returned.borrow().clone());
+                        let inside = match (&placed, returned.as_slice()) {
+                            (Ok(bytes), [(start, len)]) => {
+                                let at = bytes.as_ptr() as usize;
+                                at >= *start && at + bytes.len() <= start + len
+                            }
+                            _ => false,
+                        };
+                        if !inside {
+                            failures.push(format!(
+                                "round {round}: {:?}, {} requests",
+                                placed.map(|bytes| bytes.as_ptr()),
+                                returned.len()
+                            ));
+                        }
+                    }
+                    failures
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    assert!(
+        failures.is_empty(),
+        "{} placements did not land, after one request, in the region returned for it; first: {:?}",
+        failures.len(),
+        failures.first()
+    );
+}
