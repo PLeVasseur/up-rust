@@ -23,7 +23,9 @@
 //!
 //! Not shown here: which of the seal paths sealed a memory. In particular
 //! the last-claim seal is not distinguished from the group return when both
-//! apply, and no test observes a placement in progress while a seal happens.
+//! apply. The two tests at the end observe growths whose source calls are in
+//! progress while a group return seals their memory: through a channel in
+//! caller code, not through a test hook of the SDK.
 
 #![allow(
     clippy::unwrap_used,
@@ -999,4 +1001,117 @@ fn records_the_startup_cost_of_setups() {
         accounting.regions
     );
     drop(kept);
+}
+
+/// One request's script for [`Straddle`]: an action run inside the call, then
+/// the length of the fresh slice it returns.
+type StraddleAnswer = (Box<dyn FnOnce() + Send>, usize);
+
+/// A source that hands out fresh slices of fixed lengths, counts its
+/// requests after the first, and runs a per-request action first.
+struct Straddle {
+    calls: AtomicUsize,
+    first_done: std::sync::atomic::AtomicBool,
+    actions: Mutex<std::collections::VecDeque<StraddleAnswer>>,
+}
+
+impl RegionSource for Straddle {
+    fn region(&'static self, min_len: usize) -> Option<&'static mut [MaybeUninit<u8>]> {
+        if !self.first_done.swap(true, Ordering::SeqCst) {
+            return Some(Box::leak(Box::new_uninit_slice(min_len.max(64 * 1024))));
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let (action, len) = self.actions.lock().unwrap().pop_front()?;
+        action();
+        Some(Box::leak(Box::new_uninit_slice(len)))
+    }
+}
+
+fn straddle_source() -> &'static Straddle {
+    Box::leak(Box::new(Straddle {
+        calls: AtomicUsize::new(0),
+        first_done: std::sync::atomic::AtomicBool::new(false),
+        actions: Mutex::new(std::collections::VecDeque::new()),
+    }))
+}
+
+/// TS-straddle, with no test hook compiled into the SDK. P's growth through
+/// the caller's handle is inside its source call, parked in caller code,
+/// when `enter_runtime_all` over a setup on the same memory returns. The
+/// figures are sampled; P is then released. P is refused with `RegionSealed`
+/// after its one request, the figures are unchanged, and the slice P's
+/// source returned is retained and reported, settled.
+#[test]
+fn a_growth_inside_its_source_call_across_a_group_return_is_refused_and_retained() {
+    const LEN: usize = 256 * 1024;
+    let source = straddle_source();
+    let memory = StartupMemory::from_source(source, 0).unwrap();
+    let observer = memory.observer();
+    let setup = handoff(&memory);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    source.actions.lock().unwrap().push_back((
+        Box::new(move || {
+            entered_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }),
+        LEN,
+    ));
+    let memory = &memory;
+    std::thread::scope(|scope| {
+        let p = scope.spawn(move || memory.bytes(LEN / 2).map(|_| ()));
+        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let runtimes: Vec<TransportRuntime> = enter_runtime_all([setup]).unwrap();
+        assert_eq!(runtimes.len(), 1);
+        let sample = observer.accounting();
+        assert!(!observer.retained_unlinked_bytes().settled);
+        release_tx.send(()).unwrap();
+        assert_eq!(p.join().unwrap(), Err(MemoryError::RegionSealed));
+        assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(observer.accounting(), sample);
+        let retained = observer.retained_unlinked_bytes();
+        assert_eq!((retained.bytes, retained.settled), (LEN, true));
+    });
+}
+
+/// TB-2straddle, with no test hook compiled into the SDK. A growth through
+/// the caller's handle whose source callback makes a nested growth on the
+/// same memory, whose own callback builds a setup on it and runs
+/// `enter_runtime_all`: both growths are refused with `RegionSealed`, and the
+/// retained figure is the sum of both slices, settled.
+#[test]
+fn nested_growths_across_a_group_return_in_a_callback_are_both_refused_and_retained() {
+    const OUTER: usize = 256 * 1024;
+    const NESTED: usize = 192 * 1024;
+    let source = straddle_source();
+    let memory: &'static StartupMemory =
+        Box::leak(Box::new(StartupMemory::from_source(source, 0).unwrap()));
+    let observer = memory.observer();
+    let (nested_tx, nested_rx) = std::sync::mpsc::channel();
+    source.actions.lock().unwrap().push_back((
+        Box::new(move || {
+            nested_tx
+                .send(memory.bytes(NESTED / 2).map(|_| ()))
+                .unwrap();
+        }),
+        OUTER,
+    ));
+    source.actions.lock().unwrap().push_back((
+        Box::new(move || {
+            let setup = handoff(memory);
+            let runtimes: Vec<TransportRuntime> = enter_runtime_all([setup]).unwrap();
+            assert_eq!(runtimes.len(), 1);
+        }),
+        NESTED,
+    ));
+    assert_eq!(
+        memory.bytes(OUTER / 2).map(|_| ()),
+        Err(MemoryError::RegionSealed)
+    );
+    assert_eq!(
+        nested_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        Err(MemoryError::RegionSealed)
+    );
+    let retained = observer.retained_unlinked_bytes();
+    assert_eq!((retained.bytes, retained.settled), (OUTER + NESTED, true));
 }
