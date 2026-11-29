@@ -2955,11 +2955,19 @@ pub(crate) mod hooks {
 
     std::thread_local! {
         static HOOKS: RefCell<[Slot; POINTS]> =
-            RefCell::new([const { None }; POINTS]);
+            const { RefCell::new([const { None }; POINTS]) };
+        /// Whether this thread has ever installed a hook. It needs no
+        /// destructor, so reading it never registers one. `run` reads it
+        /// first and touches `HOOKS`, whose first use registers a destructor
+        /// (an allocation on some targets and toolchains), only on a thread
+        /// that installed a hook; so placements in other tests' heap windows
+        /// stay free of allocation.
+        static ARMED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     }
 
     /// Installs `hook` at `point` for this thread, replacing one not yet run.
     pub(crate) fn set(point: Point, hook: impl FnMut() + 'static) {
+        ARMED.with(|armed| armed.set(true));
         HOOKS.with(|hooks| {
             if let Some(slot) = hooks.borrow_mut().get_mut(point as usize) {
                 *slot = Some(Box::new(hook));
@@ -2983,6 +2991,9 @@ pub(crate) mod hooks {
 
     /// Takes the hook at `point` out of this thread's table, then runs it.
     pub(super) fn run(point: Point) {
+        if !ARMED.with(core::cell::Cell::get) {
+            return;
+        }
         let hook = HOOKS.with(|hooks| {
             hooks
                 .borrow_mut()
