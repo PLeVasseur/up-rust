@@ -63,6 +63,17 @@ pub enum StartupError {
     /// refusal, such as a later one on the refused thread, is refused too. A
     /// refusal of a new setup through the caller's handle because a transport
     /// entered runtime seals nothing, as for a placement.
+    ///
+    /// A placement in progress while the memory is sealed is refused with this
+    /// too when it finds that sealing has begun: it reads the sealed state, a
+    /// frozen region or a closed memory. So is a placement whose request was
+    /// admitted before sealing began and whose returned region was not linked
+    /// before the seal closed the memory; that region is retained, never
+    /// linked, and counted by [`StartupMemory::retained_unlinked_bytes`]. A
+    /// thread refused because of sealing has observed the memory sealed: a
+    /// placement or setup it begins afterwards, through any handle, is refused
+    /// too. A refusal through the caller's handle because a transport entered
+    /// runtime is not such an observation: the memory need not be sealed.
     RegionSealed,
     /// A fixed-capacity table is full.
     TableFull,
@@ -160,6 +171,10 @@ impl<T> fmt::Display for Refused<T> {
 /// memory was unsealed (refused, never linked, and reported only in that
 /// refusal, since no word holds it), and the physical footprint of the
 /// backing. A source that can observe those reports them itself.
+///
+/// These are the memory's linked figures. Once a seal of the memory has
+/// completed they no longer change; [`StartupMemory::accounting`] says which
+/// reports are sure to give them.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct MemoryAccounting {
@@ -190,6 +205,22 @@ pub struct MemoryAccounting {
 /// capability may access the returned bytes. Such re-supplied bytes count
 /// again in the receiving memory's logical capacity, which is not a physical
 /// footprint.
+///
+/// A request the memory admitted before its sealing began can reach the
+/// source, run and return after a seal of that memory made on another thread
+/// or interrupt context has completed, and can return after a seal made by
+/// its own callback. A region returned then that the memory did not link before
+/// the seal closed it is retained for the process: never linked, never placed
+/// from, not reclaimed, and counted by
+/// [`StartupMemory::retained_unlinked_bytes`]. No request is admitted once
+/// sealing has begun.
+///
+/// A source admitted on the ASIL path as a startup-provisioning helper stays
+/// bound to obtain declared startup backing only before the relevant
+/// transition (`req~ssr-element-configurations~4`): it is to answer a request
+/// that reaches it after that transition only from backing it obtained
+/// before, or with `None`, and to state in its declaration how it does so.
+/// No source in this SDK is such a helper.
 pub trait RegionSource: Sync {
     /// Returns a region of at least `min_len` bytes, or `None` if it has none.
     // The result is not reborrowed from `self`: each region is handed out once.
@@ -684,7 +715,8 @@ mod fresh {
         ///
         /// A region obtained by a growth that lost the race to link after
         /// `start` is linked after the winner instead of being abandoned, so it
-        /// stays usable capacity and is counted by every report (P04).
+        /// stays usable capacity and is counted by every report (P04), unless
+        /// a seal closed the tail first (below).
         /// Lock-free: each failed compare-exchange observes a link another
         /// thread published, or a tail a seal closed, which ends the walk.
         ///
@@ -1253,13 +1285,48 @@ impl Chain {
 
 /// Handle for placing startup objects. Not `Copy`, so only `seal` can end the caller's use.
 ///
-/// The caller's handle serves initialization only: once any transport using this
-/// memory has entered runtime it places nothing and starts no setup
-/// (`RegionSealed`), whatever other setups are still alive. A setup started before
-/// then keeps placing through its own handle until it enters runtime, unless the
-/// memory is sealed first: by [`Self::seal`], or by the return of an
+/// The caller's handle serves initialization only. Once any transport using
+/// this memory has entered runtime, whatever other setups are still alive, it
+/// is refused with `RegionSealed`: a request for memory through the caller's
+/// handle is refused from the first runtime entry, and so is a new setup
+/// through it; a placement that fits an existing region is refused once it is
+/// ordered after that entry. A setup started before then keeps placing through
+/// its own handle until it enters runtime, unless the memory is sealed first:
+/// by [`Self::seal`], or by the return of an
 /// [`enter_runtime_all`](crate::transport::enter_runtime_all) that pulled a setup
 /// using it, whatever that setup's outcome.
+///
+/// # Requests in progress when the memory is sealed
+///
+/// A request to the memory's source is admitted by one read-modify-write on
+/// the memory's state, the last step before the source is called; none is
+/// admitted once sealing has begun. An admitted request is in progress from
+/// that admission until this memory has finished handling it: the source
+/// returned `None`, the memory linked the slice, added it to the retained
+/// figure, or refused the placement with the slice in the refusal, or the
+/// placement ended by unwinding. A request in progress when sealing begins
+/// can still start its source call, run it, return a slice and be handled
+/// after a seal call made on another thread or interrupt context has
+/// returned; and its call can return, and be handled, after a seal that its
+/// own source callback made. Its placement is then
+/// refused, and a slice not linked before the seal closed the memory is
+/// retained for the process and counted by [`Self::retained_unlinked_bytes`],
+/// apart from the linked figures. A fixed memory makes no request, and
+/// single-threaded use whose callbacks do not seal the memory leaves no
+/// request in progress at sealing.
+///
+/// That retained figure is final once no request in progress at sealing is
+/// still in progress, and [`RetainedUnlinked::settled`] is how this memory
+/// reports that: a [`Self::retained_unlinked_bytes`] call gives `true` when
+/// its read of the memory's state finds it sealed with no request in
+/// progress, and no later call gives a larger figure. The
+/// figure is capped at `isize::MAX`: below the cap it is exact, and a value
+/// at the cap is a lower bound on the retained bytes. A request whose source
+/// call never returns stays in progress, so the figure then never settles.
+///
+/// What each configuration does with such a request, and the memory models
+/// under which these orderings are stated, are in the SDK's component
+/// guidance, `docs/component-guidance/memory-and-providers.md`.
 pub struct StartupMemory {
     chain: &'static Chain,
     /// A setup's own handle, from `share_for_setup`; the caller's handle otherwise.
@@ -1382,6 +1449,10 @@ fn debug_figures(chain: &Chain, name: &str, f: &mut fmt::Formatter<'_>) -> fmt::
 }
 
 /// What `seal` reports, as input to the storage estimate (ISO 26262-6 7.4.13).
+///
+/// These are linked figures, as in [`MemoryAccounting`]: slices a memory
+/// retains without linking them are reported apart, by
+/// [`StartupMemory::retained_unlinked_bytes`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemoryReport {
     /// Bytes consumed including alignment padding and headers, across all regions.
@@ -1716,7 +1787,9 @@ impl StartupMemory {
     ///
     /// # Errors
     /// [`Refused`] with [`StartupError::RegionSealed`] once this handle is past
-    /// initialization, or [`StartupError::MemoryExhausted`] when the memory
+    /// initialization, including when the memory is sealed while this
+    /// placement is in progress (as that variant states), or
+    /// [`StartupError::MemoryExhausted`] when the memory
     /// cannot hold `T`. A custom [`RegionSource`] asked for growth runs caller
     /// code; if it panics, the unwind drops `value` as any frame holding it would.
     /// # Safety-usable invariant
@@ -1989,11 +2062,15 @@ impl StartupMemory {
     /// frozen cursor or a closed tail) returns the memory's final linked
     /// figures, the same that every seal of the memory reports: it completes
     /// the seal's sweep itself, freezing cursors and closing the tail where a
-    /// seal call has not yet, so it may write those atomics. A call that finds
-    /// no sign of sealing can return figures from before the seal completed,
-    /// even after a seal call returned on another thread, unless that return
-    /// is ordered before the call. Bytes retained and not linked are not
-    /// counted here: see [`Self::retained_unlinked_bytes`].
+    /// seal call has not yet, so it may write those atomics. A call ordered
+    /// after a seal call's return also gives those figures: it finds every
+    /// cursor frozen and the tail closed, so it only reads them. A call that
+    /// finds no sign of sealing can return figures from before the seal
+    /// completed, even after a seal call returned on another thread, unless
+    /// that return is ordered before the call. A refusal with
+    /// [`StartupError::RegionSealed`] through the caller's handle because a
+    /// transport entered runtime is no sign of sealing. Bytes retained and not
+    /// linked are not counted here: see [`Self::retained_unlinked_bytes`].
     #[must_use]
     pub fn accounting(&self) -> MemoryAccounting {
         self.chain.figures_with_sealed().0
@@ -2694,7 +2771,9 @@ mod append_moved_tests {
 #[cfg(test)]
 mod placement_disposition_tests {
     //! OP-35 / P04 controls: a refused placement returns its value untouched,
-    //! and growth links every region it obtains, so accounting counts it.
+    //! and growth links every region it obtains while the memory is not being
+    //! sealed, so accounting counts it. A region returned to a request still in
+    //! progress at sealing is retained instead; `seal_tests` covers that case.
     #![allow(clippy::unwrap_used)]
     extern crate std;
     use super::*;

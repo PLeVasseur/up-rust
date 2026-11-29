@@ -38,6 +38,10 @@ const DEFAULT_REGION_BYTES: usize = 256 * 1024;
 ///   logical capacity, bytes used and SDK bookkeeping. Core links a region
 ///   obtained by a growth that lost a concurrent linking race after the
 ///   winner, so such a region is usable, counted capacity, not abandoned.
+/// - [`StartupMemory::retained_unlinked_bytes`] counts, per memory, the regions
+///   returned to a request still in progress when that memory was sealed and
+///   not linked before the seal closed it: retained, never linked or placed
+///   from, and not in the linked figures.
 /// - [`LeakedHeapRegions::retained`] counts, process-wide, every region this
 ///   source issued and the allocation capacity it retains for each, which can
 ///   exceed the slice it returned.
@@ -152,7 +156,14 @@ pub static LEAKED_HEAP_REGIONS: LeakedHeapRegions = LeakedHeapRegions;
 
 /// Creates growable startup memory without an application-selected byte count.
 ///
-/// Requests and growth occur only while the core memory handle admits setup.
+/// Requests are admitted only while the core memory handle admits setup, and
+/// none once sealing of the memory has begun; the memory links a region only
+/// before a seal of it completes. A request admitted before sealing began can
+/// still run, and allocate from the global allocator, after a seal of the
+/// memory on another thread has completed, possibly while transports run. Its
+/// region is retained for the process and counted by
+/// [`LeakedHeapRegions::retained`], and, when the memory did not link it, by
+/// [`StartupMemory::retained_unlinked_bytes`].
 /// This is the `std` startup-allocation path, not a static-memory safety profile.
 ///
 /// # Errors

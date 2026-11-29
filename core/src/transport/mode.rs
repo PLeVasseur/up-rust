@@ -3495,12 +3495,15 @@ impl TransportSetup {
 
     /// Enters runtime mode. Consumes this value.
     ///
-    /// After this, the caller's handle of this transport's [`StartupMemory`] places
-    /// nothing and starts no setup. Once the last setup still sharing that memory has
-    /// entered runtime, it is sealed for every handle. It is also sealed for every
-    /// handle when an [`enter_runtime_all`] that pulled a setup on it returns,
-    /// whether that setup entered or refused. A refused placement or setup asks for
-    /// no memory.
+    /// From this entry on, no request for memory through the caller's handle of this
+    /// transport's [`StartupMemory`] is admitted and no setup starts through it, and a
+    /// placement through that handle that fits an existing region is refused once it
+    /// is ordered after this entry. Once the last
+    /// setup still sharing that memory has entered runtime, it is sealed for every
+    /// handle. It is also sealed for every handle when an [`enter_runtime_all`] that
+    /// pulled a setup on it returns, whether that setup entered or refused. A refused
+    /// placement or setup asks for no memory, except a placement whose request was
+    /// admitted before the memory was sealed.
     ///
     /// # Errors
     /// Names the first route whose wire needs the heap, a route whose
