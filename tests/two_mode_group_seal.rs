@@ -513,9 +513,10 @@ impl Rendezvous {
 }
 
 /// Overlapping calls on two threads, made deterministic by bounded
-/// rendezvous points in the first call's binding `start`: the first call parks there; the second call,
-/// over a setup on M2, returns; then M2 is sealed and a setup on M1 is still
-/// served. The first call resumes and returns, and M1 is sealed.
+/// rendezvous points in the first call's binding `start`: the first call
+/// parks there; the second call, over a setup on M2, returns; then M2 is
+/// sealed and a setup on M1 is still served. The first call resumes and
+/// returns, and M1 is sealed.
 #[test]
 fn overlapping_calls_on_two_threads_each_seal_their_own_memories() {
     let m1: &'static StartupMemory = Box::leak(Box::new(memory()));
