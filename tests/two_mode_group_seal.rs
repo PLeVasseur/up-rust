@@ -39,7 +39,8 @@
 use core::cell::RefCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 #[path = "support/review_doubles.rs"]
 mod doubles;
@@ -480,16 +481,47 @@ fn a_call_nested_in_a_binding_start_seals_its_own_memories_when_it_returns() {
     );
 }
 
-/// Overlapping calls on two threads, made deterministic by barriers in the
-/// first call's binding `start`: the first call parks there; the second call,
+/// How long a [`Rendezvous`] waits for the other thread before it panics.
+const RENDEZVOUS_LIMIT: Duration = Duration::from_secs(60);
+
+/// A single-use meeting point of two threads. `wait` returns once both have
+/// arrived, and panics if the other thread has not arrived within
+/// [`RENDEZVOUS_LIMIT`], so a regression that leaves one thread stuck fails
+/// the test instead of hanging it until the check's timeout.
+#[derive(Default)]
+struct Rendezvous {
+    arrived: Mutex<usize>,
+    all_arrived: Condvar,
+}
+
+impl Rendezvous {
+    fn wait(&self) {
+        let mut arrived = self.arrived.lock().unwrap();
+        *arrived += 1;
+        self.all_arrived.notify_all();
+        let (arrived, waited) = self
+            .all_arrived
+            .wait_timeout_while(arrived, RENDEZVOUS_LIMIT, |arrived| *arrived < 2)
+            .unwrap();
+        assert!(
+            !waited.timed_out(),
+            "the other thread did not reach the rendezvous within {RENDEZVOUS_LIMIT:?} \
+             ({} of 2 arrived)",
+            *arrived
+        );
+    }
+}
+
+/// Overlapping calls on two threads, made deterministic by bounded
+/// rendezvous points in the first call's binding `start`: the first call parks there; the second call,
 /// over a setup on M2, returns; then M2 is sealed and a setup on M1 is still
 /// served. The first call resumes and returns, and M1 is sealed.
 #[test]
 fn overlapping_calls_on_two_threads_each_seal_their_own_memories() {
     let m1: &'static StartupMemory = Box::leak(Box::new(memory()));
     let m2: &'static StartupMemory = Box::leak(Box::new(memory()));
-    let parked = Arc::new(Barrier::new(2));
-    let resume = Arc::new(Barrier::new(2));
+    let parked = Arc::new(Rendezvous::default());
+    let resume = Arc::new(Rendezvous::default());
     let outside_m1 = handoff(m1);
     let outside_m2 = handoff(m2);
     let second_setup = handoff(m2);
@@ -536,8 +568,8 @@ fn overlapping_calls_on_two_threads_each_seal_their_own_memories() {
 #[test]
 fn the_first_of_two_overlapping_calls_on_one_memory_to_return_seals_it() {
     let shared_memory: &'static StartupMemory = Box::leak(Box::new(memory()));
-    let parked = Arc::new(Barrier::new(2));
-    let resume = Arc::new(Barrier::new(2));
+    let parked = Arc::new(Rendezvous::default());
+    let resume = Arc::new(Rendezvous::default());
     let outside = handoff(shared_memory);
     let second_setup = handoff(shared_memory);
     let (first_parked, first_resume) = (parked.clone(), resume.clone());
