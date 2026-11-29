@@ -54,7 +54,7 @@ Changed:
 * If a panic unwinds out of the call, the memories of the setups pulled so far are
   sealed as its frame unwinds, after the input, the collector and their values have
   been dropped, as far as their ordinary destruction runs. A value that caller code
-  forgets is not dropped, and a destructor that does not return delays the seal. An
+  forgets is not dropped, and a destructor that never returns prevents the seal. An
   abort, a `panic = "abort"` build or a destructor that panics during the unwind ends
   the process with no seal made.
 * Each `TransportSetup` reserves one more slot from its own startup memory, its group

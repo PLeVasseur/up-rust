@@ -2211,8 +2211,8 @@ impl TransportRuntime {
 /// of the setups pulled so far are sealed as this call's frame unwinds, after
 /// the frames inside it: the input, the collector and their values are
 /// dropped first, as far as their ordinary destruction runs. A value forgotten
-/// or kept by caller code is not dropped, and a destructor that does not
-/// return delays the seal. An abort, a `panic = "abort"` build, or a
+/// or kept by caller code is not dropped, and a destructor that never returns
+/// prevents the seal. An abort, a `panic = "abort"` build, or a
 /// destructor that panics during the unwind ends the process with no seal
 /// made.
 ///
@@ -3481,9 +3481,9 @@ impl TransportSetup {
 
     /// [`Self::enter_runtime`] for one setup [`enter_runtime_all`] pulled: its
     /// link joins that call's `group` before any check that can refuse, so a
-    /// refused setup's memory is sealed by that call's return too. `group` is
-    /// `Some` from construction until this, its only take, which consumes the
-    /// setup.
+    /// refused setup's memory is sealed by that call's return too. The setup's
+    /// own link field is `Some` from construction until this, its only take,
+    /// which consumes the setup.
     fn enter_runtime_in(mut self, group: &mut GroupSeal) -> Result<TransportRuntime, StartupError> {
         if let Some(link) = self.group.take() {
             group.add(link);
