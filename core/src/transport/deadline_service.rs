@@ -183,8 +183,9 @@ impl DeadlineServiceEntry {
     /// - `Until(due)`: a wait until `due`;
     /// - `ServiceNow`: no wait; the next cycle starts at once;
     /// - `ClockFailed { cause }` (a planning read of the cycle failed or
-    ///   stepped back, or a kept failure, below): a wait until notified when the cause
-    ///   carries no reading, else until that reading plus the retry interval
+    ///   stepped back, or a kept failure, below): when the cause carries no
+    ///   reading, a wait until notified or until the platform's wait returns;
+    ///   else until that reading plus the retry interval
     ///   (`WaitRequest::retry_at`). It is never treated as `ServiceNow`.
     ///
     /// A clock failure that a wait reports (`ClockFailed`, or a verdict
@@ -198,16 +199,20 @@ impl DeadlineServiceEntry {
     /// (`backend`) is never read, so a platform's untimed `TimedOut` is not
     /// taken for a passed deadline.
     ///
-    /// Why a clock that keeps failing does not make the worker spin: nothing in
-    /// a cycle notifies the deadline signal (a route whose read fails in the
-    /// pass notifies only the transport's signal), so with no reading the untimed
-    /// wait blocks until a notification, and with a reading the wait lasts
-    /// until the retry time by the platform's clock. So the worker wakes at
-    /// most once per notification, per retry interval, or per return of the
-    /// platform's wait. While the failure gives no reading, recovery of the
-    /// clock alone does not wake the worker; a notification or a return of the
-    /// platform's wait does. With a clock that always reads, no plan is
-    /// `ClockFailed` and every wait is the one the cycle planned, as before.
+    /// A failing cycle does not notify itself: nothing in a cycle notifies the
+    /// deadline signal (a route whose read fails in the pass notifies only the
+    /// transport's signal). With no reading the untimed wait blocks until a
+    /// notification or platform return; clock recovery alone does not wake it.
+    /// With a reading, from planning or a kept failure, the wait targets
+    /// `WaitRequest::retry_at` for that reading: reading plus the retry
+    /// interval, saturating at `u64::MAX`, subject to early platform returns.
+    /// The worker wakes at most once per notification, per retry time by the
+    /// platform's clock, or per return of the platform's wait. Early returns
+    /// are included: this is not a minimum delay between cycles. A kept
+    /// failure's reading predates the pass that follows it. After a long pass
+    /// the retry time may already have passed, so full passes can run back to
+    /// back. With a clock that always reads, no plan is `ClockFailed` and waits
+    /// follow the cycle plan.
     pub fn run(self) {
         let core = self.core;
         let platform = core.shared.platform;
