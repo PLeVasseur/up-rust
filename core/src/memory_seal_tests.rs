@@ -1069,14 +1069,14 @@ fn a_report_that_meets_a_seal_while_walking_restarts_and_gives_the_final_figures
 }
 
 /// Two seal calls on one memory: S parks after its `SEALED` write (H5), and
-/// meanwhile `second` seals to completion by another path. Q, through
-/// `q_handle`, had passed its early check (H1) before both; released, it is
-/// refused through the frozen cursor. S then completes, and both calls report
-/// the same figures.
+/// meanwhile `second` seals to completion by another path and gives its
+/// figures. Q, through `q_handle`, had passed its early check (H1) before
+/// both; released, it is refused through the frozen cursor. S then completes,
+/// and both calls report the same figures.
 fn a_second_seal_while_a_first_is_in_progress(
     q_handle: &StartupMemory,
     chain: &'static Chain,
-    second: impl FnOnce() -> MemoryAccounting,
+    second: impl FnOnce() -> MemoryReport,
 ) {
     let (q_park, q_parked) = rendezvous();
     let (s_park, s_parked) = rendezvous();
@@ -1095,23 +1095,20 @@ fn a_second_seal_while_a_first_is_in_progress(
         q_parked.release();
         assert_eq!(q.join().unwrap(), Err(StartupError::RegionSealed));
         s_parked.release();
-        assert_eq!(s.join().unwrap(), second);
+        assert_eq!(report_of(s.join().unwrap()), second);
     });
 }
 
-/// The second path is the caller's `seal`; Q places through a setup handle.
+/// The second path is the caller's `seal`, compared by its own report alone
+/// (a report taken by `accounting()` here would complete the sweep itself);
+/// Q places through a setup handle.
 #[test]
 fn an_explicit_seal_completes_while_another_is_in_progress_and_both_report_alike() {
     let memory = fixed();
     let (q_setup, _q_claim) = memory.share_for_setup().unwrap();
     let _ = q_setup.bytes(24).unwrap();
     let chain = memory.chain;
-    a_second_seal_while_a_first_is_in_progress(&q_setup, chain, move || {
-        let observer = memory.observer();
-        let report = memory.seal();
-        assert_eq!(report_of(observer.accounting()), report);
-        observer.accounting()
-    });
+    a_second_seal_while_a_first_is_in_progress(&q_setup, chain, move || memory.seal());
 }
 
 /// The second path is the last claim after a runtime entry; Q places through
@@ -1125,7 +1122,7 @@ fn a_last_claim_seal_completes_while_another_is_in_progress_and_both_report_alik
     a_second_seal_while_a_first_is_in_progress(&memory, memory.chain, move || {
         last.note_runtime_started();
         drop(last_claim);
-        observer.accounting()
+        report_of(observer.accounting())
     });
 }
 
