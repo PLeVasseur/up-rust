@@ -238,14 +238,26 @@ fn activate(
 // TypedInbound<u32> grows 8 bytes with its alignment on both targets; the flow
 // is unchanged): M7 6955 -> 6963, RV32 6987 -> 6995
 // (requirements-source-reconciliation-7/geometry/ARENA-REPLAN-S7.json); RV32
-// keeps 45 bytes of arena headroom. The unchanged arenas still hold them; no
+// keeps 45 bytes of arena headroom. Rerun for each setup's group link for
+// enter_runtime_all (one more placement, after the core cell: 8 bytes at
+// alignment 4 on both targets): M7 6963 -> 7003, RV32 6995 -> 7035. The same
+// replay without the link gives M7 6987 and RV32 7035, so those figures also
+// take in layout changes made since the previous rerun; the link itself adds
+// 16 bytes on M7 and none on RV32, where the 16-aligned RxSlot table absorbs
+// the shift in its padding. The replay takes the placement trace of
+// deadline_cycle_tests' worker_control_setup_flow_placement_trace, the target
+// layouts from 1.88.0's -Zprint-type-sizes for these image cfgs, and the
+// region bytes at an address of 1 mod 16 (StartupRegion is
+// repr(C, align(16)) with the bytes after its flag); the same replay gives
+// the recorded M7 6963 and RV32 6995 for the flow they were planned for. RV32
+// keeps 5 bytes of arena headroom. The unchanged arenas still hold them; no
 // executed image confirms placement.
 #[cfg(up_rust_native32_model = "cortex-m7-an500")]
-const FIXTURE_ARENA_REQUIRED: usize = 6963;
+const FIXTURE_ARENA_REQUIRED: usize = 7003;
 #[cfg(up_rust_native32_model = "cortex-m7-an500")]
 const FIXTURE_ARENA: usize = 8192;
 #[cfg(up_rust_native32_model = "riscv32-sifive-e")]
-const FIXTURE_ARENA_REQUIRED: usize = 6995;
+const FIXTURE_ARENA_REQUIRED: usize = 7035;
 #[cfg(up_rust_native32_model = "riscv32-sifive-e")]
 const FIXTURE_ARENA: usize = 7040;
 const _: () = assert!(
