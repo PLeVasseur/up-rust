@@ -171,6 +171,169 @@ fn a_physical_address_outside_the_filter_is_refused() {
     ));
 }
 
+// ------------------------------------------------- Publish routing sink filters
+//
+// A Publish routing sink has a concrete authority and the wildcard value in every
+// other field. A lending leg names one physical service: an exact physical sink
+// in deployment data lets a routing-sink filter stand on such a leg, and without
+// it the leg is refused at setup. Per-frame admission compares the frame's sink
+// with the route's logical sink filter; an exact filter never matches the
+// wildcard fields of a routing sink, and an omitted filter matches only a frame
+// without a sink.
+
+/// The routing-sink filter: one authority, wildcards elsewhere.
+fn routing_sink() -> UUri {
+    UUri::try_from_wire_parts("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF).expect("routing sink")
+}
+
+/// An exact address of the routing sink's authority.
+fn exact_sink() -> UUri {
+    UUri::try_from_wire_parts("vcu.othervin", 0x0001_0042, 1, 0).expect("exact sink")
+}
+
+/// One door frame under `envelope` whose Publish header carries `sink`.
+fn door_frame_with_sink(envelope: Envelope, source: &UUri, sink: &UUri) -> (Vec<u8>, Vec<u8>) {
+    let wire = Wire::<DoorState>::describe(&DoorWire);
+    let harness = EnvelopeHarness::new(envelope, wire.wire_id, wire.payload_family, wire.identity);
+    let id = UUID::build();
+    let parts = TxHeaderParts {
+        kind: UMessageType::Publish,
+        priority: None,
+        id: &id,
+        reqid: None,
+        ttl: None,
+        comm_status: None,
+        permission_level: None,
+        source,
+        sink: Some(sink),
+        token: None,
+        traceparent: None,
+        payload_encoding: Some(wire.identity.encoding),
+        native_type_token: wire.identity.native_type_token,
+    };
+    let (head, bytes) = harness
+        .encode(&parts, Some(&[0, 0, 0, 5, 1]))
+        .expect("a Publish header with the routing sink is valid");
+    (bytes[..head].to_vec(), bytes[head..].to_vec())
+}
+
+/// Positive control. A routing-sink filter stands on a lending leg when an exact
+/// physical sink takes its place, and a routing-sink frame admitted by that filter
+/// is handed to the lending egress with its sink.
+///
+/// Oracle: lending `carrier_ingress` and `carrier_egress` return `Ok`; a scripted
+/// ingress with the same filters hands over one frame whose sink and metadata
+/// bytes are unchanged, and the lending egress sends it.
+///
+/// Not established: delivery from a lending ingress. The in-memory lending bus
+/// attaches a lending ingress at its exact physical sink, which a routing-sink
+/// frame never equals, and what physical sink a deployment should name for a
+/// routing hint is binding-specific and unspecified.
+#[test]
+fn a_routing_sink_filter_on_a_lending_leg_works_through_an_exact_physical_sink() {
+    let uri = topic();
+    let filter = routing_sink();
+    let physical = exact_sink();
+    let carried = door_wires();
+    let carrier = CarrierRoute {
+        kind: Some(UMessageType::Publish),
+        sink_filter: Some(&filter),
+        physical_sink: Some(&physical),
+        ..route(&uri, &carried)
+    };
+    let leg = lending(LendingBus::new(), 1);
+    leg.carrier_ingress(&carrier).unwrap();
+    let egress = leg.carrier_egress(&carrier).unwrap();
+    let (ingress_setup, ingress_control) = scripted(Envelope::UFrameFields);
+    let ingress = ingress_setup.carrier_ingress(&carrier).unwrap();
+    let in_rt = ingress_setup.enter_runtime().unwrap();
+    let out_rt = leg.enter_runtime().unwrap();
+    let (metadata, payload) = door_frame_with_sink(Envelope::UFrameFields, &uri, &filter);
+    ingress_control.script([ScriptedFrame::contiguous(metadata.clone(), payload)]);
+    let mut handed_over = None;
+    let mut sent = None;
+    let handed = in_rt
+        .receive(ingress, &mut |frame: CarriedFrame<'_>| {
+            handed_over = Some((frame.sink().cloned(), frame.metadata().to_vec()));
+            sent = Some(out_rt.send(egress, &frame));
+            Flow::Continue
+        })
+        .unwrap();
+    assert_eq!(handed, 1);
+    assert_eq!(handed_over, Some((Some(filter.clone()), metadata)));
+    assert!(matches!(sent, Some(Ok(_))), "{sent:?}");
+    assert_eq!(out_rt.counters(egress.id()).refused, 0);
+}
+
+/// Without an exact physical sink, a routing-sink filter is refused on a lending
+/// leg in both directions.
+///
+/// Oracle: `StartupError::CarrierRefused` with exactly the lending-route reason.
+#[test]
+fn a_routing_sink_filter_on_a_lending_leg_without_a_physical_sink_is_refused() {
+    let uri = topic();
+    let filter = routing_sink();
+    let carried = door_wires();
+    let carrier = CarrierRoute {
+        kind: Some(UMessageType::Publish),
+        sink_filter: Some(&filter),
+        ..route(&uri, &carried)
+    };
+    let leg = lending(LendingBus::new(), 1);
+    let reason_of = |result: Result<_, StartupError>| match result {
+        Err(StartupError::CarrierRefused { reason, .. }) => reason,
+        Err(other) => panic!("not a carrier refusal: {other}"),
+        Ok(_) => panic!("a routing-sink filter without a physical sink was admitted"),
+    };
+    let expected =
+        "a lending route names one physical service; set physical_source to the exact address";
+    assert_eq!(
+        reason_of(leg.carrier_ingress(&carrier).map(|_| ())),
+        expected
+    );
+    assert_eq!(
+        reason_of(leg.carrier_egress(&carrier).map(|_| ())),
+        expected
+    );
+}
+
+/// An exact sink filter does not match the wildcard fields of a routing sink, and
+/// an omitted sink filter does not match a frame with a sink: either refuses a
+/// routing-sink frame and counts it.
+///
+/// Oracle: no frame is handed over, the ingress `refused` counter is 1 and
+/// `carried` is 0 on each route.
+#[test]
+fn an_exact_sink_filter_refuses_a_routing_sink_frame() {
+    let uri = topic();
+    let exact = exact_sink();
+    let carried = door_wires();
+    let exact_filter = CarrierRoute {
+        kind: Some(UMessageType::Publish),
+        sink_filter: Some(&exact),
+        ..route(&uri, &carried)
+    };
+    let omitted_filter = CarrierRoute {
+        kind: Some(UMessageType::Publish),
+        ..route(&uri, &carried)
+    };
+    for carrier in [exact_filter, omitted_filter] {
+        let (ingress_setup, ingress_control) = scripted(Envelope::UFrameFields);
+        let ingress = ingress_setup.carrier_ingress(&carrier).unwrap();
+        let in_rt = ingress_setup.enter_runtime().unwrap();
+        let (metadata, payload) =
+            door_frame_with_sink(Envelope::UFrameFields, &uri, &routing_sink());
+        ingress_control.script([ScriptedFrame::contiguous(metadata, payload)]);
+        let handed = in_rt
+            .receive(ingress, &mut |_frame: CarriedFrame<'_>| Flow::Continue)
+            .unwrap();
+        assert_eq!(handed, 0);
+        let counters = in_rt.counters(ingress.id());
+        assert_eq!(counters.refused, 1);
+        assert_eq!(counters.carried, 0);
+    }
+}
+
 #[test]
 fn a_wildcard_filter_is_fine_on_a_byte_only_leg() {
     let bus = InMemoryBus::new(8, 4096);

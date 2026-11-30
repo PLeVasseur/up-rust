@@ -4425,6 +4425,118 @@ pub(crate) mod retirement_integration_tests {
             assert_eq!(route.__queued_for_test(), 0);
         }
     }
+    // Purpose: the local native Publish route refuses a frame whose header
+    // carries the Publish routing sink, although header validation accepts that
+    // header, and admits the same frame without a sink.
+    // Oracle: the sinkless frame is received with its payload, and the frame with
+    // the routing sink returns exactly
+    // `LocalError::Refused("native route/type identity mismatch")`.
+    // Not established: any local routing capability; this route has none.
+    #[test]
+    fn local_native_publish_route_refuses_a_routing_sink() {
+        use crate::frame::header::{header_len, parse_header, write_header, TxHeaderParts};
+        use crate::transport::local::{
+            LocalBindingSetup, LocalError, LocalFrame, LocalReceive, LocalRetainedFrame,
+            LocalTransportSetup,
+        };
+        #[repr(align(4))]
+        struct Aligned([u8; 4]);
+        struct Owner {
+            metadata: &'static [u8],
+            payload: Aligned,
+        }
+        impl LocalFrame for Owner {
+            fn encoded_metadata(&self) -> &[u8] {
+                self.metadata
+            }
+            fn payload(&self) -> Option<LoanedPayload<'_>> {
+                Some(LoanedPayload::new(
+                    &self.payload.0,
+                    PayloadLoanProvenance::OpaqueTransportLoan,
+                ))
+            }
+            fn peer(&self) -> PeerRef {
+                PeerRef::UNKNOWN
+            }
+        }
+        struct Binding {
+            frames: [&'static [u8]; 2],
+            next: Cell<usize>,
+        }
+        impl LocalBindingSetup for Binding {
+            type Running = Self;
+            fn held_capacity(&self) -> usize {
+                1
+            }
+            fn activate(self) -> Result<Self, LocalError> {
+                Ok(self)
+            }
+        }
+        impl LocalReceive for Binding {
+            fn receive(
+                &self,
+                _: &crate::transport::ReceiveBudget,
+            ) -> Result<Option<LocalRetainedFrame>, LocalError> {
+                let index = self.next.get();
+                self.next.set(index + 1);
+                Ok(self.frames.get(index).map(|metadata| {
+                    LocalRetainedFrame::new(Owner {
+                        metadata,
+                        payload: Aligned(73_u32.to_ne_bytes()),
+                    })
+                }))
+            }
+        }
+        static REGION: StartupRegion<{ 1 << 18 }> = StartupRegion::new();
+        let memory = REGION.claim().unwrap();
+        let topic = TestUri(1).get_resource_uri(0x8001);
+        let (agreement, plain) = native_header(&memory, &topic);
+        let prefix_len = crate::wire::exact_prefix_len(
+            crate::wire::STABLE_CONTAINER_WIRE_ID,
+            crate::wire::STABLE_CONTAINER_PAYLOAD_FAMILY_ID,
+            plain,
+        )
+        .unwrap();
+        let prefix = &plain[..prefix_len];
+        let header = parse_header(prefix, plain, &HeaderLimits::default()).unwrap();
+        let routing_sink =
+            UUri::try_from_wire_parts("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF).unwrap();
+        let parts = TxHeaderParts {
+            kind: UMessageType::Publish,
+            priority: None,
+            id: &header.id,
+            reqid: None,
+            ttl: None,
+            comm_status: None,
+            permission_level: None,
+            source: &topic,
+            sink: Some(&routing_sink),
+            token: None,
+            traceparent: None,
+            payload_encoding: header.payload_encoding,
+            native_type_token: header.native_type_token,
+        };
+        let mut with_sink = std::vec![0; header_len(prefix, &parts).unwrap()];
+        write_header(prefix, &parts, &mut with_sink).unwrap();
+        let with_sink: &'static [u8] = std::vec::Vec::leak(with_sink);
+        let binding = Binding {
+            frames: [plain, with_sink],
+            next: Cell::new(0),
+        };
+        let setup = LocalTransportSetup::new_in(&memory, binding).unwrap();
+        let role = setup
+            .native::<Scalar>(crate::wire::NativeWire::new(agreement), topic)
+            .unwrap();
+        let runtime = setup.enter_runtime().unwrap();
+        let role = role.activate(&runtime).unwrap();
+        let received = role.try_receive().unwrap().unwrap();
+        assert_eq!(received.payload().unwrap().0, 73);
+        drop(received);
+        assert_eq!(
+            role.try_receive().err(),
+            Some(LocalError::Refused("native route/type identity mismatch"))
+        );
+    }
     include!("sdk_owned_queue_cases.rs");
     include!("sdk_owned_queue_review_cases.rs");
     include!("rpc_ownership_regressions.rs");
