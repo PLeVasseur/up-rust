@@ -245,10 +245,11 @@ impl UAttributesValidator for PublishValidator {
     /// set the sink, so this check neither establishes that it was a uStreamer nor
     /// authorizes routing to that authority.
     ///
-    /// The accepted sink applies to the validation of a [`UMessage`](crate::UMessage).
+    /// This acceptance concerns the validation of an ordinary [`UMessage`](crate::UMessage).
     /// Native frame metadata refuses every Publish sink, so a message with this sink
-    /// cannot be projected to it: [`UAttributes::try_project_to_frame_metadata`] and the
-    /// conversions built on that projection return an error for it.
+    /// cannot be projected or converted to native frame metadata:
+    /// [`UAttributes::try_project_to_frame_metadata`] returns an error for it, and the
+    /// classic carriage and the protobuf whole-frame envelope document how they refuse it.
     ///
     /// # Errors
     ///
