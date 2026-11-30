@@ -843,3 +843,64 @@ pub fn validate_parts(parts: &TxHeaderParts<'_>) -> Result<(), UFrameHeaderError
     }
     Ok(())
 }
+
+/// Checks whether a URI has the form of a Publish routing sink.
+///
+/// A uStreamer may set the sink of a Publish message to indicate to an
+/// underlying transport the authority of remote uEntities that have subscribed
+/// to the message's topic.
+///
+/// Returns `true` only if the URI has a non-empty authority name that is not
+/// the wildcard `*`, and the wildcard value in its entity type, entity
+/// instance, major version and resource ID. A Publish message without a sink
+/// is not checked here; callers handle absence themselves.
+///
+/// This checks the form of the URI only. It neither authenticates the uEntity
+/// that set the sink, authorizes a route to that authority, checks that any
+/// endpoint of that authority is available, nor guarantees delivery.
+///
+/// [`validate_parts`] refuses every Publish header that has a sink, including
+/// a sink for which this function returns `true`.
+#[must_use]
+pub fn is_publish_routing_sink(uri: &UUri) -> bool {
+    !uri.has_empty_authority()
+        && !uri.has_wildcard_authority()
+        && uri.has_wildcard_entity_type()
+        && uri.has_wildcard_entity_instance()
+        && uri.has_wildcard_version()
+        && uri.has_wildcard_resource_id()
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod publish_routing_sink_tests {
+    use super::is_publish_routing_sink;
+    use crate::uri::UUri;
+
+    /// One case per accepted form and per conjunct of the predicate. Oracle: the
+    /// exact `bool` returned for each URI. Not established: how any caller
+    /// treats an absent sink.
+    #[test]
+    fn is_publish_routing_sink_accepts_only_a_concrete_authority_with_wildcards() {
+        let cases: [(&str, u32, u8, u16, bool); 9] = [
+            ("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF, true),
+            ("", 0xFFFF_FFFF, 0xFF, 0xFFFF, false),
+            ("*", 0xFFFF_FFFF, 0xFF, 0xFFFF, false),
+            ("vcu.othervin", 0xFFFF_0001, 0xFF, 0xFFFF, false),
+            ("vcu.othervin", 0x0001_FFFF, 0xFF, 0xFFFF, false),
+            ("vcu.othervin", 0xFFFF_FFFF, 0x01, 0xFFFF, false),
+            ("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0x0000, false),
+            ("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0x8001, false),
+            ("vcu.othervin", 0x0001_3D07, 0x02, 0x0000, false),
+        ];
+        for (authority, entity_id, version, resource_id, expected) in cases {
+            let uri = UUri::try_from_wire_parts(authority, entity_id, version, resource_id)
+                .expect("test URI parts are valid");
+            assert_eq!(
+                is_publish_routing_sink(&uri),
+                expected,
+                "is_publish_routing_sink({authority:?}, {entity_id:#010X}, {version:#04X}, {resource_id:#06X})"
+            );
+        }
+    }
+}
