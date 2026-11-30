@@ -791,3 +791,317 @@ mod tests {
         uuri(0x0001_03ae, 0x00e2)
     }
 }
+
+/// Validator-level tests of the no-wildcards sentence in the source and sink rules of
+/// this repository's `up-spec/basics/uattributes.adoc`: the URI "*MUST NOT* contain any
+/// wildcard values in any of its fields". They cover the publish source, the notification
+/// source and sink, and the request and response source and sink.
+///
+/// Each case starts from a control message that `validate`, `validate_source` and
+/// `validate_sink` all accept. It sets one field of the source or the sink to that field's
+/// wildcard value and expects three outcomes: the check for that URI returns
+/// `UAttributesError::ValidationError` with the exact text given, the check for the other
+/// URI still accepts the message, and `validate` reports that one text and no other.
+///
+/// A wildcard resource ID, `0xFFFF`, is also outside the resource-ID range that each of
+/// these rules sets, so both of a rule's sentences refuse it. These cases record the text
+/// the validator reports and do not attribute the refusal to either sentence. The
+/// notification sink, request and response checks test the range first and report the
+/// range text. The range test of the publish and notification source checks accepts any
+/// resource ID from `0x8000` upwards, so those checks report the wildcard text.
+///
+/// `UUri::verify_no_wildcards` has its own tests in `src/uri.rs`. These tests check that
+/// each validator check refuses a wildcard in the URI it checks, one field at a time; they
+/// do not test URIs with more than one wildcard field.
+#[cfg(test)]
+mod no_wildcards_tests {
+    use test_case::test_case;
+
+    use super::*;
+    use crate::UUID;
+
+    /// The URI of a message that a case changes.
+    #[derive(Clone, Copy, Debug)]
+    enum Uri {
+        Source,
+        Sink,
+    }
+
+    /// The UUri field that a case sets to its wildcard value.
+    #[derive(Clone, Copy, Debug)]
+    enum Field {
+        Authority,
+        EntityInstance,
+        EntityType,
+        Version,
+        ResourceId,
+    }
+
+    fn uuri(entity_id: u32, resource_id: u16) -> UUri {
+        UUri::try_from_parts("vcu.somevin", entity_id, 0x02, resource_id)
+            .expect("failed to create URI")
+    }
+
+    /// A message of the given type that every check of its validator accepts.
+    fn control(message_type: UMessageType) -> UAttributes {
+        let (source, sink, ttl, reqid, priority) = match message_type {
+            UMessageType::Publish => (uuri(0x0001_5410, 0xa010), None, None, None, UPriority::CS1),
+            UMessageType::Notification => (
+                uuri(0x0001_3c00, 0x9a00),
+                Some(uuri(0x0001_3d07, 0x0000)),
+                None,
+                None,
+                UPriority::CS1,
+            ),
+            UMessageType::Request => (
+                uuri(0x0001_010b, 0x0000),
+                Some(uuri(0x0001_03ae, 0x00e2)),
+                Some(2000),
+                None,
+                UPriority::CS4,
+            ),
+            UMessageType::Response => (
+                uuri(0x0001_03ae, 0x00e2),
+                Some(uuri(0x0001_010b, 0x0000)),
+                None,
+                Some(UUID::build()),
+                UPriority::CS4,
+            ),
+        };
+        UAttributes {
+            commstatus: None,
+            id: UUID::build(),
+            payload_encoding_id: None,
+            permission_level: None,
+            priority: Some(priority),
+            reqid,
+            sink,
+            source,
+            token: None,
+            traceparent: None,
+            ttl,
+            type_: message_type,
+        }
+    }
+
+    /// A copy of `uri` with `field` set to its wildcard value and every other field kept.
+    fn with_wildcard(uri: &UUri, field: Field) -> UUri {
+        let mut authority = uri.authority_name();
+        let mut instance = uri.ue_instance_id();
+        let mut entity_type = uri.ue_type_id();
+        let mut version = uri.ue_version_major();
+        let mut resource_id = uri.resource_id();
+        match field {
+            Field::Authority => authority = "*",
+            Field::EntityInstance => instance = 0xFFFF,
+            Field::EntityType => entity_type = 0xFFFF,
+            Field::Version => version = 0xFF,
+            Field::ResourceId => resource_id = 0xFFFF,
+        }
+        let entity_id = (u32::from(instance) << 16) | u32::from(entity_type);
+        let wildcard = UUri::try_from_parts(authority, entity_id, version, resource_id)
+            .expect("failed to create URI with a wildcard");
+        let wildcards = [
+            wildcard.has_wildcard_authority(),
+            wildcard.has_wildcard_entity_instance(),
+            wildcard.has_wildcard_entity_type(),
+            wildcard.has_wildcard_version(),
+            wildcard.has_wildcard_resource_id(),
+        ];
+        assert_eq!(
+            wildcards.iter().filter(|w| **w).count(),
+            1,
+            "{wildcard:?} must contain exactly one wildcard, in {field:?}"
+        );
+        wildcard
+    }
+
+    /// The text of a `ValidationError`; any other outcome fails the test.
+    fn validation_text(result: Result<(), UAttributesError>, check: &str) -> String {
+        match result {
+            Err(UAttributesError::ValidationError(text)) => text,
+            other => panic!("{check} must return a ValidationError, got {other:?}"),
+        }
+    }
+
+    #[test_case(UMessageType::Publish; "publish")]
+    #[test_case(UMessageType::Notification; "notification")]
+    #[test_case(UMessageType::Request; "request")]
+    #[test_case(UMessageType::Response; "response")]
+    fn control_message_passes_every_check(message_type: UMessageType) {
+        let attributes = control(message_type);
+        assert!(attributes.source.verify_no_wildcards().is_ok());
+        if let Some(sink) = attributes.sink.as_ref() {
+            assert!(sink.verify_no_wildcards().is_ok());
+        }
+        let validator = UAttributesValidators::validator_for(message_type);
+        assert!(
+            validator.validate_source(&attributes).is_ok(),
+            "validate_source must accept the control message"
+        );
+        assert!(
+            validator.validate_sink(&attributes).is_ok(),
+            "validate_sink must accept the control message"
+        );
+        assert!(
+            validator.validate(&attributes).is_ok(),
+            "validate must accept the control message"
+        );
+    }
+
+    #[test_case(UMessageType::Publish, Uri::Source, Field::Authority,
+        "Invalid source URI: Validation error: Authority must not contain wildcard character [*]";
+        "publish source authority reports the wildcard text")]
+    #[test_case(UMessageType::Publish, Uri::Source, Field::EntityInstance,
+        "Invalid source URI: Validation error: Entity instance ID must not be set to wildcard value [0xFFFF0000]";
+        "publish source entity instance reports the wildcard text")]
+    #[test_case(UMessageType::Publish, Uri::Source, Field::EntityType,
+        "Invalid source URI: Validation error: Entity type ID must not be set to wildcard value [0xFFFF]";
+        "publish source entity type reports the wildcard text")]
+    #[test_case(UMessageType::Publish, Uri::Source, Field::Version,
+        "Invalid source URI: Validation error: Entity version must not be set to wildcard value [0xFF]";
+        "publish source version reports the wildcard text")]
+    #[test_case(UMessageType::Publish, Uri::Source, Field::ResourceId,
+        "Invalid source URI: Validation error: Resource ID must not be set to wildcard value [0xFFFF]";
+        "publish source resource ID reports the wildcard text")]
+    #[test_case(UMessageType::Notification, Uri::Source, Field::Authority,
+        "Invalid source URI: Validation error: Authority must not contain wildcard character [*]";
+        "notification source authority reports the wildcard text")]
+    #[test_case(UMessageType::Notification, Uri::Source, Field::EntityInstance,
+        "Invalid source URI: Validation error: Entity instance ID must not be set to wildcard value [0xFFFF0000]";
+        "notification source entity instance reports the wildcard text")]
+    #[test_case(UMessageType::Notification, Uri::Source, Field::EntityType,
+        "Invalid source URI: Validation error: Entity type ID must not be set to wildcard value [0xFFFF]";
+        "notification source entity type reports the wildcard text")]
+    #[test_case(UMessageType::Notification, Uri::Source, Field::Version,
+        "Invalid source URI: Validation error: Entity version must not be set to wildcard value [0xFF]";
+        "notification source version reports the wildcard text")]
+    #[test_case(UMessageType::Notification, Uri::Source, Field::ResourceId,
+        "Invalid source URI: Validation error: Resource ID must not be set to wildcard value [0xFFFF]";
+        "notification source resource ID reports the wildcard text")]
+    #[test_case(UMessageType::Notification, Uri::Sink, Field::Authority,
+        "Invalid sink URI: Validation error: Authority must not contain wildcard character [*]";
+        "notification sink authority reports the wildcard text")]
+    #[test_case(UMessageType::Notification, Uri::Sink, Field::EntityInstance,
+        "Invalid sink URI: Validation error: Entity instance ID must not be set to wildcard value [0xFFFF0000]";
+        "notification sink entity instance reports the wildcard text")]
+    #[test_case(UMessageType::Notification, Uri::Sink, Field::EntityType,
+        "Invalid sink URI: Validation error: Entity type ID must not be set to wildcard value [0xFFFF]";
+        "notification sink entity type reports the wildcard text")]
+    #[test_case(UMessageType::Notification, Uri::Sink, Field::Version,
+        "Invalid sink URI: Validation error: Entity version must not be set to wildcard value [0xFF]";
+        "notification sink version reports the wildcard text")]
+    #[test_case(UMessageType::Notification, Uri::Sink, Field::ResourceId,
+        "Destination's resource ID must be 0";
+        "notification sink resource ID reports the range text")]
+    #[test_case(UMessageType::Request, Uri::Source, Field::Authority,
+        "Invalid source URI: Validation error: Authority must not contain wildcard character [*]";
+        "request source authority reports the wildcard text")]
+    #[test_case(UMessageType::Request, Uri::Source, Field::EntityInstance,
+        "Invalid source URI: Validation error: Entity instance ID must not be set to wildcard value [0xFFFF0000]";
+        "request source entity instance reports the wildcard text")]
+    #[test_case(UMessageType::Request, Uri::Source, Field::EntityType,
+        "Invalid source URI: Validation error: Entity type ID must not be set to wildcard value [0xFFFF]";
+        "request source entity type reports the wildcard text")]
+    #[test_case(UMessageType::Request, Uri::Source, Field::Version,
+        "Invalid source URI: Validation error: Entity version must not be set to wildcard value [0xFF]";
+        "request source version reports the wildcard text")]
+    #[test_case(UMessageType::Request, Uri::Source, Field::ResourceId,
+        "Invalid source URI: Validation error: Resource ID must be 0x0";
+        "request source resource ID reports the range text")]
+    #[test_case(UMessageType::Request, Uri::Sink, Field::Authority,
+        "Invalid sink URI: Validation error: Authority must not contain wildcard character [*]";
+        "request sink authority reports the wildcard text")]
+    #[test_case(UMessageType::Request, Uri::Sink, Field::EntityInstance,
+        "Invalid sink URI: Validation error: Entity instance ID must not be set to wildcard value [0xFFFF0000]";
+        "request sink entity instance reports the wildcard text")]
+    #[test_case(UMessageType::Request, Uri::Sink, Field::EntityType,
+        "Invalid sink URI: Validation error: Entity type ID must not be set to wildcard value [0xFFFF]";
+        "request sink entity type reports the wildcard text")]
+    #[test_case(UMessageType::Request, Uri::Sink, Field::Version,
+        "Invalid sink URI: Validation error: Entity version must not be set to wildcard value [0xFF]";
+        "request sink version reports the wildcard text")]
+    #[test_case(UMessageType::Request, Uri::Sink, Field::ResourceId,
+        "Invalid sink URI: Validation error: Resource ID must be a value from ]0x0, 0x8000[";
+        "request sink resource ID reports the range text")]
+    #[test_case(UMessageType::Response, Uri::Source, Field::Authority,
+        "Invalid source URI: Validation error: Authority must not contain wildcard character [*]";
+        "response source authority reports the wildcard text")]
+    #[test_case(UMessageType::Response, Uri::Source, Field::EntityInstance,
+        "Invalid source URI: Validation error: Entity instance ID must not be set to wildcard value [0xFFFF0000]";
+        "response source entity instance reports the wildcard text")]
+    #[test_case(UMessageType::Response, Uri::Source, Field::EntityType,
+        "Invalid source URI: Validation error: Entity type ID must not be set to wildcard value [0xFFFF]";
+        "response source entity type reports the wildcard text")]
+    #[test_case(UMessageType::Response, Uri::Source, Field::Version,
+        "Invalid source URI: Validation error: Entity version must not be set to wildcard value [0xFF]";
+        "response source version reports the wildcard text")]
+    #[test_case(UMessageType::Response, Uri::Source, Field::ResourceId,
+        "Invalid source URI: Validation error: Resource ID must be a value from ]0x0, 0x8000[";
+        "response source resource ID reports the range text")]
+    #[test_case(UMessageType::Response, Uri::Sink, Field::Authority,
+        "Invalid sink URI: Validation error: Authority must not contain wildcard character [*]";
+        "response sink authority reports the wildcard text")]
+    #[test_case(UMessageType::Response, Uri::Sink, Field::EntityInstance,
+        "Invalid sink URI: Validation error: Entity instance ID must not be set to wildcard value [0xFFFF0000]";
+        "response sink entity instance reports the wildcard text")]
+    #[test_case(UMessageType::Response, Uri::Sink, Field::EntityType,
+        "Invalid sink URI: Validation error: Entity type ID must not be set to wildcard value [0xFFFF]";
+        "response sink entity type reports the wildcard text")]
+    #[test_case(UMessageType::Response, Uri::Sink, Field::Version,
+        "Invalid sink URI: Validation error: Entity version must not be set to wildcard value [0xFF]";
+        "response sink version reports the wildcard text")]
+    #[test_case(UMessageType::Response, Uri::Sink, Field::ResourceId,
+        "Invalid sink URI: Validation error: Resource ID must be 0x0";
+        "response sink resource ID reports the range text")]
+    fn wildcard_field_is_refused_with_exact_text(
+        message_type: UMessageType,
+        uri: Uri,
+        field: Field,
+        expected: &str,
+    ) {
+        let validator = UAttributesValidators::validator_for(message_type);
+        let control = control(message_type);
+        assert!(
+            validator.validate(&control).is_ok(),
+            "validate must accept the control message"
+        );
+
+        let mut attributes = control.clone();
+        match uri {
+            Uri::Source => attributes.source = with_wildcard(&control.source, field),
+            Uri::Sink => {
+                let sink = control
+                    .sink
+                    .as_ref()
+                    .expect("control message must have a sink");
+                attributes.sink = Some(with_wildcard(sink, field));
+            }
+        }
+
+        let (checked, other) = match uri {
+            Uri::Source => (
+                validator.validate_source(&attributes),
+                validator.validate_sink(&attributes),
+            ),
+            Uri::Sink => (
+                validator.validate_sink(&attributes),
+                validator.validate_source(&attributes),
+            ),
+        };
+        assert_eq!(
+            validation_text(checked, &format!("the {uri:?} check")),
+            expected,
+            "the {uri:?} check must refuse a wildcard {field:?} with this text"
+        );
+        assert!(
+            other.is_ok(),
+            "the check of the other URI must still accept the message, got {other:?}"
+        );
+        assert_eq!(
+            validation_text(validator.validate(&attributes), "validate"),
+            format!("Validation failure: {expected}"),
+            "validate must report the {uri:?} refusal and no other"
+        );
+    }
+}
