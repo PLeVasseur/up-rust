@@ -173,6 +173,24 @@ native path or in the work it causes.
   SDK's own code and reaches no native path.
 - A middleware waiver cannot relax the native duty.
 
+## The Publish routing sink on native frames
+
+Native frame metadata and native headers accept a Publish sink in the routing
+form that a uStreamer may set: a concrete authority name and the wildcard value
+in every other field. Every frame conversion keeps it unchanged. Acceptance is
+header validity only:
+
+- the local native Publish route and native Publish route setup refuse a Publish
+  sink, and no native producer sets one;
+- a receive or carrier route admits such a frame only through a sink filter that
+  matches it, and on a carrier lending leg only with an exact physical sink in
+  deployment data;
+- the sink is not an E2E input, and no allocation, timing or locality rule
+  changed.
+
+A peer built before the SDK accepted this sink refuses such a frame. The SDK's
+implementation traceability note records the paths and invariants in detail.
+
 ## Timing claims
 
 Timing claims rest on a supported configuration's package.

@@ -268,6 +268,88 @@ SDK identifiers they stood for at the paired snapshot are:
 | `aou~seooc-timing-budgets~7`, `req~ssr-atomic-windows~2` | a stalled retirement of a peer entry | `retire` |
 | `aou~seooc-timing-budgets~7`, `req~ssr-atomic-windows~2` | a spurious peer loss | `peer_lost` |
 
+## The Publish routing sink on native frames
+
+The attributes specification lets a uStreamer set the sink of a Publish message
+to the authority of remote subscribers to its topic: a non-empty authority name
+that is not the wildcard, and the wildcard value in every other field
+(`dsn~up-attributes-publish-sink~2`, `up-spec/basics/uattributes.adoc`). This
+section records what the element's parts do with such a sink in the current
+source, and what they leave unchanged. It adds and moves no coverage tag, and it
+is no evidence that any item is met.
+
+**E1, header and metadata** (`core/src/frame/header.rs`, `src/frame/metadata.rs`)
+
+- `validate_parts` and `UFrameMetadata::validate` accept a Publish header or
+  metadata without a sink, or with a sink for which `is_publish_routing_sink`
+  returns `true`, and refuse every other Publish sink. The function checks the
+  form of the URI only; it establishes neither who set the sink nor a route to
+  its authority.
+- A Notification still needs a concrete notification destination as its sink,
+  and the routing sink is not one. The Request and Response rules are unchanged.
+- The encoding is unchanged. The sink is the existing optional field of the field
+  block, the in-place header, both whole-frame envelopes and the ABI profile,
+  within the existing capacities, and no format, envelope or ABI version changed.
+  A reader built before the SDK accepted this sink refuses such a header or
+  metadata with an error.
+- Every conversion keeps the sink unchanged: attributes and messages to and from
+  frame metadata, the field-block codec, the in-place header writers and parser,
+  the ABI profile and both whole-frame envelopes. None removes or supplies it.
+- Header validity is not route admission. These paths refuse a Publish sink,
+  the routing sink included:
+  - the local native Publish route, at receive (`core/src/transport/local.rs`);
+  - native Publish route setup, `TxTemplate::route`, for a definition with a
+    sink (`src/zero_copy/route.rs`), so no native producer sets the sink;
+  - the opaque zero-copy route, which requires an exact sink
+    (`src/zero_copy/opaque.rs`).
+- A receive route's sink filter applies unchanged
+  (`core/src/transport/inbound.rs`): an omitted filter matches only a frame
+  without a sink, and an exact filter never matches the wildcard fields of a
+  routing sink.
+
+**E5, carrier primitives** (`core/src/transport/carrier.rs`)
+
+- The carrier code does not handle the sink itself. A carrier ingress parses the
+  frame's header, which accepts a routing-sink frame, and admits the frame only
+  by a route whose logical sink filter matches the routing sink. A route with an
+  omitted or an exact sink filter refuses and counts it.
+- A lending leg names one physical service
+  (`req~ssr-carrier-lending-service~1`, `up-spec/up-l2/streamer.adoc`). A
+  routing-sink filter is not exact, so it stands on a lending leg only where
+  deployment data gives an exact physical sink in its place, and is refused at
+  setup otherwise. Which exact physical sink a deployment should name for a
+  routing hint is binding-specific and not specified. A byte-only leg admits the
+  filter without a physical sink.
+- A carried frame keeps its bytes, the sink included.
+
+**The Streamer element.** The SDK holds no Streamer forwarding loop; the
+forwarder under `src/test_util/` is a test fixture. The E5 primitives that a
+Streamer builds on admit and forward no routing-sink frame unless one of its
+routes has a sink filter that matches the routing sink, and on a lending leg an
+exact physical sink. Whether a Streamer's routes do so is that element's configuration, and its
+assessment stays with its owner.
+
+**Unchanged dependent invariants.**
+
+- The sink is part of the message header, which the E2E wire leaves unprotected.
+  The routing sink is not a fixed sink and is not an input of the locality
+  derivation.
+- The Publish arm of header validation is a fixed set of field comparisons, with
+  no allocation, lock, loop or panic path and no counter or log.
+- The refusal counters of the owned listeners are in the std adapters, outside
+  `up-rust-core`.
+
+**Proposed for the trace owner.** These are review items, not tags:
+
+- whether `dsn~up-attributes-publish-sink~2` gains coverage for the native
+  validation and conversions, whose tests are in `src/frame/metadata.rs`,
+  `src/frame/envelope.rs` and `src/uattributes/uattributesvalidator.rs`;
+- whether the lending-leg tests of the routing-sink filter in
+  `tests/two_mode_carrier.rs` are partial evidence for
+  `req~ssr-carrier-lending-service~1`;
+- whether the existing links to `dsn~up-attributes-publish-sink~1` move to
+  revision 2.
+
 ## Status remarks moved out of the specification
 
 These remarks described the SDK as it stood, inside statements, violation notes,
