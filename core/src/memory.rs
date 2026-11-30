@@ -71,8 +71,9 @@ pub enum StartupError {
     /// for a region header, was not linked before the seal closed the memory;
     /// that region is retained, never linked, and counted by
     /// [`StartupMemory::retained_unlinked_bytes`]. A slice too small for a
-    /// region header returned to such a request is retained and counted there
-    /// too, and its placement is refused with
+    /// region header returned to a request still in progress when sealing
+    /// begins is retained and counted there too, and its placement is refused
+    /// with
     /// [`StartupError::MemoryExhausted`] instead. A thread refused because of
     /// sealing has observed the memory sealed: a
     /// placement or setup it begins afterwards, through any handle, is refused
