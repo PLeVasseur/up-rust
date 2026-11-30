@@ -232,19 +232,41 @@ impl UAttributesValidator for PublishValidator {
             .map_err(|e| UAttributesError::validation_error(format!("Invalid source URI: {e}")))
     }
 
-    /// Verifies that attributes for a publish message do not contain a sink URI.
+    /// Verifies that attributes for a publish message either contain no sink URI, or
+    /// contain a sink URI in the form that a uStreamer may set to indicate the authority
+    /// of remote subscribers to the topic.
+    ///
+    /// The accepted form is the one for which
+    /// [`up_rust_core::frame::header::is_publish_routing_sink`] returns `true`: a
+    /// non-empty authority name that is not the wildcard `*`, and the wildcard value in
+    /// the entity type, entity instance, major version and resource ID.
+    ///
+    /// This checks the form of the sink only. Attributes do not identify the uEntity that
+    /// set the sink, so this check neither establishes that it was a uStreamer nor
+    /// authorizes routing to that authority.
+    ///
+    /// The accepted sink applies to the validation of a [`UMessage`](crate::UMessage).
+    /// Native frame metadata refuses every Publish sink, so a message with this sink
+    /// cannot be projected to it: [`UAttributes::try_project_to_frame_metadata`] and the
+    /// conversions built on that projection return an error for it.
     ///
     /// # Errors
     ///
-    /// If the [`UAttributes::sink`] property contains any URI, an error is returned.
+    /// Returns a validation error with the text "The sink URI of a publish message must
+    /// have a non-empty, non-wildcard authority name and wildcards in all other fields" if
+    /// the [`UAttributes::sink`] property contains a URI that
+    ///
+    /// * has an empty authority name or the wildcard authority name `*`, or
+    /// * has a value other than the wildcard in its entity type, entity instance, major
+    ///   version or resource ID.
     fn validate_sink(&self, attributes: &UAttributes) -> Result<(), UAttributesError> {
         // [impl->dsn~up-attributes-publish-sink~1]
-        if attributes.sink.as_ref().is_some() {
-            Err(UAttributesError::validation_error(
-                "Attributes for a publish message must not contain a sink URI",
-            ))
-        } else {
-            Ok(())
+        match attributes.sink.as_ref() {
+            None => Ok(()),
+            Some(sink) if up_rust_core::frame::header::is_publish_routing_sink(sink) => Ok(()),
+            Some(_) => Err(UAttributesError::validation_error(
+                "The sink URI of a publish message must have a non-empty, non-wildcard authority name and wildcards in all other fields",
+            )),
         }
     }
 }
@@ -582,6 +604,111 @@ mod tests {
         }
     }
 
+    const PUBLISH_SINK_ERROR: &str = "The sink URI of a publish message must have a non-empty, non-wildcard authority name and wildcards in all other fields";
+
+    /// The Publish sink check, one case per accepted form and per field of the routing
+    /// sink form. Each case keeps the valid topic of `publish_topic()` and sets only the
+    /// sink, so an error can come only from the sink check. Oracle: for `None`,
+    /// `validate_sink` and `validate` return `Ok`; otherwise `validate_sink` returns a
+    /// `ValidationError` with exactly the given text and `validate` reports exactly that
+    /// text and no other. Not established: who set the sink, or any transport's handling
+    /// of it.
+    #[test_case(None, None; "accepts an absent sink")]
+    #[test_case(Some(sink_uri("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF)), None; "accepts a routing sink with a concrete authority and wildcards in all other fields")]
+    #[test_case(Some(sink_uri("", 0xFFFF_FFFF, 0xFF, 0xFFFF)), Some(PUBLISH_SINK_ERROR); "refuses a sink with an empty authority")]
+    #[test_case(Some(sink_uri("*", 0xFFFF_FFFF, 0xFF, 0xFFFF)), Some(PUBLISH_SINK_ERROR); "refuses a sink with the wildcard authority")]
+    #[test_case(Some(sink_uri("vcu.othervin", 0xFFFF_0001, 0xFF, 0xFFFF)), Some(PUBLISH_SINK_ERROR); "refuses a sink with a concrete entity type")]
+    #[test_case(Some(sink_uri("vcu.othervin", 0x0001_FFFF, 0xFF, 0xFFFF)), Some(PUBLISH_SINK_ERROR); "refuses a sink with a concrete entity instance")]
+    #[test_case(Some(sink_uri("vcu.othervin", 0xFFFF_FFFF, 0x01, 0xFFFF)), Some(PUBLISH_SINK_ERROR); "refuses a sink with a concrete major version")]
+    #[test_case(Some(sink_uri("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0x0000)), Some(PUBLISH_SINK_ERROR); "refuses a sink with resource ID 0")]
+    #[test_case(Some(sink_uri("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0x8001)), Some(PUBLISH_SINK_ERROR); "refuses a sink with a topic resource ID")]
+    #[test_case(Some(destination()), Some(PUBLISH_SINK_ERROR); "refuses a concrete destination")]
+    fn publish_sink_check_has_exact_outcome(sink: Option<UUri>, expected_error: Option<&str>) {
+        let attributes = UAttributes {
+            commstatus: None,
+            id: UUID::build(),
+            payload_encoding_id: None,
+            permission_level: None,
+            priority: UPriority::CS1.into(),
+            reqid: None,
+            sink,
+            source: publish_topic(),
+            token: None,
+            traceparent: None,
+            ttl: None,
+            type_: UMessageType::Publish,
+        };
+        let validator = UAttributesValidators::Publish.validator();
+        let sink_result = validator.validate_sink(&attributes);
+        let validate_result = validator.validate(&attributes);
+        match expected_error {
+            None => {
+                assert!(
+                    sink_result.is_ok(),
+                    "validate_sink must accept the sink, got {sink_result:?}"
+                );
+                assert!(
+                    validate_result.is_ok(),
+                    "validate must accept the message, got {validate_result:?}"
+                );
+            }
+            Some(text) => {
+                assert!(
+                    matches!(&sink_result, Err(UAttributesError::ValidationError(actual)) if actual == text),
+                    "validate_sink must refuse the sink with a ValidationError of exactly {text:?}, got {sink_result:?}"
+                );
+                let expected = format!("Validation failure: {text}");
+                assert!(
+                    matches!(&validate_result, Err(UAttributesError::ValidationError(actual)) if *actual == expected),
+                    "validate must report exactly {expected:?}, got {validate_result:?}"
+                );
+            }
+        }
+    }
+
+    /// Records a current limitation, not a product rule: a Publish message with the
+    /// routing sink passes the message validation that `UMessage::new` runs, but
+    /// native frame metadata refuses every Publish sink. Oracle: `UMessage::new`
+    /// returns `Ok` with the sink kept, and both
+    /// `UAttributes::try_project_to_frame_metadata` and
+    /// `try_project_umessage_to_frame_metadata` return exactly
+    /// `UFrameMetadataError::InvalidMetadata("publish frame must not have a sink")`.
+    /// Not established: any transport's handling of the sink.
+    #[test]
+    fn publish_with_routing_sink_is_a_valid_message_that_frame_projection_refuses() {
+        let sink = sink_uri("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF);
+        let attributes = UAttributes {
+            commstatus: None,
+            id: UUID::build(),
+            payload_encoding_id: None,
+            permission_level: None,
+            priority: None,
+            reqid: None,
+            sink: Some(sink.clone()),
+            source: publish_topic(),
+            token: None,
+            traceparent: None,
+            ttl: None,
+            type_: UMessageType::Publish,
+        };
+        let message = crate::UMessage::new(attributes.clone(), None)
+            .expect("a publish message with the routing sink must pass validation");
+        assert_eq!(message.sink(), Some(&sink));
+        let refusal = Some(crate::UFrameMetadataError::InvalidMetadata(
+            "publish frame must not have a sink".to_string(),
+        ));
+        assert_eq!(
+            attributes.try_project_to_frame_metadata().err(),
+            refusal,
+            "attribute projection must refuse the Publish sink with exactly this error"
+        );
+        assert_eq!(
+            crate::frame::metadata::try_project_umessage_to_frame_metadata(&message).err(),
+            refusal,
+            "message projection must refuse the Publish sink with exactly this error"
+        );
+    }
+
     // [utest->dsn~up-attributes-notification-sink~1]
     #[test_case(origin(), None, None, false; "fails for missing destination")]
     #[test_case(origin(), Some(destination()), None, true; "succeeds for both origin and destination")]
@@ -781,6 +908,11 @@ mod tests {
 
     fn destination() -> UUri {
         uuri(0x0001_3d07, 0x0000)
+    }
+
+    fn sink_uri(authority: &str, entity_id: u32, version: u8, resource_id: u16) -> UUri {
+        UUri::try_from_parts(authority, entity_id, version, resource_id)
+            .expect("failed to create sink URI")
     }
 
     fn reply_to_address() -> UUri {
