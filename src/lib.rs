@@ -638,11 +638,20 @@ pub use utransport::OwnedAttachment;
 #[cfg(feature = "owned-frame-transport")]
 mod classic_carriage;
 #[cfg(feature = "owned-frame-transport")]
-pub use classic_carriage::ClassicCarriage;
+pub use classic_carriage::{ClassicCarriage, ClassicCarriageStats};
 
 #[cfg(all(feature = "zero-copy-transport", feature = "transport-implementer-api"))]
 pub use zero_copy::NativeLoanCore;
 
+#[cfg(all(
+    feature = "owned-frame-transport",
+    any(
+        feature = "transport-implementer-api",
+        feature = "wire-implementer-api",
+        feature = "selected-wire-transport-adapter"
+    )
+))]
+pub use wire_transport::OwnedWireStats;
 #[cfg(all(
     feature = "owned-frame-transport",
     any(

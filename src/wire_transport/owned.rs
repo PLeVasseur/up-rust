@@ -14,6 +14,27 @@
 
 use super::*;
 use crate::wire::{UWireMetadataCodec, WireIdentity};
+#[cfg(feature = "owned-frame-transport")]
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(feature = "owned-frame-transport")]
+/// Encoded owned frames that the owned listeners of one selected-wire transport
+/// rejected.
+///
+/// A listener has no error return. A delivered encoded frame whose metadata cannot
+/// be decoded and validated as frame metadata for the transport's wire does not
+/// reach the listener; it is counted here instead, once for each listener it was
+/// delivered to. A decoded frame outside the listener's filters is not counted. A
+/// pull receive returns the decoding error to its caller and is not counted.
+///
+/// The counter aggregates every owned listener of one transport value. The
+/// listener's filters appear only in the accompanying warning.
+#[derive(Debug, Default)]
+pub struct OwnedWireStats {
+    /// Delivered encoded frames that could not be decoded to an owned frame. The
+    /// listener was not called for them.
+    pub rejected: AtomicU64,
+}
 
 #[cfg(feature = "owned-frame-transport")]
 fn selected_wire_metadata_matches(
@@ -363,6 +384,7 @@ where
             sink_filter: sink_filter.cloned(),
             listener,
             metadata_codec: self.metadata_codec.clone(),
+            stats: Arc::clone(&self.owned_stats),
             _wire: PhantomData,
         });
         self.core
@@ -430,6 +452,7 @@ where
             sink_filter: sink_filter.cloned(),
             listener,
             metadata_codec: self.metadata_codec.clone(),
+            stats: Arc::clone(&self.owned_stats),
             _wire: PhantomData,
         });
         registry.insert(key.clone(), wrapped.clone());
@@ -452,6 +475,7 @@ where
                     sink_filter: key.sink_filter.clone(),
                     listener: fallback,
                     metadata_codec: self.metadata_codec.clone(),
+                    stats: Arc::clone(&self.owned_stats),
                     _wire: PhantomData,
                 })
             })
@@ -468,6 +492,7 @@ where
     sink_filter: Option<UUri>,
     listener: Arc<dyn UOwnedListener>,
     metadata_codec: C,
+    stats: Arc<OwnedWireStats>,
     _wire: PhantomData<W>,
 }
 
@@ -486,7 +511,15 @@ where
                 self.listener.on_receive_owned(frame).await;
             }
             Ok(_) => {}
-            Err(error) => warn!(%error, "dropping invalid selected-wire owned frame"),
+            Err(error) => {
+                self.stats.rejected.fetch_add(1, Ordering::Relaxed);
+                warn!(
+                    %error,
+                    source_filter = %self.source_filter,
+                    sink_filter = ?self.sink_filter,
+                    "dropping invalid selected-wire owned frame"
+                );
+            }
         }
     }
 }

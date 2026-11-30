@@ -23,6 +23,7 @@
 
 use crate::prelude::*;
 use std::collections::{hash_map::Entry, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
@@ -89,15 +90,43 @@ impl MessageListenerKey {
     }
 }
 
+/// Received frames that the handlers of one owned [`Subscriber`] or [`Notifier`]
+/// did not get.
+///
+/// A listener has no error return. A delivered frame whose metadata cannot be
+/// projected to a [`UMessage`] does not reach the handler; it is counted here
+/// instead, once for each registered handler it was delivered to.
+///
+/// The counter aggregates every registration of one role value. The source and
+/// sink filters of the registration appear only in the accompanying warning.
+#[derive(Debug, Default)]
+pub struct ListenerStats {
+    /// Delivered frames that could not be projected to a message. The handler
+    /// was not called for them.
+    pub rejected: AtomicU64,
+}
+
 struct MessageListener {
     inner: Arc<dyn UListener>,
+    stats: Arc<ListenerStats>,
+    source_filter: UUri,
+    sink_filter: Option<UUri>,
 }
 
 #[async_trait]
 impl UOwnedListener for MessageListener {
     async fn on_receive_owned(&self, frame: UOwnedFrame) {
-        if let Ok(message) = message_from_frame(frame) {
-            self.inner.on_receive(message).await;
+        match message_from_frame(frame) {
+            Ok(message) => self.inner.on_receive(message).await,
+            Err(error) => {
+                self.stats.rejected.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    %error,
+                    source_filter = %self.source_filter,
+                    sink_filter = ?self.sink_filter,
+                    "owned listener rejected a frame it could not project to a message"
+                );
+            }
         }
     }
 }
@@ -107,6 +136,7 @@ type MessageListenerMap = tokio::sync::Mutex<HashMap<MessageListenerKey, Arc<dyn
 async fn register_message_listener<T>(
     transport: &T,
     listeners: &MessageListenerMap,
+    stats: &Arc<ListenerStats>,
     source_filter: &UUri,
     sink_filter: Option<&UUri>,
     listener: Arc<dyn UListener>,
@@ -118,7 +148,12 @@ where
     if listeners.lock().await.contains_key(&key) {
         return Err(RegistrationError::AlreadyExists);
     }
-    let owned_listener: Arc<dyn UOwnedListener> = Arc::new(MessageListener { inner: listener });
+    let owned_listener: Arc<dyn UOwnedListener> = Arc::new(MessageListener {
+        inner: listener,
+        stats: Arc::clone(stats),
+        source_filter: source_filter.clone(),
+        sink_filter: sink_filter.cloned(),
+    });
     transport
         .register_owned_listener(source_filter, sink_filter, owned_listener.clone())
         .await
@@ -177,6 +212,7 @@ where
     transport: Arc<T>,
     usubscription: Arc<dyn crate::core::usubscription::USubscription>,
     listeners: MessageListenerMap,
+    stats: Arc<ListenerStats>,
 }
 
 impl<T> core::fmt::Debug for Subscriber<T>
@@ -202,7 +238,14 @@ where
             transport,
             usubscription,
             listeners: MessageListenerMap::default(),
+            stats: Arc::default(),
         }
+    }
+
+    /// Counts of delivered frames that this subscriber's handlers did not get.
+    #[must_use]
+    pub fn stats(&self) -> &ListenerStats {
+        &self.stats
     }
 
     /// Subscribes to a topic: informs the uSubscription service first, then
@@ -228,7 +271,15 @@ where
                 ),
             )));
         }
-        register_message_listener(&*self.transport, &self.listeners, topic, None, handler).await?;
+        register_message_listener(
+            &*self.transport,
+            &self.listeners,
+            &self.stats,
+            topic,
+            None,
+            handler,
+        )
+        .await?;
         if let Some(handler) = subscription_change_handler {
             handler.on_subscription_change(topic.clone(), state);
         }
@@ -283,6 +334,7 @@ where
     transport: Arc<T>,
     uri_provider: Arc<P>,
     listeners: MessageListenerMap,
+    stats: Arc<ListenerStats>,
 }
 
 impl<T, P> core::fmt::Debug for Notifier<T, P>
@@ -307,7 +359,14 @@ where
             transport,
             uri_provider,
             listeners: tokio::sync::Mutex::new(HashMap::new()),
+            stats: Arc::default(),
         }
+    }
+
+    /// Counts of delivered frames that this notifier's listeners did not get.
+    #[must_use]
+    pub fn stats(&self) -> &ListenerStats {
+        &self.stats
     }
 
     fn build_frame(
@@ -360,6 +419,7 @@ where
         register_message_listener(
             &*self.transport,
             &self.listeners,
+            &self.stats,
             topic,
             Some(&self.uri_provider.get_source_uri()),
             listener,
@@ -550,6 +610,8 @@ where
 {
     request_handler: Arc<dyn crate::communication::RequestHandler>,
     transport: Weak<T>,
+    stats: Arc<ServerStats>,
+    endpoint_resource_id: u16,
 }
 
 impl<T> RequestListener<T>
@@ -562,11 +624,20 @@ where
         let Some(transport) = self.transport.upgrade() else {
             return;
         };
-        let Ok(request_message) = crate::frame::metadata::try_project_frame_to_umessage(
+        let request_message = match crate::frame::metadata::try_project_frame_to_umessage(
             request_frame.metadata().clone(),
             request_frame.payload().cloned(),
-        ) else {
-            return;
+        ) {
+            Ok(request_message) => request_message,
+            Err(error) => {
+                self.stats.rejected.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    %error,
+                    endpoint_resource_id = self.endpoint_resource_id,
+                    "owned RPC server rejected a request frame it could not project to a message"
+                );
+                return;
+            }
         };
         if !request_message.is_request() {
             return;
@@ -598,10 +669,33 @@ where
                     .build_with_protobuf_payload(&status)
             }
         };
-        if let Ok(response_message) = response {
-            if let Ok(response_frame) = frame_from_message(&response_message) {
-                let _ = transport.send_owned(response_frame).await;
+        let response_message = match response {
+            Ok(response_message) => response_message,
+            Err(error) => {
+                self.stats.reply_rejected.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(%error, resource_id, "owned RPC server could not build a reply");
+                return;
             }
+        };
+        let response_frame = match frame_from_message(&response_message) {
+            Ok(response_frame) => response_frame,
+            Err(error) => {
+                self.stats.reply_rejected.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    %error,
+                    resource_id,
+                    "owned RPC server could not project a reply to a frame"
+                );
+                return;
+            }
+        };
+        if let Err(status) = transport.send_owned(response_frame).await {
+            self.stats.send_failed.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(
+                ?status,
+                resource_id,
+                "owned RPC server could not send a reply"
+            );
         }
     }
 }
@@ -614,6 +708,29 @@ where
     async fn on_receive_owned(&self, frame: UOwnedFrame) {
         self.process_request(frame).await;
     }
+}
+
+/// Requests and replies of one owned [`RpcServer`] that no caller could be told about.
+///
+/// A request listener has no error return. Each delivered request frame increments
+/// at most one of these counters, and a reply that was sent increments none.
+///
+/// The counters aggregate every endpoint of one server value. The endpoint's
+/// resource ID appears only in the accompanying warning.
+#[derive(Debug, Default)]
+pub struct ServerStats {
+    /// Request frames that could not be projected to a message. No handler was
+    /// called and no reply was sent.
+    pub rejected: AtomicU64,
+    /// Replies that could not be built from the handler's result, or could not
+    /// be projected to a frame. No reply was sent.
+    pub reply_rejected: AtomicU64,
+    /// Replies whose send the transport returned an error for, including an
+    /// error from a conversion that the transport performs while sending. This
+    /// counts the server's outcome. The transport may count its own refusal of
+    /// the same send separately; counts from different layers are not a total of
+    /// lost replies.
+    pub send_failed: AtomicU64,
 }
 
 /// RPC server implemented over an owned native-frame transport.
@@ -630,6 +747,7 @@ where
     transport: Arc<T>,
     uri_provider: Arc<P>,
     request_listeners: tokio::sync::Mutex<std::collections::HashMap<u16, Arc<dyn UOwnedListener>>>,
+    stats: Arc<ServerStats>,
 }
 
 impl<T, P> core::fmt::Debug for RpcServer<T, P>
@@ -654,7 +772,14 @@ where
             transport,
             uri_provider,
             request_listeners: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            stats: Arc::default(),
         }
+    }
+
+    /// Counts of requests and replies that no caller could be told about.
+    #[must_use]
+    pub fn stats(&self) -> &ServerStats {
+        &self.stats
     }
 
     fn validate_sink_filter(filter: &UUri) -> Result<(), RegistrationError> {
@@ -694,6 +819,8 @@ where
         let listener: Arc<dyn UOwnedListener> = Arc::new(RequestListener {
             request_handler,
             transport: Arc::downgrade(&self.transport),
+            stats: Arc::clone(&self.stats),
+            endpoint_resource_id: resource_id,
         });
         self.transport
             .register_owned_listener(
@@ -1366,6 +1493,184 @@ mod tests {
             1,
             "late callback must not invoke user code after transport destruction"
         );
+    }
+
+    fn sub_millisecond_ttl() -> std::time::Duration {
+        std::time::Duration::from_micros(1_500)
+    }
+
+    // Purpose: a subscriber counts a delivered frame that cannot be projected to a
+    // message once, and does not count a frame it delivers.
+    // Oracle: the handler records one message, and `rejected` is 1 after one
+    // rejected and one delivered frame.
+    // Not established: rejections below this listener. `ClassicCarriageStats`
+    // and the selected-wire owned transports' `OwnedWireStats` count the
+    // listener-side ones; a frame they reject never reaches this listener.
+    #[tokio::test]
+    async fn subscriber_counts_a_frame_it_cannot_project_once() {
+        let transport = Arc::new(RecordingOwnedTransport::new());
+        let subscriber = Subscriber::new(transport.clone(), Arc::new(StubUSubscription::default()));
+        let topic = uri_provider().get_resource_uri(0x9A00);
+        let listener = Arc::new(RecordingMessageListener::default());
+        subscriber
+            .subscribe(&topic, listener.clone(), None)
+            .await
+            .expect("subscriber registered");
+        let metadata = crate::frame::metadata::UFrameMetadata::publish(topic.clone())
+            .with_ttl(sub_millisecond_ttl())
+            .build()
+            .expect("publish metadata with sub-millisecond TTL");
+        let rejected = UOwnedFrame::new(metadata, None).expect("frame");
+        let delivered = UMessageBuilder::publish(topic)
+            .build_with_payload("event", PayloadEncoding::TEXT)
+            .expect("publish message");
+
+        let registered = transport.registered_listener();
+        registered.on_receive_owned(rejected).await;
+        registered.on_receive_owned(message_frame(&delivered)).await;
+
+        assert_eq!(listener.messages().len(), 1);
+        assert_eq!(subscriber.stats().rejected.load(Ordering::Relaxed), 1);
+    }
+
+    #[derive(Default)]
+    struct CountingHandler {
+        calls: std::sync::atomic::AtomicUsize,
+        reply: Option<UPayload>,
+    }
+
+    #[async_trait]
+    impl crate::communication::RequestHandler for CountingHandler {
+        async fn handle_request(
+            &self,
+            _resource_id: u16,
+            _message_attributes: &UAttributes,
+            _request_payload: Option<UPayload>,
+        ) -> Result<Option<UPayload>, ServiceInvocationError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(self.reply.clone())
+        }
+    }
+
+    fn server_counts(stats: &ServerStats) -> (u64, u64, u64) {
+        (
+            stats.rejected.load(Ordering::Relaxed),
+            stats.reply_rejected.load(Ordering::Relaxed),
+            stats.send_failed.load(Ordering::Relaxed),
+        )
+    }
+
+    // Purpose: an RPC server counts a request frame that cannot be projected to a
+    // message under `rejected` alone, calls no handler and sends nothing.
+    // Oracle: counts are (1, 0, 0), the handler was not called and no frame was sent.
+    #[tokio::test]
+    async fn rpc_server_counts_a_request_it_cannot_project() {
+        let transport = Arc::new(RecordingOwnedTransport::new());
+        let server = RpcServer::new(transport.clone(), uri_provider());
+        let handler = Arc::new(CountingHandler::default());
+        server
+            .register_endpoint(None, 0x1000, handler.clone())
+            .await
+            .expect("endpoint registered");
+        let metadata = crate::frame::metadata::UFrameMetadata::request(
+            method_uri(),
+            uri_provider().get_source_uri(),
+            sub_millisecond_ttl(),
+        )
+        .build()
+        .expect("request metadata with sub-millisecond TTL");
+        let request = UOwnedFrame::new(metadata, None).expect("frame");
+
+        transport
+            .registered_listener()
+            .on_receive_owned(request)
+            .await;
+
+        assert_eq!(server_counts(server.stats()), (1, 0, 0));
+        assert_eq!(handler.calls.load(Ordering::Relaxed), 0);
+        assert!(transport.sent_frames().is_empty());
+    }
+
+    // Purpose: an RPC server counts a reply that cannot be built under
+    // `reply_rejected` alone and sends nothing.
+    // Oracle: counts are (0, 1, 0), the handler was called once and no frame was
+    // sent. The handler returns a payload in the reserved encoding range, which
+    // the response builder refuses to originate.
+    #[tokio::test]
+    async fn rpc_server_counts_a_reply_it_cannot_build() {
+        let transport = Arc::new(RecordingOwnedTransport::new());
+        let server = RpcServer::new(transport.clone(), uri_provider());
+        let handler = Arc::new(CountingHandler {
+            reply: Some(UPayload::new(
+                "reply",
+                PayloadEncoding::from_id(0xE000).expect("reserved encoding identifier"),
+            )),
+            ..CountingHandler::default()
+        });
+        server
+            .register_endpoint(None, 0x1000, handler.clone())
+            .await
+            .expect("endpoint registered");
+        let request =
+            UMessageBuilder::request(method_uri(), uri_provider().get_source_uri(), 5_000)
+                .build()
+                .expect("request");
+
+        transport
+            .registered_listener()
+            .on_receive_owned(message_frame(&request))
+            .await;
+
+        assert_eq!(server_counts(server.stats()), (0, 1, 0));
+        assert_eq!(handler.calls.load(Ordering::Relaxed), 1);
+        assert!(transport.sent_frames().is_empty());
+    }
+
+    // Purpose: a reply whose send the transport refuses is counted under
+    // `send_failed` alone.
+    // Oracle: counts are (0, 0, 1).
+    #[tokio::test]
+    async fn rpc_server_counts_a_reply_the_transport_refuses() {
+        let transport = Arc::new(FailingOwnedTransport);
+        let stats = Arc::new(ServerStats::default());
+        let listener = RequestListener {
+            request_handler: Arc::new(CountingHandler::default()),
+            transport: Arc::downgrade(&transport),
+            stats: stats.clone(),
+            endpoint_resource_id: 0x1000,
+        };
+        let request =
+            UMessageBuilder::request(method_uri(), uri_provider().get_source_uri(), 5_000)
+                .build()
+                .expect("request");
+
+        listener.on_receive_owned(message_frame(&request)).await;
+
+        assert_eq!(server_counts(&stats), (0, 0, 1));
+    }
+
+    // Purpose: a request answered and sent leaves every server count at 0.
+    // Oracle: counts are (0, 0, 0) and one frame was sent.
+    #[tokio::test]
+    async fn rpc_server_counts_nothing_for_a_sent_reply() {
+        let transport = Arc::new(RecordingOwnedTransport::new());
+        let server = RpcServer::new(transport.clone(), uri_provider());
+        server
+            .register_endpoint(None, 0x1000, Arc::new(CountingHandler::default()))
+            .await
+            .expect("endpoint registered");
+        let request =
+            UMessageBuilder::request(method_uri(), uri_provider().get_source_uri(), 5_000)
+                .build()
+                .expect("request");
+
+        transport
+            .registered_listener()
+            .on_receive_owned(message_frame(&request))
+            .await;
+
+        assert_eq!(server_counts(server.stats()), (0, 0, 0));
+        assert_eq!(transport.sent_frames().len(), 1);
     }
 }
 

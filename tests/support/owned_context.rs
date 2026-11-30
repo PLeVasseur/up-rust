@@ -89,6 +89,52 @@ async fn door_adoption_codec_envelope_orthogonality_all_five_roles() {
     }
 }
 
+// Purpose: a configured-wire owned listener counts a delivered encoded frame
+// whose metadata cannot be decoded once, and counts neither a decoded frame
+// outside its filters nor a delivered frame.
+// Oracle: `stats().rejected` is 1 and the listener received exactly one frame,
+// the one on its topic.
+#[tokio::test]
+async fn configured_wire_listener_counts_an_undecodable_frame_once() {
+    let core = EncodedLoop::default();
+    let declared = declaration::<DoorProtobuf>(PROTO_WIRE);
+    let context =
+        OwnedWireContext::agree::<UFrameFieldsMetadataCodec>(declared, &declared).unwrap();
+    let transport =
+        OwnedWireTransport::new(core.clone(), UFrameFieldsMetadataCodec, context).unwrap();
+    let (door, _) = uris();
+    let topic = door.get_resource_uri(0x8001);
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let _attachment = transport
+        .attach_owned_listener(&topic, None, Arc::new(FrameCapture(frames.clone())))
+        .await
+        .unwrap();
+    let encoded = |source: UUri| {
+        let metadata = UFrameMetadata::publish(source).build().unwrap();
+        EncodedOwnedFrame::new(
+            UFrameFieldsMetadataCodec
+                .encode_frame_metadata(context.metadata_context(), &metadata)
+                .unwrap(),
+            None,
+        )
+    };
+    let listeners = core.listeners.lock().unwrap().clone();
+    assert_eq!(listeners.len(), 1);
+    for listener in &listeners {
+        listener
+            .on_receive_encoded_owned(EncodedOwnedFrame::new(vec![1, 2, 3], None))
+            .await;
+        listener
+            .on_receive_encoded_owned(encoded(door.get_resource_uri(0x8002)))
+            .await;
+        listener
+            .on_receive_encoded_owned(encoded(topic.clone()))
+            .await;
+    }
+    assert_eq!(transport.stats().rejected.load(Ordering::Relaxed), 1);
+    assert_eq!(frames.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn context_and_codec_mismatches_refuse_at_setup_and_presets_keep_exact_bytes() {
     let proto = declaration::<DoorProtobuf>(PROTOBUF_WIRE_ID);

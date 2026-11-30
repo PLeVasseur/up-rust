@@ -94,6 +94,8 @@ mod owned;
 #[cfg(all(test, feature = "owned-frame-transport", feature = "up-core-api"))]
 use owned::selected_wire_core_source_filter_for;
 #[cfg(feature = "owned-frame-transport")]
+pub use owned::OwnedWireStats;
+#[cfg(feature = "owned-frame-transport")]
 use owned::WireListenerKey;
 #[cfg(all(
     feature = "owned-frame-transport",
@@ -137,6 +139,8 @@ where
     native_agreement: Option<crate::NativeProfileAgreement>,
     #[cfg(feature = "owned-frame-transport")]
     owned_listeners: Mutex<HashMap<WireListenerKey, Arc<dyn Any + Send + Sync>>>,
+    #[cfg(feature = "owned-frame-transport")]
+    owned_stats: Arc<OwnedWireStats>,
 }
 
 impl<TCore, W, C> core::fmt::Debug for UWireTransport<TCore, W, C>
@@ -220,7 +224,16 @@ is changed to true. Checking without code generation is not that proof.
             native_agreement,
             #[cfg(feature = "owned-frame-transport")]
             owned_listeners: Mutex::new(HashMap::new()),
+            #[cfg(feature = "owned-frame-transport")]
+            owned_stats: Arc::default(),
         }
+    }
+
+    /// Counts of encoded frames that this transport's owned listeners rejected.
+    #[cfg(feature = "owned-frame-transport")]
+    #[must_use]
+    pub fn owned_listener_stats(&self) -> &OwnedWireStats {
+        &self.owned_stats
     }
 
     /// Returns the wrapped physical transport core.

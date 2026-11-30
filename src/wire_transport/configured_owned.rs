@@ -1,7 +1,8 @@
 //! Serialized selected-envelope context, admitted independently of payload type.
-use super::owned::{EncodedOwnedFrame, PreparedOwnedFrame};
+use super::owned::{EncodedOwnedFrame, OwnedWireStats, PreparedOwnedFrame};
 use super::*;
 use crate::wire::{UWireMetadataCodec, WireIdentity};
+use std::sync::atomic::Ordering;
 
 /// An explicitly provisioned full wire/family/layout/version combination.
 /// It assigns no registry value and performs no negotiation.
@@ -96,6 +97,7 @@ pub struct OwnedWireTransport<T, C> {
     core: T,
     codec: C,
     context: OwnedWireContext,
+    stats: Arc<OwnedWireStats>,
 }
 impl<T, C> std::fmt::Debug for OwnedWireTransport<T, C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -134,7 +136,14 @@ impl<T, C: UWireMetadataCodec> OwnedWireTransport<T, C> {
             core,
             codec,
             context,
+            stats: Arc::default(),
         })
+    }
+
+    /// Counts of encoded frames that this transport's owned listeners rejected.
+    #[must_use]
+    pub fn stats(&self) -> &OwnedWireStats {
+        &self.stats
     }
 }
 struct Listener<C> {
@@ -143,21 +152,33 @@ struct Listener<C> {
     source: UUri,
     sink: Option<UUri>,
     inner: Arc<dyn UOwnedListener>,
+    stats: Arc<OwnedWireStats>,
 }
 #[async_trait]
 impl<C: UWireMetadataCodec + Send + Sync> UEncodedOwnedListener for Listener<C> {
     async fn on_receive_encoded_owned(&self, raw: EncodedOwnedFrame) {
-        if let Ok(frame) = raw.decode_with_context(&self.codec, self.context) {
-            let m = frame.metadata();
-            if self.source.matches(m.source())
-                && match (&self.sink, m.sink()) {
-                    (None, None) => true,
-                    (Some(f), Some(v)) => f.matches(v),
-                    _ => false,
-                }
-            {
-                self.inner.on_receive_owned(frame).await;
+        let frame = match raw.decode_with_context(&self.codec, self.context) {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.stats.rejected.fetch_add(1, Ordering::Relaxed);
+                warn!(
+                    %error,
+                    source_filter = %self.source,
+                    sink_filter = ?self.sink,
+                    "dropping invalid configured-wire owned frame"
+                );
+                return;
             }
+        };
+        let m = frame.metadata();
+        if self.source.matches(m.source())
+            && match (&self.sink, m.sink()) {
+                (None, None) => true,
+                (Some(f), Some(v)) => f.matches(v),
+                _ => false,
+            }
+        {
+            self.inner.on_receive_owned(frame).await;
         }
     }
 }
@@ -239,6 +260,7 @@ impl<T: UOwnedTransportCore, C: UWireMetadataCodec + Clone + Send + Sync + 'stat
                     source: source.clone(),
                     sink: sink.cloned(),
                     inner,
+                    stats: Arc::clone(&self.stats),
                 }),
             )
             .await

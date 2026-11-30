@@ -3,6 +3,7 @@ use crate::{
     OwnedAttachment, PayloadIdentity, UCode, UListener, UMessage, UOwnedFrame, UOwnedListener,
     UOwnedTransportImpl, UStatus, UTransport, UUri, UWireError,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Payload-agnostic classic `.proto` carriage. Native-token projection always
@@ -12,12 +13,13 @@ use std::sync::Arc;
 /// Native frame metadata refuses every Publish sink, so a received Publish message
 /// that carries a sink, such as the routing sink that
 /// [`PublishValidator`](crate::PublishValidator) accepts, cannot be projected to an
-/// owned frame. An owned listener does not receive it, and no error is reported for
-/// it: a listener registered without a sink filter does not match it, and with a
-/// matching sink filter the projection fails and the message is discarded. A
-/// receive call that gets such a message returns an `InvalidArgument` error.
+/// owned frame. A listener registered without a sink filter does not match it. With
+/// a matching sink filter the projection fails: the listener is not called and the
+/// message is counted in [`Self::stats`]. A receive call that gets such a message
+/// returns an `InvalidArgument` error instead.
 pub struct ClassicCarriage<T: UTransport + ?Sized> {
     transport: Arc<T>,
+    stats: Arc<ClassicCarriageStats>,
 }
 impl<T: UTransport + ?Sized> std::fmt::Debug for ClassicCarriage<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -27,9 +29,38 @@ impl<T: UTransport + ?Sized> std::fmt::Debug for ClassicCarriage<T> {
 impl<T: UTransport + ?Sized> ClassicCarriage<T> {
     /// Uses an existing classic binding; no serializer or negotiation is added.
     pub fn new(transport: Arc<T>) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            stats: Arc::default(),
+        }
+    }
+
+    /// Counts of received messages that this carriage's listeners rejected.
+    #[must_use]
+    pub fn stats(&self) -> &ClassicCarriageStats {
+        &self.stats
     }
 }
+
+/// Received messages that the listeners of one [`ClassicCarriage`] rejected.
+///
+/// A listener has no error return. A received message that matches a listener's
+/// filters but cannot be projected to an owned frame does not reach that listener;
+/// it is counted here instead, once for each listener it was delivered to. A pull
+/// receive returns the same projection error to its caller and is not counted.
+///
+/// The counter is reached only by a delivered message that the projection to
+/// native frame metadata refuses although it is a [`UMessage`], for example a
+/// Publish message with the routing sink, which message validation accepts and
+/// native frame metadata refuses. The counter aggregates every listener of this
+/// carriage; the listener's filters appear only in the accompanying warning.
+#[derive(Debug, Default)]
+pub struct ClassicCarriageStats {
+    /// Matching messages that could not be projected to an owned frame. The
+    /// listener was not called for them.
+    pub rejected: AtomicU64,
+}
+
 fn project(message: UMessage) -> Result<UOwnedFrame, UStatus> {
     let metadata = crate::frame::metadata::try_project_umessage_to_frame_metadata(&message)
         .map_err(|e| UStatus::fail_with_code(UCode::InvalidArgument, e.to_string()))?;
@@ -41,6 +72,23 @@ struct Listener {
     source: UUri,
     sink: Option<UUri>,
     inner: Arc<dyn UOwnedListener>,
+    stats: Arc<ClassicCarriageStats>,
+}
+impl Listener {
+    async fn deliver(&self, projected: Result<UOwnedFrame, UStatus>) {
+        match projected {
+            Ok(frame) => self.inner.on_receive_owned(frame).await,
+            Err(status) => {
+                self.stats.rejected.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    source_filter = %self.source,
+                    sink_filter = ?self.sink,
+                    ?status,
+                    "classic carriage rejected a received message it could not project to a frame"
+                );
+            }
+        }
+    }
 }
 #[async_trait::async_trait]
 impl UListener for Listener {
@@ -54,9 +102,7 @@ impl UListener for Listener {
         {
             return;
         }
-        if let Ok(frame) = project(message) {
-            self.inner.on_receive_owned(frame).await;
-        }
+        self.deliver(project(message)).await;
     }
 }
 #[async_trait::async_trait]
@@ -108,9 +154,100 @@ impl<T: UTransport + ?Sized> UOwnedTransportImpl for ClassicCarriage<T> {
             source: source.clone(),
             sink: sink.cloned(),
             inner: listener,
+            stats: Arc::clone(&self.stats),
         });
         // The returned physical handle owns this exact wrapper. No per-message
         // listener map or pointer reconstruction; cancellation is binding-owned.
         self.transport.attach_listener(source, sink, wrapped).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prelude::*;
+    use crate::{PayloadEncoding, UMessageBuilder};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingOwnedListener {
+        sinks: Mutex<Vec<Option<UUri>>>,
+    }
+
+    impl RecordingOwnedListener {
+        fn sinks(&self) -> Vec<Option<UUri>> {
+            self.sinks.lock().expect("sinks lock poisoned").clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl UOwnedListener for RecordingOwnedListener {
+        async fn on_receive_owned(&self, frame: UOwnedFrame) {
+            self.sinks
+                .lock()
+                .expect("sinks lock poisoned")
+                .push(frame.metadata().sink().cloned());
+        }
+    }
+
+    fn topic() -> UUri {
+        UUri::try_from_parts("vehicle", 0x0001_4210, 0x01, 0x9000).expect("failed to create topic")
+    }
+
+    fn listener(
+        source: UUri,
+        sink: Option<UUri>,
+        inner: Arc<RecordingOwnedListener>,
+        stats: Arc<ClassicCarriageStats>,
+    ) -> Listener {
+        Listener {
+            source,
+            sink,
+            inner,
+            stats,
+        }
+    }
+
+    // Purpose: a rejected projection reaches the carriage's counter once and does
+    // not reach the inner listener.
+    // Oracle: `rejected` is 1 and the inner listener recorded no frame.
+    // Not established: which received message the projection rejects; the
+    // rejection is supplied directly. A Publish message with the routing sink is
+    // one, while message validation accepts it and native frame metadata does not.
+    #[tokio::test]
+    async fn rejected_projection_is_counted_once_and_not_delivered() {
+        let inner = Arc::new(RecordingOwnedListener::default());
+        let stats = Arc::new(ClassicCarriageStats::default());
+        let listener = listener(topic(), None, inner.clone(), stats.clone());
+        listener
+            .deliver(Err(UStatus::fail_with_code(
+                UCode::InvalidArgument,
+                "payload bytes require a payload encoding",
+            )))
+            .await;
+        assert_eq!(stats.rejected.load(Ordering::Relaxed), 1);
+        assert!(inner.sinks().is_empty());
+    }
+
+    // Purpose: a delivered message and a message outside the listener's filters
+    // are not counted as rejections.
+    // Oracle: the inner listener recorded one frame and `rejected` stays 0.
+    #[tokio::test]
+    async fn delivered_and_filtered_messages_are_not_counted() {
+        let inner = Arc::new(RecordingOwnedListener::default());
+        let stats = Arc::new(ClassicCarriageStats::default());
+        let listener = listener(topic(), None, inner.clone(), stats.clone());
+        let delivered = UMessageBuilder::publish(topic())
+            .build_with_payload("event", PayloadEncoding::TEXT)
+            .expect("publish message");
+        let other_topic = UUri::try_from_parts("vehicle", 0x0001_4210, 0x01, 0x9001)
+            .expect("failed to create topic");
+        let filtered = UMessageBuilder::publish(other_topic)
+            .build()
+            .expect("publish message");
+        listener.on_receive(delivered).await;
+        listener.on_receive(filtered).await;
+        assert_eq!(inner.sinks(), vec![None]);
+        assert_eq!(stats.rejected.load(Ordering::Relaxed), 0);
     }
 }

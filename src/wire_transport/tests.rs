@@ -175,6 +175,9 @@ impl UOwnedListener for RecordingOwnedListener {
     }
 }
 
+// The listener half also checks the owned listener counter: the frame the pull
+// receive refused with an error is not counted, and the listener's rejection of
+// the same bytes is counted exactly once.
 #[cfg(feature = "owned-frame-transport")]
 #[test_case(5, 1, "unknown metadata layout"; "layout")]
 #[test_case(10, 2, "wrong selected wire"; "wire")]
@@ -219,6 +222,13 @@ async fn owned_receive_and_listener_reject_identity_mismatch(
         ))
         .await;
     assert!(listener.0.lock().unwrap().is_empty());
+    assert_eq!(
+        transport
+            .owned_listener_stats()
+            .rejected
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
 }
 
 #[cfg(feature = "owned-frame-transport")]
@@ -262,6 +272,14 @@ async fn sinkless_owned_listener_does_not_duplicate_notifications() {
         "None means no sink, not any sink"
     );
     assert_eq!(notifications.0.lock().unwrap().len(), 1);
+    assert_eq!(
+        transport
+            .owned_listener_stats()
+            .rejected
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "a decoded frame outside a listener's filters is not a rejection"
+    );
 }
 
 struct CompileCore;

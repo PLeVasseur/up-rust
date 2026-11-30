@@ -14,6 +14,57 @@ Existing `Event::publisher` and `Deployment::publisher` factories return
 heap-free migrations. Native ownership may legitimately use a separate family.
 Neither this rename nor source line counts establish application acceptance.
 
+# Owned listeners count the frames and messages they cannot convert
+
+This concerns code that receives through `ClassicCarriage`, through the owned-frame
+`Subscriber`, `Notifier` or `RpcServer` in `up_rust::communication::owned`, or
+through the owned listeners of a selected-wire `UWireTransport` or a configured
+`OwnedWireTransport`, and code that watches received traffic for loss.
+
+Changed:
+
+* A message that a `ClassicCarriage` listener receives, that matches the listener's
+  filters and that cannot be projected to an owned frame is counted in
+  `ClassicCarriage::stats().rejected`, once for each listener it is delivered to,
+  and a warning naming the listener's filters is logged through `tracing`. The
+  listener is not called for it.
+* A frame delivered to an owned `Subscriber` or `Notifier` handler that cannot be
+  projected to a `UMessage` is counted in that role's `stats().rejected`
+  (`ListenerStats`), and a warning naming the registration's filters is logged.
+  The handler is not called for it.
+* An owned `RpcServer` counts in `stats()` (`ServerStats`) a request frame that it
+  cannot project to a message (`rejected`: no handler is called and no reply is
+  sent), a reply that it cannot build or project to a frame (`reply_rejected`: no
+  reply is sent) and a reply whose send the transport returns an error for
+  (`send_failed`). `send_failed` includes an error from a conversion that the
+  transport performs while sending, such as the projection of the reply to a
+  `UMessage` in `ClassicCarriage`. Each delivered request increments at most one
+  of them; a reply that is sent increments none. Each is also logged as a warning
+  naming the endpoint's resource ID.
+* An encoded frame delivered to an owned listener of a `UWireTransport` or an
+  `OwnedWireTransport` whose metadata cannot be decoded is counted in
+  `UWireTransport::owned_listener_stats().rejected` or
+  `OwnedWireTransport::stats().rejected` (`OwnedWireStats`), once for each
+  listener it is delivered to, and a warning naming the listener's filters is
+  logged. Before, the first logged a warning only and the second dropped the frame
+  silently. The listener is not called for it.
+* New public items: `ClassicCarriageStats`, `communication::owned::ListenerStats`,
+  `communication::owned::ServerStats` and `OwnedWireStats`, the `stats` methods of
+  `ClassicCarriage`, `OwnedWireTransport` and the owned `Subscriber`, `Notifier`
+  and `RpcServer`, and `UWireTransport::owned_listener_stats`. Constructors and
+  other signatures are unchanged.
+
+Unchanged: an error that a call can return is returned and not counted, including
+a pull receive through `ClassicCarriage`, `UWireTransport` or `OwnedWireTransport`
+and `RpcClient::invoke_method`. A message or frame outside a listener's filters is
+not counted. A request that arrives after the server's transport is dropped is not
+handled and not counted. Each counter belongs to one carriage, transport or role
+value and aggregates all its listeners; it counts deliveries, so a message
+rejected by N matching listeners counts N. A frame rejected at one layer is not
+passed to the layer above, so it is counted once. Counters from different layers,
+including a transport's own count of a send it refused, are not a total of lost
+messages. The warnings are diagnostics and are not a delivery guarantee.
+
 # A seal closes a startup memory to new requests and fixes its figures
 
 This concerns code that places into a source-backed startup memory on one thread
@@ -902,9 +953,10 @@ to native frame metadata: `UAttributes::try_project_to_frame_metadata` and
 `try_project_umessage_to_frame_metadata` return
 `UFrameMetadataError::InvalidMetadata` with the text "publish frame must not have a
 sink", `ProtobufUMessageFrame::deserialize_frame` returns an error, and
-`ClassicCarriage` does not deliver such a message to an owned listener and reports
-no error for it, while a receive call through it that gets one returns an
-`InvalidArgument` error. `UMessageBuilder` offers no way to set a Publish sink.
+`ClassicCarriage` does not deliver such a message to an owned listener and counts
+it in `ClassicCarriage::stats().rejected`, while a receive call through it that
+gets one returns an `InvalidArgument` error. `UMessageBuilder` offers no way to set
+a Publish sink.
 
 # Migrating from 0.9 to 0.10
 
