@@ -866,7 +866,9 @@ pub fn validate_parts(parts: &TxHeaderParts<'_>) -> Result<(), UFrameHeaderError
 ///
 /// [`validate_parts`] accepts a Publish header whose sink satisfies this
 /// function. That is header validity only: it does not admit the header to a
-/// route, and each route and carrier applies its own filters and restrictions.
+/// route. The local native Publish route refuses a frame with any sink, and
+/// each receive or carrier route admits one only through a sink filter that
+/// matches it.
 #[must_use]
 pub fn is_publish_routing_sink(uri: &UUri) -> bool {
     !uri.has_empty_authority()

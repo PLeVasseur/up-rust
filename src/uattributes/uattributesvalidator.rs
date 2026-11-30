@@ -248,8 +248,10 @@ impl UAttributesValidator for PublishValidator {
     /// Native frame metadata accepts the same sink:
     /// [`UAttributes::try_project_to_frame_metadata`] keeps it, and the classic carriage
     /// and the protobuf whole-frame envelope carry it unchanged. Acceptance by a
-    /// validator or by frame metadata does not admit the message to a route: a transport
-    /// or route that has no use for the sink can still refuse it.
+    /// validator or by frame metadata does not admit the message to a route: the local
+    /// native Publish route refuses a frame with any sink, native Publish route setup
+    /// (`TxTemplate::route`) refuses a route definition with one, and a listener or
+    /// carrier route receives it only through a sink filter that matches it.
     ///
     /// # Errors
     ///
