@@ -59,6 +59,12 @@ SDK-owned startup, vectors/traps and link ownership checks. They do not provide
 generic MCU, multicore or RTOS support. A bare-metal target with no selection,
 an unknown selection, or a mismatched profile/target is rejected.
 
+What `up-rust-core` does on each of these configurations, the AArch64 and x86-64
+hosts and the two bare-metal profiles, with a startup-memory request in progress
+when the memory is sealed is stated in
+[`docs/component-guidance/memory-and-providers.md`](../docs/component-guidance/memory-and-providers.md),
+section "Requests in progress when a startup memory is sealed".
+
 Existing explicit host selection remains compatible on Linux/macOS/Windows MSVC. An explicit
 selection is validated as supplied; an invalid selection is never silently
 replaced. Unsupported operating systems are still rejected. The automatic cfg

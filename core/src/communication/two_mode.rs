@@ -1120,9 +1120,13 @@ macro_rules! send_role {
             /// As [`Self::also_wire`], but a refusal returns this builder and
             /// the wire without running a destructor: the route is full, or
             /// startup memory cannot hold the wire. Its `describe` runs first
-            /// and keeps its effects; a region a `RegionSource` supplied while
-            /// growing stays linked. A panic in `describe` or in that source is
-            /// not a refusal: it unwinds and drops both.
+            /// and keeps its effects. A region a `RegionSource` supplied while
+            /// growing stays linked once the memory has linked it. A slice
+            /// returned to a request in progress when the memory was sealed,
+            /// and not linked before the seal closed the memory, is never
+            /// linked: it is retained for the process and counted by the
+            /// memory's `retained_unlinked_bytes`. A panic in `describe` or in
+            /// that source is not a refusal: it unwinds and drops both.
             ///
             /// # Errors
             /// [`SetupRefused`] with the builder and the wire.

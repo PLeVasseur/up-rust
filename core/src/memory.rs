@@ -67,10 +67,14 @@ pub enum StartupError {
     /// A placement in progress while the memory is sealed is refused with this
     /// too when it finds that sealing has begun: it reads the sealed state, a
     /// frozen region or a closed memory. So is a placement whose request was
-    /// admitted before sealing began and whose returned region was not linked
-    /// before the seal closed the memory; that region is retained, never
-    /// linked, and counted by [`StartupMemory::retained_unlinked_bytes`]. A
-    /// thread refused because of sealing has observed the memory sealed: a
+    /// admitted before sealing began and whose returned region, large enough
+    /// for a region header, was not linked before the seal closed the memory;
+    /// that region is retained, never linked, and counted by
+    /// [`StartupMemory::retained_unlinked_bytes`]. A slice too small for a
+    /// region header returned to such a request is retained and counted there
+    /// too, and its placement is refused with
+    /// [`StartupError::MemoryExhausted`] instead. A thread refused because of
+    /// sealing has observed the memory sealed: a
     /// placement or setup it begins afterwards, through any handle, is refused
     /// too. A refusal through the caller's handle because a transport entered
     /// runtime is not such an observation: the memory need not be sealed.
@@ -217,9 +221,10 @@ pub struct MemoryAccounting {
 ///
 /// A source admitted on the ASIL path as a startup-provisioning helper stays
 /// bound to obtain declared startup backing only before the relevant
-/// transition (`req~ssr-element-configurations~4`): it is to answer a request
-/// that reaches it after that transition only from backing it obtained
-/// before, or with `None`, and to state in its declaration how it does so.
+/// transition (`req~ssr-element-configurations~4`). This SDK's rule for such
+/// a helper: it answers a request that reaches it after that transition only
+/// from backing it obtained before, or with `None`, and states in its
+/// declaration how it does so.
 /// No source in this SDK is such a helper.
 pub trait RegionSource: Sync {
     /// Returns a region of at least `min_len` bytes, or `None` if it has none.
@@ -1787,10 +1792,13 @@ impl StartupMemory {
     ///
     /// # Errors
     /// [`Refused`] with [`StartupError::RegionSealed`] once this handle is past
-    /// initialization, including when the memory is sealed while this
-    /// placement is in progress (as that variant states), or
-    /// [`StartupError::MemoryExhausted`] when the memory
-    /// cannot hold `T`. A custom [`RegionSource`] asked for growth runs caller
+    /// initialization, and for a placement in progress when sealing begins
+    /// that finds that sealing has begun, or whose returned region, large
+    /// enough for a region header, is not linked before the seal closes the
+    /// memory; or
+    /// [`StartupError::MemoryExhausted`] when the memory cannot hold `T`,
+    /// including when the slice returned to such a placement is too small for
+    /// a region header. A custom [`RegionSource`] asked for growth runs caller
     /// code; if it panics, the unwind drops `value` as any frame holding it would.
     /// # Safety-usable invariant
     /// Ok returns the sole initialized T ownership in a permanent, aligned,

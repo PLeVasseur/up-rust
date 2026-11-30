@@ -327,7 +327,7 @@ the specification now states the rule without them.
 
 **`aou~seooc-build-order~2`** — Applications build every transport and role before the last transition (after the statement)
 
-- *Rationale.* Once a transport that shares startup memory enters runtime mode, the caller's handle places nothing more, and the memory is sealed for every handle when the last setup sharing it has entered runtime mode (`StartupMemory` in `core/src/memory.rs`).
+- *Rationale.* Once a transport that shares startup memory has entered runtime mode, the caller's handle makes no new request for memory and starts no new setup, and a placement through it that fits an existing region is refused once it is ordered after that entry. A placement through the caller's handle already in progress at that entry, one whose request for memory was admitted before the entry or whose check for it was not ordered after it, can still take effect after the entry while the memory is unsealed. The memory is sealed for every handle when the last setup sharing it has entered runtime mode (`StartupMemory` in `core/src/memory.rs`).
 
 ### `seooc-up-rust/bounded-work.adoc`
 

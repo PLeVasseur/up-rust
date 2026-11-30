@@ -79,12 +79,12 @@ Changed:
   memory reaches this in practice.
 
 Unchanged: non-reentrant single-threaded behaviour, whose callbacks neither seal nor
-place into the same memory, including where each placement lands, its outcome, the size of each
-request and the `accounting()` figures; a region too small for its header returned
-while the memory is unsealed, which is refused with `MemoryExhausted` and not
-counted; which operations seal a memory; `MemoryReport` and `MemoryAccounting`;
-every existing signature and error variant; and the size of a startup memory's
-bookkeeping.
+place into the same memory, including where each placement lands, its outcome, the
+size of each request and the `accounting()` figures; a region too small for its
+header returned while the memory is unsealed, which is refused with
+`MemoryExhausted` and not counted; which operations seal a memory; `MemoryReport`
+and `MemoryAccounting`; every existing signature and error variant; and the size of
+a startup memory's bookkeeping.
 
 What each configuration does with a request in progress when a memory is sealed,
 how it reports that none is still in progress, the cap on the retained figure and
