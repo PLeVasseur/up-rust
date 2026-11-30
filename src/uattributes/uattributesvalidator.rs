@@ -245,11 +245,11 @@ impl UAttributesValidator for PublishValidator {
     /// set the sink, so this check neither establishes that it was a uStreamer nor
     /// authorizes routing to that authority.
     ///
-    /// This acceptance concerns the validation of an ordinary [`UMessage`](crate::UMessage).
-    /// Native frame metadata refuses every Publish sink, so a message with this sink
-    /// cannot be projected or converted to native frame metadata:
-    /// [`UAttributes::try_project_to_frame_metadata`] returns an error for it, and the
-    /// classic carriage and the protobuf whole-frame envelope document how they refuse it.
+    /// Native frame metadata accepts the same sink:
+    /// [`UAttributes::try_project_to_frame_metadata`] keeps it, and the classic carriage
+    /// and the protobuf whole-frame envelope carry it unchanged. Acceptance by a
+    /// validator or by frame metadata does not admit the message to a route: a transport
+    /// or route that has no use for the sink can still refuse it.
     ///
     /// # Errors
     ///
@@ -667,16 +667,14 @@ mod tests {
         }
     }
 
-    /// Records a current limitation, not a product rule: a Publish message with the
-    /// routing sink passes the message validation that `UMessage::new` runs, but
-    /// native frame metadata refuses every Publish sink. Oracle: `UMessage::new`
-    /// returns `Ok` with the sink kept, and both
-    /// `UAttributes::try_project_to_frame_metadata` and
-    /// `try_project_umessage_to_frame_metadata` return exactly
-    /// `UFrameMetadataError::InvalidMetadata("publish frame must not have a sink")`.
+    /// A Publish message with the routing sink passes the message validation that
+    /// `UMessage::new` runs, and native frame metadata keeps the sink. Oracle:
+    /// `UMessage::new` returns `Ok` with the sink kept; the attribute and message
+    /// projections both return metadata whose sink is exactly that sink, and the
+    /// projection back to a message returns a message equal to the original.
     /// Not established: any transport's handling of the sink.
     #[test]
-    fn publish_with_routing_sink_is_a_valid_message_that_frame_projection_refuses() {
+    fn publish_with_routing_sink_is_a_valid_message_that_frame_projection_keeps() {
         let sink = sink_uri("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF);
         let attributes = UAttributes {
             commstatus: None,
@@ -695,19 +693,16 @@ mod tests {
         let message = crate::UMessage::new(attributes.clone(), None)
             .expect("a publish message with the routing sink must pass validation");
         assert_eq!(message.sink(), Some(&sink));
-        let refusal = Some(crate::UFrameMetadataError::InvalidMetadata(
-            "publish frame must not have a sink".to_string(),
-        ));
-        assert_eq!(
-            attributes.try_project_to_frame_metadata().err(),
-            refusal,
-            "attribute projection must refuse the Publish sink with exactly this error"
-        );
-        assert_eq!(
-            crate::frame::metadata::try_project_umessage_to_frame_metadata(&message).err(),
-            refusal,
-            "message projection must refuse the Publish sink with exactly this error"
-        );
+        let from_attributes = attributes
+            .try_project_to_frame_metadata()
+            .expect("attribute projection must keep the routing sink");
+        assert_eq!(from_attributes.sink(), Some(&sink));
+        let from_message = crate::frame::metadata::try_project_umessage_to_frame_metadata(&message)
+            .expect("message projection must keep the routing sink");
+        assert_eq!(from_message, from_attributes);
+        let round_trip = crate::frame::metadata::try_project_frame_to_umessage(from_message, None)
+            .expect("the frame metadata must project back to a message");
+        assert_eq!(round_trip, message);
     }
 
     // [utest->dsn~up-attributes-notification-sink~1]

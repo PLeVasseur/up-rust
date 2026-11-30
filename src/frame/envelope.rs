@@ -138,9 +138,10 @@ pub trait UFrameEnvelope {
 /// This envelope projects native frames through `UMessage`. Use
 /// [`NativeUFrameEnvelope`] when the peer expects the native frame contract.
 ///
-/// Native frame metadata refuses every Publish sink, so deserializing a Publish
-/// `UMessage` that carries a sink returns an error, including one with the
-/// routing sink that [`PublishValidator`](crate::PublishValidator) accepts.
+/// A Publish `UMessage` that carries the routing sink that
+/// [`PublishValidator`](crate::PublishValidator) accepts deserializes to a frame
+/// that keeps the sink; native frame metadata refuses a Publish sink of any other
+/// form, so deserializing a message with one returns an error.
 #[cfg(feature = "protobuf-support")]
 #[derive(Debug)]
 pub struct ProtobufUMessageFrame;
@@ -326,6 +327,40 @@ mod tests {
             .build_with_payload(Bytes::new(), PayloadEncoding::RAW)
             .expect("message");
         crate::frame::metadata::try_project_umessage_to_frame_metadata(&message).expect("metadata")
+    }
+
+    // Purpose: both whole-frame envelopes keep a Publish routing sink unchanged.
+    // Oracle: each envelope deserializes what it serialized to a frame equal to
+    // the original, whose sink is the routing sink.
+    // Not established: transport delivery; a round trip is not a delivery route.
+    #[test]
+    fn whole_frame_envelopes_keep_the_publish_routing_sink() {
+        let routing_sink =
+            UUri::try_from_parts("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF).expect("routing sink");
+        let attributes = crate::UAttributes {
+            sink: Some(routing_sink.clone()),
+            ..UMessageBuilder::publish(topic())
+                .build_with_payload("event", PayloadEncoding::TEXT)
+                .expect("message")
+                .attributes()
+                .clone()
+        };
+        let metadata = attributes
+            .try_project_to_frame_metadata()
+            .expect("routing sink projects to frame metadata");
+        let frame =
+            UOwnedFrame::with_payload(metadata, Bytes::from_static(b"event")).expect("frame");
+
+        let native = NativeUFrameEnvelope::serialize_frame(&frame).expect("native serialize");
+        let native = NativeUFrameEnvelope::deserialize_frame(&native).expect("native deserialize");
+        assert_eq!(native, frame);
+        assert_eq!(native.metadata().sink(), Some(&routing_sink));
+
+        let protobuf = ProtobufUMessageFrame::serialize_frame(&frame).expect("protobuf serialize");
+        let protobuf =
+            ProtobufUMessageFrame::deserialize_frame(&protobuf).expect("protobuf deserialize");
+        assert_eq!(protobuf, frame);
+        assert_eq!(protobuf.metadata().sink(), Some(&routing_sink));
     }
 
     #[test]

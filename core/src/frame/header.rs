@@ -782,6 +782,10 @@ fn parse_fields<'a>(
 
 /// Checks message-kind and addressing invariants of a header.
 ///
+/// A Publish header has no sink, or a sink for which [`is_publish_routing_sink`]
+/// returns `true`. A Notification header has a concrete notification destination
+/// as its sink.
+///
 /// # Errors
 /// Returns the violated invariant as a fixed-size error.
 pub fn validate_parts(parts: &TxHeaderParts<'_>) -> Result<(), UFrameHeaderError> {
@@ -811,6 +815,7 @@ pub fn validate_parts(parts: &TxHeaderParts<'_>) -> Result<(), UFrameHeaderError
             }
             match (parts.kind, parts.sink) {
                 (UMessageType::Publish, None) => {}
+                (UMessageType::Publish, Some(sink)) if is_publish_routing_sink(sink) => {}
                 (UMessageType::Notification, Some(sink))
                     if sink.is_notification_destination() && concrete(sink) => {}
                 _ => return Err(UFrameHeaderError::Invalid("sink for message kind")),
@@ -859,8 +864,9 @@ pub fn validate_parts(parts: &TxHeaderParts<'_>) -> Result<(), UFrameHeaderError
 /// that set the sink, authorizes a route to that authority, checks that any
 /// endpoint of that authority is available, nor guarantees delivery.
 ///
-/// [`validate_parts`] refuses every Publish header that has a sink, including
-/// a sink for which this function returns `true`.
+/// [`validate_parts`] accepts a Publish header whose sink satisfies this
+/// function. That is header validity only: it does not admit the header to a
+/// route, and each route and carrier applies its own filters and restrictions.
 #[must_use]
 pub fn is_publish_routing_sink(uri: &UUri) -> bool {
     !uri.has_empty_authority()

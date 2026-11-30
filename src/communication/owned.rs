@@ -1495,6 +1495,51 @@ mod tests {
         );
     }
 
+    // Purpose: an owned listener projects a Publish frame that carries a routing
+    // sink to a message that keeps the sink, and counts no rejection.
+    // Oracle: the inner listener records one message, whose sink is the routing
+    // sink, and `rejected` is 0.
+    // Not established: registration or transport delivery; the listener is
+    // called directly.
+    #[tokio::test]
+    async fn message_listener_keeps_publish_routing_sink() {
+        let sink = UUri::try_from_parts("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF)
+            .expect("failed to create routing sink URI");
+        let source = UUri::try_from_parts("vehicle", 0x0001_4210, 0x01, 0x9000)
+            .expect("failed to create topic");
+        let attributes = UAttributes {
+            commstatus: None,
+            id: UUID::build(),
+            payload_encoding_id: None,
+            permission_level: None,
+            priority: None,
+            reqid: None,
+            sink: Some(sink.clone()),
+            source: source.clone(),
+            token: None,
+            traceparent: None,
+            ttl: None,
+            type_: crate::UMessageType::Publish,
+        };
+        let metadata = attributes
+            .try_project_to_frame_metadata()
+            .expect("routing sink projects to frame metadata");
+        let frame = UOwnedFrame::new(metadata, None).expect("frame with routing sink");
+        let inner = Arc::new(RecordingMessageListener::default());
+        let stats = Arc::new(ListenerStats::default());
+        let listener = MessageListener {
+            inner: inner.clone(),
+            stats: stats.clone(),
+            source_filter: source,
+            sink_filter: Some(UUri::any()),
+        };
+        listener.on_receive_owned(frame).await;
+        let messages = inner.messages();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages.first().and_then(UMessage::sink), Some(&sink));
+        assert_eq!(stats.rejected.load(Ordering::Relaxed), 0);
+    }
+
     fn sub_millisecond_ttl() -> std::time::Duration {
         std::time::Duration::from_micros(1_500)
     }

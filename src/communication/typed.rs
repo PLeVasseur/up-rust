@@ -38,7 +38,8 @@ pub struct MessageContext<'a> {
     pub kind: crate::UMessageType,
     /// Sender's exact address.
     pub source: UUri,
-    /// Destination, absent for a publication.
+    /// Destination. For a publication, absent, or the uStreamer routing sink
+    /// when the delivered publication carries one.
     pub sink: Option<UUri>,
     /// Message identity.
     pub id: UUID,

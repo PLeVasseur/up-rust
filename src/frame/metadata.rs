@@ -363,8 +363,10 @@ impl UFrameMetadata {
     /// # Errors
     ///
     /// Returns an error if the metadata violates the rules for its kind, for
-    /// example a publish frame carrying a sink, a request frame without TTL,
-    /// or an RPC frame with a priority below [`UPriority::CS4`].
+    /// example a publish frame carrying a sink for which
+    /// [`is_publish_routing_sink`](up_rust_core::frame::header::is_publish_routing_sink)
+    /// returns `false`, a request frame without TTL, or an RPC frame with a
+    /// priority below [`UPriority::CS4`]. A publish frame without a sink is valid.
     pub fn validate(&self) -> Result<(), UFrameMetadataError> {
         let mut errors: Vec<String> = Vec::new();
         if self.native_type_token.is_some() && self.payload_encoding.is_none() {
@@ -375,8 +377,13 @@ impl UFrameMetadata {
                 if let Err(e) = self.source.verify_event() {
                     errors.push(format!("invalid source URI: {e}"));
                 }
-                if self.sink.is_some() {
-                    errors.push("publish frame must not have a sink".to_string());
+                if let Some(sink) = &self.sink {
+                    if !up_rust_core::frame::header::is_publish_routing_sink(sink) {
+                        errors.push(
+                            "publish frame sink must have a non-empty, non-wildcard authority name and wildcards in all other fields"
+                                .to_string(),
+                        );
+                    }
                 }
             }
             UMessageType::Notification => {
@@ -669,9 +676,8 @@ impl crate::UAttributes {
     /// # Errors
     ///
     /// Returns an error if the resulting frame metadata is invalid. Frame metadata
-    /// refuses every Publish sink, so this returns an error for Publish attributes with
-    /// any sink, including the routing sink that [`PublishValidator`](crate::PublishValidator)
-    /// accepts.
+    /// accepts the Publish routing sink that [`PublishValidator`](crate::PublishValidator)
+    /// accepts and keeps it unchanged; it refuses a Publish sink of any other form.
     pub fn try_project_to_frame_metadata(&self) -> Result<UFrameMetadata, UFrameMetadataError> {
         try_project_attributes_to_frame_metadata(self)
     }
@@ -709,10 +715,9 @@ pub(crate) fn try_project_attributes_to_frame_metadata(
 ///
 /// Returns an error when a message carries payload bytes without a concrete
 /// payload encoding, or a concrete payload encoding without payload bytes, or
-/// when the resulting frame metadata is invalid. Frame metadata refuses every
-/// Publish sink, so this returns an error for a Publish message with any sink,
-/// including the routing sink that [`PublishValidator`](crate::PublishValidator)
-/// accepts.
+/// when the resulting frame metadata is invalid. Frame metadata accepts the
+/// Publish routing sink that [`PublishValidator`](crate::PublishValidator)
+/// accepts and keeps it unchanged.
 pub fn try_project_umessage_to_frame_metadata(
     message: &UMessage,
 ) -> Result<UFrameMetadata, UFrameMetadataError> {
@@ -934,6 +939,176 @@ mod tests {
         assert!(metadata.sink().is_none());
         assert_eq!(metadata.priority(), Some(UPriority::CS1));
         assert_eq!(metadata.payload_encoding(), Some(&PayloadEncoding::JSON));
+    }
+
+    const PUBLISH_SINK_ERROR: &str =
+        "publish frame sink must have a non-empty, non-wildcard authority name and wildcards in all other fields";
+
+    fn routing_sink() -> UUri {
+        UUri::try_from_parts("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF)
+            .expect("failed to create routing sink URI")
+    }
+
+    fn publish_attributes(sink: Option<UUri>) -> UAttributes {
+        UAttributes {
+            commstatus: None,
+            id: UUID::build(),
+            payload_encoding_id: None,
+            permission_level: None,
+            priority: None,
+            reqid: None,
+            sink,
+            source: topic(),
+            token: None,
+            traceparent: None,
+            ttl: None,
+            type_: UMessageType::Publish,
+        }
+    }
+
+    fn header_parts<'a>(
+        kind: UMessageType,
+        id: &'a UUID,
+        source: &'a UUri,
+        sink: Option<&'a UUri>,
+    ) -> up_rust_core::frame::header::TxHeaderParts<'a> {
+        up_rust_core::frame::header::TxHeaderParts {
+            kind,
+            priority: None,
+            id,
+            reqid: None,
+            ttl: None,
+            comm_status: None,
+            permission_level: None,
+            source,
+            sink,
+            token: None,
+            traceparent: None,
+            payload_encoding: None,
+            native_type_token: None,
+        }
+    }
+
+    // Purpose: a Publish routing sink is kept unchanged by the projection from
+    // attributes, the field block, the in-place header, the fixed ABI profile and
+    // the projection back to a message.
+    // Oracle: every step returns Ok, and each decoded value equals its input:
+    // the metadata, the header sink, the ABI metadata and the message sink.
+    // Not established: transport delivery, listener matching or E2E derivation;
+    // a round trip is not a subscriber delivery route.
+    #[test]
+    fn publish_routing_sink_is_kept_across_conversions() {
+        use up_rust_core::frame::header::{
+            header_len, parse_header, validate_parts, write_header, HeaderLimits,
+        };
+
+        let attributes = publish_attributes(Some(routing_sink()));
+        let metadata = attributes
+            .try_project_to_frame_metadata()
+            .expect("routing sink projects to frame metadata");
+        assert_eq!(metadata.sink(), Some(&routing_sink()));
+
+        let fields = crate::frame::codec::encode_frame_metadata_fields(&metadata)
+            .expect("routing sink encodes in the field block");
+        let decoded = crate::frame::codec::decode_frame_metadata_fields(&fields)
+            .expect("routing sink decodes from the field block");
+        assert_eq!(decoded, metadata);
+
+        let sink = routing_sink();
+        let parts = header_parts(
+            UMessageType::Publish,
+            metadata.id(),
+            metadata.source(),
+            Some(&sink),
+        );
+        assert_eq!(validate_parts(&parts), Ok(()));
+        let prefix: &[u8] = b"agreed-prefix";
+        let mut bytes = vec![0; header_len(prefix, &parts).expect("header length")];
+        write_header(prefix, &parts, &mut bytes).expect("routing sink writes in the header");
+        let received = parse_header(prefix, &bytes, &HeaderLimits::default())
+            .expect("routing sink parses from the header");
+        assert_eq!(received.sink.as_ref(), Some(&routing_sink()));
+
+        let abi = crate::frame::abi::UFrameMetadataAbiV1::try_from_metadata(&metadata, None)
+            .expect("routing sink fits the ABI profile");
+        assert_eq!(
+            abi.try_to_metadata().expect("ABI profile decodes").0,
+            metadata
+        );
+
+        let message = try_project_frame_to_umessage(metadata, None)
+            .expect("frame with routing sink projects to a message");
+        assert_eq!(message.sink(), Some(&routing_sink()));
+    }
+
+    // Purpose: native frame metadata and the in-place header refuse a Publish
+    // sink of any other form, including the wildcard authority and a
+    // Notification destination.
+    // Oracle: the attribute projection returns exactly the publish sink error,
+    // and header validation returns `Invalid("sink for message kind")`.
+    #[test_case("", 0xFFFF_FFFF, 0xFF, 0xFFFF; "empty authority")]
+    #[test_case("*", 0xFFFF_FFFF, 0xFF, 0xFFFF; "wildcard authority")]
+    #[test_case("vcu.othervin", 0xFFFF_0001, 0xFF, 0xFFFF; "concrete entity type")]
+    #[test_case("vcu.othervin", 0x0001_FFFF, 0xFF, 0xFFFF; "concrete entity instance")]
+    #[test_case("vcu.othervin", 0xFFFF_FFFF, 0x01, 0xFFFF; "concrete major version")]
+    #[test_case("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0x0000; "concrete resource ID 0")]
+    #[test_case("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0x8001; "concrete topic resource ID")]
+    #[test_case("cloud", 0x0001_10AB, 0x02, 0x0000; "notification destination")]
+    fn publish_sink_of_another_form_is_refused(
+        authority: &str,
+        entity: u32,
+        version: u8,
+        resource: u16,
+    ) {
+        let sink = UUri::try_from_parts(authority, entity, version, resource)
+            .expect("failed to create sink URI");
+        assert_eq!(
+            publish_attributes(Some(sink.clone())).try_project_to_frame_metadata(),
+            Err(UFrameMetadataError::InvalidMetadata(
+                PUBLISH_SINK_ERROR.to_string()
+            ))
+        );
+        let id = UUID::build();
+        let source = topic();
+        assert_eq!(
+            up_rust_core::frame::header::validate_parts(&header_parts(
+                UMessageType::Publish,
+                &id,
+                &source,
+                Some(&sink),
+            )),
+            Err(up_rust_core::frame::header::UFrameHeaderError::Invalid(
+                "sink for message kind"
+            ))
+        );
+    }
+
+    // Purpose: the routing sink form is not a Notification destination, so a
+    // Notification keeps its concrete fixed sink.
+    // Oracle: the builder returns exactly the notification destination error,
+    // and header validation returns `Invalid("sink for message kind")`.
+    #[test]
+    fn notification_refuses_routing_sink() {
+        assert_eq!(
+            UFrameMetadata::notification(topic(), routing_sink()).build(),
+            Err(UFrameMetadataError::InvalidMetadata(
+                "sink is not a valid notification destination".to_string()
+            ))
+        );
+        let id = UUID::build();
+        let source = topic();
+        let sink = routing_sink();
+        assert_eq!(
+            up_rust_core::frame::header::validate_parts(&header_parts(
+                UMessageType::Notification,
+                &id,
+                &source,
+                Some(&sink),
+            )),
+            Err(up_rust_core::frame::header::UFrameHeaderError::Invalid(
+                "sink for message kind"
+            ))
+        );
     }
 
     #[test]

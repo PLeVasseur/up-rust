@@ -14,6 +14,63 @@ Existing `Event::publisher` and `Deployment::publisher` factories return
 heap-free migrations. Native ownership may legitimately use a separate family.
 Neither this rename nor source line counts establish application acceptance.
 
+# Native frames may carry the Publish routing sink
+
+This concerns code that builds, validates, encodes, decodes or converts native
+frame metadata or native headers, code that matches the text of the error that a
+Publish frame sink produces, and deployments that mix peers built before and after
+this change.
+
+Changed:
+
+* `UFrameMetadata::validate` and `up_rust_core::frame::header::validate_parts`
+  accept a Publish frame without a sink, or with a sink for which
+  `is_publish_routing_sink` returns `true`. Before, both refused every Publish
+  sink. Every conversion that validates frame metadata or a header follows:
+  `UAttributes::try_project_to_frame_metadata`,
+  `try_project_umessage_to_frame_metadata`, `try_project_frame_to_umessage`, the
+  field-block codec, the in-place header writers and parser, the fixed ABI
+  profile, `UOwnedFrame` construction and both whole-frame envelopes. Each keeps
+  the sink unchanged; none removes it or supplies one.
+* Every other Publish frame sink is refused by `UFrameMetadata::validate` with the
+  text "publish frame sink must have a non-empty, non-wildcard authority name and
+  wildcards in all other fields", which replaces "publish frame must not have a
+  sink". The native header error stays `UFrameHeaderError::Invalid("sink for
+  message kind")`. A Notification still needs a concrete notification destination
+  as its sink, and the routing sink is not one.
+* `ClassicCarriage` now delivers a received Publish with the routing sink to an
+  owned listener whose sink filter matches it, as a frame that keeps the sink, and
+  a receive call through it returns such a frame instead of an error. An omitted
+  sink filter still matches only a message without a sink. `MessageContext::sink`
+  can therefore hold the routing sink of a delivered publication.
+* `TxTemplate::route` refuses a Publish `RouteDefinition` whose `sink` is present,
+  including the routing sink, with `SetupError::InvalidRoute("publish route
+  sink")`. Before, such a definition was refused with
+  `SetupError::InvalidRoute("metadata invariants")`. A native producer still has
+  no way to set a Publish sink.
+
+Unchanged:
+
+* The local native Publish route refuses a received frame with any sink, the
+  routing sink included, with `LocalError::Refused("native route/type identity
+  mismatch")`. It has no use for a remote routing hint.
+* The encoding: the sink is the existing optional field of the field block, the
+  in-place header, both whole-frame envelopes and the ABI profile, within the
+  existing capacities. The frame-fields format version, envelope version 1 and ABI
+  version 1 are unchanged.
+* Carrier routes and the opaque zero-copy route apply their own filters and
+  restrictions to a frame that header validation accepts. A carrier lending leg
+  names one physical service, so a routing-sink filter on it needs an exact
+  physical sink, and an exact sink filter does not match a routing sink. The opaque
+  route still requires an exact sink.
+
+Peers built before this change refuse a Publish frame with a sink wherever they
+validate frame metadata or a header, with the errors they had for any Publish
+sink. A call that can return the error returns it; their listener paths drop the
+frame, some with a warning only and some silently. That the bytes decode gives no
+operational compatibility: emit the routing sink only where every peer on the
+path accepts it.
+
 # Owned listeners count the frames and messages they cannot convert
 
 This concerns code that receives through `ClassicCarriage`, through the owned-frame
@@ -947,16 +1004,9 @@ Changed:
   authority, check that an endpoint is available or guarantee delivery.
   `PublishValidator` does not check who set the sink either.
 
-Unchanged: native frame metadata and native headers refuse every Publish sink. A
-Publish message with the routing sink therefore cannot be projected or converted
-to native frame metadata: `UAttributes::try_project_to_frame_metadata` and
-`try_project_umessage_to_frame_metadata` return
-`UFrameMetadataError::InvalidMetadata` with the text "publish frame must not have a
-sink", `ProtobufUMessageFrame::deserialize_frame` returns an error, and
-`ClassicCarriage` does not deliver such a message to an owned listener and counts
-it in `ClassicCarriage::stats().rejected`, while a receive call through it that
-gets one returns an `InvalidArgument` error. `UMessageBuilder` offers no way to set
-a Publish sink.
+Native frame metadata and native headers accept the same sink; see "Native frames
+may carry the Publish routing sink". `UMessageBuilder` offers no way to set a
+Publish sink.
 
 # Migrating from 0.9 to 0.10
 

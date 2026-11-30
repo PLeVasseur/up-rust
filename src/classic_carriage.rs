@@ -10,13 +10,13 @@ use std::sync::Arc;
 /// refuses; this adapter is never a native loan capability. Scoped reception
 /// requires the underlying binding's real synchronous-release attachment hook.
 ///
-/// Native frame metadata refuses every Publish sink, so a received Publish message
-/// that carries a sink, such as the routing sink that
-/// [`PublishValidator`](crate::PublishValidator) accepts, cannot be projected to an
-/// owned frame. A listener registered without a sink filter does not match it. With
-/// a matching sink filter the projection fails: the listener is not called and the
-/// message is counted in [`Self::stats`]. A receive call that gets such a message
-/// returns an `InvalidArgument` error instead.
+/// A received Publish message that carries the routing sink that
+/// [`PublishValidator`](crate::PublishValidator) accepts is projected to an owned
+/// frame that keeps the sink. An omitted sink filter matches only a message without
+/// a sink, so only a listener whose sink filter matches the routing sink receives
+/// it. A matching message that cannot be projected to an owned frame is not
+/// delivered to the listener and is counted in [`Self::stats`]; a receive call that
+/// gets one returns an `InvalidArgument` error instead.
 pub struct ClassicCarriage<T: UTransport + ?Sized> {
     transport: Arc<T>,
     stats: Arc<ClassicCarriageStats>,
@@ -50,10 +50,11 @@ impl<T: UTransport + ?Sized> ClassicCarriage<T> {
 /// receive returns the same projection error to its caller and is not counted.
 ///
 /// The counter is reached only by a delivered message that the projection to
-/// native frame metadata refuses although it is a [`UMessage`], for example a
-/// Publish message with the routing sink, which message validation accepts and
-/// native frame metadata refuses. The counter aggregates every listener of this
-/// carriage; the listener's filters appear only in the accompanying warning.
+/// native frame metadata refuses although it is a [`UMessage`]. Message validation
+/// and native frame metadata both accept the Publish routing sink, so a message
+/// carrying it does not reach this counter. The counter aggregates every listener
+/// of this carriage; the listener's filters appear only in the accompanying
+/// warning.
 #[derive(Debug, Default)]
 pub struct ClassicCarriageStats {
     /// Matching messages that could not be projected to an owned frame. The
@@ -194,6 +195,29 @@ mod tests {
         UUri::try_from_parts("vehicle", 0x0001_4210, 0x01, 0x9000).expect("failed to create topic")
     }
 
+    fn routing_sink() -> UUri {
+        UUri::try_from_parts("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF)
+            .expect("failed to create routing sink URI")
+    }
+
+    fn publish_with_routing_sink() -> UMessage {
+        let attributes = crate::UAttributes {
+            commstatus: None,
+            id: crate::UUID::build(),
+            payload_encoding_id: None,
+            permission_level: None,
+            priority: None,
+            reqid: None,
+            sink: Some(routing_sink()),
+            source: topic(),
+            token: None,
+            traceparent: None,
+            ttl: None,
+            type_: crate::UMessageType::Publish,
+        };
+        UMessage::new(attributes, None).expect("publish message with routing sink")
+    }
+
     fn listener(
         source: UUri,
         sink: Option<UUri>,
@@ -212,8 +236,8 @@ mod tests {
     // not reach the inner listener.
     // Oracle: `rejected` is 1 and the inner listener recorded no frame.
     // Not established: which received message the projection rejects; the
-    // rejection is supplied directly. A Publish message with the routing sink is
-    // one, while message validation accepts it and native frame metadata does not.
+    // rejection is supplied directly. Message validation and native frame
+    // metadata both accept the Publish routing sink, so it is not such a message.
     #[tokio::test]
     async fn rejected_projection_is_counted_once_and_not_delivered() {
         let inner = Arc::new(RecordingOwnedListener::default());
@@ -248,6 +272,36 @@ mod tests {
         listener.on_receive(delivered).await;
         listener.on_receive(filtered).await;
         assert_eq!(inner.sinks(), vec![None]);
+        assert_eq!(stats.rejected.load(Ordering::Relaxed), 0);
+    }
+
+    // Purpose: a listener registered without a sink filter does not receive a
+    // Publish that carries a routing sink, and that non-match is not a rejection.
+    // Oracle: the inner listener records no frame and `rejected` stays 0.
+    #[tokio::test]
+    async fn listener_without_sink_filter_skips_routing_sink() {
+        let inner = Arc::new(RecordingOwnedListener::default());
+        let stats = Arc::new(ClassicCarriageStats::default());
+        let listener = listener(topic(), None, inner.clone(), stats.clone());
+        listener.on_receive(publish_with_routing_sink()).await;
+        assert!(inner.sinks().is_empty());
+        assert_eq!(stats.rejected.load(Ordering::Relaxed), 0);
+    }
+
+    // Purpose: a listener whose sink filter matches the routing sink receives the
+    // Publish as a frame that keeps the sink.
+    // Oracle: the inner listener records exactly one frame, whose sink is the
+    // routing sink, and `rejected` stays 0.
+    // Not established: registration. The wildcard source and sink filter pair is
+    // set directly on the wrapper; registration validation is not exercised, and
+    // this is not a subscriber delivery route.
+    #[tokio::test]
+    async fn listener_with_matching_sink_filter_receives_routing_sink() {
+        let inner = Arc::new(RecordingOwnedListener::default());
+        let stats = Arc::new(ClassicCarriageStats::default());
+        let listener = listener(UUri::any(), Some(UUri::any()), inner.clone(), stats.clone());
+        listener.on_receive(publish_with_routing_sink()).await;
+        assert_eq!(inner.sinks(), vec![Some(routing_sink())]);
         assert_eq!(stats.rejected.load(Ordering::Relaxed), 0);
     }
 }

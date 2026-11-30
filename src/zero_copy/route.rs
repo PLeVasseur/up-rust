@@ -145,6 +145,11 @@ impl<P: StablePayload> TxTemplate<P> {
     /// This is also used by bounded RPC caches on first client contact: inline
     /// URIs and already-reserved core table entries avoid a late allocation.
     ///
+    /// A Publish route has no sink. A Publish definition with a sink, including
+    /// the routing sink that native frame metadata accepts, is refused with
+    /// `SetupError::InvalidRoute("publish route sink")`; this route offers no
+    /// validated way to set a routing sink.
+    ///
     /// # Errors
     /// Rejects invalid route metadata, capacities or an exhausted route table.
     pub fn route<C: PreparedTransportCore>(
@@ -155,6 +160,9 @@ impl<P: StablePayload> TxTemplate<P> {
     ) -> Result<TxRoute<C, P>, SetupError> {
         if u16::try_from(config.max_token_len).is_err() {
             return Err(SetupError::InvalidConfig("token capacity"));
+        }
+        if definition.kind == UMessageType::Publish && definition.sink.is_some() {
+            return Err(SetupError::InvalidRoute("publish route sink"));
         }
         let id =
             UUID::from_u64_pair(0x7000, 0x8000_0000_0000_0000).expect("fixed valid validation ID");
@@ -645,6 +653,44 @@ mod tests {
         assert_eq!(lease.payload().unwrap().value, 42);
         drop(lease);
         assert_eq!(core.free_slots(), 4);
+    }
+
+    // Purpose: route setup refuses a Publish definition with a sink by its own
+    // check, including the routing sink that header validation accepts and a
+    // sink of another form, and admits the same definition without a sink.
+    // Oracle: exactly `SetupError::InvalidRoute("publish route sink")` for both
+    // sinks, `Ok` without one, and no route slot is consumed by a refusal.
+    #[test]
+    fn publish_route_setup_refuses_any_sink() {
+        let core = core();
+        let template = TxTemplate::<Value>::new(agreement()).unwrap();
+        let routing_sink = UUri::try_from_parts("vcu.othervin", 0xFFFF_FFFF, 0xFF, 0xFFFF).unwrap();
+        let concrete_sink = UUri::try_from_wire_parts("client", 0x0001_0002, 1, 0).unwrap();
+        for sink in [routing_sink, concrete_sink] {
+            let definition = RouteDefinition {
+                sink: Some(sink),
+                ..definition(UMessageType::Publish)
+            };
+            assert_eq!(
+                template
+                    .route(Arc::clone(&core), definition, RouteConfig::default())
+                    .err(),
+                Some(SetupError::InvalidRoute("publish route sink"))
+            );
+        }
+        // Every route of the four-route table is still free: the refusals took none.
+        let routes: Vec<_> = (0..4)
+            .map(|_| {
+                template
+                    .route(
+                        Arc::clone(&core),
+                        definition(UMessageType::Publish),
+                        RouteConfig::default(),
+                    )
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(routes.len(), 4);
     }
 
     #[test]
