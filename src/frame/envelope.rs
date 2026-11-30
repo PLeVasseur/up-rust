@@ -137,6 +137,10 @@ pub trait UFrameEnvelope {
 ///
 /// This envelope projects native frames through `UMessage`. Use
 /// [`NativeUFrameEnvelope`] when the peer expects the native frame contract.
+///
+/// Native frame metadata refuses every Publish sink, so deserializing a Publish
+/// `UMessage` that carries a sink returns an error, including one with the
+/// routing sink that [`PublishValidator`](crate::PublishValidator) accepts.
 #[cfg(feature = "protobuf-support")]
 #[derive(Debug)]
 pub struct ProtobufUMessageFrame;

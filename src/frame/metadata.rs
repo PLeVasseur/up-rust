@@ -668,7 +668,10 @@ impl crate::UAttributes {
     ///
     /// # Errors
     ///
-    /// Returns an error if the resulting frame metadata is invalid.
+    /// Returns an error if the resulting frame metadata is invalid. Frame metadata
+    /// refuses every Publish sink, so this returns an error for Publish attributes with
+    /// any sink, including the routing sink that [`PublishValidator`](crate::PublishValidator)
+    /// accepts.
     pub fn try_project_to_frame_metadata(&self) -> Result<UFrameMetadata, UFrameMetadataError> {
         try_project_attributes_to_frame_metadata(self)
     }
@@ -705,7 +708,11 @@ pub(crate) fn try_project_attributes_to_frame_metadata(
 /// # Errors
 ///
 /// Returns an error when a message carries payload bytes without a concrete
-/// payload encoding, or a concrete payload encoding without payload bytes.
+/// payload encoding, or a concrete payload encoding without payload bytes, or
+/// when the resulting frame metadata is invalid. Frame metadata refuses every
+/// Publish sink, so this returns an error for a Publish message with any sink,
+/// including the routing sink that [`PublishValidator`](crate::PublishValidator)
+/// accepts.
 pub fn try_project_umessage_to_frame_metadata(
     message: &UMessage,
 ) -> Result<UFrameMetadata, UFrameMetadataError> {

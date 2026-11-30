@@ -8,6 +8,14 @@ use std::sync::Arc;
 /// Payload-agnostic classic `.proto` carriage. Native-token projection always
 /// refuses; this adapter is never a native loan capability. Scoped reception
 /// requires the underlying binding's real synchronous-release attachment hook.
+///
+/// Native frame metadata refuses every Publish sink, so a received Publish message
+/// that carries a sink, such as the routing sink that
+/// [`PublishValidator`](crate::PublishValidator) accepts, cannot be projected to an
+/// owned frame. An owned listener does not receive it, and no error is reported for
+/// it: a listener registered without a sink filter does not match it, and with a
+/// matching sink filter the projection fails and the message is discarded. A
+/// receive call that gets such a message returns an `InvalidArgument` error.
 pub struct ClassicCarriage<T: UTransport + ?Sized> {
     transport: Arc<T>,
 }

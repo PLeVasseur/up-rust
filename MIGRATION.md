@@ -865,6 +865,47 @@ verification fixture that passed `&NATIVE` to `lending_on` or `handoff_on` use
 the `*_in` constructors, and the native backends' entropy and prefault tests
 moved into the core crate's own unit tests.
 
+# A Publish message may carry a routing sink
+
+This concerns code that validates, decodes or receives classic Publish messages
+with `PublishValidator`, `UAttributesValidators::Publish`, `UMessage` protobuf or
+CloudEvent decoding, and code that matches the text of the error that a Publish
+sink produces.
+
+The uProtocol attributes specification lets a uStreamer set the sink of a Publish
+message to indicate to an underlying transport the authority of remote uEntities
+that have subscribed to the topic. The sink then has a non-empty authority name
+and the wildcard value in all its other fields.
+
+Changed:
+
+* `PublishValidator::validate_sink` accepts a Publish message without a sink, or
+  with a sink for which the new `up_rust_core::frame::header::is_publish_routing_sink`
+  returns `true`: a non-empty authority name that is not the wildcard `*`, and the
+  wildcard value in the entity type, entity instance, major version and resource
+  ID. Before, it refused every sink. A message with this sink passes `validate` and
+  the decoding and construction paths that call it.
+* Every other Publish sink is refused with the validation error text "The sink URI
+  of a publish message must have a non-empty, non-wildcard authority name and
+  wildcards in all other fields". It replaces "Attributes for a publish message
+  must not contain a sink URI". Refused forms include an empty authority, the
+  wildcard authority `*`, any concrete entity type, entity instance, major version
+  or resource ID, and a concrete destination.
+* `is_publish_routing_sink` is a new public function. It checks the form of a URI
+  only: it does not authenticate who set the sink, authorize a route to that
+  authority, check that an endpoint is available or guarantee delivery.
+  `PublishValidator` does not check who set the sink either.
+
+Unchanged: native frame metadata and native headers refuse every Publish sink. A
+Publish message with the routing sink therefore cannot be projected or converted
+to native frame metadata: `UAttributes::try_project_to_frame_metadata` and
+`try_project_umessage_to_frame_metadata` return
+`UFrameMetadataError::InvalidMetadata` with the text "publish frame must not have a
+sink", `ProtobufUMessageFrame::deserialize_frame` returns an error, and
+`ClassicCarriage` does not deliver such a message to an owned listener and reports
+no error for it, while a receive call through it that gets one returns an
+`InvalidArgument` error. `UMessageBuilder` offers no way to set a Publish sink.
+
 # Migrating from 0.9 to 0.10
 
 Version 0.9 provides the classic message API (`UMessage`, `UMessageBuilder`,
