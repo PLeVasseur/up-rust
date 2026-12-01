@@ -2394,6 +2394,139 @@ fn a_late_response_matches_no_call() {
     assert_eq!(rpc.client.response_counters().refused, 1);
 }
 
+// Oracle: the response frame taken off the bus carries the request's priority
+// (CS5 or CS6), which differs from the response route's CS4 fallback. Delivery
+// to the caller is not exercised: the frame is removed before the client reads it.
+#[test_case::test_case(UPriority::CS5; "cs5")]
+#[test_case::test_case(UPriority::CS6; "cs6")]
+fn a_response_carries_the_priority_of_its_request(priority: UPriority) {
+    let bus = InMemoryBus::new(8, 4096);
+    let (a, b) = (handoff(bus, 1), handoff(bus, 2));
+    let method = entity("door", 2).get_resource_uri(METHOD);
+    let client = RpcClient::<DoorState, DoorState>::on(&a, &entity("door", 1), method)
+        .wire(DoorWire)
+        .ttl(TTL)
+        .priority(priority)
+        .build()
+        .unwrap();
+    let server = RpcServer::<DoorState, DoorState>::on(&b, &entity("door", 2), METHOD)
+        .wire(DoorWire)
+        .build()
+        .unwrap();
+    let (client_rt, server_rt) = (a.enter_runtime().unwrap(), b.enter_runtime().unwrap());
+    let client = client.activate(&client_rt).unwrap();
+    let server = server.activate(&server_rt).unwrap();
+    let _call = client.invoke(&door(1, 0)).unwrap();
+    let request = server.try_recv().unwrap().expect("a request");
+    assert_eq!(request.received().header().priority, Some(priority));
+    request.respond(&door(2, 0)).unwrap();
+    let (metadata, payload) = bus.take_raw(1).expect("the response frame");
+    let info = DoorWire.describe();
+    let harness = EnvelopeHarness::new(
+        Envelope::UFrameFields,
+        info.wire_id,
+        info.payload_family,
+        info.identity,
+    );
+    let payload = payload.expect("a payload");
+    let (header, _) = harness
+        .parse(&metadata, PayloadBytes::one(&payload), &limits())
+        .expect("parse");
+    assert_eq!(header.kind, UMessageType::Response);
+    assert_eq!(header.priority, Some(priority));
+}
+
+// Oracle: a status-only failure response taken off the bus carries the request's
+// priority (CS5 or CS6) and failure status, without falling back to CS4.
+#[test_case::test_case(UPriority::CS5; "cs5")]
+#[test_case::test_case(UPriority::CS6; "cs6")]
+fn a_failure_response_carries_the_priority_of_its_request(priority: UPriority) {
+    let bus = InMemoryBus::new(8, 4096);
+    let (a, b) = (handoff(bus, 1), handoff(bus, 2));
+    let method = entity("door", 2).get_resource_uri(METHOD);
+    let client = RpcClient::<DoorState, DoorState>::on(&a, &entity("door", 1), method)
+        .wire(DoorWire)
+        .ttl(TTL)
+        .priority(priority)
+        .build()
+        .unwrap();
+    let server = RpcServer::<DoorState, DoorState>::on(&b, &entity("door", 2), METHOD)
+        .wire(DoorWire)
+        .build()
+        .unwrap();
+    let (client_rt, server_rt) = (a.enter_runtime().unwrap(), b.enter_runtime().unwrap());
+    let client = client.activate(&client_rt).unwrap();
+    let server = server.activate(&server_rt).unwrap();
+    let _call = client.invoke(&door(1, 0)).unwrap();
+    let request = server.try_recv().unwrap().expect("a request");
+    assert_eq!(request.received().header().priority, Some(priority));
+    request.respond_failure(UCode::Internal).unwrap();
+    let (metadata, payload) = bus.take_raw(1).expect("the failure response frame");
+    assert!(payload.is_none());
+    let info = DoorWire.describe();
+    let harness = EnvelopeHarness::new(
+        Envelope::UFrameFields,
+        info.wire_id,
+        info.payload_family,
+        info.identity,
+    );
+    let (header, _) = harness
+        .parse(&metadata, PayloadBytes::Absent, &limits())
+        .expect("parse");
+    assert_eq!(header.kind, UMessageType::Response);
+    assert_eq!(header.comm_status, Some(UCode::Internal));
+    assert_eq!(header.priority, Some(priority));
+}
+
+// Oracle: an in-place native response taken off the lending bus carries the
+// request's priority (CS5 or CS6), rather than the response route's CS4 fallback.
+#[test_case::test_case(UPriority::CS5; "cs5")]
+#[test_case::test_case(UPriority::CS6; "cs6")]
+fn an_in_place_response_carries_the_priority_of_its_request(priority: UPriority) {
+    let bus = LendingBus::new();
+    let agreement = native_agreement();
+    let a = lending(bus, 1);
+    let b = lending(bus, 2);
+    let known = entity("door", 1).get_source_uri();
+    let method = entity("door", 2).get_resource_uri(METHOD);
+    let client = RpcClient::<NativeDoor, NativeDoor>::on(&a, &entity("door", 1), method)
+        .wire(NativeWire::new(agreement))
+        .ttl(TTL)
+        .priority(priority)
+        .build()
+        .unwrap();
+    let server = RpcServer::<NativeDoor, NativeDoor>::on(&b, &entity("door", 2), METHOD)
+        .wire(NativeWire::new(agreement))
+        .clients(std::slice::from_ref(&known))
+        .build()
+        .unwrap();
+    let (client_rt, server_rt) = (a.enter_runtime().unwrap(), b.enter_runtime().unwrap());
+    let client = client.activate(&client_rt).unwrap();
+    let server = server.activate(&server_rt).unwrap();
+    let _call = client
+        .invoke_in_place(|init| init.into_initializer().id(1).open(0).finish())
+        .unwrap();
+    let request = server.try_recv().unwrap().expect("a request");
+    assert_eq!(request.received().header().priority, Some(priority));
+    request
+        .respond_in_place(|init| init.into_initializer().id(2).open(0).finish())
+        .unwrap();
+    let (metadata, payload) = bus.take_raw(1).expect("the in-place response frame");
+    let payload = payload.expect("a payload");
+    let identity = agreement.resolve::<NativeDoor>().unwrap();
+    let harness = EnvelopeHarness::new(
+        Envelope::UFrameFields,
+        STABLE_CONTAINER_WIRE_ID,
+        STABLE_CONTAINER_PAYLOAD_FAMILY_ID,
+        identity,
+    );
+    let (header, _) = harness
+        .parse(&metadata, PayloadBytes::one(&payload), &limits())
+        .expect("parse");
+    assert_eq!(header.kind, UMessageType::Response);
+    assert_eq!(header.priority, Some(priority));
+}
+
 #[test]
 fn a_response_must_match_the_full_key_to_complete_a_call() {
     let rpc = rpc(&[], TTL);

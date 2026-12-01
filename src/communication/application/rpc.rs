@@ -851,3 +851,185 @@ impl std::fmt::Debug for SerializedRpcServer {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        DecodePayload, EncodePayload, InMemoryOwnedTransport, OverflowPolicy, PayloadCodecIdentity,
+        PayloadEncoding, PayloadLayout, RegistrationConfig, StaticUriProvider, UCode, UEntityId,
+        UOwnedTransport, UOwnedTransportImpl, UPriority, WireIdentity,
+    };
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct RawU32;
+
+    impl PayloadCodecIdentity for RawU32 {
+        fn name() -> &'static str {
+            "rpc-priority-test-u32"
+        }
+
+        fn encoding() -> PayloadEncoding {
+            PayloadEncoding::RAW
+        }
+    }
+
+    impl EncodePayload<u32> for RawU32 {
+        fn payload_layout(_: &u32) -> Result<PayloadLayout, UWireError> {
+            PayloadLayout::new(4, 1)
+        }
+
+        fn encode_payload(value: &u32, dst: &mut [u8]) -> Result<(), UWireError> {
+            dst.get_mut(..4)
+                .ok_or_else(|| UWireError::invalid_payload("short u32 buffer"))?
+                .copy_from_slice(&value.to_be_bytes());
+            Ok(())
+        }
+    }
+
+    impl<'a> DecodePayload<'a, u32> for RawU32 {
+        fn decode_payload(src: &'a [u8]) -> Result<u32, UWireError> {
+            let bytes: [u8; 4] = src
+                .try_into()
+                .map_err(|_| UWireError::invalid_payload("u32 payload length"))?;
+            Ok(u32::from_be_bytes(bytes))
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingTransport {
+        inner: InMemoryOwnedTransport,
+        sent: Mutex<Vec<UOwnedFrame>>,
+    }
+
+    #[async_trait::async_trait]
+    impl UOwnedTransportImpl for RecordingTransport {
+        fn admit_payload_contract(
+            &self,
+            identity: PayloadIdentity,
+            family: Option<WireIdentity>,
+        ) -> Result<(), UWireError> {
+            UOwnedTransport::admit_payload_contract(&self.inner, identity, family)
+        }
+
+        async fn send_validated_owned(&self, frame: UOwnedFrame) -> Result<(), UStatus> {
+            lock(&self.sent).push(frame.clone());
+            self.inner.send_owned(frame).await
+        }
+
+        async fn attach_validated_owned_listener(
+            &self,
+            source: &UUri,
+            sink: Option<&UUri>,
+            listener: Arc<dyn UOwnedListener>,
+        ) -> Result<OwnedAttachment, UStatus> {
+            self.inner
+                .attach_owned_listener(source, sink, listener)
+                .await
+        }
+    }
+
+    struct EchoOrFail;
+
+    impl RequestHandler<u32> for EchoOrFail {
+        type Reply = u32;
+
+        async fn handle<D: Delivery<u32>>(&mut self, request: D) -> Result<u32, UCode> {
+            let value = *request.payload().map_err(|_| UCode::InvalidArgument)?;
+            if value == 0 {
+                Err(UCode::Internal)
+            } else {
+                Ok(value + 1)
+            }
+        }
+    }
+
+    // Oracle: the serialized application RpcServer sends both success and
+    // failure responses with the priority of the request it answers (CS5/CS6),
+    // observed directly on the recorded outbound response frames.
+    #[test_case::test_case(UPriority::CS5; "cs5")]
+    #[test_case::test_case(UPriority::CS6; "cs6")]
+    #[tokio::test]
+    async fn serialized_rpc_server_response_carries_the_priority_of_its_request(
+        priority: UPriority,
+    ) {
+        let transport = Arc::new(RecordingTransport::default());
+        let server_uri = Arc::new(
+            StaticUriProvider::for_entity("vehicle", UEntityId::first_instance(0x0042), 1).unwrap(),
+        );
+        let client_uri = Arc::new(
+            StaticUriProvider::for_entity("vehicle", UEntityId::first_instance(0x0043), 1).unwrap(),
+        );
+        let reg = RegistrationConfig {
+            capacity: 4,
+            overflow: OverflowPolicy::DropNewest,
+        };
+        let server_dep = Deployment::new(
+            transport.clone(),
+            server_uri.clone(),
+            PayloadDecodeLimit::new(1024),
+            reg,
+            32,
+        )
+        .unwrap();
+        let client_dep = Deployment::new(
+            transport.clone(),
+            client_uri,
+            PayloadDecodeLimit::new(1024),
+            reg,
+            32,
+        )
+        .unwrap();
+        let mut server = server_dep
+            .rpc_server(
+                0x0001,
+                EchoOrFail,
+                |reply: u32| reply,
+                ServerOptions { max_clients: 2 },
+                Decoder::<u32>::from_schema_mapping::<RawU32>().unwrap(),
+                Encoder::<u32>::from_schema_mapping::<RawU32>().unwrap(),
+            )
+            .await
+            .unwrap();
+        let client: RpcClient<u32, u32> = client_dep
+            .rpc_client(
+                server_uri.get_resource_uri(0x0001),
+                RpcOptions {
+                    max_in_flight: 2,
+                    ttl: Duration::from_secs(2),
+                    max_token_len: 32,
+                    priority,
+                },
+                Encoder::from_schema_mapping::<RawU32>().unwrap(),
+                Decoder::from_schema_mapping::<RawU32>().unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let ok_reply = client.invoke(&41).await.unwrap().response().await.unwrap();
+        assert_eq!(*ok_reply.payload().unwrap(), 42);
+
+        let err_reply = client.invoke(&0).await.unwrap().response().await;
+        assert!(matches!(
+            err_reply,
+            Err(SerializedCallError::Status(UCode::Internal))
+        ));
+
+        client.close().unwrap();
+        server.stop().await.unwrap();
+
+        let sent = lock(&transport.sent);
+        let responses: Vec<_> = sent
+            .iter()
+            .filter(|frame| frame.metadata().kind() == UMessageType::Response)
+            .collect();
+        let [ok_frame, err_frame] = responses.as_slice() else {
+            panic!("expected two response frames, got {}", responses.len());
+        };
+        assert_eq!(ok_frame.metadata().priority(), Some(priority));
+        assert_eq!(ok_frame.metadata().comm_status(), None);
+        assert_eq!(err_frame.metadata().priority(), Some(priority));
+        assert_eq!(err_frame.metadata().comm_status(), Some(UCode::Internal));
+    }
+}

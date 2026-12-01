@@ -985,6 +985,44 @@ mod tests {
         assert_eq!(reply.payload().unwrap().value, 42);
     }
 
+    // Oracle: the reply header carries the request's priority (CS5 or CS6);
+    // the server's reply route is prepared with CS4.
+    #[test_case::test_case(UPriority::CS5; "cs5")]
+    #[test_case::test_case(UPriority::CS6; "cs6")]
+    #[tokio::test]
+    async fn an_rpc_reply_carries_the_priority_of_its_request(priority: UPriority) {
+        let (_core, sender, receiver) = setup();
+        let mut server = receiver
+            .rpc_server::<Value, Reply, _>(
+                0x42,
+                Responder,
+                RpcServerConfig {
+                    registration: config().registration,
+                    header: HeaderLimits::default(),
+                    max_clients: 1,
+                },
+            )
+            .await
+            .unwrap();
+        let client = sender
+            .rpc_client::<Value, Reply>(
+                receiver.uri_provider.get_resource_uri(0x42),
+                RpcClientConfig {
+                    max_in_flight: 1,
+                    ttl: Duration::from_secs(1),
+                    max_token_len: 2048,
+                    priority,
+                },
+            )
+            .await
+            .unwrap();
+        client.set_token("credential").unwrap();
+        let reply = client.call(fill).await.unwrap();
+        assert_eq!(reply.header().unwrap().priority, Some(priority));
+        drop((client, reply));
+        server.stop().await.unwrap();
+    }
+
     #[test_case::test_case(0; "response resource")]
     #[test_case::test_case(0x42; "RPC method resource")]
     #[test_case::test_case(0xFFFF; "wildcard resource")]
