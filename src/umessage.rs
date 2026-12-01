@@ -1238,4 +1238,138 @@ mod test {
                 if error.contains("without payload bytes")
         ));
     }
+
+    #[cfg(feature = "dispatcher-api")]
+    mod publish_routing_sink {
+        use super::*;
+        use test_case::test_case;
+
+        fn topic() -> UUri {
+            UUri::try_from_parts("vehicle", 0x0001_1000, 1, 0x8001).unwrap()
+        }
+
+        fn routing_sink(authority: &str) -> UUri {
+            UUri::try_from_parts(authority, 0xFFFF_FFFF, 0xFF, 0xFFFF).unwrap()
+        }
+
+        fn refusal_text(result: Result<UMessage, UMessageError>) -> String {
+            match result {
+                Err(UMessageError::AttributesValidationError(
+                    UAttributesError::ValidationError(text),
+                )) => text,
+                other => panic!("not a validation refusal: {other:?}"),
+            }
+        }
+
+        // Purpose: the routing sink is set, and every other attribute and the
+        // payload are kept.
+        // Oracle: the attributes equal the original ones with only the sink
+        // replaced, the payload is equal, and the message validates.
+        // Not established: any transport's use of the sink.
+        #[test]
+        fn sets_the_routing_sink_and_keeps_everything_else() {
+            let message = UMessageBuilder::publish(topic())
+                .with_priority(UPriority::CS2)
+                .with_ttl(100)
+                .build_with_payload("event", PayloadEncoding::TEXT)
+                .unwrap();
+            let routed = message
+                .clone()
+                .with_publish_routing_sink("vcu.othervin")
+                .unwrap();
+            let mut expected = message.attributes().clone();
+            expected.sink = Some(routing_sink("vcu.othervin"));
+            assert_eq!(routed.attributes(), &expected);
+            assert_eq!(routed.payload(), message.payload());
+            assert!(routed.validate().is_ok());
+        }
+
+        // Purpose: a later routing sink replaces an earlier one while keeping
+        // every other attribute and the payload unchanged.
+        // Oracle: the attributes equal the first routed message's attributes
+        // with only the sink replaced by the second authority, the payload is
+        // equal, and the message validates.
+        // Not established: any transport's use of the sink.
+        #[test]
+        fn replaces_a_routing_sink() {
+            let first = UMessageBuilder::publish(topic())
+                .with_priority(UPriority::CS3)
+                .with_ttl(250)
+                .build_with_payload("event", PayloadEncoding::TEXT)
+                .unwrap()
+                .with_publish_routing_sink("vcu.first")
+                .unwrap();
+            let second = first
+                .clone()
+                .with_publish_routing_sink("vcu.second")
+                .unwrap();
+            let mut expected = first.attributes().clone();
+            expected.sink = Some(routing_sink("vcu.second"));
+            assert_eq!(second.sink(), Some(&routing_sink("vcu.second")));
+            assert_eq!(second.attributes(), &expected);
+            assert_eq!(second.payload(), first.payload());
+            assert!(second.validate().is_ok());
+        }
+
+        fn request() -> UMessage {
+            let method = UUri::try_from_parts("vehicle", 0x0001_2000, 1, 0x1000).unwrap();
+            let reply_to = UUri::try_from_parts("vehicle", 0x0001_3000, 1, 0x0000).unwrap();
+            UMessageBuilder::request(method, reply_to, 5_000)
+                .build()
+                .unwrap()
+        }
+
+        fn notification() -> UMessage {
+            let destination = UUri::try_from_parts("cloud", 0x0001_10AB, 2, 0x0000).unwrap();
+            UMessageBuilder::notification(topic(), destination)
+                .build()
+                .unwrap()
+        }
+
+        fn response() -> UMessage {
+            UMessageBuilder::response_for_request(request().attributes())
+                .build()
+                .unwrap()
+        }
+
+        // Purpose: only a Publish message can carry a routing sink.
+        // Oracle: exact AttributesValidationError::ValidationError refusal text.
+        #[test_case(notification(); "notification")]
+        #[test_case(request(); "request")]
+        #[test_case(response(); "response")]
+        fn refuses_another_message_kind(message: UMessage) {
+            assert_eq!(
+                refusal_text(message.with_publish_routing_sink("vcu.othervin")),
+                "only a publish message can carry a routing sink"
+            );
+        }
+
+        // Purpose: the routing sink names one concrete, non-empty authority.
+        // Oracle: exact AttributesValidationError::ValidationError refusal text.
+        #[test_case(""; "empty authority")]
+        #[test_case("*"; "wildcard authority")]
+        fn refuses_an_empty_or_wildcard_authority(authority: &str) {
+            let message = UMessageBuilder::publish(topic()).build().unwrap();
+            assert_eq!(
+                refusal_text(message.with_publish_routing_sink(authority)),
+                "a routing sink must name a non-empty authority that is not the wildcard"
+            );
+        }
+
+        // Purpose: an authority that is not a valid authority name is refused
+        // with the URI error.
+        // Oracle: exact AttributesValidationError::ValidationError refusal text,
+        // built from the URI error for the same authority.
+        #[test]
+        fn refuses_an_invalid_authority_name() {
+            let authority = "a".repeat(129);
+            let message = UMessageBuilder::publish(topic()).build().unwrap();
+            let uri_error =
+                UUri::try_from_parts(&authority, 0xFFFF_FFFF, 0xFF, 0xFFFF).unwrap_err();
+            assert_eq!(
+                refusal_text(message.with_publish_routing_sink(&authority)),
+                format!("invalid routing sink authority: {uri_error}")
+            );
+        }
+    }
 }
