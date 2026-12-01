@@ -23,11 +23,11 @@ pub enum UPriority {
     CS1,
     /// Priority class CS2.
     CS2,
-    /// Priority class CS3.
+    /// Priority class CS3 (streaming of multimedia content).
     CS3,
-    /// Priority class CS4 (streaming).
+    /// Priority class CS4 (real-time interactive; RPC minimum/default).
     CS4,
-    /// Priority class CS5 (RPC default).
+    /// Priority class CS5 (signaling).
     CS5,
     /// Priority class CS6 (highest; network control).
     CS6,
