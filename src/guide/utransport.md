@@ -16,8 +16,8 @@ receive and listener methods return
 | Source | What it defines |
 | --- | --- |
 | [`UTransport`](crate::UTransport) | Rust method signatures and default behavior |
-| [L1 Transport Layer specification](https://github.com/eclipse-uprotocol/up-spec/blob/v1.6.0-alpha.7/up-l1/README.adoc) | Observable operation, validation, authorization, delivery, and error requirements |
-| [Zenoh](https://github.com/eclipse-uprotocol/up-spec/blob/v1.6.0-alpha.7/up-l1/zenoh.adoc) or [MQTT 5](https://github.com/eclipse-uprotocol/up-spec/blob/v1.6.0-alpha.7/up-l1/mqtt_5.adoc) binding | Mapping between uProtocol messages and the selected protocol |
+| L1 Transport Layer specification (`up-spec/up-l1/utransport.adoc`, with task map in `up-spec/up-l1/README.adoc`) | Observable operation, validation, authorization, delivery, and error requirements |
+| Zenoh (`up-spec/up-l1/bindings/zenoh.adoc`) or MQTT 5 (`up-spec/up-l1/bindings/mqtt_5.adoc`) binding | Mapping between uProtocol messages and the selected protocol |
 | SOME/IP service translation (`up-spec/up-l1/bindings/someip.adoc`, section "The SOME/IP service translation") | Translation between uProtocol messages and stock SOME/IP services (a service translation, not a `UTransport` binding; no translator implementation is included in this crate) |
 
 Use all three when implementing and testing a transport. This guide explains

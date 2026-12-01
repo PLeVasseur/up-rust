@@ -206,8 +206,8 @@ impl From<&UUri> for StaticUriProvider {
 ///
 /// Implementations contain the details for what should occur when a message is received.
 ///
-/// Please refer to the [uProtocol Transport Layer specification](https://github.com/eclipse-uprotocol/up-spec/blob/v1.6.0-alpha.7/up-l1/README.adoc)
-/// for details.
+/// Please refer to the `UListener` section of this repository's pinned
+/// `up-spec/up-l1/utransport.adoc` for details.
 // [impl->dsn~ulistener-declaration~1]
 /// *Role: implemented by applications to receive `UTransport`-family [`UMessage`](crate::UMessage)s; registered on a [`UTransport`](crate::UTransport) — see the trait map.*
 ///
@@ -234,8 +234,8 @@ pub trait UListener: Send + Sync {
 /// Implementations contain the details for connecting to the underlying transport technology and
 /// sending [`UMessage`]s using the configured technology.
 ///
-/// Please refer to the [uProtocol Transport Layer specification](https://github.com/eclipse-uprotocol/up-spec/blob/v1.6.0-alpha.7/up-l1/README.adoc)
-/// for details.
+/// Please refer to the `UTransport` section of this repository's pinned
+/// `up-spec/up-l1/utransport.adoc` for details.
 // [impl->dsn~utransport-declaration~1]
 /// Implemented by transports and called by applications, usually through the
 /// Communication Layer roles. See the [trait map](crate::guide::trait_map).
@@ -263,7 +263,8 @@ pub trait UTransport: Send + Sync {
     /// # Arguments
     ///
     /// * `message` - The message to send. The `type`, `source` and `sink` properties of the
-    ///   [UAttributes](https://github.com/eclipse-uprotocol/up-spec/blob/v1.6.0-alpha.7/basics/uattributes.adoc) contained
+    ///   [`UAttributes`](crate::UAttributes) (see this repository's pinned
+    ///   `up-spec/basics/uattributes.adoc`, including the Publish attributes rules) contained
     ///   in the message determine the addressing semantics.
     ///
     /// # Errors
@@ -307,7 +308,8 @@ pub trait UTransport: Send + Sync {
     /// Registers a listener to be called for messages.
     ///
     /// The listener will be invoked for each message that matches the given source and sink filter patterns
-    /// according to the rules defined by the [UUri specification](https://github.com/eclipse-uprotocol/up-spec/blob/v1.6.0-alpha.7/basics/uri.adoc).
+    /// according to the pattern-matching rules defined in this repository's pinned
+    /// `up-spec/basics/uri.adoc`.
     ///
     /// This default implementation returns an error with [`UCode::Unimplemented`].
     ///
