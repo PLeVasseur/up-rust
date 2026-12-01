@@ -48,7 +48,8 @@ pub struct RpcClientConfig {
     pub ttl: Duration,
     /// Reserved token capacity; zero disables token transmission.
     pub max_token_len: usize,
-    /// Request priority, at least CS4.
+    /// Request priority, at least CS4. A lower value refuses client creation
+    /// with [`SetupError::InvalidRoute`].
     pub priority: UPriority,
 }
 

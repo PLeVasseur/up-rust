@@ -3140,6 +3140,7 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
     }
 
     /// Sets this client's priority. The default is CS4, the lowest RPC class.
+    /// A value below CS4 is refused when the client is built.
     #[must_use]
     pub fn priority(mut self, priority: UPriority) -> Self {
         self.options.priority = Some(priority);
@@ -3193,7 +3194,8 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
     /// # Errors
     /// Refuses the route for capability, naming it. Refuses with
     /// [`StartupError::ClockUnavailable`] (`failure: None`) when the wall-clock
-    /// read that starts the request route's message IDs fails.
+    /// read that starts the request route's message IDs fails. Refuses an
+    /// explicit priority below CS4 with [`StartupError::InvalidConfig`].
     pub fn build<M: WireMode>(self) -> Result<RpcClientSetup<Req, Resp, M>, StartupError>
     where
         W: RpcRoleWire<Req, Resp, M>,
@@ -3213,7 +3215,8 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
     /// # Errors
     /// Refuses the route for capability, naming it. Refuses with
     /// [`StartupError::ClockUnavailable`] (`failure: None`) when the wall-clock
-    /// read that starts the request route's message IDs fails.
+    /// read that starts the request route's message IDs fails. Refuses an
+    /// explicit priority below CS4 with [`StartupError::InvalidConfig`].
     pub fn try_build<M: WireMode>(self) -> Result<RpcClientSetup<Req, Resp, M>, BuildRefused<Self>>
     where
         W: RpcRoleWire<Req, Resp, M>,
@@ -3245,6 +3248,19 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcClientBuilder<'a, Req, Resp, W> {
         });
         if let Some(error) = refusal {
             return Err(BuildRefused::returned(error, self));
+        }
+        // Each call sends the route's priority; a value below CS4 would refuse
+        // every call, so the route is refused before the wire is described or
+        // placed.
+        if self
+            .options
+            .priority
+            .is_some_and(|priority| priority < UPriority::CS4)
+        {
+            return Err(BuildRefused::returned(
+                StartupError::InvalidConfig("RPC request priority below CS4"),
+                self,
+            ));
         }
         let (req_info, resp_info) = match <W as RpcRoleWire<Req, Resp, M>>::__describe(&self.wire) {
             Ok(infos) => infos,

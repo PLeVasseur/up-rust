@@ -51,7 +51,9 @@ pub struct RouteDefinition {
     pub source: UUri,
     /// Optional sink address.
     pub sink: Option<UUri>,
-    /// Default priority; RPC routes require CS4 or higher.
+    /// Default priority. [`TxTemplate::route`] refuses a request or response
+    /// route without one, or with one below CS4, with
+    /// [`SetupError::InvalidRoute`]; no default is supplied.
     pub priority: Option<UPriority>,
     /// Fixed time to live; requests require a positive value.
     pub ttl: Option<Duration>,
@@ -607,6 +609,39 @@ mod tests {
             ttl: None,
             permission_level: None,
         }
+    }
+
+    fn request_definition(priority: Option<UPriority>) -> RouteDefinition {
+        RouteDefinition {
+            kind: UMessageType::Request,
+            source: UUri::try_from_wire_parts("client", 0x0001_0002, 1, 0).unwrap(),
+            sink: Some(UUri::try_from_wire_parts("sender", 0x0001_0001, 1, 1).unwrap()),
+            priority,
+            ttl: Some(Duration::from_secs(1)),
+            permission_level: None,
+        }
+    }
+
+    // Oracle: route preparation refuses the definition with the exact
+    // `InvalidRoute("metadata invariants")` error and supplies no CS4.
+    // The CS4 definition is the control showing the rest of it is valid.
+    #[test_case::test_case(None; "no priority")]
+    #[test_case::test_case(Some(UPriority::CS3); "priority below CS4")]
+    fn a_request_route_without_a_valid_priority_is_refused_at_preparation(
+        priority: Option<UPriority>,
+    ) {
+        let template = TxTemplate::<Value>::new(agreement()).unwrap();
+        assert!(template
+            .route(
+                core(),
+                request_definition(Some(UPriority::CS4)),
+                RouteConfig::default()
+            )
+            .is_ok());
+        assert!(matches!(
+            template.route(core(), request_definition(priority), RouteConfig::default()),
+            Err(SetupError::InvalidRoute("metadata invariants"))
+        ));
     }
 
     #[tokio::test]

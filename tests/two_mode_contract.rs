@@ -38,6 +38,7 @@ use up_rust::test_util::wires::{
     LITTLE_DOOR_ENCODING,
 };
 use up_rust::test_util::{EnvelopeHarness, TestClock};
+use up_rust::transport::{InputDisposition, SetupUsability, ValueGuarantee};
 use up_rust::two_mode::*;
 use up_rust::{
     HeaderLimits, NativeProfile, NativeProfileAgreement, PayloadEncoding, RxHeader,
@@ -2345,6 +2346,120 @@ fn a_call_completes_with_the_servers_response() {
         assert_eq!(reply.id, 42);
     }
     assert!(matches!(call.try_response(), Err(CallError::AlreadyTaken)));
+}
+
+// Oracle: `RpcClientBuilder::build` refuses an explicit priority below CS4 with
+// exact `StartupError::InvalidConfig("RPC request priority below CS4")`, while
+// omitted priority defaults to CS4 (observed on the sent request frame) and
+// explicit CS4/CS6 build cleanly.
+#[test_case::test_case(UPriority::CS0; "cs0")]
+#[test_case::test_case(UPriority::CS3; "cs3")]
+fn an_rpc_client_with_a_priority_below_cs4_is_refused_at_build(priority: UPriority) {
+    let bus = InMemoryBus::new(8, 4096);
+    let a = handoff(bus, 1);
+    let method = entity("door", 2).get_resource_uri(METHOD);
+    assert!(matches!(
+        RpcClient::<DoorState, DoorState>::on(&a, &entity("door", 1), method.clone())
+            .wire(DoorWire)
+            .ttl(TTL)
+            .priority(priority)
+            .build(),
+        Err(StartupError::InvalidConfig(
+            "RPC request priority below CS4"
+        ))
+    ));
+
+    // Positive controls: omitted priority defaults to CS4, and CS4/CS6 build.
+    let (c_default, s_default) = (handoff(bus, 1), handoff(bus, 2));
+    let client_default =
+        RpcClient::<DoorState, DoorState>::on(&c_default, &entity("door", 1), method.clone())
+            .wire(DoorWire)
+            .ttl(TTL)
+            .build()
+            .unwrap();
+    let server = RpcServer::<DoorState, DoorState>::on(&s_default, &entity("door", 2), METHOD)
+        .wire(DoorWire)
+        .build()
+        .unwrap();
+    let (client_rt, server_rt) = (
+        c_default.enter_runtime().unwrap(),
+        s_default.enter_runtime().unwrap(),
+    );
+    let client_default = client_default.activate(&client_rt).unwrap();
+    let server = server.activate(&server_rt).unwrap();
+    let _call = client_default.invoke(&door(1, 0)).unwrap();
+    let request = server.try_recv().unwrap().expect("a request");
+    assert_eq!(request.received().header().priority, Some(UPriority::CS4));
+
+    let c_valid = handoff(bus, 3);
+    assert!(
+        RpcClient::<DoorState, DoorState>::on(&c_valid, &entity("door", 3), method.clone())
+            .wire(DoorWire)
+            .ttl(TTL)
+            .priority(UPriority::CS4)
+            .build()
+            .is_ok()
+    );
+    let c_cs6 = handoff(bus, 4);
+    assert!(
+        RpcClient::<DoorState, DoorState>::on(&c_cs6, &entity("door", 4), method)
+            .wire(DoorWire)
+            .ttl(TTL)
+            .priority(UPriority::CS6)
+            .build()
+            .is_ok()
+    );
+}
+
+// Oracle: `RpcClientBuilder::try_build` refuses CS3 with the exact config error
+// before wire placement, returns the builder with a usable setup so correcting
+// priority to CS4 succeeds, and keeps earlier route-guarantee refusal precedence.
+#[test]
+fn an_rpc_client_refused_for_priority_below_cs4_returns_a_reusable_builder() {
+    let bus = InMemoryBus::new(8, 4096);
+    let setup = handoff(bus, 1);
+    let method = entity("door", 2).get_resource_uri(METHOD);
+
+    let refused = RpcClient::<DoorState, DoorState>::on(&setup, &entity("door", 1), method.clone())
+        .wire(DoorWire)
+        .ttl(TTL)
+        .priority(UPriority::CS3)
+        .try_build()
+        .expect_err("CS3 request priority is refused");
+    assert!(matches!(
+        refused.error(),
+        StartupError::InvalidConfig("RPC request priority below CS4")
+    ));
+    let disposition = refused.disposition();
+    assert_eq!(disposition.input, InputDisposition::Returned);
+    assert!(!disposition.binding_prepared);
+    assert!(!disposition.values_destroyed);
+    assert_eq!(disposition.setup, SetupUsability::Usable);
+
+    let recovered = refused.into_builder().expect("builder returned");
+    let built = recovered
+        .priority(UPriority::CS4)
+        .build()
+        .expect("corrected priority builds on the same setup");
+    let runtime = setup.enter_runtime().expect("setup remains usable");
+    let _client = built.activate(&runtime).expect("activate");
+
+    // Existing earlier refusal precedence: route guarantee check runs before priority.
+    let setup2 = handoff(bus, 2);
+    let precedence = RpcClient::<DoorState, DoorState>::on(&setup2, &entity("door", 2), method)
+        .wire(DoorWire)
+        .ttl(TTL)
+        .priority(UPriority::CS3)
+        .require_route_guarantee(ValueGuarantee::NoPanicDestruction)
+        .try_build()
+        .expect_err("route guarantee refusal takes precedence over priority");
+    assert!(matches!(
+        precedence.error(),
+        StartupError::RouteGuaranteeRefused { .. }
+    ));
+    assert_eq!(precedence.disposition().input, InputDisposition::Returned);
+    assert_eq!(precedence.disposition().setup, SetupUsability::Usable);
+    assert!(precedence.into_builder().is_some());
 }
 
 #[test]

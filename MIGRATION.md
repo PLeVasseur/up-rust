@@ -29,6 +29,16 @@ Callers constructing response messages directly through
 requires copying the request's priority (with `with_priority` or
 `UMessageBuilder::response_for_request`).
 
+# Two-mode RPC client setup refuses explicit priority below CS4
+
+`RpcClientBuilder::build` and `RpcClientBuilder::try_build` refuse an explicit
+priority below `UPriority::CS4` with
+`StartupError::InvalidConfig("RPC request priority below CS4")`, before
+describing or placing the wire and without consuming setup resources. On
+`try_build`, the refusal returns the builder and leaves the `TransportSetup`
+usable so a caller can set a priority of at least `CS4` and retry. Omitted
+priority keeps the existing `UPriority::CS4` default.
+
 # Native frames may carry the Publish routing sink
 
 This concerns code that builds, validates, encodes, decodes or converts native
