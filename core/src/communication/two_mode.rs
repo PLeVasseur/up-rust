@@ -2240,6 +2240,8 @@ where
 }
 
 /// A received request with its responder. Dropping it returns the request's slot.
+///
+/// A response sent through it carries the request's priority.
 pub struct Request<Req: 'static, Resp: 'static, M: WireMode = Encoded> {
     received: Received<Req, M>,
     server: ServerCore<Resp>,
@@ -2247,6 +2249,7 @@ pub struct Request<Req: 'static, Resp: 'static, M: WireMode = Encoded> {
     reqid: UUID,
     reply: ReplyToken,
     ttl: Option<Duration>,
+    priority: Option<UPriority>,
 }
 
 impl<Req: 'static, Resp: 'static, M: WireMode> fmt::Debug for Request<Req, Resp, M> {
@@ -2305,7 +2308,7 @@ impl<Req: 'static, Resp: 'static, M: WireMode> Request<Req, Resp, M> {
         MessageFields {
             id: None,
             reqid: Some(&self.reqid),
-            priority: None,
+            priority: self.priority,
             token: None,
             traceparent: None,
             comm_status: None,
@@ -2871,6 +2874,9 @@ impl<'a, Req: 'static, Resp: 'static, W> RpcServerBuilder<'a, Req, Resp, W> {
         };
         let enforce = !clients.is_empty();
         let mut response_options = response_options;
+        // A response sends its request's priority; this route value is used
+        // only if a request carried none, and the route also needs a valid
+        // priority at setup.
         if response_options.priority.is_none() {
             response_options.priority = Some(UPriority::CS4);
         }
@@ -2975,6 +2981,7 @@ impl<Req: Send + Sync + 'static, Resp: 'static, M: WireMode> RpcServer<Req, Resp
             reqid: header.id.clone(),
             reply,
             ttl: header.ttl,
+            priority: header.priority,
         }))
     }
 

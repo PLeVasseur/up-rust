@@ -277,7 +277,11 @@ impl UMessageBuilder<InitialBuilderState> {
     /// A response message is used to send the outcome of processing a request message
     /// to the original sender of the request message.
     ///
-    /// The builder will be initialized with [`UPriority::CS4`].
+    /// The builder will be initialized with [`UPriority::CS4`]. That value is the
+    /// request's priority only for a request with `CS4`; callers answering another
+    /// request must copy its priority with [`UMessageBuilder::with_priority`], or
+    /// use [`UMessageBuilder::response_for_request`], which copies the request's
+    /// priority.
     ///
     /// # Arguments
     ///
@@ -340,7 +344,8 @@ impl UMessageBuilder<InitialBuilderState> {
     /// A response message is used to send the outcome of processing a request message
     /// to the original sender of the request message.
     ///
-    /// The builder will be initialized with values from the given request attributes.
+    /// The builder will be initialized with values from the given request attributes,
+    /// its priority included.
     ///
     /// # Arguments
     ///
@@ -363,10 +368,10 @@ impl UMessageBuilder<InitialBuilderState> {
     /// let request_message_id = UUID::build();
     /// let request_message = UMessageBuilder::request(method_to_invoke.clone(), reply_to_address.clone(), 5000)
     ///                           .with_message_id(request_message_id.clone()) // normally not needed, used only for asserts below
+    ///                           .with_priority(UPriority::CS5)
     ///                           .build_with_payload("lock", PayloadEncoding::TEXT)?;
     ///
     /// let response_message = UMessageBuilder::response_for_request(request_message.attributes())
-    ///                           .with_priority(UPriority::CS5)
     ///                           .build()?;
     /// assert_eq!(response_message.type_(), UMessageType::Response);
     /// assert_eq!(response_message.priority_unchecked(), UPriority::CS5);

@@ -166,7 +166,9 @@ impl UFrameMetadata {
     /// Starts building metadata for an RPC response frame from `invoked_method`
     /// to `reply_to`, correlated to the request with id `request_id`.
     ///
-    /// Response frames default to [`UPriority::CS4`].
+    /// Response frames default to [`UPriority::CS4`], which is the request's
+    /// priority only for a request with `CS4`; callers answering another
+    /// request must copy its priority with [`UFrameMetadataBuilder::with_priority`].
     #[must_use]
     pub fn response(
         invoked_method: UUri,

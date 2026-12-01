@@ -14,6 +14,21 @@ Existing `Event::publisher` and `Deployment::publisher` factories return
 heap-free migrations. Native ownership may legitimately use a separate family.
 Neither this rename nor source line counts establish application acceptance.
 
+# Two-mode RPC server responses carry the request priority
+
+A two-mode `RpcServer` sends each response—from `Request::respond`,
+`Request::respond_failure`, or `Request::respond_in_place`—with the priority of
+the request it answers, rather than always sending the response route's `CS4`
+default. `up-rust-tokio` adapts `up_rust::two_mode::RpcServer` and yields
+`up_rust::two_mode::Request` directly, so async servers using `up-rust-tokio`
+inherit this behavior.
+
+Callers constructing response messages directly through
+`UMessageBuilder::response` or `UFrameMetadata::response` keep the existing
+`CS4` initial value and `with_priority` setter; answering a request above `CS4`
+requires copying the request's priority (with `with_priority` or
+`UMessageBuilder::response_for_request`).
+
 # Native frames may carry the Publish routing sink
 
 This concerns code that builds, validates, encodes, decodes or converts native
