@@ -104,9 +104,11 @@ instance, major version, and resource ID fields.
   form only; it does not authenticate which entity set the sink, authorize a
   route, verify endpoint availability, or guarantee delivery.
   [`UMessageBuilder`](crate::UMessageBuilder) provides no setter for a Publish
-  sink. In Rust crates generally, Cargo features express intended API audience
-  only: because Cargo unifies features across a dependency graph, a Cargo
-  feature gate is never access control or caller-role authentication.
+  sink. Dispatchers can set a routing sink on an existing Publish message with
+  `UMessage::with_publish_routing_sink` behind the default-off `dispatcher-api`
+  feature; because Cargo unifies features across a dependency graph, a Cargo
+  feature gate expresses intended API audience only and is never access control
+  or caller-role authentication.
 * **Current crate status:** no transport or SOME/IP translator implementation
   that consumes Publish routing sinks is included in this crate.
   `LocalTransport` is an in-process filter-matching transport with no

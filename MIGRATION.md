@@ -14,6 +14,35 @@ Existing `Event::publisher` and `Deployment::publisher` factories return
 heap-free migrations. Native ownership may legitimately use a separate family.
 Neither this rename nor source line counts establish application acceptance.
 
+# Dispatchers can set the routing sink of a Publish message
+
+Code that forwards Publish messages between devices as a dispatcher, such as a
+uStreamer, can opt into the default-off `dispatcher-api` Cargo feature to set a
+validated Publish routing sink on an existing `UMessage`.
+
+* `UMessage::with_publish_routing_sink(authority)` (feature `dispatcher-api`)
+  returns a Publish message with its sink set to `//authority/FFFF/FF/FFFF`,
+  replacing any routing sink that it carries, and keeps every other attribute
+  and the payload. It refuses another message kind, and an empty, wildcard, or
+  invalid authority, with `UMessageError::AttributesValidationError`, consuming
+  the message on error.
+* It checks the message kind and the form of the sink only. It does not
+  establish that the caller is a dispatcher or may route the message, that
+  subscribers exist at `authority` or can be reached, or that any transport will
+  deliver the message.
+* `dispatcher-api` is off by default and expresses intended API audience only.
+  Because Cargo unifies features across a build, enabling it in any dependency
+  makes the method available build-wide; the feature is neither access control
+  nor caller-role authentication.
+
+Unchanged: `UMessageBuilder::publish` sets no sink; `TxTemplate::route` refuses
+a Publish `RouteDefinition` whose `sink` is present with
+`SetupError::InvalidRoute("publish route sink")`; and the local native Publish
+route refuses a received frame with a sink with
+`LocalError::Refused("native route/type identity mismatch")`. How a transport
+uses a Publish routing sink, or whether it refuses a message that carries one,
+is stated by that transport.
+
 # Two-mode RPC server responses carry the request priority
 
 A two-mode `RpcServer` sends each response—from `Request::respond`,

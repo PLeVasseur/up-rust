@@ -164,6 +164,56 @@ impl UMessage {
         Ok(self)
     }
 
+    /// Returns this Publish message with its sink set to the routing sink for
+    /// `authority`, replacing any routing sink that it carries.
+    ///
+    /// *Role: called by a dispatcher, such as a uStreamer, that forwards a Publish
+    /// message towards subscribers of its topic at another authority.* The routing
+    /// sink names that authority and has the wildcard value in its entity type,
+    /// entity instance, major version and resource ID. Every other attribute and
+    /// the payload are kept. How a transport uses the sink is stated by that
+    /// transport.
+    ///
+    /// Available with the `dispatcher-api` feature. Cargo feature unification can
+    /// make it available to every crate in a build; the feature expresses intended
+    /// API audience only and is neither access control nor caller-role
+    /// authentication.
+    ///
+    /// This checks the message kind and the form of the sink only. It does not
+    /// establish that the caller is a dispatcher or may route the message, that
+    /// subscribers exist at `authority` or can be reached, or that any transport
+    /// will deliver the message.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UMessageError::AttributesValidationError`], and the message is
+    /// consumed, if the message is not a Publish message, or if `authority` is
+    /// empty, is the wildcard `*` or is not a valid authority name.
+    #[cfg(feature = "dispatcher-api")]
+    pub fn with_publish_routing_sink(mut self, authority: &str) -> Result<Self, UMessageError> {
+        if self.attributes.type_ != UMessageType::Publish {
+            return Err(UAttributesError::validation_error(
+                "only a publish message can carry a routing sink",
+            )
+            .into());
+        }
+        let sink =
+            <UUri as crate::prelude::UUriExt>::try_from_parts(authority, 0xFFFF_FFFF, 0xFF, 0xFFFF)
+                .map_err(|error| {
+                    UAttributesError::validation_error(format!(
+                        "invalid routing sink authority: {error}"
+                    ))
+                })?;
+        if !up_rust_core::frame::header::is_publish_routing_sink(&sink) {
+            return Err(UAttributesError::validation_error(
+                "a routing sink must name a non-empty authority that is not the wildcard",
+            )
+            .into());
+        }
+        self.attributes.sink = Some(sink);
+        Ok(self)
+    }
+
     /// Get this message's attributes.
     ///
     /// This function simply delegates to [`UAttributes::type_`].

@@ -78,6 +78,9 @@ zero-copy-transport = ["dep:up-rust-macros", "native-identity", "selected-wire-t
 native-inventory = ["zero-copy-transport", "dep:inventory"]
 # Communication Layer traits, independently of their default implementations.
 communication-api = []
+# Operations for dispatchers, such as a uStreamer, that set routing attributes on
+# messages that other uEntities produced.
+dispatcher-api = []
 # Primary typed roles; native loan capability remains an explicit additional feature.
 typed-communication = ["selected-wire-user-api", "communication-api", "owned-frame-transport", "transport-implementer-api", "usubscription", "tokio/macros"]
 up-l2-notifier = ["communication-api"]
