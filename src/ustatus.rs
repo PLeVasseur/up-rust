@@ -478,4 +478,306 @@ mod tests {
             assert_eq!(ustatus.is_success(), *code == UCode::Ok);
         }
     }
+
+    #[cfg(feature = "up-core-api")]
+    mod proto_serialization_tests {
+        //! Direction-isolated unit tests for `UStatus` protobuf encoding, decoding,
+        //! and refusal paths under `up-core-api`.
+        //!
+        //! Decoding/encoding through the generated protobuf types isolates the SDK
+        //! adapter direction rather than providing an independent external codec
+        //! oracle. Structured field assertions are used instead of comparing
+        //! non-canonical serialized wire bytes as the sole oracle.
+
+        use protobuf::{
+            well_known_types::{any::Any, wrappers::StringValue},
+            EnumOrUnknown, Message,
+        };
+
+        use super::*;
+        use crate::{
+            up_core_api::{ucode::UCode as UCodeProto, ustatus::UStatus as UStatusProto},
+            ProtobufMappable,
+        };
+
+        const UNDEFINED_UCODE_VALUE: i32 = 17;
+
+        fn hand_built_proto_with_details(
+            code: EnumOrUnknown<UCodeProto>,
+            msg: &str,
+        ) -> UStatusProto {
+            UStatusProto {
+                code,
+                message: Some(msg.to_string()),
+                details: vec![
+                    Any {
+                        type_url: "type.googleapis.com/example.FirstDetail".to_string(),
+                        value: vec![0x0a, 0x05, b'f', b'i', b'r', b's', b't'],
+                        ..Default::default()
+                    },
+                    Any {
+                        type_url: "type.googleapis.com/example.SecondDetail".to_string(),
+                        value: vec![0x12, 0x06, b's', b'e', b'c', b'o', b'n', b'd'],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }
+        }
+
+        // Purpose: verify plain protobuf encoding of UStatus preserves code, message,
+        // and ordered multi-entry details without invoking the SDK reader.
+        // Oracle: decode bytes only with generated UStatusProto::parse_from_bytes and
+        // assert exact code, message, detail count, order, type_url, and payload bytes.
+        // Not established: interoperability with an independent external protobuf
+        // codec or canonical wire-byte determinism.
+        #[test]
+        fn write_to_protobuf_bytes_preserves_code_message_and_ordered_details() {
+            let status = UStatus::new(
+                UCode::FailedPrecondition,
+                Some("precondition violated"),
+                Some(vec![
+                    UAny::new(
+                        "type.googleapis.com/example.FirstDetail".to_string(),
+                        vec![0x0a, 0x05, b'f', b'i', b'r', b's', b't'],
+                    ),
+                    UAny::new(
+                        "type.googleapis.com/example.SecondDetail".to_string(),
+                        vec![0x12, 0x06, b's', b'e', b'c', b'o', b'n', b'd'],
+                    ),
+                ]),
+            );
+
+            let bytes = status
+                .write_to_protobuf_bytes()
+                .expect("write_to_protobuf_bytes should succeed");
+            let decoded = UStatusProto::parse_from_bytes(&bytes)
+                .expect("generated UStatus proto should parse written bytes");
+
+            assert_eq!(
+                decoded.code.enum_value(),
+                Ok(UCodeProto::FAILED_PRECONDITION)
+            );
+            assert_eq!(decoded.message.as_deref(), Some("precondition violated"));
+            let [first, second] = decoded.details.as_slice() else {
+                panic!("expected 2 details, got {}", decoded.details.len());
+            };
+            assert_eq!(first.type_url, "type.googleapis.com/example.FirstDetail");
+            assert_eq!(
+                first.value.as_slice(),
+                &[0x0a, 0x05, b'f', b'i', b'r', b's', b't']
+            );
+            assert_eq!(second.type_url, "type.googleapis.com/example.SecondDetail");
+            assert_eq!(
+                second.value.as_slice(),
+                &[0x12, 0x06, b's', b'e', b'c', b'o', b'n', b'd']
+            );
+        }
+
+        // Purpose: verify Any-packed protobuf encoding of UStatus wraps the message
+        // under uprotocol.v1.UStatus and preserves code, message, and ordered details
+        // without invoking the SDK reader.
+        // Oracle: decode bytes only with generated Any::parse_from_bytes, assert the
+        // Any type_url names uprotocol.v1.UStatus, unpack as UStatusProto, and assert
+        // exact code, message, detail count, order, type_url, and payload bytes.
+        // Not established: interoperability with an independent external protobuf
+        // codec or canonical wire-byte determinism.
+        #[test]
+        fn write_to_packed_protobuf_bytes_packs_ustatus_any_with_ordered_details() {
+            let status = UStatus::new(
+                UCode::InvalidArgument,
+                Some("invalid argument supplied"),
+                Some(vec![
+                    UAny::new(
+                        "type.googleapis.com/example.AlphaDetail".to_string(),
+                        vec![0x08, 0x01, 0x10, 0x02],
+                    ),
+                    UAny::new(
+                        "type.googleapis.com/example.BetaDetail".to_string(),
+                        vec![0x1a, 0x04, b'b', b'e', b't', b'a'],
+                    ),
+                ]),
+            );
+
+            let bytes = status
+                .write_to_packed_protobuf_bytes()
+                .expect("write_to_packed_protobuf_bytes should succeed");
+            let any =
+                Any::parse_from_bytes(&bytes).expect("generated Any should parse packed bytes");
+
+            assert_eq!(any.type_url, "type.googleapis.com/uprotocol.v1.UStatus");
+            let unpacked = any
+                .unpack::<UStatusProto>()
+                .expect("Any::unpack should not fail with a protobuf error")
+                .expect("Any should unpack as uprotocol.v1.UStatus");
+
+            assert_eq!(unpacked.code.enum_value(), Ok(UCodeProto::INVALID_ARGUMENT));
+            assert_eq!(
+                unpacked.message.as_deref(),
+                Some("invalid argument supplied")
+            );
+            let [first, second] = unpacked.details.as_slice() else {
+                panic!("expected 2 details, got {}", unpacked.details.len());
+            };
+            assert_eq!(first.type_url, "type.googleapis.com/example.AlphaDetail");
+            assert_eq!(first.value.as_slice(), &[0x08, 0x01, 0x10, 0x02]);
+            assert_eq!(second.type_url, "type.googleapis.com/example.BetaDetail");
+            assert_eq!(
+                second.value.as_slice(),
+                &[0x1a, 0x04, b'b', b'e', b't', b'a']
+            );
+        }
+
+        // Purpose: verify plain protobuf decoding of UStatus restores code, message,
+        // and ordered multi-entry details from hand-built protobuf input without
+        // invoking the SDK writer.
+        // Oracle: encode hand-built UStatusProto only with Message::write_to_bytes,
+        // decode via UStatus::parse_from_protobuf_bytes, and assert exact code,
+        // message, detail count, order, type_url, and payload bytes.
+        // Not established: interoperability with an independent external protobuf
+        // codec or malformed wire-framing handling beyond the generated parser.
+        #[test]
+        fn parse_from_protobuf_bytes_decodes_code_message_and_ordered_details() {
+            let proto = hand_built_proto_with_details(
+                UCodeProto::RESOURCE_EXHAUSTED.into(),
+                "resource quota exhausted",
+            );
+            let bytes = proto
+                .write_to_bytes()
+                .expect("generated UStatus proto should serialize");
+
+            let decoded = UStatus::parse_from_protobuf_bytes(&bytes)
+                .expect("parse_from_protobuf_bytes should decode valid bytes");
+
+            assert_eq!(decoded.code(), UCode::ResourceExhausted);
+            assert_eq!(decoded.message(), Some("resource quota exhausted"));
+            let [first, second] = decoded.details() else {
+                panic!("expected 2 details, got {}", decoded.details().len());
+            };
+            assert_eq!(first.type_url(), "type.googleapis.com/example.FirstDetail");
+            assert_eq!(first.value(), &[0x0a, 0x05, b'f', b'i', b'r', b's', b't']);
+            assert_eq!(
+                second.type_url(),
+                "type.googleapis.com/example.SecondDetail"
+            );
+            assert_eq!(
+                second.value(),
+                &[0x12, 0x06, b's', b'e', b'c', b'o', b'n', b'd']
+            );
+        }
+
+        // Purpose: verify Any-packed protobuf decoding of UStatus restores code,
+        // message, and ordered details from hand-built Any-packed input and refuses
+        // a packed message of a different protobuf type on the type-mismatch branch.
+        // Oracle: encode hand-built UStatusProto and StringValue via Any::pack and
+        // Message::write_to_bytes only; assert exact decoded fields for UStatus and
+        // exact SerializationError message "cannot unpack UStatus, type mismatch"
+        // for the wrong Any type.
+        // Not established: interoperability with an independent external protobuf
+        // codec or handling of truncated/corrupt Any wire payloads.
+        #[test]
+        fn parse_from_packed_protobuf_bytes_decodes_ustatus_and_refuses_wrong_any_type() {
+            let proto = hand_built_proto_with_details(
+                UCodeProto::PERMISSION_DENIED.into(),
+                "access denied for caller",
+            );
+            let packed_any =
+                Any::pack(&proto).expect("Any::pack should pack hand-built UStatusProto");
+            let packed_bytes = packed_any
+                .write_to_bytes()
+                .expect("generated Any should serialize packed UStatusProto");
+
+            let decoded = UStatus::parse_from_packed_protobuf_bytes(&packed_bytes)
+                .expect("parse_from_packed_protobuf_bytes should decode packed UStatus");
+
+            assert_eq!(decoded.code(), UCode::PermissionDenied);
+            assert_eq!(decoded.message(), Some("access denied for caller"));
+            let [first, second] = decoded.details() else {
+                panic!("expected 2 details, got {}", decoded.details().len());
+            };
+            assert_eq!(first.type_url(), "type.googleapis.com/example.FirstDetail");
+            assert_eq!(first.value(), &[0x0a, 0x05, b'f', b'i', b'r', b's', b't']);
+            assert_eq!(
+                second.type_url(),
+                "type.googleapis.com/example.SecondDetail"
+            );
+            assert_eq!(
+                second.value(),
+                &[0x12, 0x06, b's', b'e', b'c', b'o', b'n', b'd']
+            );
+
+            let wrong_payload = StringValue {
+                value: "not a UStatus".to_string(),
+                ..Default::default()
+            };
+            let wrong_any = Any::pack(&wrong_payload).expect("Any::pack should pack StringValue");
+            let wrong_bytes = wrong_any
+                .write_to_bytes()
+                .expect("generated Any should serialize packed StringValue");
+
+            let err = UStatus::parse_from_packed_protobuf_bytes(&wrong_bytes)
+                .expect_err("packed non-UStatus Any must be refused");
+            assert_eq!(err.to_string(), "cannot unpack UStatus, type mismatch");
+        }
+
+        // Purpose: verify TryFrom<UStatusProto> and plain parse_from_protobuf_bytes
+        // refuse an undefined UCode wire value instead of silently remapping it.
+        // Oracle: assert UCode::from_i32(17).is_none(), construct UStatusProto with
+        // EnumOrUnknown::from_i32(17), encode only with Message::write_to_bytes, and
+        // assert both paths return SerializationError "unsupported UCode 17".
+        // Not established: behavior for future spec revisions that define code 17 or
+        // encoding through an independent external protobuf codec.
+        #[test]
+        fn try_from_and_parse_from_protobuf_bytes_refuse_unknown_ucode() {
+            assert!(
+                UCode::from_i32(UNDEFINED_UCODE_VALUE).is_none(),
+                "wire value {UNDEFINED_UCODE_VALUE} must be undefined in UCode"
+            );
+
+            let proto = hand_built_proto_with_details(
+                EnumOrUnknown::from_i32(UNDEFINED_UCODE_VALUE),
+                "undefined status code",
+            );
+
+            let try_from_err = UStatus::try_from(proto.clone())
+                .expect_err("TryFrom<UStatusProto> must refuse unknown UCode");
+            assert_eq!(try_from_err.to_string(), "unsupported UCode 17");
+
+            let bytes = proto
+                .write_to_bytes()
+                .expect("generated UStatusProto with unknown enum value should serialize");
+            let parse_err = UStatus::parse_from_protobuf_bytes(&bytes)
+                .expect_err("parse_from_protobuf_bytes must refuse unknown UCode");
+            assert_eq!(parse_err.to_string(), "unsupported UCode 17");
+        }
+
+        // Purpose: verify Any-packed protobuf decoding refuses an undefined UCode
+        // wire value through the same unsupported-UCode error branch as plain read.
+        // Oracle: assert UCode::from_i32(17).is_none(), pack a hand-built UStatusProto
+        // carrying EnumOrUnknown::from_i32(17) via Any::pack and Message::write_to_bytes
+        // only, and assert SerializationError "unsupported UCode 17".
+        // Not established: behavior for future spec revisions that define code 17 or
+        // encoding through an independent external protobuf codec.
+        #[test]
+        fn parse_from_packed_protobuf_bytes_refuses_unknown_ucode() {
+            assert!(
+                UCode::from_i32(UNDEFINED_UCODE_VALUE).is_none(),
+                "wire value {UNDEFINED_UCODE_VALUE} must be undefined in UCode"
+            );
+
+            let proto = hand_built_proto_with_details(
+                EnumOrUnknown::from_i32(UNDEFINED_UCODE_VALUE),
+                "undefined packed status code",
+            );
+            let packed_any =
+                Any::pack(&proto).expect("Any::pack should pack UStatusProto with unknown UCode");
+            let packed_bytes = packed_any
+                .write_to_bytes()
+                .expect("generated Any should serialize packed UStatusProto");
+
+            let err = UStatus::parse_from_packed_protobuf_bytes(&packed_bytes)
+                .expect_err("parse_from_packed_protobuf_bytes must refuse unknown UCode");
+            assert_eq!(err.to_string(), "unsupported UCode 17");
+        }
+    }
 }
