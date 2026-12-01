@@ -37,10 +37,10 @@ pub const NATIVE_ENVELOPE_VERSION: u8 = 1;
 /// Size of the native whole-frame envelope's fixed header.
 pub const NATIVE_ENVELOPE_HEADER_LEN: usize = 20;
 
-/// A transport-defined envelope, for bindings whose profile is not built in.
+/// A transport-defined envelope, for bindings whose wire framing is not built in.
 ///
-/// SOME/IP's `uPF1` profile fits here: the binding supplies the profile's head
-/// layout, and the SDK writes the head and payload straight into a slot.
+/// A binding supplies the framing's head layout and parser here, and the SDK
+/// writes the head and payload straight into a slot.
 pub trait CustomEnvelope: Send + Sync + 'static {
     /// Name, for reports.
     fn name(&self) -> &'static str;
