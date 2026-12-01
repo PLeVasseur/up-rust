@@ -13,6 +13,8 @@
 
 /*!
 Provides an implementation of uProtocol's [Transport & Session Layer API](crate::UTransport) which can be used for connecting uEntities that are running in the same process.
+
+`LocalTransport` is an in-process fan-out with no authority-to-remote-endpoint routing contract. [`UTransport::send`] refuses any Publish message carrying a sink with [`UCode::Unimplemented`] (`"LocalTransport does not support a Publish routing sink"`) before dispatch, even when a registered listener's sink filter would match, while preserving Publish messages without a sink and all other message kinds and listener filters.
 */
 
 use std::{collections::HashSet, sync::Arc};
@@ -20,7 +22,8 @@ use std::{collections::HashSet, sync::Arc};
 use std::sync::RwLock;
 
 use crate::{
-    verify_filter_criteria, ComparableListener, UListener, UMessage, UStatus, UTransport, UUri,
+    verify_filter_criteria, ComparableListener, UCode, UListener, UMessage, UMessageType, UStatus,
+    UTransport, UUri,
 };
 
 #[derive(Clone, Eq, PartialEq, Hash)]
@@ -52,8 +55,13 @@ impl RegisteredListener {
 
 /// A [`UTransport`] that can be used to exchange messages within a single process.
 ///
-/// A message sent via [`UTransport::send`] will be dispatched to all registered listeners that
-/// match the message's source and sink filters on the current thread.
+/// `LocalTransport` is an in-process fan-out with no authority-to-remote-endpoint routing
+/// contract. A message sent via [`UTransport::send`] is dispatched to all registered listeners
+/// that match the message's source and sink filters on the current thread, except that any
+/// Publish message with a present sink is refused before dispatch with [`UCode::Unimplemented`]
+/// (`"LocalTransport does not support a Publish routing sink"`), even if a registered listener's
+/// sink filter would match. Ordinary Publish messages without a sink and all `Request`,
+/// `Response`, and `Notification` messages and listener filters remain supported.
 #[derive(Default)]
 pub struct LocalTransport {
     listeners: Arc<RwLock<HashSet<RegisteredListener>>>,
@@ -83,7 +91,20 @@ impl LocalTransport {
 
 #[async_trait::async_trait]
 impl UTransport for LocalTransport {
+    /// Dispatches `message` to all matching in-process listeners on the current thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UCode::Unimplemented`] with `"LocalTransport does not support a Publish routing sink"`
+    /// before dispatch if `message` is a [`UMessageType::Publish`] carrying any sink, even when a
+    /// registered listener's sink filter would match.
     async fn send(&self, message: UMessage) -> Result<(), UStatus> {
+        if message.type_() == UMessageType::Publish && message.sink().is_some() {
+            return Err(UStatus::fail_with_code(
+                UCode::Unimplemented,
+                "LocalTransport does not support a Publish routing sink",
+            ));
+        }
         self.dispatch(message).await;
         Ok(())
     }

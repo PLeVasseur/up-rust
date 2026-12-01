@@ -43,6 +43,23 @@ route refuses a received frame with a sink with
 uses a Publish routing sink, or whether it refuses a message that carries one,
 is stated by that transport.
 
+# LocalTransport refuses Publish messages carrying a sink
+
+`LocalTransport` (feature `util`) is an in-process fan-out transport with no
+authority-to-remote-endpoint routing contract. `LocalTransport::send` refuses
+any Publish message carrying a sink before dispatch with `UCode::Unimplemented`
+and exact message `"LocalTransport does not support a Publish routing sink"`,
+even when a registered listener's sink filter would match.
+
+* This deliberately ends previously possible in-process callback delivery of a
+  Publish carrying a sink to a registered listener whose sink filter matched.
+* `ClassicCarriage<LocalTransport>` propagates that returned send error to its
+  caller without counting it in `ClassicCarriageStats::rejected`.
+
+Unchanged: ordinary Publish messages without a sink, `Request`, `Response`, and
+`Notification` messages, and listener registration, unregistration, and filter
+matching behavior are unchanged.
+
 # Two-mode RPC server responses carry the request priority
 
 A two-mode `RpcServer` sends each response—from `Request::respond`,

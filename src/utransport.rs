@@ -256,7 +256,9 @@ pub trait UTransport: Send + Sync {
     /// and never falls back to fanning out to unselected authorities. A
     /// transport that does not support carrying or consuming a Publish routing
     /// sink must refuse the send observably (for example, with
-    /// [`UCode::Unimplemented`]) rather than silently stripping the sink.
+    /// [`UCode::Unimplemented`]) rather than silently stripping the sink. The
+    /// crate's in-process `LocalTransport` (feature `util`) refuses any Publish
+    /// message carrying a sink with [`UCode::Unimplemented`] before dispatch.
     /// Listener filtering rules are unchanged: an omitted sink filter matches
     /// only messages without a sink.
     ///

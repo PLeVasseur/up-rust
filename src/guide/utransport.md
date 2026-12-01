@@ -111,9 +111,11 @@ instance, major version, and resource ID fields.
   or caller-role authentication.
 * **Current crate status:** no transport or SOME/IP translator implementation
   that consumes Publish routing sinks is included in this crate.
-  `LocalTransport` is an in-process filter-matching transport with no
-  routing-sink consumption contract (it dispatches to registered listeners
-  whose source and sink filters match and returns `Ok(())`). On the native
+  `LocalTransport` is an in-process fan-out with no routing-sink consumption
+  contract and refuses any Publish message carrying a sink in `send` with
+  [`UCode::Unimplemented`](crate::UCode::Unimplemented)
+  (`"LocalTransport does not support a Publish routing sink"`) before dispatch,
+  even if a registered listener's sink filter matches. On the native
   path, native local Publish routes refuse frames with any sink and native
   producer route setup (`TxTemplate::route`) refuses Publish route definitions
   with a sink present.
