@@ -334,4 +334,232 @@ mod tests {
 
         assert_eq!(error.code(), UCode::InvalidArgument);
     }
+
+    mod publish_routing_sink_refusal {
+        use super::*;
+        use crate::prelude::*;
+        use crate::{UAttributes, UUID};
+
+        const EXPECTED_REFUSAL_MESSAGE: &str =
+            "LocalTransport does not support a Publish routing sink";
+
+        fn topic() -> UUri {
+            UUri::try_from_parts("my-vehicle", 0x0001_100D, 0x02, 0xa1b3).unwrap()
+        }
+
+        fn routing_sink(authority: &str) -> UUri {
+            UUri::try_from_parts(authority, 0xFFFF_FFFF, 0xFF, 0xFFFF).unwrap()
+        }
+
+        fn publish_with_routing_sink(authority: &str) -> UMessage {
+            let attributes = UAttributes {
+                commstatus: None,
+                id: UUID::build(),
+                payload_encoding_id: None,
+                permission_level: None,
+                priority: None,
+                reqid: None,
+                sink: Some(routing_sink(authority)),
+                source: topic(),
+                token: None,
+                traceparent: None,
+                ttl: None,
+                type_: UMessageType::Publish,
+            };
+            UMessage::new(attributes, None).expect("valid publish message with routing sink")
+        }
+
+        fn assert_unimplemented_routing_sink(error: UStatus) {
+            assert_eq!(error.code(), UCode::Unimplemented);
+            assert_eq!(error.message(), Some(EXPECTED_REFUSAL_MESSAGE));
+        }
+
+        // Purpose: LocalTransport refuses a Publish carrying a routing sink
+        // before dispatch even when registered listeners match the sink.
+        // Oracle: exact UCode::Unimplemented and message, and 0 callbacks on
+        // both exact-sink and wildcard-sink matching listeners.
+        // Not established: behavior of any non-local or consuming binding.
+        #[tokio::test]
+        async fn refuses_publish_with_routing_sink_without_invoking_matching_listeners() {
+            let transport = LocalTransport::default();
+            let sink = routing_sink("vcu.othervin");
+
+            let mut exact_sink_listener = MockUListener::new();
+            exact_sink_listener.expect_on_receive().times(0);
+            transport
+                .register_listener(&topic(), Some(&sink), Arc::new(exact_sink_listener))
+                .await
+                .unwrap();
+
+            let mut wildcard_sink_listener = MockUListener::new();
+            wildcard_sink_listener.expect_on_receive().times(0);
+            transport
+                .register_listener(
+                    &UUri::any(),
+                    Some(&UUri::any()),
+                    Arc::new(wildcard_sink_listener),
+                )
+                .await
+                .unwrap();
+
+            let error = transport
+                .send(publish_with_routing_sink("vcu.othervin"))
+                .await
+                .unwrap_err();
+            assert_unimplemented_routing_sink(error);
+        }
+
+        // Purpose: LocalTransport returns the same refusal when no listener
+        // matches the Publish routing sink (empty registry or omitted sink filter).
+        // Oracle: exact UCode::Unimplemented and message in both cases, and 0
+        // callbacks on an omitted-sink listener.
+        #[tokio::test]
+        async fn refuses_publish_with_routing_sink_without_matching_listener() {
+            let transport = LocalTransport::default();
+
+            let error_no_listeners = transport
+                .send(publish_with_routing_sink("vcu.othervin"))
+                .await
+                .unwrap_err();
+            assert_unimplemented_routing_sink(error_no_listeners);
+
+            let mut omitted_sink_listener = MockUListener::new();
+            omitted_sink_listener.expect_on_receive().times(0);
+            transport
+                .register_listener(&topic(), None, Arc::new(omitted_sink_listener))
+                .await
+                .unwrap();
+
+            let error_omitted_sink = transport
+                .send(publish_with_routing_sink("vcu.othervin"))
+                .await
+                .unwrap_err();
+            assert_unimplemented_routing_sink(error_omitted_sink);
+        }
+
+        // Purpose: ordinary Publish without a sink continues to deliver to a
+        // matching omitted-sink listener and returns Ok(()).
+        // Oracle: send returns Ok(()) and the listener receives exactly 1 callback.
+        #[tokio::test]
+        async fn delivers_ordinary_publish_without_sink() {
+            let transport = LocalTransport::default();
+            let mut listener = MockUListener::new();
+            listener.expect_on_receive().once().return_const(());
+
+            transport
+                .register_listener(&topic(), None, Arc::new(listener))
+                .await
+                .unwrap();
+
+            let result = transport
+                .send(UMessageBuilder::publish(topic()).build().unwrap())
+                .await;
+            assert!(result.is_ok());
+        }
+
+        // Purpose: Request, Response, and Notification delivery and sink-filter
+        // matching remain unaffected by the Publish routing-sink refusal.
+        // Oracle: each kind returns Ok(()), invokes its matching sink-filter
+        // listener exactly once, and invokes mismatched-sink and omitted-sink
+        // listeners 0 times.
+        #[tokio::test]
+        async fn preserves_request_response_and_notification_filtering() {
+            let transport = LocalTransport::default();
+
+            let mut omitted_sink_wildcard = MockUListener::new();
+            omitted_sink_wildcard.expect_on_receive().times(0);
+            transport
+                .register_listener(&UUri::any(), None, Arc::new(omitted_sink_wildcard))
+                .await
+                .unwrap();
+
+            // Notification
+            let notify_dest = UUri::try_from_parts("my-vehicle", 0x0001_2000, 1, 0x0000).unwrap();
+            let other_dest = UUri::try_from_parts("my-vehicle", 0x0001_2001, 1, 0x0000).unwrap();
+            let mut notify_match = MockUListener::new();
+            notify_match.expect_on_receive().once().return_const(());
+            let mut notify_mismatch = MockUListener::new();
+            notify_mismatch.expect_on_receive().times(0);
+            transport
+                .register_listener(&topic(), Some(&notify_dest), Arc::new(notify_match))
+                .await
+                .unwrap();
+            transport
+                .register_listener(&topic(), Some(&other_dest), Arc::new(notify_mismatch))
+                .await
+                .unwrap();
+            let notification = UMessageBuilder::notification(topic(), notify_dest.clone())
+                .build()
+                .unwrap();
+            assert!(transport.send(notification).await.is_ok());
+
+            // Request
+            let method = UUri::try_from_parts("my-vehicle", 0x0001_3000, 1, 0x1000).unwrap();
+            let other_method = UUri::try_from_parts("my-vehicle", 0x0001_3000, 1, 0x1001).unwrap();
+            let reply_to = UUri::try_from_parts("my-vehicle", 0x0001_4000, 1, 0x0000).unwrap();
+            let other_reply_to =
+                UUri::try_from_parts("my-vehicle", 0x0001_4001, 1, 0x0000).unwrap();
+
+            let mut req_match = MockUListener::new();
+            req_match.expect_on_receive().once().return_const(());
+            let mut req_mismatch = MockUListener::new();
+            req_mismatch.expect_on_receive().times(0);
+            transport
+                .register_listener(&reply_to, Some(&method), Arc::new(req_match))
+                .await
+                .unwrap();
+            transport
+                .register_listener(&reply_to, Some(&other_method), Arc::new(req_mismatch))
+                .await
+                .unwrap();
+            let request = UMessageBuilder::request(method.clone(), reply_to.clone(), 5_000)
+                .build()
+                .unwrap();
+            assert!(transport.send(request.clone()).await.is_ok());
+
+            // Response
+            let mut resp_match = MockUListener::new();
+            resp_match.expect_on_receive().once().return_const(());
+            let mut resp_mismatch = MockUListener::new();
+            resp_mismatch.expect_on_receive().times(0);
+            transport
+                .register_listener(&method, Some(&reply_to), Arc::new(resp_match))
+                .await
+                .unwrap();
+            transport
+                .register_listener(&method, Some(&other_reply_to), Arc::new(resp_mismatch))
+                .await
+                .unwrap();
+            let response = UMessageBuilder::response_for_request(request.attributes())
+                .build()
+                .unwrap();
+            assert!(transport.send(response).await.is_ok());
+        }
+
+        // Purpose: end-to-end check that a Publish message given a routing sink
+        // via UMessage::with_publish_routing_sink is refused by LocalTransport.
+        // Oracle: exact UCode::Unimplemented and message, and 0 callbacks on a
+        // matching sink-filter listener.
+        #[cfg(feature = "dispatcher-api")]
+        #[tokio::test]
+        async fn refuses_publish_routed_via_dispatcher_api() {
+            let transport = LocalTransport::default();
+            let sink = routing_sink("vcu.othervin");
+
+            let mut matching_listener = MockUListener::new();
+            matching_listener.expect_on_receive().times(0);
+            transport
+                .register_listener(&topic(), Some(&sink), Arc::new(matching_listener))
+                .await
+                .unwrap();
+
+            let routed = UMessageBuilder::publish(topic())
+                .build()
+                .unwrap()
+                .with_publish_routing_sink("vcu.othervin")
+                .unwrap();
+            let error = transport.send(routed).await.unwrap_err();
+            assert_unimplemented_routing_sink(error);
+        }
+    }
 }

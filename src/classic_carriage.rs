@@ -304,4 +304,37 @@ mod tests {
         assert_eq!(inner.sinks(), vec![Some(routing_sink())]);
         assert_eq!(stats.rejected.load(Ordering::Relaxed), 0);
     }
+
+    // Purpose: ClassicCarriage<LocalTransport>::send_owned propagates LocalTransport's
+    // Publish routing-sink refusal to its caller without also counting it as an
+    // asynchronous listener conversion rejection.
+    // Oracle: exact UCode::Unimplemented and message, 0 callbacks on an attached
+    // matching owned listener, and `stats().rejected == 0`.
+    #[cfg(feature = "util")]
+    #[tokio::test]
+    async fn send_owned_propagates_local_transport_routing_sink_refusal_without_counting_rejected()
+    {
+        let carriage =
+            ClassicCarriage::new(Arc::new(crate::local_transport::LocalTransport::default()));
+        let inner = Arc::new(RecordingOwnedListener::default());
+        let _attachment = carriage
+            .attach_validated_owned_listener(&UUri::any(), Some(&UUri::any()), inner.clone())
+            .await
+            .expect("attach matching owned listener");
+
+        let frame =
+            project(publish_with_routing_sink()).expect("publish with routing sink projects");
+        assert_eq!(frame.metadata().sink(), Some(&routing_sink()));
+
+        let error = crate::UOwnedTransport::send_owned(&carriage, frame)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), UCode::Unimplemented);
+        assert_eq!(
+            error.message(),
+            Some("LocalTransport does not support a Publish routing sink")
+        );
+        assert!(inner.sinks().is_empty());
+        assert_eq!(carriage.stats().rejected.load(Ordering::Relaxed), 0);
+    }
 }
