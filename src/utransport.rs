@@ -244,6 +244,22 @@ pub trait UListener: Send + Sync {
 pub trait UTransport: Send + Sync {
     /// Sends a message using this transport's message exchange mechanism.
     ///
+    /// # Publish routing sink
+    ///
+    /// A Publish message may carry a routing sink satisfying
+    /// [`up_rust_core::frame::header::is_publish_routing_sink`] (concrete
+    /// non-empty, non-wildcard authority; wildcards in all other fields).
+    /// Forwarding `UTransport` legs preserve the routing sink unchanged up to
+    /// egress hand-over. A consuming egress boundary uses the sink's authority
+    /// to select mapped subscriber endpoints, omits the sink on wires that do
+    /// not carry it, refuses an unmapped authority with [`UCode::OutOfRange`],
+    /// and never falls back to fanning out to unselected authorities. A
+    /// transport that does not support carrying or consuming a Publish routing
+    /// sink must refuse the send observably (for example, with
+    /// [`UCode::Unimplemented`]) rather than silently stripping the sink.
+    /// Listener filtering rules are unchanged: an omitted sink filter matches
+    /// only messages without a sink.
+    ///
     /// # Arguments
     ///
     /// * `message` - The message to send. The `type`, `source` and `sink` properties of the
@@ -252,7 +268,16 @@ pub trait UTransport: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if the message could not be sent.
+    /// Returns an error if the message could not be sent, including:
+    ///
+    /// * [`UCode::InvalidArgument`] if an invalid message reaches `send`;
+    /// * [`UCode::OutOfRange`] if a valid message falls outside the selected
+    ///   mapping's intrinsic domain (such as an unmapped Publish routing-sink
+    ///   authority in a consuming mapping);
+    /// * an observable refusal (for example, [`UCode::Unimplemented`]) if the
+    ///   transport does not support a Publish routing sink; or
+    /// * [`UCode::PermissionDenied`] when unauthorized sending is determined
+    ///   locally, or another [`UCode`] mapped from the underlying transport.
     async fn send(&self, message: UMessage) -> Result<(), UStatus>;
 
     /// Receives a message from the transport.

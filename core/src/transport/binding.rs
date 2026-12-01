@@ -232,6 +232,29 @@ pub struct OutgoingFrame<'a> {
     /// Source address.
     pub source: &'a UUri,
     /// Sink address.
+    ///
+    /// When `kind` is [`UMessageType::Publish`] and `sink` is `Some`, it holds
+    /// a Publish routing sink satisfying
+    /// [`crate::frame::header::is_publish_routing_sink`]. Generic metadata,
+    /// header, envelope, and carrier layers preserve it unchanged up to egress
+    /// hand-over.
+    ///
+    /// A consuming handoff binding reads `sink` at egress to select mapped
+    /// subscriber endpoints and never encodes it on a wire that omits it. It
+    /// refuses an unmapped authority with
+    /// [`HandoffFailure::before_send`] carrying
+    /// `SendRefusal::Failed { code: UCode::OutOfRange, .. }`, returns
+    /// `Ok(SendReport::exact(0, 0))` or `Ok(SendReport::unknown())` without
+    /// inventing receivers when a mapped authority has no subscribed selected
+    /// endpoints, and never falls back to fanning out to unselected
+    /// authorities. A binding that does not support carrying or consuming a
+    /// Publish routing sink must refuse the frame observably rather than
+    /// silently stripping `sink`.
+    ///
+    /// Current native limits: no consuming native binding is included in this
+    /// crate; native local Publish routes refuse frames with any sink, and
+    /// native producer route setup (`TxTemplate::route`) refuses Publish route
+    /// definitions with a sink present.
     pub sink: Option<&'a UUri>,
     /// Encoded metadata, or the head of a whole-frame envelope.
     pub metadata: &'a [u8],
@@ -638,6 +661,9 @@ pub trait HandoffRuntime: Send + Sync + 'static {
     }
 
     /// Hands one frame to the transport, copying only what it must.
+    ///
+    /// See [`OutgoingFrame::sink`] for Publish routing-sink handoff,
+    /// consuming-egress refusal, and unsupported-binding rules.
     ///
     /// # Errors
     /// [`SendRefusal::Busy`] means retry after [`RuntimePort::ready`].

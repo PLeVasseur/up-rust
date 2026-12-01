@@ -41,10 +41,12 @@ observe at the `UTransport` methods.
 ## Implement outbound send
 
 [`UTransport::send`](crate::UTransport::send) takes one complete `UMessage`.
-The implementation should:
+For a `UTransport` binding, the implementation should:
 
 1. preserve all attributes and the payload while encoding the selected
-   binding;
+   binding (including a Publish routing sink on a forwarding leg; see
+   [Publish routing sink](#publish-routing-sink) for consuming egress and
+   refusal rules);
 2. perform the protocol-specific send operation; and
 3. convert failures into an appropriate [`UStatus`](crate::UStatus).
 
@@ -68,11 +70,59 @@ acknowledgement while an in-process transport might complete after local
 dispatch. Document that checkpoint without claiming that a recipient received
 or processed the message.
 
+### Publish routing sink
+
+A Publish message normally omits `sink`, or it may carry a *Publish routing
+sink* whose form satisfies
+[`up_rust_core::frame::header::is_publish_routing_sink`]: a non-empty,
+non-wildcard authority name with wildcard values in the entity type, entity
+instance, major version, and resource ID fields.
+
+* **Forwarding legs:** generic message, metadata, header, and envelope
+  conversions, as well as forwarding `UTransport` legs that carry the sink,
+  preserve the routing sink unchanged up to the consuming egress boundary.
+* **Consuming egress:** a consuming egress path (such as a service translator
+  whose specification consumes the Publish routing sink) reads the sink's
+  authority to select mapped subscriber endpoints, does not carry the sink on
+  wires that omit it, refuses an authority with no declared mapping with
+  [`UCode::OutOfRange`](crate::UCode::OutOfRange), treats a mapped authority
+  whose selected endpoints are currently unsubscribed as no mapping refusal
+  (completing without sending), and never falls back to fanning out to
+  unselected authorities.
+* **Unsupported transports:** a transport that does not support carrying or
+  consuming a Publish routing sink must refuse the send observably (for
+  example, with [`UCode::Unimplemented`](crate::UCode::Unimplemented)) and
+  must never silently strip the sink.
+* **Listener filters and inbound reconstruction:** listener matching rules are
+  unchanged — an omitted sink filter (`None`) matches only messages without a
+  sink, so a Publish carrying a routing sink reaches only listeners whose sink
+  filter explicitly matches it. On inbound reconstruction, a service
+  translator reconstructs a Publish message with `sink` absent so listeners
+  registered with an omitted sink filter receive it.
+* **Validation and feature-gate limits:** URI and attribute validation checks
+  form only; it does not authenticate which entity set the sink, authorize a
+  route, verify endpoint availability, or guarantee delivery.
+  [`UMessageBuilder`](crate::UMessageBuilder) provides no setter for a Publish
+  sink. In Rust crates generally, Cargo features express intended API audience
+  only: because Cargo unifies features across a dependency graph, a Cargo
+  feature gate is never access control or caller-role authentication.
+* **Current crate status:** no transport or SOME/IP translator implementation
+  that consumes Publish routing sinks is included in this crate.
+  `LocalTransport` is an in-process filter-matching transport with no
+  routing-sink consumption contract (it dispatches to registered listeners
+  whose source and sink filters match and returns `Ok(())`). On the native
+  path, native local Publish routes refuse frames with any sink and native
+  producer route setup (`TxTemplate::route`) refuses Publish route definitions
+  with a sink present.
+
 ## Build one inbound path
 
 Decode each native protocol data unit according to the selected binding, rebuild
 the `UMessage`, and validate its attributes before exposing it through push or
-pull. Preserve the message metadata and payload during decoding.
+pull. Preserve the message metadata and payload during decoding. Where a service
+translator consumes a Publish routing sink on outbound egress, it reconstructs
+inbound Publish messages with no sink so listeners registered with an omitted
+sink filter receive them.
 
 For push, L1 requires invalid inbound data to be discarded. For pull, an
 inbound protocol data unit that cannot produce a valid matching `UMessage` is
@@ -280,7 +330,7 @@ These notable L1 outcomes are not an exhaustive list of native failures:
 
 | Method | Required outcome |
 | --- | --- |
-| `send` | `InvalidArgument` if an invalid message reaches the method; `PermissionDenied` is recommended when unauthorized sending can be determined locally |
+| `send` | `InvalidArgument` if an invalid message reaches the method; `OutOfRange` if a valid message falls outside the selected mapping's intrinsic domain (for example, an unmapped Publish routing-sink authority in a consuming mapping); observable refusal (for example, `Unimplemented`) when a transport does not support a Publish routing sink; `PermissionDenied` is recommended when unauthorized sending can be determined locally |
 | `receive` | `Unimplemented` when pull is unsupported; `NotFound` when no valid matching message is available |
 | `register_listener` | `Unimplemented` when push is unsupported; `InvalidArgument` for invalid filters; `ResourceExhausted` at a configured listener limit; `PermissionDenied` is recommended when unauthorized consumption can be determined locally |
 | `unregister_listener` | `Unimplemented` when push is unsupported; `InvalidArgument` for invalid filters; `NotFound` when the registration does not exist |
@@ -309,10 +359,14 @@ guarantees.
 For a minimal in-process push implementation, see
 [`LocalTransport`](https://docs.rs/up-rust/latest/up_rust/local_transport/struct.LocalTransport.html).
 For protocol-backed designs, the published
-[`up-transport-zenoh`](https://crates.io/crates/up-transport-zenoh),
-[`up-transport-mqtt5`](https://crates.io/crates/up-transport-mqtt5), and
-[`up-transport-vsomeip`](https://crates.io/crates/up-transport-vsomeip) crates
-show how concrete technologies implement the interface. Use them as design
-references; use L1 and the selected binding as the conformance authority.
+[`up-transport-zenoh`](https://crates.io/crates/up-transport-zenoh) and
+[`up-transport-mqtt5`](https://crates.io/crates/up-transport-mqtt5) crates
+show how concrete protocol bindings implement the interface. The external
+published
+[`up-transport-vsomeip`](https://crates.io/crates/up-transport-vsomeip) crate
+is an external SOME/IP reference only (it is not included in this crate, and
+the pinned SOME/IP chapter defines a service translation rather than a
+`UTransport` binding). Use these crates as design references; use L1 and the
+selected binding or service-translation chapter as the conformance authority.
 
 Return to the [guide](crate::guide).
