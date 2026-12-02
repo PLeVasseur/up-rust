@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from check_core_gates import cargo_artifact_libraries_and_dep_dirs
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -43,8 +45,8 @@ def main():
             libraries.extend(Path(name) for name in record['filenames'] if name.endswith('.rlib'))
     assert len(libraries) == 1, 'Cargo must identify the exact SDK library artifact'
     library = libraries[0]
-    dependency_dir = library.parent if library.parent.name == 'deps' else library.parent / 'deps'
-    assert dependency_dir.is_dir()
+    _, dependency_dirs = cargo_artifact_libraries_and_dep_dirs(build.stdout, target)
+    assert dependency_dirs and all(Path(path).is_dir() for path in dependency_dirs)
     fixture = ROOT / 'tests/ui/native_required_wire_without_agreement.rs'
     source = fixture.read_text()
     needle = 'const REQUIRES_NATIVE_AGREEMENT: bool = true;'
@@ -57,8 +59,10 @@ def main():
                        ('stable-control', ROOT / 'tests/ui/stable_container_with_agreement.rs')]:
         binary = output / name
         command = ['rustc', '+' + args.toolchain, '--edition=2021', '-Dwarnings', '--emit=link',
-                   '--extern', 'up_rust=' + str(library), '-L', 'dependency=' + str(dependency_dir),
-                   str(path), '-o', str(binary)]
+                   '--extern', 'up_rust=' + str(library)]
+        for dependency_dir in dependency_dirs:
+            command.extend(['-L', 'dependency=' + dependency_dir])
+        command.extend([str(path), '-o', str(binary)])
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
         (output / (name + '.stderr')).write_text(result.stderr)
         commands.append(dict(argv=command, exit_code=result.returncode, source_sha256=sha(path),
@@ -70,7 +74,8 @@ def main():
             assert result.returncode == 0, result.stderr
             subprocess.run([str(binary)], cwd=ROOT, check=True)
     receipt = dict(result='PASS_CONSTRUCTOR_CODEGEN_PROOF', toolchain=args.toolchain,
-                   sdk_library=str(library), sdk_library_sha256=sha(library), commands=commands,
+                   sdk_library=str(library), sdk_library_sha256=sha(library),
+                   dependency_dirs=dependency_dirs, commands=commands,
                     positive_control_sha256=sha(output / 'control'), positive_control_executed=True,
                     stable_control_sha256=sha(output / 'stable-control'), stable_control_executed=True)
     (output / 'RESULT.json').write_text(json.dumps(receipt, indent=2) + '\n')
