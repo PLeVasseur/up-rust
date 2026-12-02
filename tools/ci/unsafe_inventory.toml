@@ -26,27 +26,55 @@ test_paths = [
 [rows]
 binding-ffi = "A binding's own FFI or shared-memory code"
 carrier-slots = "Carrier ingress slots and `ParkedFrame`: one owner by index; a retained frame stays in its slot until the slot is released"
-envelope-writers = "Envelope writers (`as_uninit_mut`)"
+envelope-writers = "Envelope and encode-buffer writers (`as_uninit_mut` initialization-preserving views)"
+fixed-allocator = "`up-rust-alloc` `FixedStartupAllocator` (`Allocator` impl over permanent `StartupMemory`) and `try_box_in` (`ptr::write`, `Box::from_raw_in`)"
 header-writers = "`frame/header.rs` uninitialized writers"
 heap-guard = "`heap_guard`, `heap_guard::c_level`"
+mcu-startup = "`up-rust-mcu-startup` reset/interrupt/delivery/anchor `extern` bridges, interrupt-enable asm, and `entry!` `export_name`/`link_section` symbols"
+metadata-leaf = "`Leaf<T>` exclusion-gated metadata cells (`CallMetadata`, `PeerMetadata`, `Generator`, `CoherentDeadline`, `MonotonicGuard`) and `PeerMetadata::new_in` slice init"
 old-inline-dispatch = "Old path, no design row: `InlineFuture` inline erased-future storage for owned-frame and serialized dispatch"
 old-listener-admission = "Old path, no design row: `src/listener_admission.rs`, removed at design 8.2"
 old-zero-copy = "Old path, no design row: `src/zero_copy/{pool,pool_core,token,tx}.rs` slot pool, wipe-on-release and uninit TX buffers"
-platform = "Platform backends"
-prepared-tx = "`PreparedTxStorage`, `InitializedTx::from_initialized`"
-ready-queue = "`ReadyQueue` (`AtomicPtr`)"
-retained-frame = "`RetainedFrame` inline owner (`UnsafeCell` storage)"
+platform = "Platform backends (OS syscalls, pthread workers, TLS context, 128-bit atomic C shim, exclusion masks, MCU MMIO/service/wait, and platform test doubles)"
+prepared-tx = "`PreparedTxStorage`, `InitializedTx::from_initialized`, `InPlaceFrame::from_checked_fill`"
+ready-queue = "`ReadyQueue` and `QueueProtectionGuard` (protected descriptor banks, consumer reservations, unchecked bank/entry indexing)"
+retained-frame = "`RetainedFrame` and `LocalRetainedFrame` inline owners (`UnsafeCell` storage, `Ops` vtable, EventOnly `Claim` slot)"
 route-wake = "`RouteWake` in core: `Send`, `Sync`, and the hook transmute"
 running-cell = "Running-value cell for `RuntimePort`"
-slot-tables = "Slot tables, `Received<T>` deref, `SlotPool`, their `Send` and `Sync`"
+slot-tables = "Slot tables (`TypedInbound`, `CallTable`, `DecodedSlot`, `ByteRange`, `ByteSlots`, `SlotPool`, `IndexPool`, `FreeIndices`), `Received<T>`/`Reply` deref, their `Send`/`Sync`, and setup pool seeding"
 stable-payload = "`RxAdmission::check_frame`, `StablePayload`, `StablePayloadInit`, derives"
 startup-memory = "`StartupMemory` placement, `FixedVec`, `StaticSlots`' `Sync`"
-startup-region = "`StartupRegion`, `RegionHeader`, `Chain` `Sync`; `up-rust` `startup.rs` `set_len`"
+startup-region = "`StartupRegion`, `RegionHeader`, `FreshRegion`, `Chain` linked-region traversal and `Sync`"
 startup-slot = "`StartupSlot::zeroed`, `unsafe trait ZeroSlot`"
+static-atomic-pub = "Permanent `'static` `AtomicPtr` Release/Acquire publication reads (`DeadlineSlot::get`, `PublishedLifetimePolicy::get`)"
 transport-signal = "`TransportShared.signal` pointer read"
 truncate-payload = "`truncate_payload`"
 waker-cell = "`WakerCell` (`up-rust-tokio`)"
 writer = "`PayloadWriter::as_written`, `zeroed`"
+
+[[site]]
+file = "alloc/src/fixed.rs"
+item = "(file)"
+text = "unsafe impl Allocator for FixedStartupAllocator"
+reason = "row:fixed-allocator"
+
+[[site]]
+file = "alloc/src/fixed.rs"
+item = "impl Allocator for FixedStartupAllocator"
+text = "unsafe fn deallocate(&self, _pointer: NonNull<u8>, layout: Layout)"
+reason = "row:fixed-allocator"
+
+[[site]]
+file = "alloc/src/lib.rs"
+item = "try_box_in"
+text = "unsafe { Box::from_raw_in(pointer.as_ptr(), allocator) }"
+reason = "row:fixed-allocator"
+
+[[site]]
+file = "alloc/src/lib.rs"
+item = "try_box_in"
+text = "unsafe { pointer.as_ptr().write(value) }"
+reason = "row:fixed-allocator"
 
 [[site]]
 file = "benches/payload_contract.rs"
@@ -85,6 +113,192 @@ text = "unsafe { std::slice::from_raw_parts(frame.bytes.as_ptr().cast::<u8>(), f
 reason = "test-only: benchmark double: an in-memory PreparedTxStorage for the heap-cost comparison"
 
 [[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::g2_retained_response_peer_mismatch_drops_only_the_rejected_owner"
+text = "unsafe { Call::from_reserved(table, responses, responses.common.shared, index) }"
+reason = "test-only: RPC ownership regression adopts a raw CallTable::reserve index to test peer-mismatch, deferred cleanup, or reuse isolation"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::impl Frame for BoxOwner::payload"
+text = "unsafe { core::slice::from_raw_parts(core::ptr::from_ref(&*self.value).cast::<u8>(), 4) }"
+reason = "test-only: adversarial Box-owned test Frame exposes initialized transparent u32 Scalar bytes to test RPC ownership liveness"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::response_header"
+text = "unsafe { core::slice::from_raw_parts(prefix.as_ptr().cast::<u8>(), prefix_len) }"
+reason = "test-only: test header builder views initialized prefix or startup-memory header bytes after write_header_uninit"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::response_header"
+text = "unsafe { core::slice::from_raw_parts(target.as_ptr().cast::<u8>(), target.len()) }"
+reason = "test-only: test header builder views initialized prefix or startup-memory header bytes after write_header_uninit"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::rpc_abandoned_shared_delivery_leaves_cleanup_due_and_own_cleanup_finishes_once"
+text = "unsafe { Call::<Scalar, InPlace>::from_reserved(table, responses, responses.common.shared, next) }"
+reason = "test-only: the test reserved this slot itself and builds its one Call over it, as RpcClient::reserve does"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::rpc_abandoned_shared_delivery_leaves_cleanup_due_and_own_cleanup_finishes_once"
+text = "unsafe { Call::from_reserved(table, responses, responses.common.shared, index) }"
+reason = "test-only: the test reserved this slot itself and builds its one Call over it, as RpcClient::reserve does"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::rpc_calls_ended_inside_native_work_leave_cleanup_due_until_the_tables_next_operation"
+text = "unsafe { Call::<Scalar, InPlace>::from_reserved(table, responses, responses.common.shared, next) }"
+reason = "test-only: RPC ownership regression adopts a raw CallTable::reserve index to test peer-mismatch, deferred cleanup, or reuse isolation"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::rpc_calls_ended_inside_native_work_leave_cleanup_due_until_the_tables_next_operation"
+text = "unsafe { Call::<Scalar, InPlace>::from_reserved(table, responses, responses.common.shared, other) }"
+reason = "test-only: RPC ownership regression adopts a raw CallTable::reserve index to test peer-mismatch, deferred cleanup, or reuse isolation"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::rpc_calls_ended_inside_native_work_leave_cleanup_due_until_the_tables_next_operation"
+text = "unsafe { Call::from_reserved(table, responses, responses.common.shared, first) }"
+reason = "test-only: RPC ownership regression adopts a raw CallTable::reserve index to test peer-mismatch, deferred cleanup, or reuse isolation"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::rpc_calls_ended_inside_native_work_leave_cleanup_due_until_the_tables_next_operation"
+text = "unsafe { Call::from_reserved(table, responses, responses.common.shared, second) }"
+reason = "test-only: RPC ownership regression adopts a raw CallTable::reserve index to test peer-mismatch, deferred cleanup, or reuse isolation"
+
+[[site]]
+file = "core/src/communication/rpc_ownership_regressions.rs"
+item = "rpc_ownership_regressions::rpc_retained_parse_error_after_reuse_never_exposes_previous_payload"
+text = "unsafe { Call::from_reserved(table, responses, responses.common.shared, index) }"
+reason = "test-only: RPC ownership regression adopts a raw CallTable::reserve index to test peer-mismatch, deferred cleanup, or reuse isolation"
+
+[[site]]
+file = "core/src/communication/sdk_owned_queue_review_cases.rs"
+item = "sdk_owned_queue_review_cases::impl Frame for ObservedNative::payload"
+text = "unsafe { core::slice::from_raw_parts(core::ptr::from_ref(&self.value).cast::<u8>(), 4) }"
+reason = "test-only: SDK-owned test Frame exposes initialized transparent u32 Scalar bytes for queue/carrier review cases"
+
+[[site]]
+file = "core/src/communication/sdk_owned_queue_review_cases.rs"
+item = "sdk_owned_queue_review_cases::parked_cut"
+text = "unsafe { core::slice::from_raw_parts(ptr, len) }"
+reason = "test-only: carrier hold-protocol regression re-reads loaned payload bytes inside the originating sink call after dropping ParkedFrame"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "impl RpcClient::reserve"
+text = "unsafe { Call::from_reserved(table, self.responses, shared, index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests"
+text = "unsafe impl GlobalAlloc for CountHeap"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests"
+text = "unsafe impl StablePayload for Scalar"
+reason = "test-only: retirement_integration_tests transparent u32 Scalar fixture implementing StablePayloadField/StablePayload"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests"
+text = "unsafe impl crate::payload::stable::StablePayloadField for Scalar"
+reason = "test-only: retirement_integration_tests transparent u32 Scalar fixture implementing StablePayloadField/StablePayload"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::heap_forwarding_observes_all_three_operations"
+text = "unsafe { HEAP.alloc(layout) }"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::heap_forwarding_observes_all_three_operations"
+text = "unsafe { HEAP.dealloc(original, layout) }"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::heap_forwarding_observes_all_three_operations"
+text = "unsafe { HEAP.dealloc(resized, grown) }"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::heap_forwarding_observes_all_three_operations"
+text = "unsafe { HEAP.realloc(original, layout, 16) }"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::impl Frame for NativeOwner::payload"
+text = "unsafe { core::slice::from_raw_parts(core::ptr::from_ref(&self.value).cast::<u8>(), 4) }"
+reason = "test-only: retirement_integration_tests NativeOwner test Frame viewing initialized transparent u32 Scalar bytes"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::impl GlobalAlloc for CountHeap"
+text = "unsafe fn alloc(&self, layout: Layout) -> *mut u8"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::impl GlobalAlloc for CountHeap"
+text = "unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout)"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::impl GlobalAlloc for CountHeap"
+text = "unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::impl GlobalAlloc for CountHeap::alloc"
+text = "unsafe { System.alloc(layout) }"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::impl GlobalAlloc for CountHeap::dealloc"
+text = "unsafe { System.dealloc(ptr, layout) }"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::impl GlobalAlloc for CountHeap::realloc"
+text = "unsafe { System.realloc(ptr, layout, new_size) }"
+reason = "test-only: retirement_integration_tests counting GlobalAlloc forwarding wrapper and heap-forwarding self-test"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::native_header"
+text = "unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(), bytes.len()) }"
+reason = "test-only: retirement_integration_tests header builder viewing initialized prefix or startup-memory bytes"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "retirement_integration_tests::native_header"
+text = "unsafe { core::slice::from_raw_parts(prefix.as_ptr().cast::<u8>(), len) }"
+reason = "test-only: retirement_integration_tests header builder viewing initialized prefix or startup-memory bytes"
+
+[[site]]
+file = "core/src/communication/two_mode.rs"
+item = "send_in_place_with"
+text = "unsafe { InPlaceFrame::from_checked_fill(parts, admitted, payload_len, &mut checked_fill) }"
+reason = "row:prepared-tx"
+
+[[site]]
 file = "core/src/frame/header.rs"
 item = "write_header"
 text = "unsafe { &mut *(core::ptr::from_mut(out) as *mut [MaybeUninit<u8>]) }"
@@ -110,9 +324,33 @@ reason = "row:startup-region"
 
 [[site]]
 file = "core/src/memory.rs"
-item = "fresh::impl FreshRegion::link_after"
+item = "fresh::impl FreshRegion::publish_after"
 text = "unsafe { &*existing }"
 reason = "row:startup-region"
+
+[[site]]
+file = "core/src/memory.rs"
+item = "impl Chain::retained_unlinked"
+text = "unsafe { &*next }"
+reason = "row:startup-region"
+
+[[site]]
+file = "core/src/memory.rs"
+item = "impl Chain::sweep_to_tail"
+text = "unsafe { &*next }"
+reason = "row:startup-region"
+
+[[site]]
+file = "core/src/memory.rs"
+item = "impl Chain::walk"
+text = "unsafe { &*next }"
+reason = "row:startup-region"
+
+[[site]]
+file = "core/src/memory.rs"
+item = "impl FixedVec::append_moved"
+text = "unsafe { core::ptr::copy_nonoverlapping(initialized.as_ptr(), tail.as_mut_ptr(), tail.len()); }"
+reason = "row:startup-memory"
 
 [[site]]
 file = "core/src/memory.rs"
@@ -146,6 +384,12 @@ reason = "row:startup-region"
 
 [[site]]
 file = "core/src/memory.rs"
+item = "impl StartupMemory::aligned_bytes"
+text = "unsafe { core::slice::from_raw_parts_mut(pointer, count) }"
+reason = "row:startup-memory"
+
+[[site]]
+file = "core/src/memory.rs"
 item = "impl StartupMemory::reserve"
 text = "unsafe { &*current_ptr }"
 reason = "row:startup-memory"
@@ -160,12 +404,6 @@ reason = "row:startup-memory"
 file = "core/src/memory.rs"
 item = "impl StartupMemory::slice"
 text = "unsafe { core::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<T>>(), count) }"
-reason = "row:startup-memory"
-
-[[site]]
-file = "core/src/memory.rs"
-item = "impl StartupMemory::walk"
-text = "unsafe { next.as_ref() }"
 reason = "row:startup-memory"
 
 [[site]]
@@ -349,6 +587,175 @@ text = "unsafe { payload.cast::<u8>().add(offset).cast::<F>().write(value) }"
 reason = "row:stable-payload"
 
 [[site]]
+file = "core/src/platform/clock.rs"
+item = "impl MonotonicGuard::read"
+text = "unsafe { self.mark.apply(|mark| { if *mark<read.0 { *mark = read.0; } }); }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/platform/clock.rs"
+item = "impl MonotonicGuard::read"
+text = "unsafe { self.mark.apply(|mark|*mark) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/platform/context.rs"
+item = "imp::governing"
+text = "unsafe { pointer.as_ref() }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/context.rs"
+item = "imp::keys"
+text = "unsafe extern \"C\" { fn pthread_key_create(key: *mut Key, destructor: Option<unsafe extern \"C\" fn(*mut c_void)>) -> c_int; fn pthread_key_delete(key: Key) -> c_int; fn pthread_getspecific(key: Key) -> *mut c_void; fn pthread_setspecific(key: Key, value: *const c_void) -> c_int; }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/context.rs"
+item = "imp::keys::create"
+text = "unsafe { pthread_key_create(&raw mut created, None) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/context.rs"
+item = "imp::keys::create"
+text = "unsafe { pthread_key_delete(created) }"
+count = 2
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/context.rs"
+item = "imp::keys::enter"
+text = "unsafe { pthread_getspecific(key) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/context.rs"
+item = "imp::keys::enter"
+text = "unsafe { pthread_setspecific(key, active()) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/context.rs"
+item = "imp::keys::extern \"C\""
+text = "unsafe extern \"C\" fn(*mut c_void)"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/context.rs"
+item = "imp::keys::is_active"
+text = "unsafe { pthread_getspecific(key) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/context.rs"
+item = "imp::keys::restore"
+text = "unsafe { pthread_setspecific(key, value) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/deadline_atomic128.rs"
+item = "(file)"
+text = "unsafe extern \"C\" { fn hpr3_load(storage: *const c_void, low: *mut u64, high: *mut u64); fn hpr3_cas(storage: *mut c_void, a: u64, b: u64, c: u64, d: u64) -> i32; fn hpr3_admit() -> i32; #[cfg(test)] fn hpr3_layout() -> u64; }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/deadline_atomic128.rs"
+item = "(file)"
+text = "unsafe impl Send for Atomic128"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/deadline_atomic128.rs"
+item = "(file)"
+text = "unsafe impl Sync for Atomic128"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/deadline_atomic128.rs"
+item = "impl Atomic128::cas"
+text = "unsafe { hpr3_cas(self.words.get().cast(), old.0, old.1, new.0, new.1) != 0 }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/deadline_atomic128.rs"
+item = "impl Atomic128::layout"
+text = "unsafe { hpr3_layout() }"
+reason = "test-only: C shim layout query (hpr3_layout) verifying 16-byte Atomic128 ABI layout in unit tests"
+
+[[site]]
+file = "core/src/platform/deadline_atomic128.rs"
+item = "impl Atomic128::load"
+text = "unsafe { hpr3_load(self.words.get().cast(), &mut low, &mut high) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/deadline_atomic128.rs"
+item = "impl AtomicProfile::admit_if"
+text = "unsafe { hpr3_admit() }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/exclusion.rs"
+item = "(file)"
+text = "unsafe extern \"C\" { fn __up_sdk_native32_owned_image_v1(); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/exclusion.rs"
+item = "impl Drop for Guard::drop"
+text = "unsafe { core::arch::asm!(\"csrsi mstatus, 8\", options(nostack)) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/exclusion.rs"
+item = "impl Drop for Guard::drop"
+text = "unsafe { core::arch::asm!(\"msr PRIMASK, {prior}\", prior = in (reg) self.saved, options(nostack, preserves_flags)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/exclusion.rs"
+item = "impl Exclusion::enter"
+text = "unsafe { __up_sdk_native32_owned_image_v1() }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/exclusion.rs"
+item = "impl Exclusion::enter"
+text = "unsafe { core::arch::asm!(\"csrrci {prior}, mstatus, 8\", prior = out(reg) saved, options(nostack)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/exclusion.rs"
+item = "impl Exclusion::enter"
+text = "unsafe { core::arch::asm!(\"mrs {prior}, PRIMASK\", \"cpsid i\", prior = out(reg) saved, options(nostack, preserves_flags)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/exclusion.rs"
+item = "nested_mask_control::mask"
+text = "unsafe { core::arch::asm!(\"csrr {value}, mstatus\", value = out(reg) value, options(nostack)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/exclusion.rs"
+item = "nested_mask_control::mask"
+text = "unsafe { core::arch::asm!(\"mrs {value}, PRIMASK\", value = out(reg) value, options(nostack, preserves_flags)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/fault.rs"
+item = "impl PlatformInit for FaultPlatform"
+text = "unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError>"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/fault.rs"
+item = "impl PlatformInit for FaultPlatform::prefault"
+text = "unsafe { core::slice::from_raw_parts(ptr.cast_const(), len) }"
+reason = "row:platform"
+
+[[site]]
 file = "core/src/platform/linux.rs"
 item = "errno"
 text = "unsafe { *__errno_location() }"
@@ -370,6 +777,12 @@ reason = "row:platform"
 file = "core/src/platform/linux.rs"
 item = "impl Platform for Native::wake_one"
 text = "unsafe { syscall(SYS_FUTEX, word_ptr(word), FUTEX_WAKE|FUTEX_PRIVATE_FLAG, 1_i32) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/linux.rs"
+item = "read_clock"
+text = "unsafe { clock_gettime(clock, &mut ts) }"
 reason = "row:platform"
 
 [[site]]
@@ -403,15 +816,27 @@ text = "unsafe { sysconf(SC_PAGESIZE) }"
 reason = "row:platform"
 
 [[site]]
-file = "core/src/platform/linux.rs"
-item = "read_clock"
-text = "unsafe { clock_gettime(clock, &mut ts) }"
-reason = "row:platform"
+file = "core/src/platform/linux/init.rs"
+item = "tests::prefault_refuses_an_impossible_range"
+text = "unsafe { NATIVE_INIT.prefault(usize::MAX as *mut u8, 64) }"
+reason = "test-only: prefault contract tests on the real platform"
+
+[[site]]
+file = "core/src/platform/linux/init.rs"
+item = "tests::prefault_touches_and_locks_a_small_region"
+text = "unsafe { NATIVE_INIT.prefault(pages.as_mut_ptr(), pages.len()) }"
+reason = "test-only: prefault contract tests on the real platform"
 
 [[site]]
 file = "core/src/platform/macos.rs"
 item = "errno"
 text = "unsafe { *__error() }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/macos.rs"
+item = "impl Native::prepare_worker_thread"
+text = "unsafe { os_sync_wait_on_address_with_timeout(word.as_ptr().cast(), 1, 4, SYNC_FLAGS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, 1) }"
 reason = "row:platform"
 
 [[site]]
@@ -451,6 +876,12 @@ text = "unsafe { os_sync_wake_by_address_any(word_ptr(word), 4, SYNC_FLAGS_NONE)
 reason = "row:platform"
 
 [[site]]
+file = "core/src/platform/macos.rs"
+item = "read_clock"
+text = "unsafe { clock_gettime(clock, &mut ts) }"
+reason = "row:platform"
+
+[[site]]
 file = "core/src/platform/macos/init.rs"
 item = "impl PlatformInit for NativeInit"
 text = "unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError>"
@@ -481,6 +912,432 @@ text = "unsafe { super::touch_pages(ptr as usize, end, mask.wrapping_add(1))? }"
 reason = "row:platform"
 
 [[site]]
+file = "core/src/platform/macos/init.rs"
+item = "tests::prefault_refuses_an_impossible_range"
+text = "unsafe { NATIVE_INIT.prefault(usize::MAX as *mut u8, 64) }"
+reason = "test-only: prefault contract tests on the real platform"
+
+[[site]]
+file = "core/src/platform/macos/init.rs"
+item = "tests::prefault_touches_and_locks_a_small_region"
+text = "unsafe { NATIVE_INIT.prefault(pages.as_mut_ptr(), pages.len()) }"
+reason = "test-only: prefault contract tests on the real platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "(file)"
+text = "unsafe extern \"C\" fn software_interrupt()"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "(file)"
+text = "unsafe extern \"C\" fn timer_interrupt()"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "(file)"
+text = "unsafe fn delivery_begin() -> bool"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "(file)"
+text = "unsafe fn delivery_continue() -> bool"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "(file)"
+text = "unsafe fn delivery_run()"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "(file)"
+text = "unsafe fn initialize(resources: &'static BootResources, stack_bytes: usize) -> bool"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "(file)"
+text = "unsafe impl<T: Send> Sync for Masked<T>"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "impl Masked"
+text = "unsafe fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "impl Masked::with"
+text = "unsafe { &mut *self.data.get() }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "impl Platform for Native::now"
+text = "unsafe { BOOT.with(|s| { if s.resources.is_none() { return 0; } s.max_ns = s.max_ns.max(device::now_ns()); s.max_ns }) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "impl Platform for Native::try_now"
+text = "unsafe { BOOT.with(|s| { let reading = decision::read(s.resources.is_some(), s.max_ns, device::try_now_ns)?; s.max_ns = reading.0; Ok(reading) }) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "impl Platform for Native::unix_time_ms"
+text = "unsafe { BOOT.with(|s| { let base = s.resources.and_then(|r|r.unix_time_ms); decision::unix_time_ms(read, base, s.start_ns) }) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "initialize"
+text = "unsafe { BOOT.with(|state| { if state.resources.is_some() || stack_bytes == 0 { return false; } if !device::initialize() { return false; } let now = device::now_ns(); state.start_ns = now; state.max_ns = now; state.stack_bytes = stack_bytes; state.resources = Some(resources); true }) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "ready"
+text = "unsafe { BOOT.with(|s|s.resources.is_some()) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "software_interrupt"
+text = "unsafe { service::dispatch() }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "stack_bytes"
+text = "unsafe { BOOT.with(|s|s.stack_bytes) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu.rs"
+item = "timer_interrupt"
+text = "unsafe { service::dispatch() }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/init.rs"
+item = "impl PlatformInit for NativeInit"
+text = "unsafe fn prefault(&self, _: *mut u8, _: usize) -> Result<(), PlatformError>"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/init.rs"
+item = "impl PlatformInit for NativeInit::entropy"
+text = "unsafe { BOOT.with(|s| { let bytes = s.resources.ok_or(error)?.entropy; let end = s.entropy_used.checked_add(out.len()).ok_or(error)?; let source = bytes.get(s.entropy_used..end).ok_or(error)?; out.copy_from_slice(source); s.entropy_used = end; Ok(()) }) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "(file)"
+text = "unsafe fn initialize() -> bool"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "(file)"
+text = "unsafe fn read(addr: usize) -> u32"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "(file)"
+text = "unsafe fn write(addr: usize, value: u32)"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "ack_timer"
+text = "unsafe { write(CTRL, 0); write(STATUS, 1); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "arm"
+text = "unsafe { write(CTRL, 0) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "barrier"
+text = "unsafe { core::arch::asm!(\"dsb sy\", \"isb sy\", options(nostack, preserves_flags)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "initialize"
+text = "unsafe { read(PRESCALE) == P && read(NVIC_ENABLE)&(1<<8) != 0 && read(NVIC_PRIORITY8)&0xff == read(SHPR3)>>16&0xff && read(SHPR2)>>24<read(SHPR3)>>16&0xff }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "initialize"
+text = "unsafe { write(CTRL, 0); write(RELOAD, 0); write(STATUS, 1); write(PRESCALE, P); write(PSCNTR, P); write(COUNTER, 0); let p8 = read(NVIC_PRIORITY8); write(NVIC_PRIORITY8, (p8&!0xff)|0x80); let shpr3 = read(SHPR3); write(SHPR3, (shpr3&!(0xff<<16))|(0x80<<16)); let shpr2 = read(SHPR2); write(SHPR2, shpr2&!(0xff<<24)); write(NVIC_ENABLE, 1<<8); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "one_shot"
+text = "unsafe { write(RELOAD, 0); write(VALUE, count.get()); write(CTRL, 1|8); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "pend"
+text = "unsafe { write(ICSR, 1<<28) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "read"
+text = "unsafe { core::ptr::read_volatile(addr as *const u32) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "sleep"
+text = "unsafe { core::arch::asm!(\"dsb sy\", \"wfi\", options(nostack, preserves_flags)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "ticks"
+text = "unsafe { (read(COUNTER), read(PSCNTR), read(COUNTER)) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/m7.rs"
+item = "write"
+text = "unsafe { core::ptr::write_volatile(addr as *mut u32, value) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "(file)"
+text = "unsafe fn initialize() -> bool"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "(file)"
+text = "unsafe fn read(addr: usize) -> u32"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "(file)"
+text = "unsafe fn write(addr: usize, value: u32)"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "ack_software"
+text = "unsafe { write(MSIP, 0) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "barrier"
+text = "unsafe { core::arch::asm!(\"fence iorw, iorw\", options(nostack)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "compare"
+text = "unsafe { write(CMP_HI, (value>>32) as u32); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "compare"
+text = "unsafe { write(CMP_LO, u32::MAX); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "compare"
+text = "unsafe { write(CMP_LO, value as u32); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "initialize"
+text = "unsafe { core::arch::asm!(\"csrr {value}, mie\", value = out(reg) enabled, options(nostack)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "initialize"
+text = "unsafe { core::arch::asm!(\"csrs mie, {mask}\", mask = in (reg) 0x88_u32, options(nostack)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "initialize"
+text = "unsafe { write(MSIP, 0) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "pend"
+text = "unsafe { write(MSIP, 1) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "read"
+text = "unsafe { core::ptr::read_volatile(addr as *const u32) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "sleep"
+text = "unsafe { core::arch::asm!(\"fence iorw, iorw\", \"wfi\", options(nostack)); }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "ticks"
+text = "unsafe { (read(TIME_HI), read(TIME_LO), read(TIME_HI)) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/rv32.rs"
+item = "write"
+text = "unsafe { core::ptr::write_volatile(addr as *mut u32, value) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "(file)"
+text = "unsafe fn dispatch()"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "(file)"
+text = "unsafe fn node(ptr: *const Node) -> Option<&'static Node>"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "(file)"
+text = "unsafe impl Sync for Node"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "dispatch"
+text = "unsafe { n.cursor.with(|c| { c.previous = done.oldest_sample_ns; c.next = due; }) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "dispatch"
+text = "unsafe { n.cursor.with(|c|c.previous) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "dispatch"
+text = "unsafe { node(ptr) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "impl Node::core"
+text = "unsafe { &*ptr }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "impl Worker::activate"
+text = "unsafe { self.node.cursor.with(|c| { c.previous = core.activation_sample_ns; }) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "next"
+text = "unsafe { n.cursor.with(|c|c.next) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "next"
+text = "unsafe { node(ptr) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "node"
+text = "unsafe { &*ptr }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/service.rs"
+item = "wake"
+text = "unsafe { node(ptr) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/wait.rs"
+item = "(file)"
+text = "unsafe fn unlink(p: *mut Frame)"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/wait.rs"
+item = "next"
+text = "unsafe { &*at }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/wait.rs"
+item = "unlink"
+text = "unsafe { (*at).next }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/wait.rs"
+item = "unlink"
+text = "unsafe { (*prior).next = next }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/wait.rs"
+item = "wait"
+text = "unsafe { (*p).next = HEAD.load(Ordering::Relaxed) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/wait.rs"
+item = "wait"
+text = "unsafe { (*p).notified }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/wait.rs"
+item = "wait"
+text = "unsafe { unlink(p) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/mcu/wait.rs"
+item = "wake"
+text = "unsafe { &mut *at }"
+reason = "row:platform"
+
+[[site]]
 file = "core/src/platform/mod.rs"
 item = "(file)"
 text = "unsafe fn touch_pages(start: usize, end: usize, page: usize) -> Result<(), PlatformError>"
@@ -505,6 +1362,103 @@ text = "unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), Platfo
 reason = "row:platform"
 
 [[site]]
+file = "core/src/platform/prepared.rs"
+item = "impl Control::core"
+text = "unsafe { &*ptr }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/prepared.rs"
+item = "impl Join::finish"
+text = "unsafe { native::pthread_join(thread, core::ptr::null_mut()) }"
+count = 2
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "(file)"
+text = "unsafe extern \"C\" fn worker_entry(arg: *mut c_void) -> *mut c_void"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "extern \"C\""
+text = "unsafe extern \"C\" fn(*mut c_void) -> *mut c_void"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "impl Attributes::close"
+text = "unsafe { pthread_attr_destroy(self.storage.as_mut_ptr()) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "impl Attributes::new"
+text = "unsafe { pthread_attr_init(storage.as_mut_ptr()) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "prepare_with_attributes"
+text = "unsafe { getpagesize() }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "prepare_with_attributes"
+text = "unsafe { handle.assume_init() }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "prepare_with_attributes"
+text = "unsafe { native.prefault(stack_ptr, stack_bytes) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "prepare_with_attributes"
+text = "unsafe { pthread_attr_getstacksize(attr, &mut stack_bytes) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "prepare_with_attributes"
+text = "unsafe { pthread_attr_setdetachstate(attr, JOINABLE) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "prepare_with_attributes"
+text = "unsafe { pthread_attr_setstack(attr, stack_ptr.cast(), stack_bytes) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "prepare_with_attributes"
+text = "unsafe { pthread_create(handle.as_mut_ptr(), attr, worker_entry, arg) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "worker_entry"
+text = "unsafe { &*arg.cast::<Control>() }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "worker_entry"
+text = "unsafe { pthread_getschedparam(thread, &mut policy, &mut parameter) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/pthread.rs"
+item = "worker_entry"
+text = "unsafe { pthread_self() }"
+reason = "row:platform"
+
+[[site]]
 file = "core/src/platform/qnx.rs"
 item = "(file)"
 text = "unsafe impl Sync for Bucket"
@@ -519,6 +1473,12 @@ reason = "row:platform"
 [[site]]
 file = "core/src/platform/qnx.rs"
 item = "impl Platform for Native::now"
+text = "unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/platform/qnx.rs"
+item = "impl Platform for Native::try_now"
 text = "unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) }"
 reason = "row:platform"
 
@@ -639,20 +1599,80 @@ reason = "row:carrier-slots"
 
 [[site]]
 file = "core/src/transport/carrier.rs"
+item = "impl CarriedFrame::park"
+text = "unsafe { handle.route.mark_parked(handle.index) }"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl CarrierInbound"
+text = "unsafe fn bytes<'a>(range: ByteRange) -> &'a[u8]"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl CarrierInbound"
+text = "unsafe fn carry_from_slot(&'static self, index: u32, sink: &mut dyn FnMut(CarriedFrame<'_>) -> Flow, handed: &mut usize) -> Flow"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl CarrierInbound"
+text = "unsafe fn end_carry(&self, index: u32)"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl CarrierInbound"
+text = "unsafe fn mark_parked(&self, index: u32) -> bool"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl CarrierInbound"
+text = "unsafe fn release_slot(&self, index: u32)"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl CarrierInbound"
+text = "unsafe fn store(&self, index: u32, frame: RetainedFrame) -> Result<(), ReceiveError>"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
 item = "impl CarrierInbound::bytes"
-text = "unsafe { core::slice::from_raw_parts(range.start, range.len) }"
+text = "unsafe { range.as_slice() }"
 reason = "row:carrier-slots"
 
 [[site]]
 file = "core/src/transport/carrier.rs"
 item = "impl CarrierInbound::carry_from_slot"
-text = "unsafe { (*slot.meta.get()).assume_init_ref() }"
+text = "unsafe { let Some(slot) = self.slot(index) else { return Flow::Continue; }; let meta = { (*slot.meta.get()).assume_init_ref() }; if self.common.check_ttl(&meta.header).is_err() { self.release_slot(index); self.retained.fetch_sub(1, Ordering::AcqRel); return Flow::Continue; } slot.hold.store(HOLD_HANDED, Ordering::Release); let carry = CarryEnd { route: self, index }; let flow = { let text = |range: Option<ByteRange>| { range.and_then(|range|core::str::from_utf8(Self::bytes(range)).ok()) }; let header = meta.header.clone().with_text(text(meta.token), text(meta.traceparent)); let payload = meta.payload.map_or(PayloadBytes::Absent, |range| { PayloadBytes::one(Self::bytes(range)) }); let frame = CarriedFrame { metadata: Self::bytes(meta.metadata), payload, encoding: meta.encoding, context: FrameContext { header: &header, envelope: self.common.envelope, token: meta.token_extent, reply: meta.reply, park: Some(ParkHandle { route: self, index }), parked_from: None }, _on_this_thread: PhantomData }; add(&self.common.counters.carried); *handed = handed.saturating_add(1); sink(frame) }; drop(carry); flow }"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl CarrierInbound::carry_pulled"
+text = "unsafe { let mut handed = 0_usize; let budget = super::ReceiveBudget::new(self.pull_limit); if matches!(self.carry_queued(sink, &mut handed, &budget), Flow::Stop) { return handed; } while budget.remaining() != 0 { if !self.reserve_retained() { break; } let Ok(index) = self.free.pop() else { self.retained.fetch_sub(1, Ordering::AcqRel); break; }; let Some(frame) = pull(&budget) else { self.free.push(index); self.retained.fetch_sub(1, Ordering::AcqRel); break; }; if self.store(index, frame).is_err() { self.free.push(index); self.retained.fetch_sub(1, Ordering::AcqRel); continue; } if matches!(self.carry_from_slot(index, sink, &mut handed), Flow::Stop) { break; } } if budget.remaining() == 0 { self.common.wake_waiters(); } handed }"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl CarrierInbound::carry_queued"
+text = "unsafe { while budget.remaining() != 0 { if !self.reserve_retained() { break; } let context = self.ready.reserve_consumer(); let index = self.ready.pop(context); self.ready.release_consumer(context); let Some(index) = index else { self.retained.fetch_sub(1, Ordering::AcqRel); break; }; let _ = budget.try_take(); if !matches!(self.overflow, Overflow::DropOldest) { self.queued.fetch_sub(1, Ordering::AcqRel); } if matches!(self.carry_from_slot(index, sink, handed), Flow::Stop) { return Flow::Stop; } } Flow::Continue }"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl CarrierInbound::end_carry"
+text = "unsafe { let Some(slot) = self.slot(index) else { return; }; let mut hold = slot.hold.load(Ordering::Acquire); loop { let next = match hold { HOLD_HANDED|HOLD_RELEASE_ON_RETURN => HOLD_NONE, HOLD_PARKED_IN_CALL => HOLD_PARKED, _ => return }; match slot.hold.compare_exchange_weak(hold, next, Ordering::AcqRel, Ordering::Acquire) { Ok(_) => break, Err(actual) => hold = actual } } if hold == HOLD_PARKED_IN_CALL { return; } if hold == HOLD_RELEASE_ON_RETURN { self.parked.fetch_sub(1, Ordering::AcqRel); } self.release_slot(index); self.retained.fetch_sub(1, Ordering::AcqRel); }"
 reason = "row:carrier-slots"
 
 [[site]]
 file = "core/src/transport/carrier.rs"
 item = "impl CarrierInbound::release_slot"
-text = "unsafe { (*slot.frame.get()).assume_init_drop() }"
+text = "unsafe { if let Some(slot) = self.slot(index) { { (*slot.frame.get()).assume_init_drop() }; } self.free.push(index); }"
 reason = "row:carrier-slots"
 
 [[site]]
@@ -688,15 +1708,159 @@ reason = "row:carrier-slots"
 
 [[site]]
 file = "core/src/transport/carrier.rs"
-item = "impl InboundDispatch for CarrierInbound::deliver_retained"
-text = "unsafe { &*bytes }"
+item = "impl Drop for CarryEnd::drop"
+text = "unsafe { self.route.end_carry(self.index) }"
 reason = "row:carrier-slots"
 
 [[site]]
 file = "core/src/transport/carrier.rs"
-item = "impl InboundDispatch for CarrierInbound::deliver_retained"
-text = "unsafe { &*frame.metadata_ptr() }"
+item = "impl Drop for ParkedFrame::drop"
+text = "unsafe { self.route.release_slot(self.index) }"
 reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl InboundDispatch for CarrierInbound"
+text = "unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError>"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl InboundDispatch for CarrierInbound::deliver_retained_in"
+text = "unsafe { let peer = frame.peer(); { let metadata: &[u8] = { &*frame.metadata_ptr() }; let parts = frame.payload_parts(); let bytes = parts.map(|(bytes, _)|&*bytes); let payload = bytes.map_or(PayloadBytes::Absent, PayloadBytes::one); self.admit(metadata, payload, peer)?; } let reserved = !matches!(self.overflow, Overflow::DropOldest); if reserved && !self.reserve_depth() { return Err(ReceiveError::SlotsExhausted); } let index = match self.claim_for_push() { Ok(index) => index, Err(error) => { if reserved { self.queued.fetch_sub(1, Ordering::AcqRel); } return Err(error); } }; if let Err(error) = self.store(index, frame) { self.free.push(index); if reserved { self.queued.fetch_sub(1, Ordering::AcqRel); } return Err(error); } match self.ready.offer(index, !reserved) { ReadyOffer::Inserted => {} ReadyOffer::Replaced(victim) => { add(&self.common.counters.dropped_oldest); self.release_slot(victim); } ReadyOffer::Full => { if reserved { self.queued.fetch_sub(1, Ordering::AcqRel); } self.release_slot(index); if matches!(self.overflow, Overflow::Wait { .. }) { add(&self.common.counters.busy); } else { add(&self.common.counters.dropped_newest); } return Err(ReceiveError::SlotsExhausted); } } self.common.wake_waiters_in(pass); Ok(()) }"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl InboundDispatch for CarrierInbound::seed_for_setup"
+text = "unsafe { self.free.seed_for_setup(index, even) }"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl ParkedFrame::frame"
+text = "unsafe { CarrierInbound::bytes(range) }"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/carrier.rs"
+item = "impl ParkedFrame::frame"
+text = "unsafe { CarrierInbound::bytes(self.metadata) }"
+reason = "row:carrier-slots"
+
+[[site]]
+file = "core/src/transport/custom_envelope_tests.rs"
+item = "(file)"
+text = "unsafe impl PreparedTxStorage for Loan<'_>"
+reason = "row:prepared-tx"
+
+[[site]]
+file = "core/src/transport/custom_envelope_tests.rs"
+item = "loan_refusal_categories_forward_unchanged_through_every_lend_path"
+text = "unsafe { InPlaceFrame::from_checked_fill(parts, &route.admitted[0], 0, &mut fill) }"
+reason = "test-only: custom_envelope_tests verifies zero-length InPlaceFrame::from_checked_fill refusal forwarding across lend paths"
+
+[[site]]
+file = "core/src/transport/custom_envelope_tests.rs"
+item = "matrix"
+text = "unsafe { InPlaceFrame::from_checked_fill(parts, &route.admitted[0], 0, &mut fill) }"
+reason = "row:prepared-tx"
+
+[[site]]
+file = "core/src/transport/deadline_cycle_tests.rs"
+item = "impl Platform for Clock::now"
+text = "unsafe { &*signal }"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/transport/deadline_cycle_tests.rs"
+item = "impl PlatformInit for Clock"
+text = "unsafe fn prefault(&self, _: *mut u8, _: usize) -> Result<(), PlatformError>"
+reason = "row:platform"
+
+[[site]]
+file = "core/src/transport/deadline_timing.rs"
+item = "impl DeadlineSlot::get"
+text = "unsafe { &*ptr }"
+reason = "row:static-atomic-pub"
+
+[[site]]
+file = "core/src/transport/decoded.rs"
+item = "impl DecodedSlot"
+text = "unsafe fn clear(&self)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/decoded.rs"
+item = "impl DecodedSlot"
+text = "unsafe fn get(&self) -> Option<&T>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/decoded.rs"
+item = "impl DecodedSlot"
+text = "unsafe fn get_or_init(&self, wire: &dyn Wire<T>) -> Result<&mut T, WireError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/decoded.rs"
+item = "impl DecodedSlot"
+text = "unsafe fn mark_release_due(&self)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/decoded.rs"
+item = "impl DecodedSlot::clear"
+text = "unsafe { if mem::needs_drop::<T>() && *self.initialized.get() { *self.initialized.get() = false; core::ptr::drop_in_place(self.value.as_ptr()); } }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/decoded.rs"
+item = "impl DecodedSlot::get"
+text = "unsafe { if *self.initialized.get() { Some(&*self.value.as_ptr()) } else { None } }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/decoded.rs"
+item = "impl DecodedSlot::get_or_init"
+text = "unsafe { if !*self.initialized.get() { let slot = &mut *self.value.as_ptr().cast::<MaybeUninit<T>>(); let ready = wire.init_slot(StartupSlot::new(slot)); let value = ready.into_value(); if !core::ptr::eq(value, self.value.as_ptr()) { return Err(WireError::Malformed(\"initializer returned a different slot\")); } *self.initialized.get() = true; } Ok(&mut *self.value.as_ptr()) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/decoded.rs"
+item = "impl Drop for InitialValues::drop"
+text = "unsafe { slot.clear() }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/decoded.rs"
+item = "initialize_noting"
+text = "unsafe { slot.get_or_init(wire) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/decoded_tests.rs"
+item = "destructor_unwind_does_not_authorize_a_second_drop"
+text = "unsafe { slot.clear() }"
+reason = "test-only: decoded_tests exercises unpublished DecodedSlot get/clear/get_or_init, destructor-unwind double-drop prevention, and ZST alignment"
+
+[[site]]
+file = "core/src/transport/decoded_tests.rs"
+item = "empty_and_aligned_zero_sized_slots_preserve_validity"
+text = "unsafe { let value = slot.get().require_fixture(); assert_eq!((core::ptr::from_ref(value) as usize)%128, 0); slot.clear(); assert!(slot.get().is_some()); }"
+reason = "test-only: decoded_tests exercises unpublished DecodedSlot get/clear/get_or_init, destructor-unwind double-drop prevention, and ZST alignment"
+
+[[site]]
+file = "core/src/transport/decoded_tests.rs"
+item = "owned_clear_and_reinitialize_tracks_exactly_one_live_value"
+text = "unsafe { assert!(slot.get().is_some()); slot.clear(); assert!(slot.get().is_none()); slot.clear(); slot.get_or_init(&WIRE).require_fixture(); assert!(slot.get().is_some()); }"
+reason = "test-only: decoded_tests exercises unpublished DecodedSlot get/clear/get_or_init, destructor-unwind double-drop prevention, and ZST alignment"
+
+[[site]]
+file = "core/src/transport/envelope.rs"
+item = "__encode_head_for_tests"
+text = "unsafe { crate::transport::slots::as_uninit_mut(out) }"
+reason = "row:envelope-writers"
 
 [[site]]
 file = "core/src/transport/envelope.rs"
@@ -843,6 +2007,12 @@ text = "unsafe fn(*mut u8)"
 reason = "row:retained-frame"
 
 [[site]]
+file = "core/src/transport/identity_publication_tests.rs"
+item = "native32_old_policy_target_remains_valid_after_republication"
+text = "unsafe { old.read() }"
+reason = "test-only: identity_publication_tests reads previously published static LifetimePolicy pointer after republication"
+
+[[site]]
 file = "core/src/transport/inbound.rs"
 item = "(file)"
 text = "unsafe impl<T: Send+Sync, M: WireMode> Send for Received<T, M>"
@@ -868,104 +2038,244 @@ reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
-item = "impl Deref for Received::deref"
-text = "unsafe { &*value.get() }"
+item = "impl ByteRange"
+text = "unsafe fn as_slice<'a>(self) -> &'a[u8]"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl ByteRange::as_slice"
+text = "unsafe { core::slice::from_raw_parts(self.start, self.len) }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
 item = "impl Deref for Received::deref"
 text = "unsafe { core::hint::unreachable_unchecked() }"
+count = 2
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
-item = "impl Received::bytes"
-text = "unsafe { core::slice::from_raw_parts(range.start, range.len) }"
+item = "impl Deref for Received::deref"
+text = "unsafe { value.get() }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
-item = "impl TypedInbound::copy_text"
+item = "impl Drop for LeaseReservation::drop"
+text = "unsafe { self.route.ready.release_consumer(self.context) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl Drop for Received::drop"
+text = "unsafe { self.route.release_due(self.index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl Drop for Received::drop"
+text = "unsafe { self.route.release_lease(self.index) }"
+count = 2
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl Drop for TakeGuard::drop"
+text = "unsafe { self.route.release_slot(self.index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl InboundDispatch for TypedInbound"
+text = "unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl InboundDispatch for TypedInbound::seed_for_setup"
+text = "unsafe { self.free.seed_for_setup(index, even) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl LeaseReservation::taken"
+text = "unsafe { self.route.ready.release_consumer(self.context) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl Received::body_bytes"
+text = "unsafe { range.as_slice() }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl Received::header"
+text = "unsafe { range.as_slice() }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl Received::meta"
+text = "unsafe { self.route.slot_meta(self.index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn copy_text_bytes(&self, index: u32, token: Option<&[u8]>, traceparent: Option<&[u8]>) -> (Option<ByteRange>, Option<ByteRange>)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn decode_into_slot(&self, index: u32, wire_index: usize, encoding: crate::uattributes::PayloadEncoding, body: &[u8]) -> Result<(), ReceiveError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn next_ready(&'static self, context: usize) -> Option<u32>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn pop_ready(&'static self, context: usize) -> Option<u32>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn publish(&'static self, index: u32, reserved_depth: bool, pass: Pass) -> Result<(), ReceiveError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn release_due(&self, index: u32)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn release_lease(&self, index: u32)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn release_slot(&self, index: u32)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn retain_in_slot(&'static self, index: u32, frame: RetainedFrame, peer: PeerRef, pending: u16) -> Result<(), ReceiveError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn return_retained_after_take(&self, index: u32, slot: &RxSlot)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn slot_meta(&self, index: u32) -> &SlotMeta"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn store_meta(&self, index: u32, parsed: &ParsedFrame<'_>, views: SlotViews, peer: PeerRef, reply: ReplyToken, retained: bool, pending: u16) -> Result<(), ReceiveError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound"
+text = "unsafe fn take_decode(&'static self, index: u32) -> Result<(), ReceiveError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound::copy_text_bytes"
 text = "unsafe { region.slot_mut(index) }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
 item = "impl TypedInbound::decode_into_slot"
-text = "unsafe { &mut *value.get() }"
+text = "unsafe { value.get_or_init(wire.wire) }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
 item = "impl TypedInbound::deliver_copied"
-text = "unsafe { frames.slot_mut(index) }"
+text = "unsafe { let reserved = self.reserves_depth(); let held = reserved && pulled; if self.free.lifetime() == super::LifetimeState::Retired { self.unreserve(held); return Err(ReceiveError::PoolRetired); } let Some(frames) = self.frames.as_ref() else { add(&self.common.counters.refused); self.unreserve(held); return Err(ReceiveError::Unsupported(\"route holds retained frames only\")); }; let needed = frame.metadata.len().saturating_add(frame.payload.len()); if needed> frames.slot_len() { add(&self.common.counters.refused); self.unreserve(held); return Err(ReceiveError::TooLarge); } let contiguous = frame.payload.as_contiguous(); let (parsed, wire_index) = match self.parse_and_admit(frame.metadata, frame.payload, frame.peer) { Ok(admitted) => admitted, Err(error) => { self.unreserve(held); return Err(error); } }; if reserved && !held && !self.reserve_depth() { return Err(ReceiveError::SlotsExhausted); } let release = |this: &Self, index: u32| { this.free.push(index); if reserved { this.queued.fetch_sub(1, Ordering::AcqRel); } }; let index = self.claim_slot().inspect_err(|_| { if reserved { self.queued.fetch_sub(1, Ordering::AcqRel); } })?; let bytes = { frames.slot_mut(index) }; let copied = copy_frame(&frame, bytes); let (metadata_len, payload_len) = match copied { Ok(lengths) => lengths, Err(error) => { release(self, index); add(&self.common.counters.refused); return Err(error); } }; let Some((head, tail)) = bytes.split_at_checked(metadata_len) else { release(self, index); add(&self.common.counters.refused); return Err(ReceiveError::TooLarge); }; let tail = tail.get(..payload_len).unwrap_or_default(); let payload = if frame.payload.is_present() { PayloadBytes::one(tail) } else { PayloadBytes::Absent }; let copied_parse = self.common.envelope.parse(self.common.admitted, head, payload, &self.common.limits); let copied_parsed = match copied_parse { Ok(parsed) => parsed, Err(error) => { release(self, index); add(&self.common.counters.refused); return Err(ReceiveError::Header(error)); } }; let body = copied_parsed.payload.as_contiguous(); let pending = match self.kind { RxKind::Encoded { .. } if body.is_none() => { Err(self.refuse_wire(WireError::Malformed(\"no payload\"))) } RxKind::Encoded { .. } => match u16::try_from(wire_index) { Ok(pending) if pending != NOT_PENDING => Ok(pending), _ => { add(&self.common.counters.refused); Err(ReceiveError::Unsupported(\"more admitted wires than a slot can name\")) } }, RxKind::InPlace { .. } => { add(&self.common.counters.refused); Err(ReceiveError::Unsupported(\"native routes need a lending transport\")) } }; let pending = match pending { Ok(pending) => pending, Err(error) => { release(self, index); return Err(error); } }; let views = Self::store_views(&copied_parsed, body); let stored = self.store_meta(index, &copied_parsed, views, frame.peer, frame.reply, false, pending); if let Err(error) = stored { release(self, index); return Err(error); } let _ = contiguous; let _ = parsed; self.publish(index, reserved, pass) }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
 item = "impl TypedInbound::deliver_retained_inner"
-text = "unsafe { &*bytes }"
+text = "unsafe { let reserved = self.reserves_depth(); let held = reserved && pulled; if self.free.lifetime() == super::LifetimeState::Retired { self.unreserve(held); return Err(ReceiveError::PoolRetired); } let peer = frame.peer(); let metadata: &[u8] = { &*frame.metadata_ptr() }; let parts = frame.payload_parts(); let payload_bytes = parts.map(|(bytes, _)|&*bytes); let payload = payload_bytes.map_or(PayloadBytes::Absent, PayloadBytes::one); let (parsed, wire_index) = match self.parse_and_admit(metadata, payload, peer) { Ok(parsed) => parsed, Err(error) => { self.unreserve(held); drop(frame); return Err(error); } }; if let RxKind::InPlace { identity } = self.kind { if parsed.header.payload_encoding != Some(identity.encoding) || parsed.header.native_type_token != identity.native_type_token { add(&self.common.counters.refused); self.unreserve(held); drop(frame); return Err(ReceiveError::UnknownEncoding(parsed.header.payload_encoding.map_or(0, |e|e.id()))); } } if reserved && !held && !self.reserve_depth() { drop(frame); return Err(ReceiveError::SlotsExhausted); } let release = |this: &Self, index: u32| { this.free.push(index); if reserved { this.queued.fetch_sub(1, Ordering::AcqRel); } }; let index = match self.claim_slot() { Ok(index) => index, Err(error) => { if reserved { self.queued.fetch_sub(1, Ordering::AcqRel); } drop(frame); return Err(error); } }; let has_body = parsed.payload.as_contiguous().is_some(); let stored = match self.kind { RxKind::Encoded { .. } if !has_body => { drop(frame); Err(self.refuse_wire(WireError::Malformed(\"no payload\"))) } RxKind::Encoded { .. } => match u16::try_from(wire_index) { Ok(pending) if pending != NOT_PENDING => { self.retain_in_slot(index, frame, peer, pending) } _ => { add(&self.common.counters.refused); drop(frame); Err(ReceiveError::Unsupported(\"more admitted wires than a slot can name\")) } }, RxKind::InPlace { .. } => self.retain_in_slot(index, frame, peer, NOT_PENDING) }; if let Err(error) = stored { release(self, index); return Err(error); } self.publish(index, reserved, pass) }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
-item = "impl TypedInbound::deliver_retained_inner"
-text = "unsafe { &*frame.metadata_ptr() }"
+item = "impl TypedInbound::finish_due_releases"
+text = "unsafe { self.release_lease(index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound::next_ready"
+text = "unsafe { let budget = super::ReceiveBudget::new(self.pull_bound()); loop { if let Some(index) = self.pop_ready(context) { return Some(index); } if self.free.lifetime() == super::LifetimeState::Retired || self.common.shared.receive_fault(self.common.binding_route).is_some() { return None; } if budget.remaining() == 0 { self.common.wake_waiters(); return None; } if self.common.shared.pump_route_bounded(self.common.binding_route, self, 1, &budget, Pass::Own) == 0 { return self.pop_ready(context); } } }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
 item = "impl TypedInbound::pop_ready"
-text = "unsafe { &(*slot.meta.get()).assume_init_ref().header }"
+text = "unsafe { let bound = self.slots.len().saturating_add(1); for _ in 0..bound { let index = self.ready.pop(context)?; if self.reserves_depth() { self.queued.fetch_sub(1, Ordering::AcqRel); } let slot = self.slots.get(index as usize)?; let header = { &(*slot.meta.get()).assume_init_ref().header }; if self.common.check_ttl(header).is_err() { self.release_slot(index); continue; } match self.take_decode(index) { Ok(()) => return Some(index), Err(_) => self.release_slot(index) } } None }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound::publish"
+text = "unsafe { match self.ready.offer(index, matches!(self.overflow, Overflow::DropOldest)) { ReadyOffer::Inserted => {} ReadyOffer::Replaced(victim) => { add(&self.common.counters.dropped_oldest); self.release_slot(victim); } ReadyOffer::Full => { self.unreserve(reserved_depth); if matches!(self.overflow, Overflow::Wait { .. }) { add(&self.common.counters.busy); } else { add(&self.common.counters.dropped_newest); } self.release_slot(index); self.common.wake_waiters_in(pass); return Err(ReceiveError::SlotsExhausted); } } add(&self.common.counters.carried); self.common.wake_waiters_in(pass); Ok(()) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound::release_due"
+text = "unsafe { value.mark_release_due() }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
 item = "impl TypedInbound::release_lease"
-text = "unsafe { (*slot.frame.get()).assume_init_drop() }"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/inbound.rs"
-item = "impl TypedInbound::release_lease"
-text = "unsafe { (*slot.meta.get()).assume_init_ref() }"
+text = "unsafe { if let Some(slot) = self.slots.get(index as usize) { let retained = { (*slot.meta.get()).assume_init_ref().retained }; if retained { { (*slot.frame.get()).assume_init_drop() }; } } if let Some(value) = self.values.get(index as usize) { value.clear(); } self.free.push(index); }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
 item = "impl TypedInbound::release_slot"
-text = "unsafe { (*slot.frame.get()).assume_init_drop() }"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/inbound.rs"
-item = "impl TypedInbound::release_slot"
-text = "unsafe { (*slot.meta.get()).assume_init_ref() }"
+text = "unsafe { let mut decoded = true; if let Some(slot) = self.slots.get(index as usize) { let (pending, retained) = { let meta = (*slot.meta.get()).assume_init_ref(); (meta.pending, meta.retained) }; decoded = pending == NOT_PENDING; if retained { { (*slot.frame.get()).assume_init_drop() }; } } if decoded { if let Some(value) = self.values.get(index as usize) { value.clear(); } } self.free.push(index); }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
 item = "impl TypedInbound::retain_in_slot"
-text = "unsafe { &*bytes }"
+text = "unsafe { let slot = self.slots.get(index as usize).ok_or(ReceiveError::SlotsExhausted)?; let owner: &RetainedFrame = { (*slot.frame.get()).write(frame) }; let metadata: &[u8] = { &*owner.metadata_ptr() }; let parts = owner.payload_parts(); let bytes = parts.map(|(bytes, _)|&*bytes); let payload = bytes.map_or(PayloadBytes::Absent, PayloadBytes::one); let stored = self.common.envelope.parse(self.common.admitted, metadata, payload, &self.common.limits).map_err(|error| { add(&self.common.counters.refused); ReceiveError::Header(error) }).and_then(|parsed| { let views = Self::store_views(&parsed, parsed.payload.as_contiguous()); if pending != NOT_PENDING && views.payload.is_none() { return Err(self.refuse_wire(WireError::Malformed(\"no payload\"))); } self.store_meta(index, &parsed, views, peer, ReplyToken::default(), true, pending) }); if stored.is_err() { { (*slot.frame.get()).assume_init_drop() }; } stored }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
-item = "impl TypedInbound::retain_in_slot"
-text = "unsafe { &*owner.metadata_ptr() }"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/inbound.rs"
-item = "impl TypedInbound::retain_in_slot"
-text = "unsafe { (*slot.frame.get()).assume_init_drop() }"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/inbound.rs"
-item = "impl TypedInbound::retain_in_slot"
-text = "unsafe { (*slot.frame.get()).write(frame) }"
+item = "impl TypedInbound::return_retained_after_take"
+text = "unsafe { let (token, traceparent) = { let meta = (*slot.meta.get()).assume_init_ref(); (meta.token, meta.traceparent) }; let (token, traceparent) = self.copy_text_bytes(index, token.map(|range|range.as_slice()), traceparent.map(|range|range.as_slice())); { let meta = (*slot.meta.get()).assume_init_mut(); meta.token = token; meta.traceparent = traceparent; meta.payload = None; meta.retained = false; } (*slot.frame.get()).assume_init_drop(); }"
 reason = "row:slot-tables"
 
 [[site]]
@@ -983,14 +2293,332 @@ reason = "row:slot-tables"
 [[site]]
 file = "core/src/transport/inbound.rs"
 item = "impl TypedInbound::store_meta"
-text = "unsafe { (*slot.meta.get()).write(SlotMeta { header: parsed.header.clone().with_text(None, None), token, traceparent, payload, peer, reply, retained }); }"
+text = "unsafe { (*slot.meta.get()).write(SlotMeta { header: parsed.header.clone().with_text(None, None), token, traceparent, payload, peer, reply, retained, pending }); }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/inbound.rs"
-item = "init_values"
-text = "unsafe { &*(core::ptr::from_mut(slots) as *const [UnsafeCell<T>]) }"
+item = "impl TypedInbound::take_decode"
+text = "unsafe { let meta = (*slot.meta.get()).assume_init_mut(); let taken = (meta.pending, meta.header.payload_encoding, meta.payload, meta.retained); meta.pending = NOT_PENDING; taken }"
 reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound::take_decode"
+text = "unsafe { range.as_slice() }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound::take_decode"
+text = "unsafe { self.decode_into_slot(index, usize::from(pending), encoding, body) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound::take_decode"
+text = "unsafe { self.return_retained_after_take(index, slot) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "impl TypedInbound::take_lease"
+text = "unsafe { let mut held = self.held.load(Ordering::Acquire); loop { if held >= self.max_held { return Err(ReceiveError::MaxHeldExceeded); } match self.held.compare_exchange_weak(held, held.saturating_add(1), Ordering::AcqRel, Ordering::Acquire) { Ok(_) => break, Err(actual) => held = actual } } let context = self.ready.reserve_consumer(); let reservation = LeaseReservation { route: self, context }; let Some(index) = self.next_ready(context) else { if self.free.lifetime() == super::LifetimeState::Retired { return Err(ReceiveError::PoolRetired); } if let Some(fault) = self.common.shared.receive_fault(self.common.binding_route) { return Err(fault); } return Ok(None); }; reservation.taken(); Ok(Some(Received { route: self, index, _mode: PhantomData })) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/inbound.rs"
+item = "trait InboundDispatch"
+text = "unsafe fn seed_for_setup(&self, _index: usize, _even: u64) -> Result<(), super::pool::CapacityError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "(file)"
+text = "unsafe fn destroy<F: LocalFrame>(p: *mut u8)"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "(file)"
+text = "unsafe fn metadata<F: LocalFrame>(p: *const u8) -> *const [u8]"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "(file)"
+text = "unsafe fn payload<F: LocalFrame>(p: *const u8) -> Option<LoanedRaw>"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "(file)"
+text = "unsafe fn peer<F: LocalFrame>(p: *const u8) -> PeerRef"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "destroy"
+text = "unsafe { ptr::drop_in_place(p.cast::<F>()) }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "impl Claim::install"
+text = "unsafe { (*self.slot.owner.get()).write(owner) }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "impl Claim::owner"
+text = "unsafe { (*self.slot.owner.get()).assume_init_ref() }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "impl Drop for Claim::drop"
+text = "unsafe { (*self.slot.owner.get()).assume_init_drop() }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "impl Drop for LocalRetainedFrame::drop"
+text = "unsafe { (self.ops.drop)(self.storage.0.get().cast::<u8>()) }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "impl LocalRetainedFrame::body"
+text = "unsafe { &*p }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "impl LocalRetainedFrame::body"
+text = "unsafe { (self.ops.payload)(self.owner()) }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "impl LocalRetainedFrame::metadata"
+text = "unsafe { &*p }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "impl LocalRetainedFrame::metadata"
+text = "unsafe { (self.ops.metadata)(self.owner()) }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "impl LocalRetainedFrame::new"
+text = "unsafe { ptr::write(storage.0.get().cast::<F>(), frame) }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "impl LocalRetainedFrame::sender"
+text = "unsafe { (self.ops.peer)(self.owner()) }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "metadata"
+text = "unsafe { &*p.cast::<F>() }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "payload"
+text = "unsafe { &*p.cast::<F>() }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "peer"
+text = "unsafe { &*p.cast::<F>() }"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "struct Ops"
+text = "unsafe fn(*const u8) -> *const [u8]"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "struct Ops"
+text = "unsafe fn(*const u8) -> Option<LoanedRaw>"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "struct Ops"
+text = "unsafe fn(*const u8) -> PeerRef"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/local.rs"
+item = "struct Ops"
+text = "unsafe fn(*mut u8)"
+reason = "row:retained-frame"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "(file)"
+text = "unsafe impl<T: Send> Sync for Leaf<T>"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl CallMetadata::arm"
+text = "unsafe { self.data.apply(|m|m.state = with_phase(m.state, ARMED)) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl CallMetadata::begin_delivery"
+text = "unsafe { self.data.apply(|m| { let unbound = m.peer == 0 && m.incarnation == 0; let same_peer = m.peer == peer.peer && m.incarnation == peer.incarnation; if phase(m.state) != ARMED || m.msb != msb || m.lsb != lsb || (!unbound && !same_peer) { return None; } let state = m.state; m.state = with_phase(state, DELIVERING); Some(state) }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl CallMetadata::compare_state"
+text = "unsafe { self.data.apply(|m| { let actual = m.state; if actual == expected { m.state = next; Ok(actual) } else { Err(actual) } }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl CallMetadata::fail_if"
+text = "unsafe { self.data.apply(|m| { if phase(m.state) != ARMED || now.is_some_and(|n|m.deadline> n) { return false; } m.state = with_phase(m.state, next); true }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl CallMetadata::fail_older"
+text = "unsafe { self.data.apply(|m| { if phase(m.state) != ARMED || m.peer != peer.peer || m.incarnation == 0 || m.incarnation >= peer.incarnation { return false; } m.state = with_phase(m.state, PEER_RESTARTED); true }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl CallMetadata::fail_peer"
+text = "unsafe { self.data.apply(|m| { if phase(m.state) != ARMED || m.peer != peer.peer || m.incarnation != peer.incarnation { return false; } m.state = with_phase(m.state, PEER_LOST); true }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl CallMetadata::reserve"
+text = "unsafe { self.data.apply(|m| { m.msb = msb; m.lsb = lsb; m.deadline = deadline; let identified = peer.peer != 0 && peer.incarnation != 0; m.peer = if identified { peer.peer } else { 0 }; m.incarnation = if identified { peer.incarnation } else { 0 }; m.state = with_phase(m.state, RESERVED); }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl CallMetadata::set_state"
+text = "unsafe { self.data.apply(|m|m.state = state) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl CallMetadata::snapshot"
+text = "unsafe { self.data.apply(|m|*m) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl CallMetadata::state"
+text = "unsafe { self.data.apply(|m|m.state) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl Generator::advance"
+text = "unsafe { self.data.apply(|v| { let old = v.0; v.0 = old.wrapping_add(amount); old }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl Generator::clock"
+text = "unsafe { self.data.apply(|v| { if let Some(millis) = sampled { v.1 = millis; } v.1 }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl Leaf"
+text = "unsafe fn apply<R>(&self, f: impl FnOnce(&mut T) -> R) -> R"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl Leaf::apply"
+text = "unsafe { &mut *self.data.get() }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl PeerMetadata::admit"
+text = "unsafe { self.data.apply(|table| { for entry in table.entries.iter_mut() { if entry.id == peer.peer { let previous = entry.incarnation; entry.incarnation = previous.max(peer.incarnation); return match previous.cmp(&peer.incarnation) { core::cmp::Ordering::Less if previous == 0 => { Ok(PeerAdmission::Current) } core::cmp::Ordering::Less => Ok(PeerAdmission::Restarted), core::cmp::Ordering::Equal => Ok(PeerAdmission::Current), core::cmp::Ordering::Greater => Err(ReceiveError::StalePeer) }; } } for entry in table.entries.iter_mut() { if entry.id == 0 { *entry = Peer { id: peer.peer, incarnation: peer.incarnation }; return Ok(PeerAdmission::Current); } } Err(ReceiveError::PeerTableFull) }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl PeerMetadata::forget"
+text = "unsafe { self.data.apply(|table| { for entry in table.entries.iter_mut() { if entry.id == peer.peer && entry.incarnation == peer.incarnation { *entry = Peer { id: 0, incarnation: 0 }; return true; } } false }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl PeerMetadata::latest"
+text = "unsafe { self.data.apply(|table| { table.entries.iter().map(|v|v.incarnation).max().unwrap_or(0) }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl PeerMetadata::new_in"
+text = "unsafe { &mut *(core::ptr::from_mut(storage) as *mut [Peer]) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "impl PeerMetadata::single_peer"
+text = "unsafe { self.data.apply(|table| { let mut observed = PeerRef::UNKNOWN; for entry in table.entries.iter() { if entry.id == 0 { continue; } if observed.peer != 0 || entry.incarnation == 0 { return PeerRef::UNKNOWN; } observed = PeerRef { peer: entry.id, incarnation: entry.incarnation }; } observed }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "scoped_exclusion_tests::stopped_holder_blocks_its_domain_but_not_an_independent_domain"
+text = "unsafe { held.apply(|value| { entered.send(()).require_fixture(); r.recv().require_fixture(); *value = 99; }) }"
+reason = "test-only: scoped_exclusion_tests exercises Leaf::apply domain-isolation stall behavior on host threads"
+
+[[site]]
+file = "core/src/transport/metadata.rs"
+item = "scoped_exclusion_tests::stopped_holder_blocks_its_domain_but_not_an_independent_domain"
+text = "unsafe { held.apply(|v|*v) }"
+reason = "test-only: scoped_exclusion_tests exercises Leaf::apply domain-isolation stall behavior on host threads"
+
+[[site]]
+file = "core/src/transport/metadata/deadline.rs"
+item = "impl CoherentDeadline::count_schedule"
+text = "unsafe { self.state.apply(|record|*record) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata/deadline.rs"
+item = "impl CoherentDeadline::observe"
+text = "unsafe { self.state.apply(|record| { let Some(sampled_ns) = sample else { let set = !record.missing_sample; record.missing_sample = true; return set; }; if sampled_ns <= record.origin_ns { return false; } let next_tick = config.tick_of(sampled_ns); let origin_tick = config.tick_of(record.origin_ns); let due = !record.counted && next_tick> origin_tick && next_tick-origin_tick> cutoff; if due { match record.missed_gaps.checked_add(1) { Some(next) => record.missed_gaps = next, None => record.count_exhausted = true } record.counted = true; } if arrival { record.origin_ns = sampled_ns; record.counted = false; } due }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata/deadline.rs"
+item = "impl CoherentDeadline::report"
+text = "unsafe { self.state.apply(|record|DeadlineReport { origin_ns: record.origin_ns, missed_gaps: record.missed_gaps, missing_sample: record.missing_sample, count_exhausted: record.count_exhausted }) }"
+reason = "row:metadata-leaf"
+
+[[site]]
+file = "core/src/transport/metadata/deadline/tests/route_controls.rs"
+item = "impl PlatformInit for ObservedClock"
+text = "unsafe fn prefault(&self, _: *mut u8, _: usize) -> Result<(), PlatformError>"
+reason = "row:platform"
 
 [[site]]
 file = "core/src/transport/mod.rs"
@@ -1042,6 +2670,12 @@ reason = "row:running-cell"
 
 [[site]]
 file = "core/src/transport/mode.rs"
+item = "impl ErasedBinding for HandoffCell::send_encoded"
+text = "unsafe { as_uninit_mut(scratch.bytes_mut()) }"
+reason = "row:envelope-writers"
+
+[[site]]
+file = "core/src/transport/mode.rs"
 item = "impl ErasedBinding for HandoffCell::start"
 text = "unsafe { self.running.set(running) }"
 reason = "row:running-cell"
@@ -1051,6 +2685,18 @@ file = "core/src/transport/mode.rs"
 item = "impl ErasedBinding for LendingCell::start"
 text = "unsafe { self.running.set(running) }"
 reason = "row:running-cell"
+
+[[site]]
+file = "core/src/transport/mode.rs"
+item = "impl InPlaceFrame"
+text = "unsafe fn from_checked_fill(parts: TxHeaderParts<'a>, wire: &'a AdmittedWire, payload_len: usize, fill: FillFn<'a>) -> Self"
+reason = "row:prepared-tx"
+
+[[site]]
+file = "core/src/transport/mode.rs"
+item = "impl PublishedLifetimePolicy::get"
+text = "unsafe { current.read() }"
+reason = "row:static-atomic-pub"
 
 [[site]]
 file = "core/src/transport/mode.rs"
@@ -1075,6 +2721,12 @@ file = "core/src/transport/mode.rs"
 item = "impl SetupCell::with"
 text = "unsafe { &mut *self.value.get() }"
 reason = "row:running-cell"
+
+[[site]]
+file = "core/src/transport/mode.rs"
+item = "impl TransportSetup::__seed_pool_free_for_test"
+text = "unsafe { for tx in inner.tx.slice() { for pool in [tx.value_slots.as_ref(), tx.scratch.as_ref()].into_iter().flatten() { pool.seed_for_setup(index, even)?; } } for rx in inner.rx.slice() { rx.seed_for_setup(index, even)?; } }"
+reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/mode.rs"
@@ -1113,6 +2765,60 @@ text = "unsafe { InitializedTx::from_initialized(tx) }"
 reason = "row:prepared-tx"
 
 [[site]]
+file = "core/src/transport/mode.rs"
+item = "send_value_from_slot"
+text = "unsafe { as_uninit_mut(area) }"
+reason = "row:envelope-writers"
+
+[[site]]
+file = "core/src/transport/mode.rs"
+item = "send_value_from_slot"
+text = "unsafe { as_uninit_mut(head_region) }"
+reason = "row:envelope-writers"
+
+[[site]]
+file = "core/src/transport/mode.rs"
+item = "send_value_from_slot"
+text = "unsafe { as_uninit_mut(slot.bytes_mut()) }"
+reason = "row:envelope-writers"
+
+[[site]]
+file = "core/src/transport/pool.rs"
+item = "impl Drop for IndexLease::drop"
+text = "unsafe { pool.return_slot(cell, held, &mut|_| {}) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/pool.rs"
+item = "impl IndexPool"
+text = "unsafe fn return_index(&self, index: usize)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/pool.rs"
+item = "impl IndexPool"
+text = "unsafe fn return_slot(&self, cell: &IndexSlot, held: u64, hook: &mut impl FnMut(Event))"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/pool.rs"
+item = "impl IndexPool"
+text = "unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), CapacityError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/pool.rs"
+item = "impl IndexPool::return_index"
+text = "unsafe { self.return_slot(cell, held, &mut|_| {}) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/route_guarantee_tests.rs"
+item = "impl PlatformInit for SteppingClock"
+text = "unsafe fn prefault(&self, _: *mut u8, _: usize) -> Result<(), PlatformError>"
+reason = "test-only: a test platform's prefault touches no caller memory"
+
+[[site]]
 file = "core/src/transport/rpc.rs"
 item = "(file)"
 text = "unsafe impl<Resp: Send+Sync, M: WireMode> Send for Reply<'_, Resp, M>"
@@ -1138,14 +2844,146 @@ reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
+item = "gcr_transition_regressions::g2_copied_response_rejects_other_peer_before_storage_write"
+text = "unsafe { table.release_any(index) }"
+reason = "test-only: gcr_transition_regressions peer-mismatch test releases a raw reserved CallTable index directly without Call adoption"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Call"
+text = "unsafe fn from_reserved(table: &'static CallTable<Resp>, responses: &'static dyn InboundDispatch, shared: &'static super::mode::TransportShared, index: u32) -> Self"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Call"
+text = "unsafe fn mark_taken(&self, release_frame: bool)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Call::__taken_payload"
+text = "unsafe { self.table.retained_bytes(self.index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
 item = "impl Call::__taken_value"
-text = "unsafe { &*value.get() }"
+text = "unsafe { value.get() }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Call::mark_taken"
+text = "unsafe { self.table.drop_retained(slot) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Call::poll_outcome"
+text = "unsafe { self.table.check_outcome(self.index, now) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Call::try_response"
+text = "unsafe { self.mark_taken(false) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Call::try_response"
+text = "unsafe { self.mark_taken(true) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Call::try_response"
+text = "unsafe { self.table.decode_into_value(self.index, encoding, payload) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Call::try_response"
+text = "unsafe { value.clear() }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn check_outcome(&self, index: u32, now: Monotonic) -> Option<Outcome<'_>>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn complete_retained(&self, common: &RxCommon, delivering: (usize, u64), frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn decode_into_value(&self, index: u32, encoding: u32, payload: &[u8]) -> Result<(), CallError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn drop_retained(&self, slot: &CallSlot)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn finish_delivery(&self, index: usize, slot: &CallSlot, state: u64, pass: Pass)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn finish_return(&self, index: u32, slot: &CallSlot, state: u64)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn outcome(&self, index: u32, slot: &CallSlot) -> Outcome<'_>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn release_any(&self, index: u32)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn release_due(&self, index: u32)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable"
+text = "unsafe fn retained_bytes(&self, index: u32) -> &[u8]"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::check_outcome"
+text = "unsafe { let Some(slot) = self.slots.get(index as usize) else { return Some(Outcome::Failed(CallError::SlotsExhausted)); }; let state = slot.metadata.state(); match phase(state) { COMPLETE => return Some(self.outcome(index, slot)), TIMED_OUT => return Some(Outcome::Failed(CallError::TimedOut)), PEER_RESTARTED => return Some(Outcome::Failed(CallError::PeerRestarted)), PEER_LOST => return Some(Outcome::Failed(CallError::PeerLost)), TAKEN => return Some(Outcome::Failed(CallError::AlreadyTaken)), _ => {} } if slot.metadata.fail_due(now.0) { slot.wake.wake_route(); return Some(Outcome::Failed(CallError::TimedOut)); } None }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
 item = "impl CallTable::complete_copied_in"
 text = "unsafe { responses.slot_mut(index as u32) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::complete_copied_in"
+text = "unsafe { self.finish_delivery(index, slot, state, pass) }"
 reason = "row:slot-tables"
 
 [[site]]
@@ -1169,19 +3007,55 @@ reason = "row:slot-tables"
 [[site]]
 file = "core/src/transport/rpc.rs"
 item = "impl CallTable::complete_retained"
+text = "unsafe { *slot.payload.get() = (core::ptr::null(), 0) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::complete_retained"
 text = "unsafe { *slot.payload.get() = (pointer, len) }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
+item = "impl CallTable::complete_retained"
+text = "unsafe { self.finish_delivery(index, slot, state, pass) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
 item = "impl CallTable::decode_into_value"
-text = "unsafe { &mut *value.get() }"
+text = "unsafe { value.get_or_init(wire.wire) }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
 item = "impl CallTable::drop_retained"
 text = "unsafe { (*slot.frame.get()).assume_init_drop() }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::finish_delivery"
+text = "unsafe { if slot.metadata.compare_state(with_phase(state, DELIVERING), with_phase(state, COMPLETE)).is_ok() { match pass { Pass::Own => slot.wake.wake_route(), Pass::Shared => slot.wake.defer() } return; } if pass == Pass::Shared { self.due.fetch_add(1, Ordering::AcqRel); if slot.metadata.compare_state(with_phase(state, ABANDONED), with_phase(state, CLEANUP_DUE)).is_ok() { return; } self.due.fetch_sub(1, Ordering::AcqRel); } self.drop_retained(slot); slot.wake.clear_route(); { self.finish_return(index as u32, slot, state) }; }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::finish_due_cleanup"
+text = "unsafe { (*slot.frame.get()).assume_init_drop() }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::finish_due_cleanup"
+text = "unsafe { self.finish_return(index as u32, slot, releasing) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::finish_return"
+text = "unsafe { if let Some(value) = self.values.get(index as usize) { value.clear(); } let generation = state>>8; let remaining = (u64::MAX>>8)-generation; if remaining <= self.free.policy().warning_remaining() { self.free.warn(); } if remaining == 0 { self.free.retire(); } else { slot.metadata.set_state(free_state(state)); } self.free.push(index); }"
 reason = "row:slot-tables"
 
 [[site]]
@@ -1204,14 +3078,20 @@ reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
-item = "impl CallTable::place"
-text = "unsafe { &*(core::ptr::from_mut(cells) as *const [UnsafeCell<Resp>]) }"
+item = "impl CallTable::release_any"
+text = "unsafe { (*slot.frame.get()).assume_init_drop() }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
 item = "impl CallTable::release_any"
-text = "unsafe { (*slot.frame.get()).assume_init_drop() }"
+text = "unsafe { self.finish_return(index, slot, next) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl CallTable::reserve"
+text = "unsafe { self.free.push(index) }"
 reason = "row:slot-tables"
 
 [[site]]
@@ -1228,18 +3108,6 @@ reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
-item = "impl Deref for Reply::deref"
-text = "unsafe { &*value.get() }"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/rpc.rs"
-item = "impl Deref for Reply::deref"
-text = "unsafe { core::hint::unreachable_unchecked() }"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/rpc.rs"
 item = "impl ClientResponses::deliver_owned"
 text = "unsafe { &*bytes }"
 reason = "row:slot-tables"
@@ -1250,67 +3118,6 @@ item = "impl ClientResponses::deliver_owned"
 text = "unsafe { &*frame.metadata_ptr() }"
 reason = "row:slot-tables"
 
-# source4 (requirements-source-reconciliation-4) changed sites.
-[[site]]
-file = "core/src/communication/rpc_ownership_regressions.rs"
-item = "rpc_ownership_regressions::rpc_abandoned_shared_delivery_leaves_cleanup_due_and_own_cleanup_finishes_once"
-text = "unsafe { Call::from_reserved(table, responses, responses.common.shared, index) }"
-reason = "test-only: the test reserved this slot itself and builds its one Call over it, as RpcClient::reserve does"
-
-[[site]]
-file = "core/src/communication/rpc_ownership_regressions.rs"
-item = "rpc_ownership_regressions::rpc_abandoned_shared_delivery_leaves_cleanup_due_and_own_cleanup_finishes_once"
-text = "unsafe { Call::<Scalar, InPlace>::from_reserved(table, responses, responses.common.shared, next) }"
-reason = "test-only: the test reserved this slot itself and builds its one Call over it, as RpcClient::reserve does"
-
-[[site]]
-file = "core/src/transport/decoded.rs"
-item = "initialize_noting"
-text = "unsafe { slot.get_or_init(wire) }"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/inbound.rs"
-item = "impl TypedInbound::next_ready"
-text = "unsafe { let budget = super::ReceiveBudget::new(self.pull_bound()); loop { if let Some(index) = self.pop_ready(context) { return Some(index); } if self.free.lifetime() == super::LifetimeState::Retired || self.common.shared.receive_fault(self.common.binding_route).is_some() { return None; } if budget.remaining() == 0 { self.common.wake_waiters(); return None; } if self.common.shared.pump_route_bounded(self.common.binding_route, self, 1, &budget, Pass::Own) == 0 { return self.pop_ready(context); } } }"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/route_guarantee_tests.rs"
-item = "impl PlatformInit for SteppingClock"
-text = "unsafe fn prefault(&self, _: *mut u8, _: usize) -> Result<(), PlatformError>"
-reason = "test-only: a test platform's prefault touches no caller memory"
-
-[[site]]
-file = "core/src/transport/rpc.rs"
-item = "impl CallTable"
-text = "unsafe fn finish_delivery(&self, index: usize, slot: &CallSlot, state: u64, pass: Pass)"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/rpc.rs"
-item = "impl CallTable::finish_delivery"
-text = "unsafe { if slot.metadata.compare_state(with_phase(state, DELIVERING), with_phase(state, COMPLETE)).is_ok() { match pass { Pass::Own => slot.wake.wake(), Pass::Shared => slot.wake.defer() } return; } if pass == Pass::Shared { self.due.fetch_add(1, Ordering::AcqRel); if slot.metadata.compare_state(with_phase(state, ABANDONED), with_phase(state, CLEANUP_DUE)).is_ok() { return; } self.due.fetch_sub(1, Ordering::AcqRel); } self.drop_retained(slot); slot.wake.clear(); { self.finish_return(index as u32, slot, state) }; }"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/rpc.rs"
-item = "impl CallTable"
-text = "unsafe fn complete_retained(&self, common: &RxCommon, delivering: (usize, u64), frame: RetainedFrame, pass: Pass) -> Result<(), ReceiveError>"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/rpc.rs"
-item = "impl CallTable::complete_retained"
-text = "unsafe { self.finish_delivery(index, slot, state, pass) }"
-reason = "row:slot-tables"
-
-[[site]]
-file = "core/src/transport/rpc.rs"
-item = "impl CallTable::complete_copied_in"
-text = "unsafe { self.finish_delivery(index, slot, state, pass) }"
-reason = "row:slot-tables"
-
 [[site]]
 file = "core/src/transport/rpc.rs"
 item = "impl ClientResponses::deliver_owned"
@@ -1319,15 +3126,52 @@ reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
-item = "impl CallTable::finish_due_cleanup"
-text = "unsafe { (*slot.frame.get()).assume_init_drop() }"
+item = "impl Deref for Reply::deref"
+text = "unsafe { core::hint::unreachable_unchecked() }"
+count = 2
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/rpc.rs"
-item = "impl CallTable::finish_due_cleanup"
-text = "unsafe { self.finish_return(index as u32, slot, releasing) }"
+item = "impl Deref for Reply::deref"
+text = "unsafe { value.get() }"
 reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Drop for Call::drop"
+text = "unsafe { self.table.release_any(self.index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Drop for Call::drop"
+text = "unsafe { self.table.release_due(self.index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl InboundDispatch for ClientResponses"
+text = "unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl InboundDispatch for ClientResponses::seed_for_setup"
+text = "unsafe { self.table.free.seed_for_setup(index, even) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/rpc.rs"
+item = "impl Reply::payload"
+text = "unsafe { self.call.table.retained_bytes(self.call.index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "(file)"
+text = "unsafe fn as_uninit_mut(bytes: &mut [u8]) -> &mut [MaybeUninit<u8>]"
+reason = "row:envelope-writers"
 
 [[site]]
 file = "core/src/transport/slots.rs"
@@ -1355,6 +3199,30 @@ reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/slots.rs"
+item = "gcr_commit_unwind_regressions::queue_pop_commit_hook_unwind_preserves_current_descriptor"
+text = "unsafe { assert!(matches!(queue.offer(ai, false), ReadyOffer::Inserted)); assert!(matches!(queue.offer(bi, false), ReadyOffer::Inserted)); }"
+reason = "test-only: GCR post-commit hook unwind regression exercising ReadyQueue offer/pop/control/recovery contracts"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "gcr_commit_unwind_regressions::queue_pop_commit_hook_unwind_preserves_current_descriptor"
+text = "unsafe { assert_eq!(queue.pop(context), Some(bi)); assert_eq!(queue.pop(context), None); queue.clear_protection(ai as usize); queue.release_consumer(context); }"
+reason = "test-only: GCR post-commit hook unwind regression exercising ReadyQueue offer/pop/control/recovery contracts"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "gcr_commit_unwind_regressions::queue_pop_commit_hook_unwind_preserves_current_descriptor"
+text = "unsafe { queue.control(next) }"
+reason = "test-only: GCR post-commit hook unwind regression exercising ReadyQueue offer/pop/control/recovery contracts"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "gcr_commit_unwind_regressions::queue_pop_commit_hook_unwind_preserves_current_descriptor"
+text = "unsafe { queue.pop(context) }"
+reason = "test-only: GCR post-commit hook unwind regression exercising ReadyQueue offer/pop/control/recovery contracts"
+
+[[site]]
+file = "core/src/transport/slots.rs"
 item = "impl ByteSlots"
 text = "unsafe fn slot(&self, index: u32) -> &[u8]"
 reason = "row:slot-tables"
@@ -1374,14 +3242,182 @@ reason = "row:slot-tables"
 [[site]]
 file = "core/src/transport/slots.rs"
 item = "impl ByteSlots::slot"
-text = "unsafe { core::slice::from_raw_parts(range.as_ptr().cast::<u8>(), range.len()) }"
+text = "unsafe { core::slice::from_raw_parts(UnsafeCell::raw_get(range.as_ptr()).cast_const(), range.len()) }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/slots.rs"
 item = "impl ByteSlots::slot_mut"
-text = "unsafe { core::slice::from_raw_parts_mut(range.as_ptr() as *mut u8, range.len()) }"
+text = "unsafe { core::slice::from_raw_parts_mut(UnsafeCell::raw_get(range.as_ptr()), range.len()) }"
 reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl Drop for QueueProtectionGuard::drop"
+text = "unsafe { let candidate = self.queue.protected(self.context).candidate.load(Ordering::SeqCst); if candidate != NO_CONTROL && !self.committed { let _ = self.queue.control(candidate).phase.compare_exchange(CONTROL_CANDIDATE, CONTROL_FREE, Ordering::SeqCst, Ordering::SeqCst); } self.queue.clear_protection(self.context); }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl Drop for SlotGuard::drop"
+text = "unsafe { self.pool.release(self.index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl FreeIndices"
+text = "unsafe fn push(&self, index: u32)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl FreeIndices"
+text = "unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl FreeIndices::push"
+text = "unsafe { self.pool.return_index(index as usize) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl FreeIndices::seed_for_setup"
+text = "unsafe { self.pool.seed_for_setup(index, even) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue"
+text = "unsafe fn candidate(&self, context: usize) -> usize"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue"
+text = "unsafe fn clear_protection(&self, context: usize)"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue"
+text = "unsafe fn control(&self, index: usize) -> &QueueControl"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue"
+text = "unsafe fn entry(&self, bank: usize, position: usize) -> &AtomicU32"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue"
+text = "unsafe fn offer(&self, index: u32, replace_oldest: bool) -> ReadyOffer"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue"
+text = "unsafe fn pop(&self, context: usize) -> Option<u32>"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue"
+text = "unsafe fn protect_root(&self, context: usize) -> usize"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue"
+text = "unsafe fn protected(&self, context: usize) -> &QueueProtection"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue"
+text = "unsafe fn reclaim(&self, index: usize)"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue"
+text = "unsafe fn release_consumer(&self, context: usize)"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::candidate"
+text = "unsafe { let existing = self.protected(context).candidate.load(Ordering::SeqCst); if existing != NO_CONTROL { return existing; } loop { let mut index = 0usize; for control in self.controls { self.reclaim(index); if control.phase.compare_exchange(CONTROL_FREE, CONTROL_PRIVATE, Ordering::SeqCst, Ordering::SeqCst).is_ok() { #[cfg(test)] queue_schedule::fire(queue_schedule::Event::ReviewCandidateClaimed(context, index)); self.protected(context).candidate.store(index, Ordering::SeqCst); control.phase.store(CONTROL_CANDIDATE, Ordering::SeqCst); return index; } index = index.wrapping_add(1); } } }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::clear_protection"
+text = "unsafe { self.protected(context) }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::control"
+text = "unsafe { self.controls.get_unchecked(index) }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::entry"
+text = "unsafe { self.order.get_unchecked(offset) }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::offer"
+text = "unsafe { let context = index as usize; let guard = QueueProtectionGuard { queue: self, context, committed: false }; #[cfg(test)] queue_schedule::fire(queue_schedule::Event::Counted(index)); #[cfg(test)] queue_schedule::fire(queue_schedule::Event::TailSwapped(index)); loop { let root = self.protect_root(context); let len = self.control(root).len.load(Ordering::SeqCst) as usize; if len == self.depth && !replace_oldest { return ReadyOffer::Full; } let replacing = len == self.depth; if replacing { #[cfg(test)] queue_schedule::fire(queue_schedule::Event::BeforeSurplus); } let next = self.candidate(context); let start = if replacing { 1 } else { 0 }; let victim = if replacing { Some(self.entry(root, 0).load(Ordering::SeqCst)) } else { None }; for position in start..len { let value = self.entry(root, position).load(Ordering::SeqCst); self.entry(next, position.wrapping_sub(start)).store(value, Ordering::SeqCst); } let destination = len.wrapping_sub(start); self.entry(next, destination).store(index, Ordering::SeqCst); self.control(next).len.store(destination.wrapping_add(1) as u32, Ordering::SeqCst); if self.root.compare_exchange(root, next, Ordering::SeqCst, Ordering::SeqCst).is_ok() { core::mem::forget(guard); #[cfg(test)] queue_schedule::fire(queue_schedule::Event::ReviewOfferTransferred(index, root, next, victim)); if let Some(victim) = victim { self.clear_protection(victim as usize); } #[cfg(test)] queue_schedule::fire(queue_schedule::Event::Linked(index)); return match victim { Some(victim) => ReadyOffer::Replaced(victim), None => ReadyOffer::Inserted }; } } }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::pop"
+text = "unsafe { let mut guard = QueueProtectionGuard { queue: self, context, committed: false }; loop { let root = self.protect_root(context); let len = self.control(root).len.load(Ordering::SeqCst) as usize; if len == 0 { return None; } #[cfg(test)] queue_schedule::fire(queue_schedule::Event::PopLocked); let next = self.candidate(context); let index = self.entry(root, 0).load(Ordering::SeqCst); for position in 1..len { let value = self.entry(root, position).load(Ordering::SeqCst); self.entry(next, position.wrapping_sub(1)).store(value, Ordering::SeqCst); } self.control(next).len.store(len.wrapping_sub(1) as u32, Ordering::SeqCst); if self.root.compare_exchange(root, next, Ordering::SeqCst, Ordering::SeqCst).is_ok() { guard.committed = true; #[cfg(test)] queue_schedule::fire(queue_schedule::Event::ReviewPopCommitted(context, root, next, index, self.control(next).phase.load(Ordering::SeqCst))); let _ = self.control(next).phase.compare_exchange(CONTROL_CANDIDATE, CONTROL_PUBLISHED, Ordering::SeqCst, Ordering::SeqCst); self.clear_protection(index as usize); return Some(index); } } }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::protect_root"
+text = "unsafe { loop { let root = self.root.load(Ordering::SeqCst); #[cfg(test)] queue_schedule::fire(queue_schedule::Event::ReviewRootLoaded(context, root)); self.protected(context).root.store(root, Ordering::SeqCst); if self.root.load(Ordering::SeqCst) == root { let _ = self.control(root).phase.compare_exchange(CONTROL_CANDIDATE, CONTROL_PUBLISHED, Ordering::SeqCst, Ordering::SeqCst); #[cfg(test)] queue_schedule::fire(queue_schedule::Event::ProtectedRoot(root)); #[cfg(test)] queue_schedule::fire(queue_schedule::Event::ReviewRootValidated(context, root, self.control(root).phase.load(Ordering::SeqCst))); return root; } #[cfg(test)] queue_schedule::fire(queue_schedule::Event::ReviewRootRetried(context, root)); self.protected(context).root.store(NO_CONTROL, Ordering::SeqCst); } }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::protected"
+text = "unsafe { self.protection.get_unchecked(context) }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::reclaim"
+text = "unsafe { let control = self.control(index); if control.phase.compare_exchange(CONTROL_PUBLISHED, CONTROL_RECLAIMING, Ordering::SeqCst, Ordering::SeqCst).is_err() { return; } #[cfg(test)] queue_schedule::fire(queue_schedule::Event::ReclaimClaimed(index)); let current = self.root.load(Ordering::SeqCst) == index; #[cfg(test)] queue_schedule::fire(queue_schedule::Event::ReclaimRootChecked(index, current)); let referenced = current || self.protection.iter().any(|p| { p.root.load(Ordering::SeqCst) == index || p.candidate.load(Ordering::SeqCst) == index }); #[cfg(test)] queue_schedule::fire(queue_schedule::Event::ReviewReclaimDecision(index, current, referenced)); control.phase.store(if referenced { CONTROL_PUBLISHED } else { CONTROL_FREE }, Ordering::SeqCst); }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::release_consumer"
+text = "unsafe { self.clear_protection(context); let index = context.wrapping_sub(self.payload_slots); { self.consumer_claimed.get_unchecked(index) }.store(false, Ordering::SeqCst); }"
+reason = "row:ready-queue"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::review_snapshot"
+text = "unsafe { let root = self.root.load(Ordering::SeqCst); let len = self.control(root).len.load(Ordering::SeqCst); (root, len, if len == 0 { None } else { Some(self.entry(root, 0).load(Ordering::SeqCst)) }) }"
+reason = "test-only: quiescent test diagnostic reading current ReadyQueue root descriptor and head index"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl ReadyQueue::unread_for_test"
+text = "unsafe { self.control(self.root.load(Ordering::SeqCst)).len.load(Ordering::SeqCst) }"
+reason = "test-only: quiescent test diagnostic reading current ReadyQueue root length"
 
 [[site]]
 file = "core/src/transport/slots.rs"
@@ -1409,14 +3445,26 @@ reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/slots.rs"
+item = "impl SlotPool"
+text = "unsafe fn release(&self, index: u32)"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl SlotPool"
+text = "unsafe fn seed_for_setup(&self, index: usize, even: u64) -> Result<(), super::pool::CapacityError>"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
 item = "impl SlotPool::fixed_slot"
-text = "unsafe { core::slice::from_raw_parts(range.as_ptr().cast::<u8>(), range.len()) }"
+text = "unsafe { core::slice::from_raw_parts(UnsafeCell::raw_get(range.as_ptr()).cast_const(), range.len()) }"
 reason = "row:slot-tables"
 
 [[site]]
 file = "core/src/transport/slots.rs"
 item = "impl SlotPool::fixed_slot_mut"
-text = "unsafe { core::slice::from_raw_parts_mut(range.as_ptr() as *mut u8, range.len()) }"
+text = "unsafe { core::slice::from_raw_parts_mut(UnsafeCell::raw_get(range.as_ptr()), range.len()) }"
 reason = "row:slot-tables"
 
 [[site]]
@@ -1424,6 +3472,30 @@ file = "core/src/transport/slots.rs"
 item = "impl SlotPool::new_in"
 text = "unsafe { &*(core::ptr::from_mut(bytes) as *const [UnsafeCell<u8>]) }"
 reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl SlotPool::release"
+text = "unsafe { self.free.push(index) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "impl SlotPool::seed_for_setup"
+text = "unsafe { self.free.seed_for_setup(index, even) }"
+reason = "row:slot-tables"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "unsafe_projection_cases::unsafe_review_byte_regions_disjoint_and_zero_length"
+text = "unsafe { empty.slot_mut(0).fill(43); assert!(empty.slot(0).is_empty()); }"
+reason = "test-only: ByteSlots regression verifying disjoint non-empty and zero-length UnsafeCell::raw_get slot projections"
+
+[[site]]
+file = "core/src/transport/slots.rs"
+item = "unsafe_projection_cases::unsafe_review_byte_regions_disjoint_and_zero_length"
+text = "unsafe { regions.slot_mut(0).copy_from_slice(&[29, 31]); regions.slot_mut(1).copy_from_slice(&[37, 41]); assert_eq!(regions.slot(0), &[29, 31]); assert_eq!(regions.slot(1), &[37, 41]); }"
+reason = "test-only: ByteSlots regression verifying disjoint non-empty and zero-length UnsafeCell::raw_get slot projections"
 
 [[site]]
 file = "core/src/transport/tests.rs"
@@ -1516,6 +3588,19 @@ text = "unsafe { &mut *(core::ptr::from_mut(target) as *mut [u8]) }"
 reason = "row:writer"
 
 [[site]]
+file = "core/src/wire/writer.rs"
+item = "initialization_regressions::short_buffer_and_range_errors_preserve_initialized_slot_bytes"
+text = "unsafe { as_uninit_mut(&mut bytes) }"
+count = 3
+reason = "test-only: PayloadWriter initialization_regressions tests that short-buffer and range errors preserve initialized byte slices"
+
+[[site]]
+file = "core/src/wire/writer.rs"
+item = "initialization_regressions::short_buffer_and_range_errors_preserve_initialized_slot_bytes"
+text = "unsafe { as_uninit_mut(&mut empty) }"
+reason = "test-only: PayloadWriter initialization_regressions tests that short-buffer and range errors preserve initialized byte slices"
+
+[[site]]
 file = "core/tests/first4a1.rs"
 item = "hook"
 text = "unsafe { ((*cell.storage_ptr())[0].assume_init(), (*cell.storage_ptr())[1].assume_init()) }"
@@ -1550,30 +3635,6 @@ file = "core/tests/memory.rs"
 item = "placement_after_seal_refuses_through_a_surviving_handle"
 text = "unsafe { std::ptr::read(&memory) }"
 reason = "test-only: StartupMemory tests: a placement through a surviving handle, and a region read back"
-
-[[site]]
-file = "core/src/platform/linux/init.rs"
-item = "tests::prefault_refuses_an_impossible_range"
-text = "unsafe { NATIVE_INIT.prefault(usize::MAX as *mut u8, 64) }"
-reason = "test-only: prefault contract tests on the real platform"
-
-[[site]]
-file = "core/src/platform/macos/init.rs"
-item = "tests::prefault_refuses_an_impossible_range"
-text = "unsafe { NATIVE_INIT.prefault(usize::MAX as *mut u8, 64) }"
-reason = "test-only: prefault contract tests on the real platform"
-
-[[site]]
-file = "core/src/platform/linux/init.rs"
-item = "tests::prefault_touches_and_locks_a_small_region"
-text = "unsafe { NATIVE_INIT.prefault(pages.as_mut_ptr(), pages.len()) }"
-reason = "test-only: prefault contract tests on the real platform"
-
-[[site]]
-file = "core/src/platform/macos/init.rs"
-item = "tests::prefault_touches_and_locks_a_small_region"
-text = "unsafe { NATIVE_INIT.prefault(pages.as_mut_ptr(), pages.len()) }"
-reason = "test-only: prefault contract tests on the real platform"
 
 [[site]]
 file = "core/tests/support/mod.rs"
@@ -1900,6 +3961,187 @@ text = "unsafe impl #impl_generics #krate::__zero_slot::ZeroSlot for #name #ty_g
 reason = "row:startup-slot"
 
 [[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe (export_name = \"__up_sdk_boot_v1\")"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe (export_name = \"__up_sdk_delivery_begin_v1\")"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe (export_name = \"__up_sdk_delivery_continue_v1\")"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe (export_name = \"__up_sdk_delivery_run_v1\")"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe (export_name = \"__up_sdk_native32_owned_image_v1\")"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe (export_name = \"__up_sdk_software_interrupt_v1\")"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe (export_name = \"__up_sdk_timer_interrupt_v1\")"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe extern \"C\" fn boot(stack_bytes: usize) -> !"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe extern \"C\" fn delivery_begin() -> bool"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe extern \"C\" fn delivery_continue() -> bool"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe extern \"C\" fn delivery_run()"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe extern \"C\" fn owned_image_anchor()"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe extern \"C\" fn software_interrupt()"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe extern \"C\" fn timer_interrupt()"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe extern \"C\" { fn __up_sdk_application_entry() -> !; fn __up_sdk_terminal_startup() -> !; }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "(file)"
+text = "unsafe extern \"Rust\" { fn __up_sdk_boot_resources_v1() -> &'static BootResources; }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "boot"
+text = "unsafe { __up_sdk_application_entry() }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "boot"
+text = "unsafe { __up_sdk_boot_resources_v1() }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "boot"
+text = "unsafe { __up_sdk_terminal_startup() }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "boot"
+text = "unsafe { core::arch::asm!(\"dsb\", \"isb\", \"cpsie i\", options(nostack)); }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "boot"
+text = "unsafe { core::arch::asm!(\"fence iorw, iorw\", \"csrsi mstatus, 8\", options(nostack)); }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "boot"
+text = "unsafe { up_rust_core::platform::mcu::initialize(resources, stack_bytes) }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "delivery_begin"
+text = "unsafe { up_rust_core::platform::mcu::delivery_begin() }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "delivery_continue"
+text = "unsafe { up_rust_core::platform::mcu::delivery_continue() }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "delivery_run"
+text = "unsafe { up_rust_core::platform::mcu::delivery_run() }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "macro_rules! entry::const _"
+text = "unsafe (export_name = \"__up_sdk_application_entry\")"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "macro_rules! entry::const _"
+text = "unsafe (export_name = \"__up_sdk_boot_resources_v1\")"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "macro_rules! entry::const _"
+text = "unsafe (link_section = \".up_sdk_entry_keep\")"
+count = 2
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "software_interrupt"
+text = "unsafe { up_rust_core::platform::mcu::software_interrupt() }"
+reason = "row:mcu-startup"
+
+[[site]]
+file = "mcu-startup/src/lib.rs"
+item = "timer_interrupt"
+text = "unsafe { up_rust_core::platform::mcu::timer_interrupt() }"
+reason = "row:mcu-startup"
+
+[[site]]
 file = "src/bench_fixtures/payload_contract.rs"
 item = "stable_owned_fixture_for_type"
 text = "unsafe { buffer.assume_payload_initialized() }"
@@ -2147,12 +4389,6 @@ text = "unsafe { core::slice::from_raw_parts_mut(core::ptr::from_mut(value).cast
 reason = "test-only: unit tests of the stable-payload checks, including a fixture that lies about its size on purpose"
 
 [[site]]
-file = "src/startup.rs"
-item = "impl RegionSource for LeakedHeapRegions::region"
-text = "unsafe { bytes.set_len(len) }"
-reason = "row:startup-region"
-
-[[site]]
 file = "src/test_util/contract.rs"
 item = "assert_wire_contract"
 text = "unsafe { (std::slice::from_raw_parts(first.as_ptr().cast::<u8>(), first_len), std::slice::from_raw_parts(second.as_ptr().cast::<u8>(), second_len)) }"
@@ -2208,6 +4444,12 @@ reason = "test-only: in-memory lending binding (test-util feature): a test doubl
 
 [[site]]
 file = "src/test_util/lending.rs"
+item = "impl LendingRuntime for RunningLender::publish"
+text = "unsafe { std::slice::from_raw_parts(tx.metadata.cast::<u8>(), tx.metadata_len) }"
+reason = "test-only: LendingBus reads initialized metadata from the exclusive InitializedTx loan before publication; no payload or uninitialized bytes are read"
+
+[[site]]
+file = "src/test_util/lending.rs"
 item = "impl PreparedTxStorage for LendTx::metadata_uninit_mut"
 text = "unsafe { std::slice::from_raw_parts_mut(self.metadata, self.metadata_len) }"
 reason = "test-only: in-memory lending binding (test-util feature): a test double holding PreparedTxStorage's duty"
@@ -2223,6 +4465,12 @@ file = "src/test_util/lending.rs"
 item = "impl RunningLender::make_frame"
 text = "unsafe { base.add(slot.payload_offset) }"
 reason = "test-only: in-memory lending binding (test-util feature): a test double holding PreparedTxStorage's duty"
+
+[[site]]
+file = "src/test_util/lending_routing_tests.rs"
+item = "send"
+text = "unsafe { InitializedTx::from_initialized(tx) }"
+reason = "test-only: validated write_header output fully initializes the exclusive metadata-only loan; private-layout rejection tests cancellation without publishing invalid bytes"
 
 [[site]]
 file = "src/test_util/mod.rs"
@@ -2823,15 +5071,3 @@ file = "up-rust-tokio/src/wake.rs"
 item = "state_word"
 text = "unsafe { cell.state() }"
 reason = "row:waker-cell"
-
-[[site]]
-file = "src/test_util/lending.rs"
-item = "impl LendingRuntime for RunningLender::publish"
-text = "unsafe { std::slice::from_raw_parts(tx.metadata.cast::<u8>(), tx.metadata_len) }"
-reason = "test-only: LendingBus reads initialized metadata from the exclusive InitializedTx loan before publication; no payload or uninitialized bytes are read"
-
-[[site]]
-file = "src/test_util/lending_routing_tests.rs"
-item = "send"
-text = "unsafe { InitializedTx::from_initialized(tx) }"
-reason = "test-only: validated write_header output fully initializes the exclusive metadata-only loan; private-layout rejection tests cancellation without publishing invalid bytes"

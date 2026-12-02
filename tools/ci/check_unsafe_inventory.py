@@ -40,6 +40,10 @@ import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_PATHS = (
+    "alloc",
+    "application",
+    "mcu-startup",
+    "std",
     "core",
     "macros",
     "src",

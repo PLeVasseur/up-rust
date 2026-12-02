@@ -167,14 +167,17 @@ the slot being released, from the same thread and from another, and must be refu
 
 ## `unsafe` inventory
 
-`unsafe_inventory.toml` lists every `unsafe` site in `core/`, `macros/`, `src/`,
-`up-rust-tokio/`, `test-fixtures/`, `tests/`, `benches/`, `examples/`, `tools/`,
-`abi/` and `build.rs`: each `unsafe` block,
-`unsafe fn`, `unsafe impl`, `unsafe trait`, `unsafe extern` and `#[unsafe(...)]`.
-A site is identified by its file, its enclosing item and its normalized text, so
-moving code never disturbs the list and changing an `unsafe` site always does.
-Each site names a row of the design's table of `unsafe` obligations, `[rows]` in
-the file, or states a test-only reason.
+`unsafe_inventory.toml` lists every `unsafe` site in `alloc/`, `application/`,
+`mcu-startup/`, `std/`, `core/`, `macros/`, `src/`, `up-rust-tokio/`,
+`test-fixtures/`, `tests/`, `benches/`, `examples/`, `tools/`, `abi/` and
+`build.rs`: each `unsafe` block, `unsafe fn`, `unsafe impl`, `unsafe trait`,
+`unsafe extern` and `#[unsafe(...)]`. A site is identified by its file, its
+enclosing item and its normalized text, so moving code never disturbs the list
+and changing an `unsafe` site always does. Each site names a row of the design's
+table of `unsafe` obligations, `[rows]` in the file, or states a test-only
+reason. Passing this gate establishes inventory site accounting only; it does
+not prove memory soundness or substitute for unsafe proof review, Miri or other
+qualification checks.
 
 `check_unsafe_inventory.py` fails on a new site, a listed site that has gone, a
 site with no reason and a reason naming a row that does not exist. When it fails,
