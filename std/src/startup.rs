@@ -75,9 +75,16 @@ static RETAINED_BYTES: AtomicUsize = AtomicUsize::new(0);
 /// Saturating add on a monotone counter; a lost update under contention
 /// retries, it never wraps or panics.
 fn count(counter: &AtomicUsize, amount: usize) {
-    let _ = counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-        Some(value.saturating_add(amount))
-    });
+    // Explicit AcqRel/Acquire CAS loop preserves saturating update semantics
+    // across MSRV 1.88 and Rust 1.100+ without deprecated fetch_update.
+    let mut prev = counter.load(Ordering::Acquire);
+    loop {
+        let next = prev.saturating_add(amount);
+        match counter.compare_exchange_weak(prev, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(actual) => prev = actual,
+        }
+    }
 }
 
 impl LeakedHeapRegions {
@@ -259,5 +266,34 @@ mod tests {
             second_start >= first_end || second_start + second.len() <= first.as_ptr() as usize
         );
         assert!(memory.seal().regions >= 3);
+    }
+
+    #[test]
+    fn count_saturates_without_wrapping_and_preserves_concurrent_increments() {
+        let local = AtomicUsize::new(0);
+        count(&local, 0);
+        assert_eq!(local.load(Ordering::Acquire), 0);
+        count(&local, 42);
+        assert_eq!(local.load(Ordering::Acquire), 42);
+
+        let near_max = AtomicUsize::new(usize::MAX - 5);
+        count(&near_max, 3);
+        assert_eq!(near_max.load(Ordering::Acquire), usize::MAX - 2);
+        count(&near_max, 10);
+        assert_eq!(near_max.load(Ordering::Acquire), usize::MAX);
+        count(&near_max, 1);
+        assert_eq!(near_max.load(Ordering::Acquire), usize::MAX);
+
+        let contended = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..1_000 {
+                        count(&contended, 3);
+                    }
+                });
+            }
+        });
+        assert_eq!(contended.load(Ordering::Acquire), 12_000);
     }
 }

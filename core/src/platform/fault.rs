@@ -192,25 +192,69 @@ impl core::fmt::Debug for FaultPlatform {
     }
 }
 
+// Explicit SeqCst/SeqCst CAS loops preserve Atomic*::fetch_update semantics
+// across MSRV 1.88 and Rust 1.100+ (where fetch_update is deprecated and
+// try_update is unavailable on MSRV).
+fn cas_update_u32(
+    atomic: &AtomicU32,
+    mut update: impl FnMut(u32) -> Option<u32>,
+) -> Result<u32, u32> {
+    let mut prev = atomic.load(Ordering::SeqCst);
+    while let Some(next) = update(prev) {
+        match atomic.compare_exchange_weak(prev, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(old) => return Ok(old),
+            Err(actual) => prev = actual,
+        }
+    }
+    Err(prev)
+}
+
+fn cas_update_u64(
+    atomic: &AtomicU64,
+    mut update: impl FnMut(u64) -> Option<u64>,
+) -> Result<u64, u64> {
+    let mut prev = atomic.load(Ordering::SeqCst);
+    while let Some(next) = update(prev) {
+        match atomic.compare_exchange_weak(prev, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(old) => return Ok(old),
+            Err(actual) => prev = actual,
+        }
+    }
+    Err(prev)
+}
+
+fn cas_update_usize(
+    atomic: &AtomicUsize,
+    mut update: impl FnMut(usize) -> Option<usize>,
+) -> Result<usize, usize> {
+    let mut prev = atomic.load(Ordering::SeqCst);
+    while let Some(next) = update(prev) {
+        match atomic.compare_exchange_weak(prev, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(old) => return Ok(old),
+            Err(actual) => prev = actual,
+        }
+    }
+    Err(prev)
+}
+
 /// Decrements a failure counter that is not [`UNTIL_CLEARED`]; true if a failure was due.
 fn take_failure(counter: &AtomicU32) -> bool {
-    counter
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| match left {
-            0 => None,
-            UNTIL_CLEARED => Some(UNTIL_CLEARED),
-            more => Some(more.saturating_sub(1)),
-        })
-        .is_ok()
+    cas_update_u32(counter, |left| match left {
+        0 => None,
+        UNTIL_CLEARED => Some(UNTIL_CLEARED),
+        more => Some(more.saturating_sub(1)),
+    })
+    .is_ok()
 }
 
 /// Adds one to a count, saturating.
 fn count(counter: &AtomicU32) {
-    let _ = counter.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1));
+    let _ = cas_update_u32(counter, |n| n.checked_add(1));
 }
 
 /// Adds one to a count, saturating; returns the count before.
 fn count_usize(counter: &AtomicUsize) -> usize {
-    match counter.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1)) {
+    match cas_update_usize(counter, |n| n.checked_add(1)) {
         Ok(before) | Err(before) => before,
     }
 }
@@ -261,20 +305,12 @@ impl FaultPlatform {
     /// Moves the monotonic clock back by `ns` (saturating at zero). Later reads
     /// continue from there.
     pub fn step_back(&self, ns: u64) {
-        let _ = self
-            .clock_ns
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
-                Some(now.saturating_sub(ns))
-            });
+        let _ = cas_update_u64(&self.clock_ns, |now| Some(now.saturating_sub(ns)));
     }
 
     /// Moves the monotonic clock forward by `ns` (saturating).
     pub fn advance(&self, ns: u64) {
-        let _ = self
-            .clock_ns
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
-                Some(now.saturating_add(ns))
-            });
+        let _ = cas_update_u64(&self.clock_ns, |now| Some(now.saturating_add(ns)));
     }
 
     /// The next `reads` calls of [`Platform::unix_time_ms`] return `None`.
@@ -286,11 +322,9 @@ impl FaultPlatform {
     /// Moves the wall clock by `delta_ms`, either way (saturating). The
     /// monotonic clock is untouched.
     pub fn adjust_wall(&self, delta_ms: i64) {
-        let _ = self
-            .wall_ms
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |wall| {
-                Some(wall.saturating_add_signed(delta_ms))
-            });
+        let _ = cas_update_u64(&self.wall_ms, |wall| {
+            Some(wall.saturating_add_signed(delta_ms))
+        });
     }
 
     /// Replaces the wait script with `steps`, consumed one per
@@ -386,12 +420,10 @@ impl FaultPlatform {
     /// Takes the next scripted step, if any.
     fn next_step(&self) -> Option<Option<WaitStep>> {
         let len = self.script_len.load(Ordering::SeqCst);
-        let index = self
-            .script_next
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
-                (next < len).then_some(next.saturating_add(1))
-            })
-            .ok()?;
+        let index = cas_update_usize(&self.script_next, |next| {
+            (next < len).then_some(next.saturating_add(1))
+        })
+        .ok()?;
         let kind = self.script_kind.get(index)?.load(Ordering::SeqCst);
         let value = self.script_value.get(index)?.load(Ordering::SeqCst);
         Some(WaitStep::decode(kind, value))
@@ -399,11 +431,7 @@ impl FaultPlatform {
 
     /// Moves the clock to `max(clock, target)`.
     fn advance_to(&self, target: u64) {
-        let _ = self
-            .clock_ns
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
-                Some(now.max(target))
-            });
+        let _ = cas_update_u64(&self.clock_ns, |now| Some(now.max(target)));
     }
 
     /// The clock after a late wake: the deadline plus `overshoot`, or the clock
@@ -416,11 +444,7 @@ impl FaultPlatform {
     }
 
     fn arm_one_monotonic_failure(&self) {
-        let _ = self
-            .monotonic_failures
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                (left == 0).then_some(1)
-            });
+        let _ = cas_update_u32(&self.monotonic_failures, |left| (left == 0).then_some(1));
     }
 }
 
@@ -449,18 +473,16 @@ impl Platform for FaultPlatform {
         match self.next_step() {
             Some(Some(WaitStep::Spurious)) => WaitResult::Returned,
             Some(Some(WaitStep::Interrupted { elapsed_ns })) => {
-                let _ = self
-                    .clock_ns
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
-                        let moved = now.saturating_add(elapsed_ns);
-                        Some(match deadline {
-                            Some(deadline) if deadline.0 > now => {
-                                moved.min(deadline.0.saturating_sub(1))
-                            }
-                            Some(_) => now,
-                            None => moved,
-                        })
-                    });
+                let _ = cas_update_u64(&self.clock_ns, |now| {
+                    let moved = now.saturating_add(elapsed_ns);
+                    Some(match deadline {
+                        Some(deadline) if deadline.0 > now => {
+                            moved.min(deadline.0.saturating_sub(1))
+                        }
+                        Some(_) => now,
+                        None => moved,
+                    })
+                });
                 WaitResult::Returned
             }
             Some(Some(WaitStep::Late { overshoot_ns })) => {
@@ -580,11 +602,14 @@ impl PlatformInit for FaultPlatform {
 #[cfg(test)]
 #[allow(clippy::panic, reason = "a failed test fails with its observation")]
 mod tests {
-    use super::{FaultPlatform, WaitStep, SCRIPT_CAPACITY, UNTIL_CLEARED};
+    use super::{
+        cas_update_u32, cas_update_u64, cas_update_usize, count, count_usize, FaultPlatform,
+        WaitStep, SCRIPT_CAPACITY, UNTIL_CLEARED,
+    };
     use crate::communication::two_mode::retirement_integration_tests::{
         measure_native_worker_heap, prime_native_worker_heap,
     };
-    use crate::platform::atomic::{AtomicU32, Ordering};
+    use crate::platform::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use crate::platform::{
         ClockError, ClockFailure, Monotonic, MonotonicGuard, Platform, PlatformInit, WaitResult,
     };
@@ -859,5 +884,65 @@ mod tests {
             "the fault backend touched the heap"
         );
         assert_eq!(P.unscripted(), 0);
+    }
+
+    #[test]
+    fn cas_update_helpers_preserve_option_abort_saturation_and_fail_clock_guard() {
+        let a32 = AtomicU32::new(7);
+        assert_eq!(cas_update_u32(&a32, |v| (v == 0).then_some(1)), Err(7));
+        assert_eq!(a32.load(Ordering::SeqCst), 7);
+        assert_eq!(cas_update_u32(&a32, |v| Some(v + 5)), Ok(7));
+        assert_eq!(a32.load(Ordering::SeqCst), 12);
+
+        let a64 = AtomicU64::new(100);
+        assert_eq!(cas_update_u64(&a64, |_| None), Err(100));
+        assert_eq!(a64.load(Ordering::SeqCst), 100);
+        assert_eq!(
+            cas_update_u64(&a64, |v| Some(v.saturating_add(50))),
+            Ok(100)
+        );
+        assert_eq!(a64.load(Ordering::SeqCst), 150);
+
+        let asize = AtomicUsize::new(3);
+        assert_eq!(cas_update_usize(&asize, |_| None), Err(3));
+        assert_eq!(asize.load(Ordering::SeqCst), 3);
+        assert_eq!(cas_update_usize(&asize, |v| v.checked_add(2)), Ok(3));
+        assert_eq!(asize.load(Ordering::SeqCst), 5);
+
+        let sat32 = AtomicU32::new(u32::MAX - 1);
+        count(&sat32);
+        assert_eq!(sat32.load(Ordering::SeqCst), u32::MAX);
+        count(&sat32);
+        assert_eq!(sat32.load(Ordering::SeqCst), u32::MAX);
+
+        let sat_usize = AtomicUsize::new(usize::MAX - 1);
+        assert_eq!(count_usize(&sat_usize), usize::MAX - 1);
+        assert_eq!(sat_usize.load(Ordering::SeqCst), usize::MAX);
+        assert_eq!(count_usize(&sat_usize), usize::MAX);
+        assert_eq!(sat_usize.load(Ordering::SeqCst), usize::MAX);
+
+        // WaitStep::FailClock arms a single failure only when no failures are already armed.
+        static P: FaultPlatform = FaultPlatform::new(1_000, WALL_MS);
+        let word = AtomicU32::new(0);
+        P.fail_monotonic(3);
+        assert!(P.script_waits(&[
+            WaitStep::FailClock,
+            WaitStep::Interrupted { elapsed_ns: 250 },
+            WaitStep::Interrupted { elapsed_ns: 250 },
+        ]));
+        assert_eq!(P.wait(&word, 0, None), WaitResult::Returned);
+        for _ in 0..3 {
+            assert_eq!(P.try_now(), Err(ClockError::Os { code: -1 }));
+        }
+        assert_eq!(P.try_now(), Ok(Monotonic(1_000)));
+
+        // Interrupted with elapsed deadline leaves clock at now; without deadline advances.
+        assert_eq!(
+            P.wait(&word, 0, Some(Monotonic(1_000))),
+            WaitResult::Returned
+        );
+        assert_eq!(P.now(), Monotonic(1_000));
+        assert_eq!(P.wait(&word, 0, None), WaitResult::Returned);
+        assert_eq!(P.now(), Monotonic(1_250));
     }
 }
