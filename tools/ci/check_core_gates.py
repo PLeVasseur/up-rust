@@ -15,6 +15,7 @@ import os
 import pathlib
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -724,6 +725,119 @@ def heap_symbols(nm_output: str, macho: bool) -> list[str]:
     return [name for name in (c_name(name, macho) for name in names) if HEAP_SYMBOL.fullmatch(name)]
 
 
+def host_rustflags_var(host: str) -> str:
+    """Cargo's target-scoped RUSTFLAGS variable for the host triple."""
+    return "CARGO_TARGET_" + host.upper().replace("-", "_") + "_RUSTFLAGS"
+
+
+def _strip_test_hook_flags(flags: list[str]) -> list[str]:
+    """Remove test-hook cfgs while keeping host target ISA flags intact."""
+    kept: list[str] = []
+    index = 0
+    while index < len(flags):
+        flag = flags[index]
+        if flag == "--cfg" and index + 1 < len(flags) and flags[index + 1] == "up_rust_test_hooks":
+            index += 2
+            continue
+        if flag == "--cfg=up_rust_test_hooks":
+            index += 1
+            continue
+        kept.append(flag)
+        index += 1
+    return kept
+
+
+def _host_codegen_flags(flags: list[str]) -> list[str]:
+    """Keep host codegen/ISA flags (e.g. -C target-feature=+cmpxchg16b, -C target-cpu=...)."""
+    kept: list[str] = []
+    index = 0
+    while index < len(flags):
+        flag = flags[index]
+        if flag == "-C" and index + 1 < len(flags):
+            kept.extend((flag, flags[index + 1]))
+            index += 2
+            continue
+        if flag.startswith("-C") and len(flag) > 2:
+            kept.append(flag)
+            index += 1
+            continue
+        index += 1
+    return kept
+
+
+def host_target_flags(host: str, environ: dict[str, str] | None = None) -> list[str]:
+    """Host-only rustc flags from CARGO_TARGET_<HOST>_RUSTFLAGS (never applied to cross targets)."""
+    env = os.environ if environ is None else environ
+    raw = env.get(host_rustflags_var(host), "")
+    return _strip_test_hook_flags(shlex.split(raw)) if raw else []
+
+
+def host_cargo_env(
+    host: str,
+    environ: dict[str, str],
+    extra_flags: list[str] | tuple[str, ...] = (),
+    *,
+    inherit_global: bool = False,
+    strip_test_hooks: bool = False,
+    codegen_only: bool = False,
+) -> dict[str, str]:
+    """Build a host-only Cargo environment without letting global RUSTFLAGS shadow CARGO_TARGET_<HOST>_RUSTFLAGS."""
+    env = dict(environ)
+    global_flags: list[str] = []
+    if "CARGO_ENCODED_RUSTFLAGS" in env:
+        raw_encoded = env.pop("CARGO_ENCODED_RUSTFLAGS")
+        global_flags = [tok for tok in raw_encoded.split("\x1f") if tok]
+    if "RUSTFLAGS" in env:
+        raw_global = env.pop("RUSTFLAGS")
+        if not global_flags:
+            global_flags = shlex.split(raw_global) if raw_global else []
+    var = host_rustflags_var(host)
+    target_flags = shlex.split(env.get(var, "")) if env.get(var) else []
+    if codegen_only:
+        target_flags = _host_codegen_flags(target_flags)
+    combined: list[str] = []
+    if inherit_global:
+        combined.extend(global_flags)
+    combined.extend(target_flags)
+    combined.extend(extra_flags)
+    if strip_test_hooks:
+        combined = _strip_test_hook_flags(combined)
+    if combined:
+        env[var] = shlex.join(combined)
+    else:
+        env.pop(var, None)
+    return env
+
+
+def cargo_artifact_libraries_and_dep_dirs(
+    stdout: str, target_dir: pathlib.Path
+) -> tuple[dict[str, str], list[str]]:
+    """Collect built `.rlib` paths and unique dependency directories across Cargo 1.88 and 1.100 layouts."""
+    libraries: dict[str, str] = {}
+    dep_dirs: list[str] = []
+    seen_dirs: set[str] = set()
+    default_deps = target_dir / "debug" / "deps"
+    if default_deps.is_dir():
+        text = str(default_deps)
+        seen_dirs.add(text)
+        dep_dirs.append(text)
+    for line in stdout.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if item.get("reason") != "compiler-artifact":
+            continue
+        for name in item.get("filenames", []):
+            parent = str(pathlib.Path(name).parent)
+            if parent not in seen_dirs:
+                seen_dirs.add(parent)
+                dep_dirs.append(parent)
+            if name.endswith(".rlib"):
+                libraries[item["target"]["name"]] = name
+    return libraries, dep_dirs
+
+
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
     print("+", " ".join(cmd), flush=True)
     global COMMAND_INDEX
@@ -840,7 +954,7 @@ class Gates:
     def _build_contract(self) -> tuple[list[str], str]:
         if getattr(self, "_contract", None) is not None:
             return self._contract
-        env = dict(os.environ)
+        env = host_cargo_env(self.host, os.environ, inherit_global=True)
         env["CARGO_TARGET_DIR"] = str(self.target_dir / "build-contract")
         result = run(["cargo", f"+{self.toolchain}", "check", "--offline", "--locked", "-p", "up-rust-core", "--message-format=json"], cwd=ROOT, env=env)
         messages = []
@@ -873,7 +987,7 @@ class Gates:
         if unavailable:
             self.fail("sysroot-only-core", unavailable)
         else:
-            result = self._restricted_sysroot("core", CORE / "src" / "lib.rs", contract)
+            result = self._restricted_sysroot("core", CORE / "src" / "lib.rs", contract + host_target_flags(self.host))
             if result.returncode != 0:
                 self.fail("sysroot-only-core", result.stderr[-2000:])
             else:
@@ -891,7 +1005,7 @@ class Gates:
     def _macros(self) -> str | None:
         if getattr(self, "_macro_path", None) is not None:
             return self._macro_path
-        env = dict(os.environ)
+        env = host_cargo_env(self.host, os.environ, inherit_global=True)
         env["CARGO_TARGET_DIR"] = str(self.target_dir / "macros")
         result = run(["cargo", f"+{self.toolchain}", "build", "--offline", "--locked", "-p", "up-rust-macros", "--message-format=json"], cwd=ROOT, env=env)
         if result.returncode != 0:
@@ -913,12 +1027,13 @@ class Gates:
         out = self.target_dir / "panic-link" / name
         out.mkdir(parents=True, exist_ok=True)
         flags = ["--edition", "2021", "-C", "opt-level=3", "-C", "panic=abort", "-C", "codegen-units=1", "-C", "overflow-checks=on", "-C", "debuginfo=0"]
+        host_flags = host_target_flags(self.host)
         rlib = out / "libup_rust_core.rlib"
         contract, unavailable = self._build_contract()
         if unavailable:
             return subprocess.CompletedProcess([], 1, "", unavailable), out
         # The rlib bundles the core's C archive, as under Cargo, so the fixture links against it.
-        built = run(self.rustc + ["--crate-name", "up_rust_core", "--crate-type", "rlib"] + flags + contract + ["-o", str(rlib), str(CORE / "src" / "lib.rs")])
+        built = run(self.rustc + ["--crate-name", "up_rust_core", "--crate-type", "rlib"] + host_flags + flags + contract + ["-o", str(rlib), str(CORE / "src" / "lib.rs")])
         if built.returncode != 0:
             return built, out
         # An undefined symbol must fail the link so a surviving panic path is caught:
@@ -928,7 +1043,7 @@ class Gates:
             if platform.system() == "Darwin"
             else ["-C", "link-arg=-Wl,-z,defs", "-C", "link-arg=-lc"]
         )
-        cmd = self.rustc + ["--crate-name", "panic_free", "--crate-type", "cdylib"] + flags + ["-C", "lto=fat"] + link_args + ["--extern", f"up_rust_core={rlib}", "-o", str(out / "libpanic_free.so")]
+        cmd = self.rustc + ["--crate-name", "panic_free", "--crate-type", "cdylib"] + host_flags + flags + ["-C", "lto=fat"] + link_args + ["--extern", f"up_rust_core={rlib}", "-o", str(out / "libpanic_free.so")]
         if fixture != "panic_free":
             macros = self._macros()
             if macros is None:
@@ -992,12 +1107,13 @@ class Gates:
         for target, model in chosen:
             env = dict(os.environ)
             env["CARGO_TARGET_DIR"] = str(self.target_dir / "bare-metal")
-            # The image model is selected by cfg, as core/build.rs requires; inherited flags stay.
+            # Keep warning enforcement for cross targets without importing host ISA flags.
+            # The image model is selected by cfg, as core/build.rs requires.
             selection = f'up_rust_native32_model="{model}"'
             if "CARGO_ENCODED_RUSTFLAGS" in env:
-                env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(filter(None, [env["CARGO_ENCODED_RUSTFLAGS"], "--cfg", selection]))
+                env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(filter(None, [env["CARGO_ENCODED_RUSTFLAGS"], "-Dwarnings", "--cfg", selection]))
             else:
-                env["RUSTFLAGS"] = " ".join(filter(None, [env.get("RUSTFLAGS", ""), "--cfg", selection]))
+                env["RUSTFLAGS"] = " ".join(filter(None, [env.get("RUSTFLAGS", ""), "-Dwarnings", "--cfg", selection]))
             result = run(["cargo", f"+{self.toolchain}", "build", "--offline", "--locked", "-p", "up-rust-core", "--target", target], cwd=ROOT, env=env)
             if result.returncode != 0:
                 failures.append(f"{target} with --cfg {selection}:\n{result.stderr[-3000:]}")
@@ -1009,9 +1125,13 @@ class Gates:
 
     # The QNX backend is source only, but it must at least type-check.
     def qnx_typecheck(self) -> None:
-        env = dict(os.environ)
+        env = host_cargo_env(
+            self.host,
+            os.environ,
+            extra_flags=("--cfg", "check_qnx_backend"),
+            codegen_only=True,
+        )
         env["CARGO_TARGET_DIR"] = str(self.target_dir / "qnx-typecheck")
-        env["RUSTFLAGS"] = "--cfg check_qnx_backend"
         result = run(["cargo", f"+{self.toolchain}", "check", "--offline", "--locked", "-p", "up-rust-core"], cwd=ROOT, env=env)
         if result.returncode != 0:
             self.fail("qnx-typecheck", result.stderr[-3000:])
@@ -1082,11 +1202,15 @@ class Gates:
         if unavailable:
             self.fail("init-reach-probe", unavailable)
             return
+        # These negative probes require one specific privacy/type diagnostic;
+        # unused probe items must not add lint errors. Production host builds
+        # still enforce the inherited warning policy in the other gates.
+        host_flags = _host_codegen_flags(host_target_flags(self.host))
         configurations = [
-            ("host", contract,
+            ("host", contract + host_flags,
              self.INIT_REACH_COMMON + (f"platform::{backend}", "platform::prepared::native"),
              ((f"value:{backend}", "E0603"), ("type", "E0451"), ("coerce", "E0277"))),
-            ("qnx", contract + ["--cfg", "check_qnx_backend"], ("platform::qnx",),
+            ("qnx", contract + _host_codegen_flags(host_flags) + ["--cfg", "check_qnx_backend"], ("platform::qnx",),
              (("value:qnx", "E0603"), ("type:qnx", "E0451"), ("coerce:qnx", "E0277"))),
         ]
         targets = run(["rustup", "target", "list", "--installed", "--toolchain", self.toolchain]).stdout.split()
@@ -1160,7 +1284,8 @@ class Gates:
         if unavailable:
             self.fail("native-value-probe", unavailable)
             return
-        configurations = [("qnx", "qnx", contract + ["--cfg", "check_qnx_backend"], [])]
+        host_flags = _host_codegen_flags(host_target_flags(self.host))
+        configurations = [("qnx", "qnx", contract + host_flags + ["--cfg", "check_qnx_backend"], host_flags)]
         targets = run(["rustup", "target", "list", "--installed", "--toolchain", self.toolchain]).stdout.split()
         chosen = [(target, model) for target, model in self.BARE_METAL if target in targets]
         if not chosen:
@@ -1206,10 +1331,8 @@ class Gates:
     # 6. A crate depending only on up-rust-core and up-rust-macros compiles, with the
     # derives on the core-only path.
     def consumer(self) -> None:
-        env = dict(os.environ)
+        env = host_cargo_env(self.host, os.environ, strip_test_hooks=True)
         env["CARGO_TARGET_DIR"] = str(self.target_dir / "consumer")
-        env["RUSTFLAGS"] = ""
-        env.pop("CARGO_ENCODED_RUSTFLAGS", None)
         base = ["cargo", f"+{self.toolchain}", "check", "--offline", "--locked", "-p", "up-rust-core-consumer"]
         result = run(base, cwd=ROOT, env=env)
         if result.returncode != 0:
@@ -1227,16 +1350,9 @@ class Gates:
         if result.returncode:
             self.fail("consumer", result.stdout[-12000:] + result.stderr[-4000:])
             return False
-        libraries = {}
-        for line in result.stdout.splitlines():
-            try:
-                item = json.loads(line)
-            except ValueError:
-                continue
-            if item.get("reason") == "compiler-artifact":
-                for name in item.get("filenames", []):
-                    if name.endswith(".rlib"):
-                        libraries[item["target"]["name"]] = name
+        libraries, dep_dirs = cargo_artifact_libraries_and_dep_dirs(
+            result.stdout, pathlib.Path(env["CARGO_TARGET_DIR"])
+        )
         out = self.target_dir / "hook-probes"
         out.mkdir(parents=True, exist_ok=True)
         probes = {
@@ -1252,8 +1368,9 @@ class Gates:
             "__resolve_type_identity_for_test": "up_rust::NativeProfileAgreement::__resolve_type_identity_for_test::<u32, up_rust::NativeProfileError>",
             "startup_values": "up_rust::two_mode::startup_values",
         }
-        args = self.rustc + ["--edition=2021", "--crate-type=lib", "--emit=metadata",
-                            "-L", "dependency=" + str(pathlib.Path(env["CARGO_TARGET_DIR"]) / "debug" / "deps")]
+        args = self.rustc + ["--edition=2021", "--crate-type=lib", "--emit=metadata"]
+        for dep_dir in dep_dirs:
+            args += ["-L", "dependency=" + dep_dir]
         for name in ("up_rust", "up_rust_core"):
             args += ["--extern", name + "=" + libraries[name]]
         success = True

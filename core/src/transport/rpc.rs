@@ -397,10 +397,15 @@ impl<Resp: Send + Sync + 'static> CallTable<Resp> {
     /// requests it consumed.
     /// Runs caller hooks and nothing else.
     pub(crate) fn run_deferred_wakes(&self) -> usize {
-        self.slots
-            .iter()
-            .filter(|slot| slot.wake.run_deferred())
-            .count()
+        let mut count = 0usize;
+        for slot in self.slots {
+            if slot.wake.run_deferred() {
+                // Match ClientResponses::run_deferred_wakes and avoid
+                // Iterator::filter().count()'s checked addition under overflow-checks=on.
+                count = count.saturating_add(1);
+            }
+        }
+        count
     }
 
     /// Whether any call slot records a deferred wake. Atomic loads only.
@@ -2277,6 +2282,45 @@ mod gcr_transition_regressions {
             assert!(!table.try_complete(slot, armed, failure));
         }
         slot.metadata.set_state(FREE);
+    }
+
+    #[test]
+    fn run_deferred_wakes_counts_only_pending_slots_and_is_idempotent() {
+        use core::sync::atomic::Ordering::SeqCst;
+        static WAKES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+        fn count_wake(_: &RouteWake, event: crate::transport::wake::WakeEvent) {
+            if event == crate::transport::wake::WakeEvent::Wake {
+                WAKES.fetch_add(1, SeqCst);
+            }
+        }
+        static REGION: StartupRegion<16384> = StartupRegion::new();
+        let memory = REGION.claim().unwrap();
+        let table = CallTable::<u32>::place(
+            &memory,
+            4,
+            4,
+            false,
+            &[],
+            None,
+            super::super::LifetimePolicy::new(16).unwrap(),
+        )
+        .unwrap();
+        WAKES.store(0, SeqCst);
+        assert_eq!(table.run_deferred_wakes(), 0);
+        assert_eq!(WAKES.load(SeqCst), 0);
+
+        for slot in table.slots.iter() {
+            slot.wake.install_hook(count_wake);
+        }
+        for i in [0, 2, 3] {
+            table.slots.get(i).unwrap().wake.defer();
+        }
+        assert!(table.deferred_pending());
+        assert_eq!(table.run_deferred_wakes(), 3);
+        assert_eq!(WAKES.load(SeqCst), 3);
+        assert!(!table.deferred_pending());
+        assert_eq!(table.run_deferred_wakes(), 0);
+        assert_eq!(WAKES.load(SeqCst), 3);
     }
 }
 

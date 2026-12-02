@@ -81,7 +81,12 @@ def render(policy):
               '[[ "$toolchain" =~ ^[[:alnum:]][[:alnum:]._-]*$ ]] || { printf "Invalid Rust toolchain\\n" >&2; exit 2; }',
               'export RUSTUP_TOOLCHAIN="$toolchain"',
               'printf "CI toolchain selector: %s\\n" "$toolchain"', 'rustc -Vv', 'cargo -V',
-              'export RUSTFLAGS=-Dwarnings RUSTDOCFLAGS=-Dwarnings',
+              'host_triple=$(rustc -vV | sed -n "s/^host: //p")',
+              'host_rustflags_var="CARGO_TARGET_$(printf "%s" "$host_triple" | tr "[:lower:]-" "[:upper:]_")_RUSTFLAGS"',
+              'host_rustflags_base="${!host_rustflags_var:-}"',
+              'unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS',
+              'export "${host_rustflags_var}=-Dwarnings${host_rustflags_base:+ $host_rustflags_base}"',
+              'export RUSTDOCFLAGS=-Dwarnings',
               'log_root="${CARGO_TARGET_DIR:-target}/ci-logs/$configuration"']
     for role, toolchain in policy['toolchains'].items():
         for check in policy['checks']:
@@ -91,9 +96,16 @@ def render(policy):
             # The dependency and test crate need the same cfg. Scope it to this
             # command; shipping/strict gates must observe the unmodified flags.
             if check.get('test_hooks', False):
-                command = ['env', '-u', 'CARGO_ENCODED_RUSTFLAGS',
-                           'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks'] + command
-            rendered = shlex.join(command).replace('__CI_TOOLCHAIN__', '"${toolchain}"')
+                command = ['env', '-u', 'RUSTFLAGS', '-u', 'CARGO_ENCODED_RUSTFLAGS',
+                           '__CI_HOST_TEST_HOOKS_RUSTFLAGS__'] + command
+            rendered = (
+                shlex.join(command)
+                .replace('__CI_TOOLCHAIN__', '"${toolchain}"')
+                .replace(
+                    '__CI_HOST_TEST_HOOKS_RUSTFLAGS__',
+                    '"${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}"',
+                )
+            )
             shell += [f'if [[ "$configuration" == {role} && ( "$group" == all || "$group" == {check["group"]} ) ]]; then',
                       f'  python3 tools/ci/run_check.py --log "$log_root/{check["name"]}.log" --timeout {check["timeout"]} --completion {check.get("completion", "command")} -- {rendered}', 'fi']
     current = "${{ inputs.RUST_TOOLCHAIN || '" + policy['toolchains']['current'] + "' }}"

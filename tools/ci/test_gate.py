@@ -63,6 +63,8 @@ class GateTests(unittest.TestCase):
         for name in ['build', 'linter', 'api-docs', 'test']:
             self.assertIn(f'[impl->req~up-language-ci-{name}~1]', text)
         self.assertEqual(workflow['env']['RUSTFLAGS'], '-Dwarnings')
+        self.assertIn('unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS', shell)
+        self.assertIn('${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}', shell)
         self.assertEqual(workflow['jobs']['feature-check']['steps'][1]['with']['toolchain'], workflow['env']['RUST_TOOLCHAIN'])
         names = {check['name'] for check in policy['checks']}
         self.assertTrue({'lib-core', 'lib-default', 'lib-all', 'doctests-core', 'doctests-default', 'doctests-all'} <= names)

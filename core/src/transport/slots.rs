@@ -326,13 +326,17 @@ impl ReadyQueue {
     /// not soundness: without an available context this method keeps scanning.
     pub fn reserve_consumer(&self) -> usize {
         loop {
-            for (index, claimed) in self.consumer_claimed.iter().enumerate() {
+            // Explicit wrapping index avoids Enumerate::next()'s checked add under overflow-checks=on;
+            // slice length is bounded by isize::MAX < usize::MAX so index never wraps.
+            let mut index = 0usize;
+            for claimed in self.consumer_claimed {
                 if claimed
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
                     return self.payload_slots.wrapping_add(index);
                 }
+                index = index.wrapping_add(1);
             }
         }
     }
@@ -460,8 +464,11 @@ impl ReadyQueue {
     /// CAS transfers it or guard cleanup abandons it. No payload ownership moves.
     unsafe fn candidate(&self, context: usize) -> usize {
         // SAFETY: protected uses the in-range context contract. Existing candidate
-        // bounds follow QueueProtection.candidate; every reclaim/control index comes
-        // from controls.enumerate(). FREE->PRIVATE CAS claims a descriptor uniquely;
+        // bounds follow QueueProtection.candidate. QueueControl contains AtomicU32,
+        // so its size is nonzero; the slice byte-size limit gives controls.len() <=
+        // isize::MAX < usize::MAX = NO_CONTROL. Each scan starts index at zero and
+        // increments once per element, so every reclaim/control index is in bounds
+        // and the increment cannot wrap. FREE->PRIVATE CAS claims a descriptor uniquely;
         // PRIVATE prevents reclaim before protection, CANDIDATE prevents reclaim
         // until a root CAS commits it. The 3K+2 bank bound affects progress, not bounds.
         unsafe {
@@ -470,7 +477,11 @@ impl ReadyQueue {
                 return existing;
             }
             loop {
-                for (index, control) in self.controls.iter().enumerate() {
+                // At each body entry index is the current element's position. Even
+                // after the last increment it is <= controls.len() < usize::MAX.
+                // wrapping_add avoids a checked-add panic edge without wrapping.
+                let mut index = 0usize;
+                for control in self.controls {
                     self.reclaim(index);
                     if control
                         .phase
@@ -495,6 +506,7 @@ impl ReadyQueue {
                         control.phase.store(CONTROL_CANDIDATE, Ordering::SeqCst);
                         return index;
                     }
+                    index = index.wrapping_add(1);
                 }
                 // There are 3K+2 banks: at most 2K protections, K simultaneous
                 // reclaimers/private claims, and one current root. A quiescent
@@ -1214,8 +1226,8 @@ mod unsafe_projection_cases {
     }
 }
 
-// GCR-4 source-only regression; UNCOMPILED and UNRUN. Deliberate hook panic is
-// test-only adversarial unwinding, never production panic-catching behavior.
+// Queue reservation and adversarial-unwind regressions. Deliberate hook panic
+// tests unwind cleanup; it is never production panic-catching behavior.
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod gcr_commit_unwind_regressions {
@@ -1307,5 +1319,17 @@ mod gcr_commit_unwind_regressions {
         assert_ne!(a.index(), b.index());
         drop(a);
         drop(b);
+    }
+
+    #[test]
+    fn reserve_consumer_assigns_distinct_in_range_contexts() {
+        static REGION: StartupRegion<16384> = StartupRegion::new();
+        let memory = REGION.claim().unwrap();
+        let queue = ReadyQueue::new_in(&memory, 3, 2, 4).unwrap();
+        let c0 = queue.reserve_consumer();
+        let c1 = queue.reserve_consumer();
+        let c2 = queue.reserve_consumer();
+        let c3 = queue.reserve_consumer();
+        assert_eq!([c0, c1, c2, c3], [3, 4, 5, 6]);
     }
 }

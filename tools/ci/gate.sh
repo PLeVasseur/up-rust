@@ -38,19 +38,24 @@ export RUSTUP_TOOLCHAIN="$toolchain"
 printf "CI toolchain selector: %s\n" "$toolchain"
 rustc -Vv
 cargo -V
-export RUSTFLAGS=-Dwarnings RUSTDOCFLAGS=-Dwarnings
+host_triple=$(rustc -vV | sed -n "s/^host: //p")
+host_rustflags_var="CARGO_TARGET_$(printf "%s" "$host_triple" | tr "[:lower:]-" "[:upper:]_")_RUSTFLAGS"
+host_rustflags_base="${!host_rustflags_var:-}"
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+export "${host_rustflags_var}=-Dwarnings${host_rustflags_base:+ $host_rustflags_base}"
+export RUSTDOCFLAGS=-Dwarnings
 log_root="${CARGO_TARGET_DIR:-target}/ci-logs/$configuration"
 if [[ "$configuration" == current && ( "$group" == all || "$group" == style ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/format.log" --timeout 120 --completion command -- cargo +"${toolchain}" fmt --all -- --check
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/check-all.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --workspace --all-features --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/check-all.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --workspace --all-features --all-targets
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == style ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/clippy-all.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" clippy --locked --workspace --all-features --all-targets -- -D warnings
+  python3 tools/ci/run_check.py --log "$log_root/clippy-all.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" clippy --locked --workspace --all-features --all-targets -- -D warnings
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == style ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/clippy-default.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" clippy --locked -p up-rust --no-default-features --all-targets -- -D warnings
+  python3 tools/ci/run_check.py --log "$log_root/clippy-default.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" clippy --locked -p up-rust --no-default-features --all-targets -- -D warnings
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == docs ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/docs-all.log" --timeout 1200 --completion command -- cargo +"${toolchain}" doc --locked --workspace --all-features --no-deps
@@ -128,13 +133,13 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/owned-listener-lifetime.log" --timeout 600 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test owned_listener_lifetime
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/implementer-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features transport-implementer-api --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/implementer-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features transport-implementer-api --all-targets
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/owned-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/owned-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport --all-targets
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/util-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features util --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/util-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features util --all-targets
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/native-callback-ui.log" --timeout 1200 --completion trybuild -- cargo +"${toolchain}" test --locked --all-features --test listener_admission_ui
@@ -146,19 +151,19 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/cloudevents-public-api.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust --no-default-features --features cloudevents --test cloudevents_public_api
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/adapter-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features selected-wire-transport-adapter --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/adapter-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features selected-wire-transport-adapter --all-targets
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/wire-user-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features selected-wire-user-api --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/wire-user-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features selected-wire-user-api --all-targets
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/wire-constructor-codegen.log" --timeout 1200 --completion command -- python3 tools/ci/check_wire_constructor.py --toolchain "${toolchain}"
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/owned-role-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport,usubscription --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/owned-role-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport,usubscription --all-targets
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/owned-typed-role-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport,usubscription,selected-wire-transport-adapter --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/owned-typed-role-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport,usubscription,selected-wire-transport-adapter --all-targets
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == dependency ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/dependency-policy.log" --timeout 600 --completion command -- cargo deny --offline --locked --all-features check
@@ -176,10 +181,10 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]
   python3 tools/ci/run_check.py --log "$log_root/unsafe-inventory.log" --timeout 120 --completion command -- python3 tools/ci/check_unsafe_inventory.py
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/zero-copy-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features zero-copy-transport --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/zero-copy-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features zero-copy-transport --all-targets
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/native-inventory-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features native-inventory --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/native-inventory-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features native-inventory --all-targets
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/prepared-core-runtime-minimal.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust --no-default-features --features zero-copy-transport,transport-implementer-api --lib
@@ -197,7 +202,7 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/native-inventory-duplicate.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test native_inventory_duplicate
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/native-path-zero-alloc.log" --timeout 1200 --completion libtest -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test native_path_zero_alloc -- --test-threads=8
+  python3 tools/ci/run_check.py --log "$log_root/native-path-zero-alloc.log" --timeout 1200 --completion libtest -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked --all-features --test native_path_zero_alloc -- --test-threads=8
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/stable-payload-ui.log" --timeout 1200 --completion trybuild -- cargo +"${toolchain}" test --locked --all-features --test stable_payload_trybuild
@@ -248,19 +253,19 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/heap-guard-c-level-not-loaded.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test heap_guard_c_level_not_loaded
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/two-mode-contract.log" --timeout 1200 --completion libtest -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_contract
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-contract.log" --timeout 1200 --completion libtest -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked --all-features --test two_mode_contract
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-no-heap.log" --timeout 1200 --completion command -- cargo +"${toolchain}" test --locked --all-features --test two_mode_no_heap
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier.log" --timeout 1200 --completion libtest -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier.log" --timeout 1200 --completion libtest -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier-no-heap.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier_no_heap
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier-no-heap.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier_no_heap
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/two-mode-binding-contracts.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_binding_contracts
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-binding-contracts.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked --all-features --test two_mode_binding_contracts
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-release-order.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_release_order
@@ -284,7 +289,7 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == docs ) ]];
   python3 tools/ci/run_check.py --log "$log_root/up-rust-tokio-docs.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-tokio --doc
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/forbid-unsafe-wire.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked -p forbid-unsafe-wire
+  python3 tools/ci/run_check.py --log "$log_root/forbid-unsafe-wire.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked -p forbid-unsafe-wire
 fi
 if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/runtime-heap-coverage.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test runtime_heap_coverage
@@ -341,7 +346,7 @@ if [[ "$configuration" == current && ( "$group" == all || "$group" == tests ) ]]
   python3 tools/ci/run_check.py --log "$log_root/serialized-dispatch-release.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked --release -p up-rust --no-default-features --features owned-frame-transport,transport-implementer-api,wire-implementer-api,typed-communication,test-util --test serialized_dispatch --test serialized_dispatch_controls
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/check-all.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --workspace --all-features --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/check-all.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --workspace --all-features --all-targets
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/lib-core.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust --features protobuf-support,communication-api --lib
@@ -413,13 +418,13 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
   python3 tools/ci/run_check.py --log "$log_root/owned-listener-lifetime.log" --timeout 600 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test owned_listener_lifetime
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/implementer-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features transport-implementer-api --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/implementer-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features transport-implementer-api --all-targets
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/owned-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/owned-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport --all-targets
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/util-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features util --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/util-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features util --all-targets
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/native-callback-admission.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test listener_admission_native
@@ -428,19 +433,19 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
   python3 tools/ci/run_check.py --log "$log_root/cloudevents-public-api.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust --no-default-features --features cloudevents --test cloudevents_public_api
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/adapter-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features selected-wire-transport-adapter --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/adapter-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features selected-wire-transport-adapter --all-targets
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/wire-user-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features selected-wire-user-api --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/wire-user-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features selected-wire-user-api --all-targets
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/wire-constructor-codegen.log" --timeout 1200 --completion command -- python3 tools/ci/check_wire_constructor.py --toolchain "${toolchain}"
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/owned-role-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport,usubscription --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/owned-role-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport,usubscription --all-targets
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/owned-typed-role-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport,usubscription,selected-wire-transport-adapter --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/owned-typed-role-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features owned-frame-transport,usubscription,selected-wire-transport-adapter --all-targets
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/native-identity-minimal.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --no-default-features --features native-identity --lib
@@ -455,10 +460,10 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; t
   python3 tools/ci/run_check.py --log "$log_root/unsafe-inventory.log" --timeout 120 --completion command -- python3 tools/ci/check_unsafe_inventory.py
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/zero-copy-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features zero-copy-transport --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/zero-copy-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features zero-copy-transport --all-targets
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == check ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/native-inventory-minimal.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" check --locked --no-default-features --features native-inventory --all-targets
+  python3 tools/ci/run_check.py --log "$log_root/native-inventory-minimal.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" check --locked --no-default-features --features native-inventory --all-targets
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/prepared-core-runtime-minimal.log" --timeout 1800 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust --no-default-features --features zero-copy-transport,transport-implementer-api --lib
@@ -476,7 +481,7 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
   python3 tools/ci/run_check.py --log "$log_root/native-inventory-duplicate.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test native_inventory_duplicate
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/native-path-zero-alloc.log" --timeout 1200 --completion libtest -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test native_path_zero_alloc -- --test-threads=8
+  python3 tools/ci/run_check.py --log "$log_root/native-path-zero-alloc.log" --timeout 1200 --completion libtest -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked --all-features --test native_path_zero_alloc -- --test-threads=8
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/native-tool-cli.log" --timeout 1200 --completion command -- python3 tools/ci/check_native_tool.py --toolchain "${toolchain}"
@@ -518,19 +523,19 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; t
   python3 tools/ci/run_check.py --log "$log_root/heap-guard-c-level-not-loaded.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test heap_guard_c_level_not_loaded
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/two-mode-contract.log" --timeout 1200 --completion libtest -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_contract
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-contract.log" --timeout 1200 --completion libtest -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked --all-features --test two_mode_contract
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-no-heap.log" --timeout 1200 --completion command -- cargo +"${toolchain}" test --locked --all-features --test two_mode_no_heap
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier.log" --timeout 1200 --completion libtest -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier.log" --timeout 1200 --completion libtest -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier-no-heap.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier_no_heap
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-carrier-no-heap.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked --all-features --test two_mode_carrier_no_heap
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/two-mode-binding-contracts.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked --all-features --test two_mode_binding_contracts
+  python3 tools/ci/run_check.py --log "$log_root/two-mode-binding-contracts.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked --all-features --test two_mode_binding_contracts
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/two-mode-release-order.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test two_mode_release_order
@@ -554,7 +559,7 @@ if [[ "$configuration" == msrv && ( "$group" == all || "$group" == docs ) ]]; th
   python3 tools/ci/run_check.py --log "$log_root/up-rust-tokio-docs.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked -p up-rust-tokio --doc
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
-  python3 tools/ci/run_check.py --log "$log_root/forbid-unsafe-wire.log" --timeout 1200 --completion command -- env -u CARGO_ENCODED_RUSTFLAGS 'RUSTFLAGS=-Dwarnings --cfg up_rust_test_hooks' cargo +"${toolchain}" test --locked -p forbid-unsafe-wire
+  python3 tools/ci/run_check.py --log "$log_root/forbid-unsafe-wire.log" --timeout 1200 --completion command -- env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "${host_rustflags_var}=-Dwarnings --cfg up_rust_test_hooks${host_rustflags_base:+ $host_rustflags_base}" cargo +"${toolchain}" test --locked -p forbid-unsafe-wire
 fi
 if [[ "$configuration" == msrv && ( "$group" == all || "$group" == tests ) ]]; then
   python3 tools/ci/run_check.py --log "$log_root/runtime-heap-coverage.log" --timeout 1200 --completion libtest -- cargo +"${toolchain}" test --locked --all-features --test runtime_heap_coverage
