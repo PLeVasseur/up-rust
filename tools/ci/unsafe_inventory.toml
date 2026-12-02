@@ -751,9 +751,15 @@ reason = "row:platform"
 
 [[site]]
 file = "core/src/platform/fault.rs"
-item = "impl PlatformInit for FaultPlatform::prefault"
-text = "unsafe { core::slice::from_raw_parts(ptr.cast_const(), len) }"
-reason = "row:platform"
+item = "tests::prefault_empty_via_trait"
+text = "unsafe { platform.prefault(ptr, 0) }"
+reason = "test-only: exercise PlatformInit::prefault zero-length trait contract on null and dangling pointers in unit tests"
+
+[[site]]
+file = "core/src/platform/fault.rs"
+item = "tests::prefault_uninit_via_trait"
+text = "unsafe { platform.prefault(storage.as_mut_ptr().cast::<u8>(), storage.len()) }"
+reason = "test-only: exercise PlatformInit::prefault trait contract on uninitialized MaybeUninit<u8> storage in unit tests"
 
 [[site]]
 file = "core/src/platform/linux.rs"

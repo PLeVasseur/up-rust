@@ -128,8 +128,9 @@ impl WaitStep {
 pub struct Prefaulted {
     /// `(start address, length)` of the first `recorded` successful calls, in order.
     pub ranges: [(usize, usize); PREFAULT_RECORDS],
-    /// For each recorded range: `Some(all bytes were zero)` when the zero check
-    /// was on for that call, else `None`.
+    /// For each recorded range: `Some(all bytes were zero)` when recorded
+    /// through [`FaultPlatform::prefault_initialized`], else `None` (for
+    /// generic [`PlatformInit::prefault`] calls, which never read memory).
     pub was_zero: [Option<bool>; PREFAULT_RECORDS],
     /// How many entries of `ranges` and `was_zero` are filled.
     pub recorded: usize,
@@ -174,7 +175,6 @@ pub struct FaultPlatform {
     waits: AtomicU32,
     unscripted: AtomicU32,
     prefault_failures: AtomicU32,
-    check_zeroed: AtomicU8,
     prefault_start: [AtomicUsize; PREFAULT_RECORDS],
     prefault_len: [AtomicUsize; PREFAULT_RECORDS],
     prefault_zero: [AtomicU8; PREFAULT_RECORDS],
@@ -276,7 +276,6 @@ impl FaultPlatform {
             waits: AtomicU32::new(0),
             unscripted: AtomicU32::new(0),
             prefault_failures: AtomicU32::new(0),
-            check_zeroed: AtomicU8::new(0),
             prefault_start: [const { AtomicUsize::new(0) }; PREFAULT_RECORDS],
             prefault_len: [const { AtomicUsize::new(0) }; PREFAULT_RECORDS],
             prefault_zero: [const { AtomicU8::new(ZERO_UNCHECKED) }; PREFAULT_RECORDS],
@@ -370,22 +369,29 @@ impl FaultPlatform {
             .saturating_sub(self.script_next.load(Ordering::SeqCst))
     }
 
-    /// The next `calls` calls of [`PlatformInit::prefault`] fail with
+    /// The next `calls` calls of [`PlatformInit::prefault`] or
+    /// [`Self::prefault_initialized`] fail with
     /// `PlatformError { op: Prefault, code: -1 }` and record nothing.
     /// [`UNTIL_CLEARED`] fails until this is called again; 0 clears.
     pub fn fail_prefault(&self, calls: u32) {
         self.prefault_failures.store(calls, Ordering::SeqCst);
     }
 
-    /// Turns the prefault zero check on or off.
+    /// Records `(bytes.as_ptr().addr(), bytes.len())` and whether every byte
+    /// in `bytes` is zero, honoring [`Self::fail_prefault`].
     ///
-    /// Prefault records ranges and reads nothing, unless this check is on. With
-    /// it on, each call also reads its range and records whether every byte was
-    /// zero. Only a test whose every range given to [`PlatformInit::prefault`]
-    /// while the check is on is fully initialized memory may turn it on: reading
-    /// uninitialized memory is undefined behaviour.
-    pub fn check_zeroed(&self, on: bool) {
-        self.check_zeroed.store(u8::from(on), Ordering::SeqCst);
+    /// Unlike [`PlatformInit::prefault`], this entrypoint requires an
+    /// initialized shared byte slice `&[u8]`, so the type system enforces
+    /// initialization and read validity for the duration of the call without
+    /// strengthening the [`PlatformInit::prefault`] trait contract. An empty
+    /// slice records `Some(true)` in [`Prefaulted::was_zero`].
+    ///
+    /// # Errors
+    /// Returns `PlatformError { op: PlatformOp::Prefault, code: -1 }` and
+    /// records no range when an injected prefault failure is armed via
+    /// [`Self::fail_prefault`].
+    pub fn prefault_initialized(&self, bytes: &[u8]) -> Result<(), PlatformError> {
+        self.record_prefault(bytes.as_ptr().addr(), bytes.len(), Some(bytes))
     }
 
     /// The prefault calls recorded so far.
@@ -445,6 +451,37 @@ impl FaultPlatform {
 
     fn arm_one_monotonic_failure(&self) {
         let _ = cas_update_u32(&self.monotonic_failures, |left| (left == 0).then_some(1));
+    }
+
+    fn record_prefault(
+        &self,
+        start_addr: usize,
+        len: usize,
+        initialized_bytes: Option<&[u8]>,
+    ) -> Result<(), PlatformError> {
+        if take_failure(&self.prefault_failures) {
+            count_usize(&self.prefault_failed);
+            return Err(PlatformError {
+                op: PlatformOp::Prefault,
+                code: -1,
+            });
+        }
+        let zero = match initialized_bytes {
+            None => ZERO_UNCHECKED,
+            Some(bytes) if bytes.iter().all(|byte| *byte == 0) => ZERO_TRUE,
+            Some(_) => ZERO_FALSE,
+        };
+        let index = count_usize(&self.prefault_calls);
+        if let (Some(start), Some(length), Some(checked)) = (
+            self.prefault_start.get(index),
+            self.prefault_len.get(index),
+            self.prefault_zero.get(index),
+        ) {
+            start.store(start_addr, Ordering::SeqCst);
+            length.store(len, Ordering::SeqCst);
+            checked.store(zero, Ordering::SeqCst);
+        }
+        Ok(())
     }
 }
 
@@ -547,51 +584,24 @@ impl PlatformInit for FaultPlatform {
         Ok(())
     }
 
-    /// Records `(ptr, len)` and reads nothing, unless the zero check is on.
+    /// Records `(ptr.addr(), len)` without reading or writing pointee memory.
+    ///
+    /// Zero-byte observation is never performed on this generic trait path;
+    /// [`Prefaulted::was_zero`] records `None` for calls made here. Use
+    /// [`FaultPlatform::prefault_initialized`] to observe initialized bytes.
+    ///
+    /// # Errors
+    /// Returns `PlatformError { op: PlatformOp::Prefault, code: -1 }` and
+    /// records no range when an injected prefault failure is armed via
+    /// [`FaultPlatform::fail_prefault`].
     ///
     /// # Safety
-    /// As [`PlatformInit::prefault`]. In addition, while the zero check of
-    /// [`FaultPlatform::check_zeroed`] is on, all `len` bytes must be
-    /// initialized, because the check reads them.
+    /// As [`PlatformInit::prefault`]. This implementation adds no
+    /// preconditions beyond the trait contract and never dereferences `ptr`;
+    /// writable uninitialized memory and zero-length ranges without pointee
+    /// storage are valid.
     unsafe fn prefault(&self, ptr: *mut u8, len: usize) -> Result<(), PlatformError> {
-        if take_failure(&self.prefault_failures) {
-            count_usize(&self.prefault_failed);
-            return Err(PlatformError {
-                op: PlatformOp::Prefault,
-                code: -1,
-            });
-        }
-        let zero = if self.check_zeroed.load(Ordering::SeqCst) == 0 {
-            ZERO_UNCHECKED
-        } else if len == 0 {
-            ZERO_TRUE
-        } else {
-            // SAFETY: the caller's prefault contract gives, for nonzero `len`,
-            // a non-null `ptr` with provenance for all `len` bytes inside one
-            // live allocation (so `len` is at most isize::MAX), not wrapping the
-            // address space, exclusively available to this call with no
-            // competing access until it returns; u8 needs no alignment. The
-            // zero check is on, so by check_zeroed's contract the test supplied
-            // fully initialized bytes. The shared slice is dropped before this
-            // call returns and nothing is written through it.
-            let bytes = unsafe { core::slice::from_raw_parts(ptr.cast_const(), len) };
-            if bytes.iter().all(|byte| *byte == 0) {
-                ZERO_TRUE
-            } else {
-                ZERO_FALSE
-            }
-        };
-        let index = count_usize(&self.prefault_calls);
-        if let (Some(start), Some(length), Some(checked)) = (
-            self.prefault_start.get(index),
-            self.prefault_len.get(index),
-            self.prefault_zero.get(index),
-        ) {
-            start.store(ptr as usize, Ordering::SeqCst);
-            length.store(len, Ordering::SeqCst);
-            checked.store(zero, Ordering::SeqCst);
-        }
-        Ok(())
+        self.record_prefault(ptr.addr(), len, None)
     }
 
     fn runtime(&'static self) -> &'static dyn Platform {
@@ -602,16 +612,20 @@ impl PlatformInit for FaultPlatform {
 #[cfg(test)]
 #[allow(clippy::panic, reason = "a failed test fails with its observation")]
 mod tests {
+    use core::mem::MaybeUninit;
+    use core::ptr::{self, NonNull};
+
     use super::{
         cas_update_u32, cas_update_u64, cas_update_usize, count, count_usize, FaultPlatform,
-        WaitStep, SCRIPT_CAPACITY, UNTIL_CLEARED,
+        WaitStep, PREFAULT_RECORDS, SCRIPT_CAPACITY, UNTIL_CLEARED,
     };
     use crate::communication::two_mode::retirement_integration_tests::{
         measure_native_worker_heap, prime_native_worker_heap,
     };
     use crate::platform::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use crate::platform::{
-        ClockError, ClockFailure, Monotonic, MonotonicGuard, Platform, PlatformInit, WaitResult,
+        ClockError, ClockFailure, Monotonic, MonotonicGuard, Platform, PlatformError, PlatformInit,
+        PlatformOp, WaitResult,
     };
 
     const WALL_MS: u64 = 1_700_000_000_000;
@@ -839,6 +853,7 @@ mod tests {
         );
         let word = AtomicU32::new(0);
         let mut seed = [0_u8; 32];
+        let mut uninit_buf = [MaybeUninit::<u8>::uninit(); 8];
         let ([allocs, frees], valid) = measure_native_worker_heap(|| {
             let guard = MonotonicGuard::new();
             let _ = guard.read(&P);
@@ -873,7 +888,9 @@ mod tests {
             let _ = SHARED.monotonic_guard().map(|shared| shared.read(&SHARED));
             let _ = P.entropy(&mut seed);
             P.fail_prefault(1);
-            P.check_zeroed(false);
+            let _ = P.prefault_initialized(&seed);
+            let _ = P.prefault_initialized(&seed);
+            let _ = prefault_uninit_via_trait(&P, &mut uninit_buf);
             let _ = P.prefaulted();
             let _ = P.runtime().try_now();
         });
@@ -944,5 +961,193 @@ mod tests {
         assert_eq!(P.now(), Monotonic(1_000));
         assert_eq!(P.wait(&word, 0, None), WaitResult::Returned);
         assert_eq!(P.now(), Monotonic(1_250));
+    }
+
+    fn prefault_uninit_via_trait<P: PlatformInit + ?Sized>(
+        platform: &P,
+        storage: &mut [MaybeUninit<u8>],
+    ) -> Result<(), PlatformError> {
+        // SAFETY: `storage` is exclusively borrowed for this call. For nonzero
+        // `len`, `storage.as_mut_ptr().cast::<u8>()` is non-null with write
+        // provenance for all `storage.len()` bytes inside one live allocation,
+        // aligned for `u8`, without wrapping the address space, and contains no
+        // values whose contents or drop glue must be preserved. For zero `len`,
+        // `PlatformInit::prefault` requires no pointee storage. `prefault` may
+        // overwrite bytes and does not take ownership or deallocate `storage`.
+        unsafe { platform.prefault(storage.as_mut_ptr().cast::<u8>(), storage.len()) }
+    }
+
+    fn prefault_empty_via_trait<P: PlatformInit + ?Sized>(
+        platform: &P,
+        ptr: *mut u8,
+    ) -> Result<(), PlatformError> {
+        // SAFETY: `len` is 0; `PlatformInit::prefault` states that for zero
+        // `len` no pointee storage is required, so `ptr` (including null or
+        // dangling addresses) is never dereferenced.
+        unsafe { platform.prefault(ptr, 0) }
+    }
+
+    // Regression oracle for the `PlatformInit::prefault` initialization boundary:
+    // `PlatformInit::prefault` allows uninitialized writable storage and
+    // zero-length ranges without pointee storage. Reading pointee bytes through
+    // `&[u8]` (as a stateful zero-check mode on `PlatformInit::prefault` would)
+    // triggers UB on `MaybeUninit<u8>` input. This test exercises valid trait
+    // calls without executing UB; because ordinary `cargo test` does not trap
+    // reads of uninitialized stack bytes, Miri is required to dynamically verify
+    // the absence of uninitialized reads and provenance misuse.
+    #[test]
+    fn generic_prefault_accepts_uninitialized_and_empty_ranges_without_reading() {
+        static P: FaultPlatform = FaultPlatform::new(0, WALL_MS);
+        let dyn_init: &dyn PlatformInit = &P;
+
+        let mut uninit = [MaybeUninit::<u8>::uninit(); 64];
+        let uninit_addr = uninit.as_mut_ptr().addr();
+        assert_eq!(prefault_uninit_via_trait(&P, &mut uninit), Ok(()));
+
+        let mut partial = [MaybeUninit::<u8>::uninit(); 16];
+        if let Some(first) = partial.first_mut() {
+            first.write(0);
+        }
+        let partial_addr = partial.as_mut_ptr().addr();
+        assert_eq!(prefault_uninit_via_trait(dyn_init, &mut partial), Ok(()));
+
+        let dangling = NonNull::<u8>::dangling().as_ptr();
+        let dangling_addr = dangling.addr();
+        assert_eq!(prefault_empty_via_trait(&P, ptr::null_mut()), Ok(()));
+        assert_eq!(prefault_empty_via_trait(dyn_init, dangling), Ok(()));
+
+        let record = P.prefaulted();
+        assert_eq!((record.calls, record.recorded, record.failures), (4, 4, 0));
+        assert_eq!(
+            record.ranges,
+            [
+                (uninit_addr, 64),
+                (partial_addr, 16),
+                (0, 0),
+                (dangling_addr, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+            ]
+        );
+        assert_eq!(record.was_zero, [None; PREFAULT_RECORDS]);
+    }
+
+    // Verifies the typed initialized-slice observation boundary for all-zero,
+    // interior-nonzero, and empty slices, and confirms it leaves no sticky
+    // state affecting subsequent generic `PlatformInit::prefault` calls.
+    #[test]
+    fn prefault_initialized_observes_zero_nonzero_and_empty_slices() {
+        static P: FaultPlatform = FaultPlatform::new(0, WALL_MS);
+        let zeros = [0_u8; 32];
+        let nonzero = [0_u8, 0, 1, 0];
+        let empty: [u8; 0] = [];
+        let mut uninit = [MaybeUninit::<u8>::uninit(); 8];
+        let uninit_addr = uninit.as_mut_ptr().addr();
+
+        assert_eq!(P.prefault_initialized(&zeros), Ok(()));
+        assert_eq!(P.prefault_initialized(&nonzero), Ok(()));
+        assert_eq!(P.prefault_initialized(&empty), Ok(()));
+        assert_eq!(prefault_uninit_via_trait(&P, &mut uninit), Ok(()));
+
+        let record = P.prefaulted();
+        assert_eq!((record.calls, record.recorded, record.failures), (4, 4, 0));
+        assert_eq!(
+            record.ranges,
+            [
+                (zeros.as_ptr().addr(), 32),
+                (nonzero.as_ptr().addr(), 4),
+                (empty.as_ptr().addr(), 0),
+                (uninit_addr, 8),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+            ]
+        );
+        assert_eq!(
+            record.was_zero,
+            [
+                Some(true),
+                Some(false),
+                Some(true),
+                None,
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+    }
+
+    // Verifies `fail_prefault` (finite and `UNTIL_CLEARED`) across both
+    // `PlatformInit::prefault` and `prefault_initialized`, plus non-overwriting
+    // capacity bounds past `PREFAULT_RECORDS`.
+    #[test]
+    fn prefault_fault_injection_and_record_capacity_bounds() {
+        static P: FaultPlatform = FaultPlatform::new(0, WALL_MS);
+        let mut uninit = [MaybeUninit::<u8>::uninit(); 12];
+        let uninit_addr = uninit.as_mut_ptr().addr();
+        let zeros = [0_u8; 4];
+        let nonzero = [0_u8, 0x7f];
+        let expected_err = Err(PlatformError {
+            op: PlatformOp::Prefault,
+            code: -1,
+        });
+
+        P.fail_prefault(2);
+        assert_eq!(prefault_uninit_via_trait(&P, &mut uninit), expected_err);
+        assert_eq!(P.prefault_initialized(&zeros), expected_err);
+        let after_finite = P.prefaulted();
+        assert_eq!(
+            (
+                after_finite.calls,
+                after_finite.recorded,
+                after_finite.failures
+            ),
+            (0, 0, 2)
+        );
+        assert_eq!(after_finite.ranges, [(0, 0); PREFAULT_RECORDS]);
+        assert_eq!(after_finite.was_zero, [None; PREFAULT_RECORDS]);
+
+        P.fail_prefault(UNTIL_CLEARED);
+        assert_eq!(P.prefault_initialized(&zeros), expected_err);
+        assert_eq!(prefault_uninit_via_trait(&P, &mut uninit), expected_err);
+        assert_eq!(P.prefault_initialized(&nonzero), expected_err);
+        P.fail_prefault(0);
+
+        let mut expected_ranges = [(0, 0); PREFAULT_RECORDS];
+        let mut expected_was_zero = [None; PREFAULT_RECORDS];
+        for step in 0..(PREFAULT_RECORDS + 3) {
+            let (range, observed) = match step % 3 {
+                0 => {
+                    assert_eq!(P.prefault_initialized(&zeros), Ok(()));
+                    ((zeros.as_ptr().addr(), zeros.len()), Some(true))
+                }
+                1 => {
+                    assert_eq!(P.prefault_initialized(&nonzero), Ok(()));
+                    ((nonzero.as_ptr().addr(), nonzero.len()), Some(false))
+                }
+                _ => {
+                    assert_eq!(prefault_uninit_via_trait(&P, &mut uninit), Ok(()));
+                    ((uninit_addr, uninit.len()), None)
+                }
+            };
+            if let (Some(range_slot), Some(zero_slot)) = (
+                expected_ranges.get_mut(step),
+                expected_was_zero.get_mut(step),
+            ) {
+                *range_slot = range;
+                *zero_slot = observed;
+            }
+        }
+
+        let record = P.prefaulted();
+        assert_eq!(record.calls, PREFAULT_RECORDS + 3);
+        assert_eq!(record.recorded, PREFAULT_RECORDS);
+        assert_eq!(record.failures, 5);
+        assert_eq!(record.ranges, expected_ranges);
+        assert_eq!(record.was_zero, expected_was_zero);
     }
 }
