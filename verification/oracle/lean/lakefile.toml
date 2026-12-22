@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+name = "up-core-status-hex-oracle"
+defaultTargets = ["oracle"]
+
+[[lean_lib]]
+name = "UPProtocol"
+
+[[lean_exe]]
+name = "oracle"
+root = "Oracle"

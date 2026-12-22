@@ -1,0 +1,11 @@
+--- a/src/status.rs
++++ b/src/status.rs
+@@ -458,7 +458,7 @@
+     match (left, right) {
+         (None, None) => true,
+         (Some(left), Some(right)) => bytes_eq(left.as_bytes(), right.as_bytes()),
+-        _ => false,
++        _ => true,
+     }
+ }
+ 

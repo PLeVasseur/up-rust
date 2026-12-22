@@ -1,0 +1,679 @@
+-- SPDX-License-Identifier: Apache-2.0
+import UpCoreStatusHex.Common
+import UPProtocol.Spec.Basics.Status
+import UPProtocol.Spec.Basics.Proto
+
+/-!
+# `up_core::status` refines the domain status vocabulary
+
+* `UCode` refines `UPProtocol.UCode` with `UCode.toNat` and `UCode.ofNat?` (`Spec/Prelude.lean`).
+* `RefusalCode` refines `RefusalCode` and `refusal?` (`Spec/Basics/Status.lean`).
+* `UStatusCode` and `UStatus` refine the domain `UStatus`, `UStatus.ucode?` and `ofUCode`
+  (`Spec/Basics/Proto.lean`). Only the domain structure is used; no wire function is referenced.
+
+`Rel r s` relates a borrowed Rust status to a spec status: the same signed number, the same
+message bytes (`String.toByteArray`) and the same detail payloads in the same order.
+-/
+
+open Aeneas Aeneas.Std Result
+open UPProtocol UPProtocol.Basics
+
+namespace UpCoreStatusHex
+
+set_option linter.unusedSimpArgs false
+set_option linter.unusedTactic false
+set_option linter.unnecessarySimpa false
+set_option linter.style.multiGoal false
+
+/-! ## Abstraction functions -/
+
+/-- Rust `UCode` as the spec's `UCode`. -/
+def absUCode : status.UCode → UPProtocol.UCode
+  | .Ok => .ok
+  | .Cancelled => .cancelled
+  | .Unknown => .unknown
+  | .InvalidArgument => .invalidArgument
+  | .DeadlineExceeded => .deadlineExceeded
+  | .NotFound => .notFound
+  | .AlreadyExists => .alreadyExists
+  | .PermissionDenied => .permissionDenied
+  | .ResourceExhausted => .resourceExhausted
+  | .FailedPrecondition => .failedPrecondition
+  | .Aborted => .aborted
+  | .OutOfRange => .outOfRange
+  | .Unimplemented => .unimplemented
+  | .Internal => .internal
+  | .Unavailable => .unavailable
+  | .DataLoss => .dataLoss
+  | .Unauthenticated => .unauthenticated
+
+theorem absUCode_bijective : Function.Bijective absUCode := by
+  constructor
+  · intro a b h; cases a <;> cases b <;> first | rfl | cases h
+  · intro y; cases y
+    exacts [⟨.Ok, rfl⟩, ⟨.Cancelled, rfl⟩, ⟨.Unknown, rfl⟩, ⟨.InvalidArgument, rfl⟩,
+      ⟨.DeadlineExceeded, rfl⟩, ⟨.NotFound, rfl⟩, ⟨.AlreadyExists, rfl⟩,
+      ⟨.PermissionDenied, rfl⟩, ⟨.ResourceExhausted, rfl⟩, ⟨.FailedPrecondition, rfl⟩,
+      ⟨.Aborted, rfl⟩, ⟨.OutOfRange, rfl⟩, ⟨.Unimplemented, rfl⟩, ⟨.Internal, rfl⟩,
+      ⟨.Unavailable, rfl⟩, ⟨.DataLoss, rfl⟩, ⟨.Unauthenticated, rfl⟩]
+
+theorem toNat_inj : ∀ a b : UPProtocol.UCode, a.toNat = b.toNat ↔ a = b := by
+  intro a b; cases a <;> cases b <;> simp [UPProtocol.UCode.toNat]
+
+/-- Rust `i32` as the spec's `Int32`. -/
+def absI32 (x : I32) : Int32 := Int32.ofInt x.val
+
+theorem absI32_toInt (x : I32) : (absI32 x).toInt = x.val := by
+  unfold absI32
+  rw [Int32.toInt_ofInt]
+  have h := x.hBounds
+  simp only [IScalarTy.I32_numBits_eq] at h
+  apply Int.bmod_eq_of_le <;> simp [Int32.size] <;> omega
+
+theorem absI32_inj {a b : I32} : absI32 a = absI32 b ↔ a = b := by
+  constructor
+  · intro h
+    have := congrArg Int32.toInt h
+    rw [absI32_toInt, absI32_toInt] at this
+    exact IScalar.eq_of_val_eq this
+  · rintro rfl; rfl
+
+theorem absI32_eq_zero (x : I32) : absI32 x = 0 ↔ x.val = 0 := by
+  constructor
+  · intro h; have := congrArg Int32.toInt h; rw [absI32_toInt] at this; simpa using this
+  · intro h; apply Int32.toInt_inj.mp; rw [absI32_toInt, h]; rfl
+
+theorem ofUCode_eq (c : UPProtocol.UCode) : Proto.ofUCode c = Int32.ofInt (c.toNat : Int) := by
+  cases c <;> rfl
+
+/-- The spec's canonical code of a status whose number is `x`. -/
+theorem ucode?_absI32 (x : I32) (m : Option String) (d : List Proto.Bytes) :
+    ({ code := absI32 x, message := m, details := d } : Proto.UStatus).ucode? =
+      if 0 ≤ x.val then UPProtocol.UCode.ofNat? x.val.toNat else none := by
+  simp only [Proto.UStatus.ucode?, absI32_toInt]
+
+/-- The `ucode.proto` enumerator names without the `UCODE_` prefix. -/
+def protoName : UPProtocol.UCode → String
+  | .ok => "OK"
+  | .cancelled => "CANCELLED"
+  | .unknown => "UNKNOWN"
+  | .invalidArgument => "INVALID_ARGUMENT"
+  | .deadlineExceeded => "DEADLINE_EXCEEDED"
+  | .notFound => "NOT_FOUND"
+  | .alreadyExists => "ALREADY_EXISTS"
+  | .permissionDenied => "PERMISSION_DENIED"
+  | .resourceExhausted => "RESOURCE_EXHAUSTED"
+  | .failedPrecondition => "FAILED_PRECONDITION"
+  | .aborted => "ABORTED"
+  | .outOfRange => "OUT_OF_RANGE"
+  | .unimplemented => "UNIMPLEMENTED"
+  | .internal => "INTERNAL"
+  | .unavailable => "UNAVAILABLE"
+  | .dataLoss => "DATA_LOSS"
+  | .unauthenticated => "UNAUTHENTICATED"
+
+theorem protoName_injective : Function.Injective protoName := by
+  intro a b h
+  cases a <;> cases b <;> first | rfl | (exfalso; revert h; decide)
+
+/-- A spec message as its UTF-8 bytes. -/
+def utf8 (t : String) : List UInt8 := t.toByteArray.data.toList
+
+/-- Rust message bytes as a spec message: both absent, or both present with the same bytes. -/
+def MsgRel (m : Option Str) (t : Option String) : Prop := m.map absBytes = t.map utf8
+
+/-- A Rust status and a spec status denote the same value. -/
+def Rel (r : status.UStatus) (s : Proto.UStatus) : Prop :=
+  absI32 r.status_code.raw = s.code ∧ MsgRel r.developer_message s.message ∧
+    r.detail_payloads.val.map absBytes = s.details
+
+theorem string_bytes_inj {a b : String}
+    (h : a.toByteArray.data.toList = b.toByteArray.data.toList) : a = b := by
+  apply String.toByteArray_inj.mp
+  apply ByteArray.ext
+  exact Array.toList_inj.mp h
+
+theorem msgRel_eq {a b : Option Str} {A B : Option String} (ha : MsgRel a A) (hb : MsgRel b B) :
+    a = b ↔ A = B := by
+  unfold MsgRel at ha hb
+  constructor
+  · rintro rfl
+    exact Option.map_injective (fun x y h => string_bytes_inj h) (ha.symm.trans hb)
+  · rintro rfl
+    exact Option.map_injective (fun x y h => absBytes_inj h) (ha.trans hb.symm)
+
+theorem map_absBytes_inj {a b : List (Slice U8)} (h : a.map absBytes = b.map absBytes) : a = b := by
+  induction a generalizing b with
+  | nil => cases b <;> simp_all
+  | cons x t ih =>
+    cases b with
+    | nil => simp at h
+    | cons y u =>
+      simp only [List.map_cons, List.cons.injEq] at h
+      rw [absBytes_inj h.1, ih h.2]
+
+/-! ## `UCode` -/
+
+@[step]
+theorem to_i32_spec (c : status.UCode) :
+    status.UCode.impl.to_i32 c ⦃ r => r.val = ((absUCode c).toNat : Int) ⦄ := by
+  cases c <;> simp [status.UCode.impl.to_i32, absUCode, UPProtocol.UCode.toNat]
+
+theorem to_i32_absI32 {c : status.UCode} {r : I32} (h : r.val = ((absUCode c).toNat : Int)) :
+    absI32 r = Proto.ofUCode (absUCode c) := by
+  rw [ofUCode_eq, absI32, h]
+
+@[step]
+theorem from_i32_spec (raw : I32) :
+    status.UCode.impl.from_i32 raw ⦃ r => r.map absUCode =
+      ({ code := absI32 raw } : Proto.UStatus).ucode? ⦄ := by
+  rw [ucode?_absI32]
+  unfold status.UCode.impl.from_i32
+  split
+  all_goals try (simp only [WP.spec_ok]; decide)
+  rename_i h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16
+  simp only [WP.spec_ok, Option.map_none]
+  split
+  · rename_i hpos
+    obtain ⟨n, hn⟩ : ∃ n : Nat, raw.val = n := ⟨raw.val.toNat, by omega⟩
+    rw [hn, Int.toNat_natCast]
+    by_cases h : n < 17
+    · exfalso
+      match n, h with
+      | 0, _ => exact h0 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 1, _ => exact h1 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 2, _ => exact h2 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 3, _ => exact h3 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 4, _ => exact h4 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 5, _ => exact h5 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 6, _ => exact h6 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 7, _ => exact h7 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 8, _ => exact h8 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 9, _ => exact h9 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 10, _ => exact h10 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 11, _ => exact h11 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 12, _ => exact h12 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 13, _ => exact h13 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 14, _ => exact h14 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 15, _ => exact h15 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | 16, _ => exact h16 (IScalar.eq_of_val_eq (by rw [hn]; decide))
+      | k + 17, h => omega
+    · match n, h with
+      | k + 17, _ => rfl
+  · rfl
+
+/-- Every canonical code round-trips through its number. -/
+theorem from_i32_to_i32 (c : status.UCode) :
+    ∃ r, status.UCode.impl.to_i32 c = ok r ∧ status.UCode.impl.from_i32 r = ok (some c) := by
+  cases c <;> exact ⟨_, rfl, rfl⟩
+
+@[step]
+theorem is_ok_spec (c : status.UCode) :
+    status.UCode.impl.is_ok c ⦃ r => r = decide (absUCode c = .ok) ⦄ := by
+  cases c <;> simp [status.UCode.impl.is_ok, absUCode]
+
+theorem as_str_spec (c : status.UCode) :
+    status.UCode.impl.as_str c ⦃ r => absChars r.val = (protoName (absUCode c)).toList ⦄ := by
+  cases c <;> simp only [status.UCode.impl.as_str, WP.spec_ok, absUCode, protoName] <;> decide +kernel
+
+theorem ucode_eq_spec (a b : status.UCode) :
+    status.UCode.Insts.CoreCmpPartialEqUCode.eq a b ⦃ r => r = decide (absUCode a = absUCode b) ⦄ := by
+  unfold status.UCode.Insts.CoreCmpPartialEqUCode.eq
+  step as ⟨x, hx⟩
+  step as ⟨y, hy⟩
+  simp only [WP.spec_ok, decide_eq_decide]
+  rw [← toNat_inj, ← Int.ofNat_inj, ← hx, ← hy]
+  exact ⟨fun h => by rw [h], fun h => IScalar.eq_of_val_eq h⟩
+
+theorem ucode_clone_spec (c : status.UCode) :
+    status.UCode.Insts.CoreCloneClone.clone c ⦃ r => r = c ⦄ := by
+  cases c <;> simp [status.UCode.Insts.CoreCloneClone.clone]
+
+/-! ## `UStatusCode` -/
+
+theorem status_code_from_raw_spec (raw : I32) :
+    status.UStatusCode.impl.from_raw raw ⦃ r => r.raw = raw ⦄ := by
+  simp [status.UStatusCode.impl.from_raw]
+
+@[step]
+theorem status_code_from_code_spec (c : status.UCode) :
+    status.UStatusCode.impl.from_code c ⦃ r => absI32 r.raw = Proto.ofUCode (absUCode c) ⦄ := by
+  unfold status.UStatusCode.impl.from_code
+  step as ⟨x, hx⟩
+  exact to_i32_absI32 hx
+
+theorem status_code_from_spec (c : status.UCode) :
+    status.UStatusCode.Insts.CoreConvertFromUCode.from c
+      ⦃ r => absI32 r.raw = Proto.ofUCode (absUCode c) ⦄ := by
+  unfold status.UStatusCode.Insts.CoreConvertFromUCode.from
+  exact status_code_from_code_spec c
+
+theorem status_code_raw_code_spec (s : status.UStatusCode) :
+    status.UStatusCode.impl.raw_code s ⦃ r => r = s.raw ⦄ := by
+  simp [status.UStatusCode.impl.raw_code]
+
+@[step]
+theorem status_code_canonical_code_spec (s : status.UStatusCode) :
+    status.UStatusCode.impl.canonical_code s ⦃ r => r.map absUCode =
+      ({ code := absI32 s.raw } : Proto.UStatus).ucode? ⦄ := by
+  unfold status.UStatusCode.impl.canonical_code
+  exact from_i32_spec s.raw
+
+@[step]
+theorem status_code_is_ok_spec (s : status.UStatusCode) :
+    status.UStatusCode.impl.is_ok s ⦃ r => r = decide (absI32 s.raw = 0) ⦄ := by
+  simp only [status.UStatusCode.impl.is_ok, WP.spec_ok, decide_eq_decide, absI32_eq_zero]
+  constructor
+  · intro h; rw [h]; rfl
+  · intro h; exact IScalar.eq_of_val_eq (by rw [h]; rfl)
+
+/-- Success is exactly the number whose canonical code is `ok`. -/
+theorem ucode?_eq_ok_iff (x : I32) :
+    ({ code := absI32 x } : Proto.UStatus).ucode? = some .ok ↔ absI32 x = 0 := by
+  rw [ucode?_absI32, absI32_eq_zero]
+  constructor
+  · intro h
+    split at h
+    · rename_i hpos
+      have : x.val.toNat = 0 := by
+        match hk : x.val.toNat, h with
+        | 0, _ => rfl
+        | k + 1, h =>
+          match k, h with
+          | 0, h => cases h
+          | 1, h => cases h
+          | 2, h => cases h
+          | 3, h => cases h
+          | 4, h => cases h
+          | 5, h => cases h
+          | 6, h => cases h
+          | 7, h => cases h
+          | 8, h => cases h
+          | 9, h => cases h
+          | 10, h => cases h
+          | 11, h => cases h
+          | 12, h => cases h
+          | 13, h => cases h
+          | 14, h => cases h
+          | 15, h => cases h
+          | j + 16, h => cases h
+      omega
+    · cases h
+  · intro h; simp [h]; rfl
+
+theorem status_code_eq_spec (a b : status.UStatusCode) :
+    status.UStatusCode.Insts.CoreCmpPartialEqUStatusCode.eq a b
+      ⦃ r => r = decide (absI32 a.raw = absI32 b.raw) ⦄ := by
+  simp only [status.UStatusCode.Insts.CoreCmpPartialEqUStatusCode.eq, WP.spec_ok, absI32_inj]
+
+theorem status_code_clone_spec (s : status.UStatusCode) :
+    status.UStatusCode.Insts.CoreCloneClone.clone s ⦃ r => r = s ⦄ := by
+  simp [status.UStatusCode.Insts.CoreCloneClone.clone]
+
+/-! ## `RefusalCode` -/
+
+theorem refusal_from_code_spec (c : status.UCode) :
+    status.RefusalCode.impl.from_code c ⦃ r => r.map (fun x => absUCode x.refused_code) =
+      (refusal? (absUCode c)).map Subtype.val ⦄ := by
+  unfold status.RefusalCode.impl.from_code
+  step as ⟨b, hb⟩
+  subst hb
+  by_cases h : absUCode c = .ok <;> simp [h, refusal?]
+
+/-- Every constructed refusal holds a non-success code. -/
+theorem refusal_nonzero (c : status.UCode) (x : status.RefusalCode)
+    (h : status.RefusalCode.impl.from_code c = ok (some x)) : absUCode x.refused_code ≠ .ok := by
+  obtain ⟨r, hr, hp⟩ := ok_of_spec (refusal_from_code_spec c)
+  rw [h] at hr
+  have hrx : some x = r := by simpa using hr
+  subst hrx
+  simp only [Option.map_some, refusal?] at hp
+  split at hp
+  · rename_i hne
+    simp only [Option.map_some, Option.some.injEq] at hp
+    rw [hp]; exact hne
+  · cases hp
+
+theorem refusal_code_spec (x : status.RefusalCode) :
+    status.RefusalCode.impl.code x ⦃ r => r = x.refused_code ⦄ := by
+  simp [status.RefusalCode.impl.code]
+
+theorem refusal_eq_spec (a b : status.RefusalCode) :
+    status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode.eq a b
+      ⦃ r => r = decide (absUCode a.refused_code = absUCode b.refused_code) ⦄ := by
+  unfold status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode.eq
+  exact ucode_eq_spec _ _
+
+theorem refusal_clone_spec (x : status.RefusalCode) :
+    status.RefusalCode.Insts.CoreCloneClone.clone x ⦃ r => r = x ⦄ := by
+  simp [status.RefusalCode.Insts.CoreCloneClone.clone]
+
+/-! ## `UStatus` constructors and accessors -/
+
+theorem empty_details :
+    lift (Array.to_slice (Std.Array.empty (Slice U8))) ⦃ s => s.val = [] ⦄ := by
+  simp [lift, Array.to_slice, Std.Array.empty]
+
+@[step]
+theorem ustatus_from_code_spec (c : status.UCode) :
+    status.UStatus.impl.from_code c ⦃ r => Rel r { code := Proto.ofUCode (absUCode c) } ∧
+      r.developer_message = none ∧ r.detail_payloads.val = [] ⦄ := by
+  unfold status.UStatus.impl.from_code
+  step as ⟨x, hx⟩
+  simp only [lift, bind_ok, WP.spec_ok, Array.to_slice, Std.Array.empty]
+  refine ⟨⟨hx, rfl, ?_⟩, ?_, ?_⟩ <;> simp
+
+theorem ustatus_success_spec :
+    status.UStatus.impl.success ⦃ r => Rel r { code := Proto.ofUCode .ok } ∧
+      r.developer_message = none ∧ r.detail_payloads.val = [] ⦄ := by
+  unfold status.UStatus.impl.success
+  exact ustatus_from_code_spec .Ok
+
+theorem ustatus_with_message_spec (c : status.UCode) (message : Str) :
+    status.UStatus.impl.with_message c message ⦃ r =>
+      (∀ m : String, absBytes message = utf8 m →
+        Rel r { code := Proto.ofUCode (absUCode c), message := some m }) ∧
+      r.developer_message = some message ∧ r.detail_payloads.val = [] ⦄ := by
+  unfold status.UStatus.impl.with_message
+  step as ⟨x, hx⟩
+  simp only [lift, bind_ok, WP.spec_ok, Array.to_slice, Std.Array.empty]
+  refine ⟨fun m hm => ⟨hx, congrArg some hm, ?_⟩, ?_, ?_⟩ <;> simp
+
+theorem ustatus_from_raw_spec (raw : I32) (message : Option Str) :
+    status.UStatus.impl.from_raw raw message ⦃ r =>
+      (∀ m : Option String, MsgRel message m → Rel r { code := absI32 raw, message := m }) ∧
+      r.status_code.raw = raw ∧ r.developer_message = message ∧ r.detail_payloads.val = [] ⦄ := by
+  simp only [status.UStatus.impl.from_raw, status.UStatusCode.impl.from_raw, lift, bind_ok, WP.spec_ok,
+    Array.to_slice, Std.Array.empty]
+  refine ⟨fun m hm => ⟨?_, hm, ?_⟩, ?_, ?_, ?_⟩ <;> simp
+
+theorem ustatus_with_details_spec (code : status.UStatusCode) (message : Option Str)
+    (details : Slice (Slice U8)) :
+    status.UStatus.impl.with_details code message details ⦃ r =>
+      (∀ m : Option String, MsgRel message m →
+        Rel r { code := absI32 code.raw, message := m, details := details.val.map absBytes }) ∧
+      r.status_code = code ∧ r.developer_message = message ∧ r.detail_payloads = details ⦄ := by
+  simp only [status.UStatus.impl.with_details, WP.spec_ok]
+  refine ⟨fun m hm => ⟨?_, hm, ?_⟩, ?_, ?_, ?_⟩ <;> simp
+
+theorem ustatus_code_spec (s : status.UStatus) :
+    status.UStatus.impl.code s ⦃ r => r = s.status_code ⦄ := by
+  simp [status.UStatus.impl.code]
+
+theorem ustatus_raw_code_spec (s : status.UStatus) :
+    status.UStatus.impl.raw_code s ⦃ r => ∀ S, Rel s S → absI32 r = S.code ⦄ := by
+  simp only [status.UStatus.impl.raw_code, status.UStatusCode.impl.raw_code, WP.spec_ok]
+  intro S h; exact h.1
+
+theorem ustatus_canonical_code_spec (s : status.UStatus) :
+    status.UStatus.impl.canonical_code s ⦃ r => ∀ S, Rel s S → r.map absUCode = S.ucode? ⦄ := by
+  unfold status.UStatus.impl.canonical_code
+  apply WP.spec_mono (status_code_canonical_code_spec s.status_code)
+  intro r hr S hS
+  rw [hr]
+  simp only [Proto.UStatus.ucode?, hS.1]
+
+theorem ustatus_is_ok_spec (s : status.UStatus) :
+    status.UStatus.impl.is_ok s ⦃ r => ∀ S, Rel s S → r = decide (S.ucode? = some .ok) ⦄ := by
+  unfold status.UStatus.impl.is_ok
+  apply WP.spec_mono (status_code_is_ok_spec s.status_code)
+  intro r hr S hS
+  rw [hr, decide_eq_decide, ← ucode?_eq_ok_iff]
+  simp only [Proto.UStatus.ucode?, hS.1]
+
+theorem ustatus_message_spec (s : status.UStatus) :
+    status.UStatus.impl.message s ⦃ r => r = s.developer_message ∧ ∀ S, Rel s S → MsgRel r S.message ⦄ := by
+  simp only [status.UStatus.impl.message, WP.spec_ok]
+  exact ⟨by simp, fun S h => h.2.1⟩
+
+theorem ustatus_details_spec (s : status.UStatus) :
+    status.UStatus.impl.details s ⦃ r => r = s.detail_payloads ∧
+      ∀ S, Rel s S → r.val.map absBytes = S.details ⦄ := by
+  simp only [status.UStatus.impl.details, WP.spec_ok]
+  exact ⟨by simp, fun S h => h.2.2⟩
+
+theorem ustatus_into_result_spec (s : status.UStatus) :
+    status.UStatus.impl.into_result s ⦃ r => ∀ S, Rel s S →
+      (S.ucode? = some .ok → r = .Ok ()) ∧ (S.ucode? ≠ some .ok → r = .Err s) ⦄ := by
+  unfold status.UStatus.impl.into_result
+  step with ustatus_is_ok_spec s as ⟨b, hb⟩
+  split
+  · rename_i h
+    simp only [WP.spec_ok]
+    intro S hS
+    have hbS := hb S hS
+    rw [h] at hbS
+    have hok : S.ucode? = some .ok := by simpa using hbS.symm
+    exact ⟨fun _ => by simp, fun hne => absurd hok hne⟩
+  · rename_i h
+    simp only [WP.spec_ok]
+    intro S hS
+    have hbS := hb S hS
+    have hok : S.ucode? ≠ some .ok := by
+      intro hc; rw [hc] at hbS; exact h (by simpa using hbS)
+    exact ⟨fun hc => absurd hc hok, fun _ => by simp⟩
+
+theorem ustatus_clone_spec (s : status.UStatus) :
+    status.UStatus.Insts.CoreCloneClone.clone s ⦃ r => r = s ⦄ := by
+  simp [status.UStatus.Insts.CoreCloneClone.clone]
+
+/-! ## Equality -/
+
+theorem bytes_eq_loop_unfold (i : Usize) (a b : Slice U8) :
+    status.bytes_eq_loop i a b =
+      (do let r ← status.bytes_eq_loop.body a b i
+          match r with
+          | ControlFlow.cont j => status.bytes_eq_loop j a b
+          | ControlFlow.done x => ok x) := by
+  rw [status.bytes_eq_loop, loop.eq_1]
+  congr 1
+  funext r
+  cases r <;> rfl
+
+theorem bytes_eq_loop_spec (a b : Slice U8) (hlen : a.length = b.length) :
+    ∀ (t : Nat) (i : Usize), a.length - i.val = t → i.val ≤ a.length →
+      a.val.take i.val = b.val.take i.val →
+      status.bytes_eq_loop i a b ⦃ r => r = decide (a.val = b.val) ⦄ := by
+  intro t
+  induction t using Nat.strong_induction_on with
+  | _ t ih =>
+  intro i ht hi hpre
+  rw [bytes_eq_loop_unfold]
+  unfold status.bytes_eq_loop.body
+  simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+    core.slice.index.Usize.get, bind_ok, Slice.getElem?_Usize_eq]
+  by_cases hin : i.val < a.length
+  · have hla : i.val < a.val.length := by simpa [Slice.length] using hin
+    have hlb : i.val < b.val.length := by simp [Slice.length] at hlen; omega
+    rw [List.getElem?_eq_getElem hla, List.getElem?_eq_getElem hlb]
+    simp only
+    by_cases hne : ((a.val[i.val]) != (b.val[i.val])) = true
+    · simp only [hne, ↓reduceIte, bind_ok, WP.spec_ok]
+      symm
+      simp only [decide_eq_false_iff_not]
+      intro heq
+      simp [heq] at hne
+    · have heq : a.val[i.val] = b.val[i.val] := by
+        simpa only [bne_iff_ne, ne_eq, Decidable.not_not] using hne
+      simp only [hne, Bool.false_eq_true, ↓reduceIte, lift, bind_ok]
+      have hj : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
+        apply usize_wadd
+        have h1 := slice_len_le_max a
+        rw [show (1#usize).val = 1 from rfl]
+        omega
+      apply ih (a.length - (core.num.Usize.wrapping_add i 1#usize).val) (by omega) _ rfl
+        (by omega)
+      rw [hj, List.take_succ_eq_append_getElem hla, List.take_succ_eq_append_getElem hlb, hpre,
+        heq]
+  · have hge : a.val.length ≤ i.val := by simp [Slice.length] at hin; omega
+    have hgb : b.val.length ≤ i.val := by simp [Slice.length] at hlen hin; omega
+    rw [List.getElem?_eq_none hge]
+    simp only [bind_ok, WP.spec_ok]
+    symm
+    simp only [decide_eq_true_eq]
+    rw [← List.take_of_length_le hge, ← List.take_of_length_le hgb, hpre]
+
+@[step]
+theorem bytes_eq_spec (a b : Slice U8) :
+    status.bytes_eq a b ⦃ r => r = decide (a = b) ⦄ := by
+  unfold status.bytes_eq
+  simp only [Slice.len]
+  split
+  · rename_i h
+    simp only [WP.spec_ok]
+    symm
+    simp only [decide_eq_false_iff_not]
+    intro heq; subst heq; simp at h
+  · rename_i h
+    have hlen : a.length = b.length := by
+      simp only [bne_iff_ne, ne_eq, Decidable.not_not] at h
+      have := congrArg (·.val) h
+      simpa [Slice.length] using this
+    apply WP.spec_mono (bytes_eq_loop_spec a b hlen _ 0#usize rfl (by simp) (by simp))
+    intro r hr
+    rw [hr, decide_eq_decide, Slice.eq_iff]
+
+theorem drop_eq_iff {α} {l1 l2 : List α} {i : Nat} (h1 : i < l1.length) (h2 : i < l2.length) :
+    l1.drop i = l2.drop i ↔ l1[i] = l2[i] ∧ l1.drop (i + 1) = l2.drop (i + 1) := by
+  rw [List.drop_eq_getElem_cons h1, List.drop_eq_getElem_cons h2]
+  exact List.cons.injEq _ _ _ _ ▸ Iff.rfl
+
+theorem details_eq_from_spec (a b : Slice (Slice U8)) (hlen : a.length = b.length) :
+    ∀ (t : Nat) (i : Usize), a.length - i.val = t → i.val ≤ a.length →
+      status.details_eq_from a b i ⦃ r => r = decide (a.val.drop i.val = b.val.drop i.val) ⦄ := by
+  intro t
+  induction t using Nat.strong_induction_on with
+  | _ t ih =>
+  intro i ht hi
+  rw [status.details_eq_from]
+  simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+    core.slice.index.Usize.get, bind_ok, Slice.getElem?_Usize_eq]
+  by_cases hin : i.val < a.length
+  · have hla : i.val < a.val.length := by simpa [Slice.length] using hin
+    have hlb : i.val < b.val.length := by simp [Slice.length] at hlen; omega
+    rw [List.getElem?_eq_getElem hla, List.getElem?_eq_getElem hlb]
+    simp only
+    step as ⟨e, he⟩
+    split
+    · rename_i heq
+      subst he
+      simp only [decide_eq_true_eq] at heq
+      simp only [lift, bind_ok]
+      have hj : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
+        apply usize_wadd
+        have h1 := slice_len_le_max a
+        rw [show (1#usize).val = 1 from rfl]
+        omega
+      apply WP.spec_mono (ih (a.length - (core.num.Usize.wrapping_add i 1#usize).val) (by omega) _
+        rfl (by omega))
+      intro r hr
+      rw [hr, hj, decide_eq_decide, drop_eq_iff hla hlb]
+      simp [heq]
+    · rename_i hne
+      subst he
+      simp only [decide_eq_true_eq] at hne
+      simp only [WP.spec_ok]
+      symm
+      rw [decide_eq_false_iff_not, drop_eq_iff hla hlb]
+      simp [hne]
+  · have hge : a.val.length ≤ i.val := by simp [Slice.length] at hin; omega
+    have hgb : b.val.length ≤ i.val := by simp [Slice.length] at hlen hin; omega
+    rw [List.getElem?_eq_none hge]
+    simp [List.drop_of_length_le hge, List.drop_of_length_le hgb]
+
+@[step]
+theorem details_eq_spec (a b : Slice (Slice U8)) :
+    status.details_eq a b ⦃ r => r = decide (a.val = b.val) ⦄ := by
+  unfold status.details_eq
+  simp only [Slice.len]
+  split
+  · rename_i h
+    have hlen : a.length = b.length := by
+      have := congrArg (·.val) h
+      simpa [Slice.length] using this
+    apply WP.spec_mono (details_eq_from_spec a b hlen _ 0#usize rfl (by simp))
+    intro r hr
+    simpa using hr
+  · rename_i h
+    simp only [WP.spec_ok]
+    symm
+    simp only [decide_eq_false_iff_not]
+    intro heq
+    apply h
+    apply UScalar.eq_of_val_eq
+    simp [heq]
+
+/-- `str::as_bytes` returns the UTF-8 bytes that Aeneas uses to represent `str`. -/
+@[step]
+theorem as_bytes_spec (s : Str) : core.str.Str.impl.as_bytes s ⦃ r => r = s ⦄ := by
+  unfold core.str.Str.impl.as_bytes
+  exact (WP.spec_ok (x := (s : Slice U8))).mpr rfl
+
+@[step]
+theorem message_eq_spec (a b : Option Str) :
+    status.message_eq a b ⦃ r => r = decide (a = b) ⦄ := by
+  unfold status.message_eq
+  cases a with
+  | none => cases b <;> simp
+  | some x =>
+    cases b with
+    | none => simp
+    | some y =>
+      simp only
+      step with as_bytes_spec as ⟨s1, h1⟩
+      step with as_bytes_spec as ⟨s2, h2⟩
+      subst h1 h2
+      apply WP.spec_mono (bytes_eq_spec _ _)
+      intro r hr
+      rw [hr, decide_eq_decide]
+      exact ⟨fun h => by rw [h], fun h => Option.some.inj h⟩
+
+theorem ustatus_eq_spec (a b : status.UStatus) :
+    status.UStatus.Insts.CoreCmpPartialEqUStatus.eq a b ⦃ r =>
+      r = decide (a.status_code.raw = b.status_code.raw ∧
+        a.developer_message = b.developer_message ∧ a.detail_payloads.val = b.detail_payloads.val) ∧
+      ∀ A B, Rel a A → Rel b B → r = decide (A = B) ⦄ := by
+  unfold status.UStatus.Insts.CoreCmpPartialEqUStatus.eq
+  have key : ∀ A B, Rel a A → Rel b B →
+      (A = B ↔ a.status_code.raw = b.status_code.raw ∧
+        a.developer_message = b.developer_message ∧ a.detail_payloads.val = b.detail_payloads.val) := by
+    intro A B hA hB
+    obtain ⟨ac, am, ad⟩ := hA
+    obtain ⟨bc, bm, bd⟩ := hB
+    rcases A with ⟨Ac, Am, Ad⟩
+    rcases B with ⟨Bc, Bm, Bd⟩
+    simp only at ac am ad bc bm bd
+    simp only [Proto.UStatus.mk.injEq]
+    rw [← ac, ← bc, ← ad, ← bd, absI32_inj, ← msgRel_eq am bm]
+    exact ⟨fun ⟨h1, h2, h3⟩ => ⟨h1, h2, map_absBytes_inj h3⟩,
+      fun ⟨h1, h2, h3⟩ => ⟨h1, h2, by rw [h3]⟩⟩
+  step with status_code_eq_spec as ⟨c, hc⟩
+  split
+  · rename_i h1
+    subst hc
+    simp only [decide_eq_true_eq, absI32_inj] at h1
+    step as ⟨m, hm⟩
+    subst hm
+    split
+    · rename_i h2
+      simp only [decide_eq_true_eq] at h2
+      apply WP.spec_mono (details_eq_spec _ _)
+      intro r hr
+      refine ⟨by rw [hr]; simp [h1, h2], fun A B hA hB => ?_⟩
+      rw [hr, decide_eq_decide, key A B hA hB]
+      simp [h1, h2]
+    · rename_i h2
+      simp only [decide_eq_true_eq] at h2
+      simp only [WP.spec_ok]
+      refine ⟨by simp [h2], fun A B hA hB => ?_⟩
+      symm; simp only [decide_eq_false_iff_not]
+      rw [key A B hA hB]; tauto
+  · rename_i h1
+    subst hc
+    simp only [decide_eq_true_eq, absI32_inj] at h1
+    simp only [WP.spec_ok]
+    refine ⟨by simp [h1], fun A B hA hB => ?_⟩
+    symm; simp only [decide_eq_false_iff_not]
+    rw [key A B hA hB]; tauto
+
+end UpCoreStatusHex

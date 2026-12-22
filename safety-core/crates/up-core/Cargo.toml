@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "up-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "Allocation-free, wire-format-agnostic uProtocol primitives"
+publish = false
+
+[lints]
+rust.unsafe_code = "forbid"
+rust.missing_docs = "deny"
+rust.unused_must_use = "deny"
+# `cfg(charon)` is set only for Charon (see `[package.metadata.charon.rustc]`).
+rust.unexpected_cfgs = { level = "deny", check-cfg = ["cfg(charon)"] }
+clippy.arithmetic_side_effects = "deny"
+clippy.indexing_slicing = "deny"
+clippy.unwrap_used = "deny"
+clippy.expect_used = "deny"
+clippy.panic = "deny"
+clippy.todo = "deny"
+clippy.unimplemented = "deny"
+clippy.unreachable = "deny"
+clippy.std_instead_of_core = "deny"
+clippy.must_use_candidate = "deny"
+clippy.missing_errors_doc = "deny"
+clippy.return_self_not_must_use = "deny"
+# Keep branches explicit in the subset of core modelled by Aeneas.
+clippy.question_mark = "allow"
+clippy.manual_map = "allow"
+clippy.manual_range_contains = "allow"
+
+# Charon reads this table: `--cfg charon` removes the `Debug` derives (and so
+# `core::fmt`) from the extracted proof model. Ordinary builds keep `Debug`.
+[package.metadata.charon.rustc]
+flags = ["--cfg", "charon"]

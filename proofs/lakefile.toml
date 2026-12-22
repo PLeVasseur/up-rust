@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+name = "up-core-status-hex-proofs"
+version = "0.1.0"
+defaultTargets = ["UpCoreStatusHexAllProofs"]
+
+[[require]]
+name = "aeneas"
+path = "../tc/aeneas/backends/lean"
+
+[[lean_lib]]
+name = "UPProtocol"
+
+[[lean_lib]]
+name = "UpCore"
+globs = ["UpCore.+"]
+
+[[lean_lib]]
+name = "UpCoreStatusHex"
+globs = ["UpCoreStatusHex.+"]
+
+[[lean_lib]]
+name = "UpCoreStatusHexAllProofs"

@@ -1,0 +1,378 @@
+{
+ "schema": "up-verify-harness-obligations-v1",
+ "spec_prefix": "UPProtocol.Spec",
+ "witness_module": "UpCoreStatusHex.Witness",
+ "obligations": [
+  {
+   "rust": "hex::HexError::clone",
+   "theorem": "UpCoreStatusHex.Headline.hex_error_clone_refines",
+   "function": "UpCoreStatusHex.hex.HexError.Insts.CoreCloneClone.clone",
+   "spec": "UPProtocol.Basics.Hex.read?",
+   "witness": "UpCoreStatusHex.Witness.hex_error_clone_w"
+  },
+  {
+   "rust": "hex::HexError::eq",
+   "theorem": "UpCoreStatusHex.Headline.hex_error_eq_refines",
+   "function": "UpCoreStatusHex.hex.HexError.Insts.CoreCmpPartialEqHexError.eq",
+   "spec": "UPProtocol.Basics.Hex.read?",
+   "witness": "UpCoreStatusHex.Witness.hex_error_eq_w"
+  },
+  {
+   "rust": "hex::digit",
+   "theorem": "UpCoreStatusHex.Headline.digit_refines",
+   "function": "UpCoreStatusHex.hex.digit",
+   "spec": "UPProtocol.Basics.Hex.digit",
+   "witness": "UpCoreStatusHex.Witness.digit_w"
+  },
+  {
+   "rust": "hex::encode_nibble_lower",
+   "theorem": "UpCoreStatusHex.Headline.encode_nibble_lower_refines",
+   "function": "UpCoreStatusHex.hex.encode_nibble_lower",
+   "spec": "UPProtocol.Basics.Hex.digit",
+   "witness": "UpCoreStatusHex.Witness.encode_nibble_lower_w"
+  },
+  {
+   "rust": "hex::encode_nibble_upper",
+   "theorem": "UpCoreStatusHex.Headline.encode_nibble_upper_refines",
+   "function": "UpCoreStatusHex.hex.encode_nibble_upper",
+   "spec": "UPProtocol.Basics.Hex.digit",
+   "witness": "UpCoreStatusHex.Witness.encode_nibble_upper_w"
+  },
+  {
+   "rust": "hex::encode_byte_lower",
+   "theorem": "UpCoreStatusHex.Headline.encode_byte_lower_refines",
+   "function": "UpCoreStatusHex.hex.encode_byte_lower",
+   "spec": "UPProtocol.Basics.Hex.digits",
+   "witness": "UpCoreStatusHex.Witness.encode_byte_lower_w"
+  },
+  {
+   "rust": "hex::encode_byte_upper",
+   "theorem": "UpCoreStatusHex.Headline.encode_byte_upper_refines",
+   "function": "UpCoreStatusHex.hex.encode_byte_upper",
+   "spec": "UPProtocol.Basics.Hex.digits",
+   "witness": "UpCoreStatusHex.Witness.encode_byte_upper_w"
+  },
+  {
+   "rust": "hex::decode_nibble",
+   "theorem": "UpCoreStatusHex.Headline.decode_nibble_refines",
+   "function": "UpCoreStatusHex.hex.decode_nibble",
+   "spec": "UPProtocol.Basics.Hex.value",
+   "witness": "UpCoreStatusHex.Witness.decode_nibble_w"
+  },
+  {
+   "rust": "hex::decode_byte",
+   "theorem": "UpCoreStatusHex.Headline.decode_byte_refines",
+   "function": "UpCoreStatusHex.hex.decode_byte",
+   "spec": "UPProtocol.Basics.Hex.read?",
+   "witness": "UpCoreStatusHex.Witness.decode_byte_w"
+  },
+  {
+   "rust": "hex::encode_lower_into",
+   "theorem": "UpCoreStatusHex.Headline.encode_lower_into_refines",
+   "function": "UpCoreStatusHex.hex.encode_lower_into",
+   "spec": "UPProtocol.Basics.Hex.digits",
+   "witness": "UpCoreStatusHex.Witness.encode_lower_into_w"
+  },
+  {
+   "rust": "hex::pair_at",
+   "theorem": "UpCoreStatusHex.Headline.pair_at_refines",
+   "function": "UpCoreStatusHex.hex.pair_at",
+   "spec": "UPProtocol.Basics.Hex.read?",
+   "witness": "UpCoreStatusHex.Witness.pair_at_w"
+  },
+  {
+   "rust": "hex::check_digits",
+   "theorem": "UpCoreStatusHex.Headline.check_digits_refines",
+   "function": "UpCoreStatusHex.hex.check_digits",
+   "spec": "UPProtocol.Basics.Hex.read?",
+   "witness": "UpCoreStatusHex.Witness.check_digits_w"
+  },
+  {
+   "rust": "hex::decode_into",
+   "theorem": "UpCoreStatusHex.Headline.decode_into_refines",
+   "function": "UpCoreStatusHex.hex.decode_into",
+   "spec": "UPProtocol.Basics.Hex.read?",
+   "witness": "UpCoreStatusHex.Witness.decode_into_w"
+  },
+  {
+   "rust": "hex::decode_bounded",
+   "theorem": "UpCoreStatusHex.Headline.decode_bounded_refines",
+   "function": "UpCoreStatusHex.hex.decode_bounded",
+   "spec": "UPProtocol.Basics.Hex.read?",
+   "witness": "UpCoreStatusHex.Witness.decode_bounded_w"
+  },
+  {
+   "rust": "hex::decode_u16",
+   "theorem": "UpCoreStatusHex.Headline.decode_u16_refines",
+   "function": "UpCoreStatusHex.hex.decode_u16",
+   "spec": "UPProtocol.Basics.Hex.read?",
+   "witness": "UpCoreStatusHex.Witness.decode_u16_w"
+  },
+  {
+   "rust": "hex::decode_u32",
+   "theorem": "UpCoreStatusHex.Headline.decode_u32_refines",
+   "function": "UpCoreStatusHex.hex.decode_u32",
+   "spec": "UPProtocol.Basics.Hex.read?",
+   "witness": "UpCoreStatusHex.Witness.decode_u32_w"
+  },
+  {
+   "rust": "hex::encode_u16_short_upper",
+   "theorem": "UpCoreStatusHex.Headline.encode_u16_short_upper_refines",
+   "function": "UpCoreStatusHex.hex.encode_u16_short_upper",
+   "spec": "UPProtocol.Basics.Hex.short",
+   "witness": "UpCoreStatusHex.Witness.encode_u16_short_upper_w"
+  },
+  {
+   "rust": "status::UCode::clone",
+   "theorem": "UpCoreStatusHex.Headline.ucode_clone_refines",
+   "function": "UpCoreStatusHex.status.UCode.Insts.CoreCloneClone.clone",
+   "spec": "UPProtocol.Basics.Proto.ofUCode",
+   "witness": "UpCoreStatusHex.Witness.ucode_clone_w"
+  },
+  {
+   "rust": "status::UCode::to_i32",
+   "theorem": "UpCoreStatusHex.Headline.to_i32_refines",
+   "function": "UpCoreStatusHex.status.UCode.impl.to_i32",
+   "spec": "UPProtocol.Basics.Proto.ofUCode",
+   "witness": "UpCoreStatusHex.Witness.to_i32_w"
+  },
+  {
+   "rust": "status::UCode::from_i32",
+   "theorem": "UpCoreStatusHex.Headline.from_i32_refines",
+   "function": "UpCoreStatusHex.status.UCode.impl.from_i32",
+   "spec": "UPProtocol.Basics.Proto.UStatus.ucode?",
+   "witness": "UpCoreStatusHex.Witness.from_i32_w"
+  },
+  {
+   "rust": "status::UCode::is_ok",
+   "theorem": "UpCoreStatusHex.Headline.is_ok_refines",
+   "function": "UpCoreStatusHex.status.UCode.impl.is_ok",
+   "spec": "UPProtocol.UCode.ok",
+   "witness": "UpCoreStatusHex.Witness.is_ok_w"
+  },
+  {
+   "rust": "status::UCode::as_str",
+   "theorem": "UpCoreStatusHex.Headline.as_str_refines",
+   "function": "UpCoreStatusHex.status.UCode.impl.as_str",
+   "spec": "UPProtocol.Basics.Proto.ofUCode",
+   "witness": "UpCoreStatusHex.Witness.as_str_w"
+  },
+  {
+   "rust": "status::UCode::eq",
+   "theorem": "UpCoreStatusHex.Headline.ucode_eq_refines",
+   "function": "UpCoreStatusHex.status.UCode.Insts.CoreCmpPartialEqUCode.eq",
+   "spec": "UPProtocol.instDecidableEqUCode",
+   "witness": "UpCoreStatusHex.Witness.ucode_eq_w"
+  },
+  {
+   "rust": "status::UStatusCode::clone",
+   "theorem": "UpCoreStatusHex.Headline.status_code_clone_refines",
+   "function": "UpCoreStatusHex.status.UStatusCode.Insts.CoreCloneClone.clone",
+   "spec": "UPProtocol.Basics.Proto.UStatus",
+   "witness": "UpCoreStatusHex.Witness.status_code_clone_w"
+  },
+  {
+   "rust": "status::UStatusCode::from_raw",
+   "theorem": "UpCoreStatusHex.Headline.status_code_from_raw_refines",
+   "function": "UpCoreStatusHex.status.UStatusCode.impl.from_raw",
+   "spec": "UPProtocol.Basics.Proto.UStatus.mk",
+   "witness": "UpCoreStatusHex.Witness.status_code_from_raw_w"
+  },
+  {
+   "rust": "status::UStatusCode::from_code",
+   "theorem": "UpCoreStatusHex.Headline.status_code_from_code_refines",
+   "function": "UpCoreStatusHex.status.UStatusCode.impl.from_code",
+   "spec": "UPProtocol.Basics.Proto.ofUCode",
+   "witness": "UpCoreStatusHex.Witness.status_code_from_code_w"
+  },
+  {
+   "rust": "status::UStatusCode::raw_code",
+   "theorem": "UpCoreStatusHex.Headline.status_code_raw_code_refines",
+   "function": "UpCoreStatusHex.status.UStatusCode.impl.raw_code",
+   "spec": "UPProtocol.Basics.Proto.UStatus.code",
+   "witness": "UpCoreStatusHex.Witness.status_code_raw_code_w"
+  },
+  {
+   "rust": "status::UStatusCode::canonical_code",
+   "theorem": "UpCoreStatusHex.Headline.status_code_canonical_code_refines",
+   "function": "UpCoreStatusHex.status.UStatusCode.impl.canonical_code",
+   "spec": "UPProtocol.Basics.Proto.UStatus.ucode?",
+   "witness": "UpCoreStatusHex.Witness.status_code_canonical_code_w"
+  },
+  {
+   "rust": "status::UStatusCode::is_ok",
+   "theorem": "UpCoreStatusHex.Headline.status_code_is_ok_refines",
+   "function": "UpCoreStatusHex.status.UStatusCode.impl.is_ok",
+   "spec": "UPProtocol.Basics.Proto.UStatus.ucode?",
+   "witness": "UpCoreStatusHex.Witness.status_code_is_ok_w"
+  },
+  {
+   "rust": "status::UStatusCode::from",
+   "theorem": "UpCoreStatusHex.Headline.status_code_from_refines",
+   "function": "UpCoreStatusHex.status.UStatusCode.Insts.CoreConvertFromUCode.from",
+   "spec": "UPProtocol.Basics.Proto.ofUCode",
+   "witness": "UpCoreStatusHex.Witness.status_code_from_w"
+  },
+  {
+   "rust": "status::UStatusCode::eq",
+   "theorem": "UpCoreStatusHex.Headline.status_code_eq_refines",
+   "function": "UpCoreStatusHex.status.UStatusCode.Insts.CoreCmpPartialEqUStatusCode.eq",
+   "spec": "UPProtocol.Basics.Proto.instDecidableEqUStatus",
+   "witness": "UpCoreStatusHex.Witness.status_code_eq_w"
+  },
+  {
+   "rust": "status::RefusalCode::clone",
+   "theorem": "UpCoreStatusHex.Headline.refusal_clone_refines",
+   "function": "UpCoreStatusHex.status.RefusalCode.Insts.CoreCloneClone.clone",
+   "spec": "UPProtocol.Basics.RefusalCode",
+   "witness": "UpCoreStatusHex.Witness.refusal_clone_w"
+  },
+  {
+   "rust": "status::RefusalCode::from_code",
+   "theorem": "UpCoreStatusHex.Headline.refusal_from_code_refines",
+   "function": "UpCoreStatusHex.status.RefusalCode.impl.from_code",
+   "spec": "UPProtocol.Basics.refusal?",
+   "witness": "UpCoreStatusHex.Witness.refusal_from_code_w"
+  },
+  {
+   "rust": "status::RefusalCode::code",
+   "theorem": "UpCoreStatusHex.Headline.refusal_code_refines",
+   "function": "UpCoreStatusHex.status.RefusalCode.impl.code",
+   "spec": "UPProtocol.Basics.RefusalCode",
+   "witness": "UpCoreStatusHex.Witness.refusal_code_w"
+  },
+  {
+   "rust": "status::RefusalCode::eq",
+   "theorem": "UpCoreStatusHex.Headline.refusal_eq_refines",
+   "function": "UpCoreStatusHex.status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode.eq",
+   "spec": "UPProtocol.Basics.RefusalCode",
+   "witness": "UpCoreStatusHex.Witness.refusal_eq_w"
+  },
+  {
+   "rust": "status::UStatus::clone",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_clone_refines",
+   "function": "UpCoreStatusHex.status.UStatus.Insts.CoreCloneClone.clone",
+   "spec": "UPProtocol.Basics.Proto.UStatus",
+   "witness": "UpCoreStatusHex.Witness.ustatus_clone_w"
+  },
+  {
+   "rust": "status::UStatus::from_code",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_from_code_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.from_code",
+   "spec": "UPProtocol.Basics.Proto.ofUCode",
+   "witness": "UpCoreStatusHex.Witness.ustatus_from_code_w"
+  },
+  {
+   "rust": "status::UStatus::success",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_success_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.success",
+   "spec": "UPProtocol.UCode.ok",
+   "witness": "UpCoreStatusHex.Witness.ustatus_success_w"
+  },
+  {
+   "rust": "status::UStatus::with_message",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_with_message_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.with_message",
+   "spec": "UPProtocol.Basics.Proto.UStatus.mk",
+   "witness": "UpCoreStatusHex.Witness.ustatus_with_message_w"
+  },
+  {
+   "rust": "status::UStatus::from_raw",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_from_raw_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.from_raw",
+   "spec": "UPProtocol.Basics.Proto.UStatus.mk",
+   "witness": "UpCoreStatusHex.Witness.ustatus_from_raw_w"
+  },
+  {
+   "rust": "status::UStatus::with_details",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_with_details_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.with_details",
+   "spec": "UPProtocol.Basics.Proto.UStatus.mk",
+   "witness": "UpCoreStatusHex.Witness.ustatus_with_details_w"
+  },
+  {
+   "rust": "status::UStatus::code",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_code_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.code",
+   "spec": "UPProtocol.Basics.Proto.UStatus.code",
+   "witness": "UpCoreStatusHex.Witness.ustatus_code_w"
+  },
+  {
+   "rust": "status::UStatus::raw_code",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_raw_code_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.raw_code",
+   "spec": "UPProtocol.Basics.Proto.UStatus.code",
+   "witness": "UpCoreStatusHex.Witness.ustatus_raw_code_w"
+  },
+  {
+   "rust": "status::UStatus::canonical_code",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_canonical_code_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.canonical_code",
+   "spec": "UPProtocol.Basics.Proto.UStatus.ucode?",
+   "witness": "UpCoreStatusHex.Witness.ustatus_canonical_code_w"
+  },
+  {
+   "rust": "status::UStatus::is_ok",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_is_ok_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.is_ok",
+   "spec": "UPProtocol.Basics.Proto.UStatus.ucode?",
+   "witness": "UpCoreStatusHex.Witness.ustatus_is_ok_w"
+  },
+  {
+   "rust": "status::UStatus::message",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_message_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.message",
+   "spec": "UPProtocol.Basics.Proto.UStatus.message",
+   "witness": "UpCoreStatusHex.Witness.ustatus_message_w"
+  },
+  {
+   "rust": "status::UStatus::details",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_details_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.details",
+   "spec": "UPProtocol.Basics.Proto.UStatus.details",
+   "witness": "UpCoreStatusHex.Witness.ustatus_details_w"
+  },
+  {
+   "rust": "status::UStatus::into_result",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_into_result_refines",
+   "function": "UpCoreStatusHex.status.UStatus.impl.into_result",
+   "spec": "UPProtocol.Basics.Proto.UStatus.ucode?",
+   "witness": "UpCoreStatusHex.Witness.ustatus_into_result_w"
+  },
+  {
+   "rust": "status::bytes_eq",
+   "theorem": "UpCoreStatusHex.Headline.bytes_eq_refines",
+   "function": "UpCoreStatusHex.status.bytes_eq",
+   "spec": "UPProtocol.Basics.Proto.Bytes",
+   "witness": "UpCoreStatusHex.Witness.bytes_eq_w"
+  },
+  {
+   "rust": "status::details_eq",
+   "theorem": "UpCoreStatusHex.Headline.details_eq_refines",
+   "function": "UpCoreStatusHex.status.details_eq",
+   "spec": "UPProtocol.Basics.Proto.Bytes",
+   "witness": "UpCoreStatusHex.Witness.details_eq_w"
+  },
+  {
+   "rust": "status::message_eq",
+   "theorem": "UpCoreStatusHex.Headline.message_eq_refines",
+   "function": "UpCoreStatusHex.status.message_eq",
+   "spec": "UPProtocol.Basics.Proto.UStatus.message",
+   "witness": "UpCoreStatusHex.Witness.message_eq_w"
+  },
+  {
+   "rust": "status::UStatus::eq",
+   "theorem": "UpCoreStatusHex.Headline.ustatus_eq_refines",
+   "function": "UpCoreStatusHex.status.UStatus.Insts.CoreCmpPartialEqUStatus.eq",
+   "spec": "UPProtocol.Basics.Proto.instDecidableEqUStatus",
+   "witness": "UpCoreStatusHex.Witness.ustatus_eq_w"
+  },
+  {
+   "rust": "core::str::as_bytes",
+   "theorem": "UpCoreStatusHex.Headline.as_bytes_refines",
+   "function": "core.str.Str.impl.as_bytes",
+   "spec": "UPProtocol.Basics.Proto.UStatus.message",
+   "witness": "UpCoreStatusHex.Witness.as_bytes_w"
+  }
+ ]
+}

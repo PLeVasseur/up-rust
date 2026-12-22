@@ -1,0 +1,879 @@
+{
+ "schema": "up-verify-harness-oracle-v1",
+ "seed": "0xC4C4695061F",
+ "rust_runner": "oracle/runner.rs",
+ "lean_project": "oracle/lean",
+ "lean_exe": "oracle",
+ "lean_stage": [
+  "../proofs/UPProtocol"
+ ],
+ "ops": [
+  {
+   "op": "ucode",
+   "count": 200,
+   "args": [
+    {
+     "bits": 32,
+     "signed": true,
+     "boundaries": [
+      -2147483648,
+      -17,
+      -1,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      2147483647
+     ]
+    }
+   ]
+  },
+  {
+   "op": "scode",
+   "count": 200,
+   "args": [
+    {
+     "bits": 32,
+     "signed": true,
+     "boundaries": [
+      -2147483648,
+      -17,
+      -1,
+      0,
+      1,
+      15,
+      16,
+      17,
+      2147483647
+     ]
+    }
+   ]
+  },
+  {
+   "op": "refusal",
+   "count": 40,
+   "args": [
+    {
+     "min": 0,
+     "max": 20,
+     "boundaries": [
+      0,
+      1,
+      16,
+      17,
+      18,
+      20
+     ]
+    }
+   ]
+  },
+  {
+   "op": "nib",
+   "count": 200,
+   "args": [
+    {
+     "min": 0,
+     "max": 1,
+     "boundaries": [
+      0,
+      1
+     ]
+    },
+    {
+     "bits": 8,
+     "boundaries": [
+      0,
+      9,
+      10,
+      15,
+      16,
+      255
+     ]
+    }
+   ]
+  },
+  {
+   "op": "byte",
+   "count": 200,
+   "args": [
+    {
+     "min": 0,
+     "max": 1,
+     "boundaries": [
+      0,
+      1
+     ]
+    },
+    {
+     "bits": 8,
+     "boundaries": [
+      0,
+      9,
+      10,
+      15,
+      16,
+      171,
+      255
+     ]
+    }
+   ]
+  },
+  {
+   "op": "dnib",
+   "count": 400,
+   "args": [
+    {
+     "bits": 8,
+     "boundaries": [
+      0,
+      47,
+      48,
+      57,
+      58,
+      64,
+      65,
+      70,
+      71,
+      96,
+      97,
+      102,
+      103,
+      255
+     ]
+    }
+   ]
+  },
+  {
+   "op": "dbyte",
+   "count": 400,
+   "args": [
+    {
+     "bits": 8,
+     "boundaries": [
+      48,
+      57,
+      97,
+      102,
+      65,
+      70,
+      103,
+      0
+     ]
+    },
+    {
+     "bits": 8,
+     "boundaries": [
+      48,
+      102,
+      70,
+      71,
+      255
+     ]
+    }
+   ]
+  },
+  {
+   "op": "u16",
+   "count": 300,
+   "args": [
+    {
+     "kind": "bytes",
+     "max_len": 5,
+     "alphabet": [
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      103,
+      71,
+      47,
+      58,
+      64,
+      96,
+      122
+     ],
+     "boundary_lengths": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    }
+   ]
+  },
+  {
+   "op": "u32",
+   "count": 300,
+   "args": [
+    {
+     "kind": "bytes",
+     "max_len": 9,
+     "alphabet": [
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      103,
+      71,
+      47,
+      58,
+      64,
+      96,
+      122
+     ],
+     "boundary_lengths": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "op": "short",
+   "count": 200,
+   "args": [
+    {
+     "bits": 16,
+     "boundaries": [
+      0,
+      15,
+      16,
+      255,
+      256,
+      4095,
+      4096,
+      65535
+     ]
+    }
+   ]
+  },
+  {
+   "op": "enc",
+   "count": 300,
+   "args": [
+    {
+     "kind": "bytes",
+     "max_len": 6
+    },
+    {
+     "min": 0,
+     "max": 14,
+     "boundaries": [
+      0,
+      1,
+      2,
+      11,
+      12,
+      13
+     ]
+    }
+   ]
+  },
+  {
+   "op": "dec",
+   "count": 300,
+   "args": [
+    {
+     "kind": "bytes",
+     "max_len": 8,
+     "alphabet": [
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      103,
+      71,
+      47,
+      58,
+      64,
+      96,
+      122
+     ],
+     "boundary_lengths": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+     ]
+    },
+    {
+     "min": 0,
+     "max": 6,
+     "boundaries": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    }
+   ]
+  },
+  {
+   "op": "scodemsg",
+   "count": 120,
+   "args": [
+    {
+     "min": -3,
+     "max": 19,
+     "boundaries": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      -1,
+      17
+     ]
+    },
+    {
+     "min": 0,
+     "max": 5,
+     "boundaries": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      1,
+      2,
+      3,
+      4,
+      5,
+      1,
+      2,
+      3,
+      4,
+      5,
+      1,
+      0,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "op": "ssuccess",
+   "count": 0,
+   "args": []
+  },
+  {
+   "op": "sraw",
+   "count": 200,
+   "args": [
+    {
+     "bits": 32,
+     "signed": true,
+     "min": -20,
+     "max": 20,
+     "boundaries": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      -1,
+      -1,
+      -1,
+      -1,
+      -1,
+      -1,
+      -2147483648,
+      2147483647,
+      -17,
+      17,
+      99,
+      16
+     ]
+    },
+    {
+     "min": 0,
+     "max": 5,
+     "boundaries": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    }
+   ]
+  },
+  {
+   "op": "sdet",
+   "count": 300,
+   "args": [
+    {
+     "bits": 32,
+     "signed": true,
+     "min": -20,
+     "max": 20,
+     "boundaries": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      10,
+      10,
+      10,
+      10,
+      10,
+      10,
+      10,
+      10,
+      -5,
+      -5,
+      -5,
+      -5,
+      -5,
+      -5,
+      -5,
+      -5,
+      99,
+      2147483647,
+      -2147483648,
+      16
+     ]
+    },
+    {
+     "min": 0,
+     "max": 5,
+     "boundaries": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      0,
+      1,
+      2,
+      3
+     ]
+    },
+    {
+     "min": 0,
+     "max": 7,
+     "boundaries": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      0,
+      1,
+      2,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "op": "seq",
+   "count": 400,
+   "args": [
+    {
+     "min": 0,
+     "max": 18,
+     "boundaries": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      0,
+      1,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      12,
+      17,
+      15,
+      16,
+      8,
+      2,
+      9,
+      13,
+      1
+     ]
+    },
+    {
+     "min": 0,
+     "max": 18,
+     "boundaries": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      1,
+      0,
+      4,
+      5,
+      6,
+      7,
+      10,
+      11,
+      12,
+      17,
+      3,
+      16,
+      15,
+      18,
+      3,
+      14,
+      14,
+      17
+     ]
+    }
+   ]
+  }
+ ],
+ "required_branches": {
+  "ucode": [
+   "OK",
+   "CANCELLED",
+   "UNKNOWN",
+   "INVALID_ARGUMENT",
+   "DEADLINE_EXCEEDED",
+   "NOT_FOUND",
+   "ALREADY_EXISTS",
+   "PERMISSION_DENIED",
+   "RESOURCE_EXHAUSTED",
+   "FAILED_PRECONDITION",
+   "ABORTED",
+   "OUT_OF_RANGE",
+   "UNIMPLEMENTED",
+   "INTERNAL",
+   "UNAVAILABLE",
+   "DATA_LOSS",
+   "UNAUTHENTICATED",
+   "none"
+  ],
+  "scode": [
+   "canonical",
+   "open"
+  ],
+  "refusal": [
+   "value",
+   "none"
+  ],
+  "nib": [
+   "value",
+   "NibbleOutOfRange"
+  ],
+  "byte": [
+   "value"
+  ],
+  "dnib": [
+   "value",
+   "InvalidDigit"
+  ],
+  "dbyte": [
+   "value",
+   "InvalidDigit"
+  ],
+  "u16": [
+   "value",
+   "InvalidLength",
+   "InvalidDigit"
+  ],
+  "u32": [
+   "value",
+   "InvalidLength",
+   "InvalidDigit"
+  ],
+  "short": [
+   "value"
+  ],
+  "enc": [
+   "value",
+   "OutputTooSmall"
+  ],
+  "dec": [
+   "value",
+   "InvalidLength",
+   "InvalidDigit",
+   "OutputTooSmall"
+  ],
+  "scodemsg": [
+   "ok-absent",
+   "ok-empty",
+   "ok-text",
+   "err-absent",
+   "err-empty",
+   "err-text",
+   "none"
+  ],
+  "ssuccess": [
+   "ok-absent"
+  ],
+  "sraw": [
+   "ok-absent",
+   "ok-empty",
+   "ok-text",
+   "err-absent",
+   "err-empty",
+   "err-text"
+  ],
+  "sdet": [
+   "ok-absent",
+   "ok-empty",
+   "ok-text",
+   "err-absent",
+   "err-empty",
+   "err-text"
+  ],
+  "seq": [
+   "eq",
+   "ne-code",
+   "ne-presence",
+   "ne-message",
+   "ne-dlen",
+   "ne-dbytes"
+  ]
+ },
+ "mutant": {
+  "patch": "oracle/mutant.patch",
+  "case": "0000902",
+  "field": "out"
+ }
+}

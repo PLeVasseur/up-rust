@@ -1,0 +1,11 @@
+--- a/src/status.rs
++++ b/src/status.rs
+@@ -472,7 +472,7 @@
+ /// nested borrows, so this is the extracted form.
+ fn details_eq_from(left: &[&[u8]], right: &[&[u8]], index: usize) -> bool {
+     let Some(&item) = left.get(index) else {
+-        return true;
++        return false;
+     };
+     let Some(&other) = right.get(index) else {
+         return false;

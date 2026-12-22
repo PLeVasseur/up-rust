@@ -1,0 +1,5 @@
+--- a/src/hex.rs
++++ b/src/hex.rs
+@@ -162 +162 @@
+-        b'a'..=b'f' => Ok(byte.wrapping_sub(b'a' - 10)),
++        b'a'..=b'e' => Ok(byte.wrapping_sub(b'a' - 10)),
