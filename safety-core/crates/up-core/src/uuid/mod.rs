@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Wire-format-agnostic RFC 9562 UUIDs as used by uProtocol
+//! (`Spec/Basics/UUID.lean`).
+//!
+//! A [`UUID`] is 16 bytes in network (big-endian) order. Every 16-byte value
+//! is a UUID; [`UUID::is_uprotocol`] decides whether it is a valid uProtocol
+//! message identifier (version 7, RFC 9562 variant). [`UuidIssuer`] issues
+//! strictly increasing UUIDv7 values from one retained [`UuidV7State`].
+//! Neither the issuer nor its state is `Copy` or `Clone`, so issuance state
+//! is never forked silently.
+//!
+//! Text uses [`crate::hex`]. No wire encoding is defined here; codecs live
+//! in the wire crates. Outside `--cfg charon`, every type derives `Debug` and
+//! [`UUID`] implements `Display` as [`UUID::to_hyphenated`].
+//!
+//! ```
+//! use up_core::UUID;
+//!
+//! let text = "0190e4c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f";
+//! let id = UUID::parse_uprotocol(text.as_bytes()).expect("a uProtocol UUID");
+//! assert_eq!(id.version(), 7);
+//! assert_eq!(&id.to_hyphenated(), text.as_bytes());
+//! assert_eq!(id.to_string(), text);
+//! assert_eq!(text.parse::<UUID>(), Ok(id));
+//! ```
+
+mod issuer;
+
+pub use issuer::{UuidIssuer, UuidV7State};
+
+use crate::hex::{decode_u16, decode_u32, encode_byte_lower};
+use core::cmp::Ordering;
+
+/// Exclusive bound of the Unix-millisecond field (48 bits).
+const UNIX_MS_LIMIT: u64 = 1 << 48;
+/// Largest per-millisecond counter value (12 bits).
+const COUNTER_MAX: u16 = 0x0fff;
+/// Exclusive bound of the entropy field (62 bits).
+const ENTROPY_LIMIT: u64 = 1 << 62;
+/// Length of hyphenated text.
+const TEXT_LEN: usize = 36;
+
+/// A UUID: 16 bytes in network (big-endian) order.
+///
+/// Equality and ordering follow the unsigned big-endian 128-bit value
+/// ([`UUID::as_u128`]), so UUIDv7 values order by creation time.
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug))]
+#[must_use]
+pub struct UUID {
+    bytes: [u8; 16],
+}
+
+/// Why a UUID operation produced no value.
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug))]
+#[must_use]
+pub enum UuidError {
+    /// Hyphenated text is not exactly 36 bytes long.
+    InvalidLength,
+    /// Hyphenated text lacks a hyphen at offset 8, 13, 18 or 23.
+    MisplacedHyphen,
+    /// Hyphenated text has a byte that is not a hexadecimal digit.
+    InvalidDigit,
+    /// The version nibble is not 7.
+    WrongVersion,
+    /// The variant bits are not the RFC 9562 variant `0b10`.
+    WrongVariant,
+    /// A sample exceeds its field width, or the issuer's revision cannot advance.
+    OutOfRange,
+    /// The caller's revision is not the issuer's current revision.
+    StaleRevision,
+    /// The clock is behind the newest issued millisecond.
+    ClockRollback,
+    /// The per-millisecond counter is exhausted.
+    CounterExhausted,
+}
+
+impl PartialEq for UuidError {
+    fn eq(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (UuidError::InvalidLength, UuidError::InvalidLength)
+                | (UuidError::MisplacedHyphen, UuidError::MisplacedHyphen)
+                | (UuidError::InvalidDigit, UuidError::InvalidDigit)
+                | (UuidError::WrongVersion, UuidError::WrongVersion)
+                | (UuidError::WrongVariant, UuidError::WrongVariant)
+                | (UuidError::OutOfRange, UuidError::OutOfRange)
+                | (UuidError::StaleRevision, UuidError::StaleRevision)
+                | (UuidError::ClockRollback, UuidError::ClockRollback)
+                | (UuidError::CounterExhausted, UuidError::CounterExhausted)
+        )
+    }
+}
+
+impl Eq for UuidError {}
+
+/// True iff `text[i]` is a hyphen.
+fn hyphen_at(text: &[u8], i: usize) -> bool {
+    matches!(text.get(i), Some(&b'-'))
+}
+
+impl UUID {
+    /// The UUID with these 16 bytes in network (big-endian) order.
+    #[must_use = "a UUID built from bytes"]
+    pub const fn from_be_bytes(bytes: [u8; 16]) -> UUID {
+        UUID { bytes }
+    }
+
+    /// The 16 bytes in network (big-endian) order.
+    #[must_use]
+    pub const fn to_be_bytes(&self) -> [u8; 16] {
+        self.bytes
+    }
+
+    /// The UUID with the given most and least significant 64-bit words.
+    ///
+    /// ```
+    /// use up_core::UUID;
+    ///
+    /// let id = UUID::from_words(0x0102_0304_0506_0708, 0x090a_0b0c_0d0e_0f10);
+    /// assert!(id.to_be_bytes() == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    /// assert!(id.msb() == 0x0102_0304_0506_0708);
+    /// assert!(id.lsb() == 0x090a_0b0c_0d0e_0f10);
+    /// ```
+    #[must_use = "a UUID built from words"]
+    pub const fn from_words(msb: u64, lsb: u64) -> UUID {
+        let m = msb.to_be_bytes();
+        let l = lsb.to_be_bytes();
+        UUID {
+            bytes: [
+                m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], l[0], l[1], l[2], l[3], l[4], l[5],
+                l[6], l[7],
+            ],
+        }
+    }
+
+    /// The most significant 64-bit word (`UUID.msb`).
+    #[must_use]
+    pub const fn msb(&self) -> u64 {
+        let b = &self.bytes;
+        u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+    }
+
+    /// The least significant 64-bit word (`UUID.lsb`).
+    #[must_use]
+    pub const fn lsb(&self) -> u64 {
+        let b = &self.bytes;
+        u64::from_be_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]])
+    }
+
+    /// The unsigned big-endian 128-bit value, the comparison key (`UUID.key`).
+    #[must_use]
+    pub const fn as_u128(&self) -> u128 {
+        u128::from_be_bytes(self.bytes)
+    }
+
+    /// The high 48 bits, Unix milliseconds for a uProtocol ID (`UUID.timestamp`).
+    #[must_use]
+    pub const fn timestamp_ms(&self) -> u64 {
+        self.msb() >> 16
+    }
+
+    /// Bits 48 through 51 in network order (`UUID.version`).
+    #[must_use]
+    pub const fn version(&self) -> u8 {
+        ((self.msb() >> 12) & 0x0f) as u8
+    }
+
+    /// The leading two bits of the second word (`UUID.variant`).
+    #[must_use]
+    pub const fn variant(&self) -> u8 {
+        (self.lsb() >> 62) as u8
+    }
+
+    /// Version 7 with the RFC 9562 variant `0b10`: a uProtocol ID (`UUID.isV7`).
+    #[must_use]
+    pub const fn is_uprotocol(&self) -> bool {
+        self.version() == 7 && self.variant() == 0b10
+    }
+
+    /// Ineligibility for delivery under a positive TTL at `now_ms`
+    /// (`UUID.expired`). A zero or absent TTL never expires; a positive TTL on
+    /// a non-uProtocol UUID always does, since it carries no creation time.
+    ///
+    /// ```
+    /// use up_core::UUID;
+    ///
+    /// let text = b"00000000-03e8-7000-8000-000000000000";
+    /// let Ok(id) = UUID::parse_uprotocol(text) else { panic!("valid") };
+    /// assert!(id.timestamp_ms() == 1000);
+    /// assert!(!id.is_expired(Some(100), 1100));
+    /// assert!(id.is_expired(Some(100), 1101));
+    /// assert!(!id.is_expired(None, u64::MAX));
+    /// ```
+    #[must_use]
+    pub const fn is_expired(&self, ttl_ms: Option<u32>, now_ms: u64) -> bool {
+        let duration = match ttl_ms {
+            Some(ttl) => ttl as u64,
+            None => 0,
+        };
+        // Cannot wrap: the timestamp is below `2^48`, the duration below `2^32`.
+        duration > 0
+            && (!self.is_uprotocol() || self.timestamp_ms().wrapping_add(duration) < now_ms)
+    }
+
+    /// Read hyphenated RFC 9562 text of any version (`UUID.parse?`): exactly
+    /// `8-4-4-4-12` hex digits of either case, no braces, prefixes or spaces.
+    ///
+    /// # Errors
+    ///
+    /// [`UuidError::InvalidLength`] unless the text is 36 bytes,
+    /// [`UuidError::MisplacedHyphen`] without hyphens at offsets 8, 13, 18 and
+    /// 23, and [`UuidError::InvalidDigit`] for any other non-digit byte.
+    ///
+    /// ```
+    /// use up_core::{UuidError, UUID};
+    ///
+    /// let Ok(id) = UUID::parse_hyphenated(b"A1A2A3A4-B1B2-C1C2-D1D2-D3D4D5D6D7D8") else {
+    ///     panic!("valid text");
+    /// };
+    /// assert!(&id.to_hyphenated() == b"a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8");
+    /// let braced = UUID::parse_hyphenated(b"{a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8}");
+    /// assert!(braced == Err(UuidError::InvalidLength));
+    /// ```
+    #[must_use = "the parsed UUID, or why the text is invalid"]
+    pub fn parse_hyphenated(text: &[u8]) -> Result<UUID, UuidError> {
+        if text.len() != TEXT_LEN {
+            return Err(UuidError::InvalidLength);
+        }
+        if !(hyphen_at(text, 8)
+            && hyphen_at(text, 13)
+            && hyphen_at(text, 18)
+            && hyphen_at(text, 23))
+        {
+            return Err(UuidError::MisplacedHyphen);
+        }
+        let (Some(a), Some(b), Some(c), Some(d), Some(e_high), Some(e_low)) = (
+            text.get(0..8),
+            text.get(9..13),
+            text.get(14..18),
+            text.get(19..23),
+            text.get(24..28),
+            text.get(28..36),
+        ) else {
+            return Err(UuidError::InvalidLength);
+        };
+        let (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e_high), Ok(e_low)) = (
+            decode_u32(a),
+            decode_u16(b),
+            decode_u16(c),
+            decode_u16(d),
+            decode_u16(e_high),
+            decode_u32(e_low),
+        ) else {
+            return Err(UuidError::InvalidDigit);
+        };
+        let msb = ((a as u64) << 32) | ((b as u64) << 16) | (c as u64);
+        let lsb = ((d as u64) << 48) | ((e_high as u64) << 32) | (e_low as u64);
+        Ok(UUID::from_words(msb, lsb))
+    }
+
+    /// Read hyphenated text of a uProtocol UUID: [`UUID::parse_hyphenated`],
+    /// then [`UUID::is_uprotocol`] (`UUID.parse?` filtered by `UUID.isV7`).
+    ///
+    /// # Errors
+    ///
+    /// Every error of [`UUID::parse_hyphenated`], then
+    /// [`UuidError::WrongVersion`] unless the version is 7 and
+    /// [`UuidError::WrongVariant`] unless the variant is `0b10`.
+    ///
+    /// ```
+    /// use up_core::{UuidError, UUID};
+    ///
+    /// let v4 = UUID::parse_uprotocol(b"0190e4c3-1a2b-4c3d-8e4f-5a6b7c8d9e0f");
+    /// assert!(v4 == Err(UuidError::WrongVersion));
+    /// let ncs = UUID::parse_uprotocol(b"0190e4c3-1a2b-7c3d-ce4f-5a6b7c8d9e0f");
+    /// assert!(ncs == Err(UuidError::WrongVariant));
+    /// ```
+    #[must_use = "the parsed UUID, or why the text is invalid"]
+    pub fn parse_uprotocol(text: &[u8]) -> Result<UUID, UuidError> {
+        let id = match UUID::parse_hyphenated(text) {
+            Ok(id) => id,
+            Err(e) => return Err(e),
+        };
+        if id.version() != 7 {
+            Err(UuidError::WrongVersion)
+        } else if id.variant() != 0b10 {
+            Err(UuidError::WrongVariant)
+        } else {
+            Ok(id)
+        }
+    }
+
+    /// Write hyphenated RFC 9562 text with lowercase digits (`UUID.text`).
+    ///
+    /// The result is ASCII, so `core::str::from_utf8` always accepts it.
+    ///
+    /// ```
+    /// use up_core::UUID;
+    ///
+    /// let id = UUID::from_words(0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210);
+    /// assert!(&id.to_hyphenated() == b"01234567-89ab-cdef-fedc-ba9876543210");
+    /// ```
+    #[must_use]
+    pub const fn to_hyphenated(&self) -> [u8; 36] {
+        let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15] = self.bytes;
+        let [h0, l0] = encode_byte_lower(b0);
+        let [h1, l1] = encode_byte_lower(b1);
+        let [h2, l2] = encode_byte_lower(b2);
+        let [h3, l3] = encode_byte_lower(b3);
+        let [h4, l4] = encode_byte_lower(b4);
+        let [h5, l5] = encode_byte_lower(b5);
+        let [h6, l6] = encode_byte_lower(b6);
+        let [h7, l7] = encode_byte_lower(b7);
+        let [h8, l8] = encode_byte_lower(b8);
+        let [h9, l9] = encode_byte_lower(b9);
+        let [h10, l10] = encode_byte_lower(b10);
+        let [h11, l11] = encode_byte_lower(b11);
+        let [h12, l12] = encode_byte_lower(b12);
+        let [h13, l13] = encode_byte_lower(b13);
+        let [h14, l14] = encode_byte_lower(b14);
+        let [h15, l15] = encode_byte_lower(b15);
+        [
+            h0, l0, h1, l1, h2, l2, h3, l3, b'-', h4, l4, h5, l5, b'-', h6, l6, h7, l7, b'-', h8,
+            l8, h9, l9, b'-', h10, l10, h11, l11, h12, l12, h13, l13, h14, l14, h15, l15,
+        ]
+    }
+}
+
+impl PartialEq for UUID {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_u128() == other.as_u128()
+    }
+}
+
+impl Eq for UUID {}
+
+impl Ord for UUID {
+    /// Compare the unsigned big-endian 128-bit values (`UUID.key`).
+    fn cmp(&self, other: &Self) -> Ordering {
+        let (key, other_key) = (self.as_u128(), other.as_u128());
+        if key < other_key {
+            Ordering::Less
+        } else if key == other_key {
+            Ordering::Equal
+        } else {
+            Ordering::Greater
+        }
+    }
+}
+
+impl PartialOrd for UUID {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl core::str::FromStr for UUID {
+    type Err = UuidError;
+
+    /// [`UUID::parse_hyphenated`] on the text's bytes.
+    fn from_str(text: &str) -> Result<UUID, UuidError> {
+        UUID::parse_hyphenated(text.as_bytes())
+    }
+}
+
+/// Hyphenated lowercase text ([`UUID::to_hyphenated`], `UUID.text`). Width,
+/// fill and alignment are honoured.
+///
+/// Not compiled under `--cfg charon`, so `core::fmt` stays out of the proof
+/// model; the text itself is the proved [`UUID::to_hyphenated`].
+///
+/// ```
+/// use up_core::UUID;
+///
+/// let id = UUID::from_words(0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210);
+/// assert_eq!(id.to_string(), "01234567-89ab-cdef-fedc-ba9876543210");
+/// assert_eq!(format!("[{id:>38}]"), "[  01234567-89ab-cdef-fedc-ba9876543210]");
+/// ```
+#[cfg(not(charon))]
+impl core::fmt::Display for UUID {
+    // `#[inline]`, like the derived `Debug` impls: the adaptor is instantiated in the formatting
+    // crate, so the `up-core` object code itself references no `core::fmt` routine.
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let text = self.to_hyphenated();
+        match core::str::from_utf8(&text) {
+            Ok(text) => f.pad(text),
+            // Unreachable: `to_hyphenated` writes only ASCII.
+            Err(_) => Err(core::fmt::Error),
+        }
+    }
+}

@@ -1,0 +1,5 @@
+--- a/src/uuid/issuer.rs
++++ b/src/uuid/issuer.rs
+@@ -234 +234 @@
+-        if revision != self.issued_count {
++        if revision > self.issued_count {

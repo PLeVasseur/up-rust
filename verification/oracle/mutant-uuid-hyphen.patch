@@ -1,0 +1,5 @@
+--- a/src/uuid/mod.rs
++++ b/src/uuid/mod.rs
+@@ -233 +233 @@
+-            && hyphen_at(text, 18)
++            && hyphen_at(text, 19)

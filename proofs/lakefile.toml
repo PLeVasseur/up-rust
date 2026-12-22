@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 name = "up-core-status-hex-proofs"
 version = "0.1.0"
-defaultTargets = ["UpCoreStatusHexAllProofs"]
+defaultTargets = ["UpCoreAllProofs"]
 
 [[require]]
 name = "aeneas"
@@ -20,3 +20,10 @@ globs = ["UpCoreStatusHex.+"]
 
 [[lean_lib]]
 name = "UpCoreStatusHexAllProofs"
+
+[[lean_lib]]
+name = "UpCoreUuid"
+globs = ["UpCoreUuid.+"]
+
+[[lean_lib]]
+name = "UpCoreAllProofs"

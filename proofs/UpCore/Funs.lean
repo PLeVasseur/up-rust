@@ -1100,4 +1100,840 @@ def status.UStatus.Insts.CoreCmpEq : core.cmp.Eq status.UStatus := {
   partialEqInst := status.UStatus.Insts.CoreCmpPartialEqUStatus
 }
 
+/-- [up_core::uuid::issuer::{impl core::cmp::PartialEq<up_core::uuid::issuer::UuidV7State> for up_core::uuid::issuer::UuidV7State}::eq]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 31:4-35:5
+    Visibility: public -/
+def uuid.issuer.UuidV7State.Insts.CoreCmpPartialEqUuidV7State.eq
+  (self : uuid.issuer.UuidV7State) (other : uuid.issuer.UuidV7State) :
+  Result Bool
+  := do
+  if self.unix_time_ms = other.unix_time_ms
+  then
+    if self.sequence = other.sequence
+    then ok (self.random_bits = other.random_bits)
+    else ok false
+  else ok false
+
+/-- Trait implementation: [up_core::uuid::issuer::{impl core::cmp::PartialEq<up_core::uuid::issuer::UuidV7State> for up_core::uuid::issuer::UuidV7State}]
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 30:0-36:1 -/
+@[reducible]
+def uuid.issuer.UuidV7State.Insts.CoreCmpPartialEqUuidV7State :
+  core.cmp.PartialEq uuid.issuer.UuidV7State uuid.issuer.UuidV7State := {
+  eq := uuid.issuer.UuidV7State.Insts.CoreCmpPartialEqUuidV7State.eq
+}
+
+/-- Trait implementation: [up_core::uuid::issuer::{impl core::cmp::Eq for up_core::uuid::issuer::UuidV7State}]
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 38:0-38:26 -/
+@[reducible]
+def uuid.issuer.UuidV7State.Insts.CoreCmpEq : core.cmp.Eq
+  uuid.issuer.UuidV7State := {
+  partialEqInst := uuid.issuer.UuidV7State.Insts.CoreCmpPartialEqUuidV7State
+}
+
+/-- [up_core::uuid::ENTROPY_LIMIT]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 39:0-39:35 -/
+@[global_simps, irreducible]
+def uuid.ENTROPY_LIMIT : Result Std.U64 := 1#u64 <<< 62#i32
+
+/-- [up_core::uuid::COUNTER_MAX]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 37:0-37:32 -/
+@[global_simps, irreducible] def uuid.COUNTER_MAX : Std.U16 := 4095#u16
+
+/-- [up_core::uuid::UNIX_MS_LIMIT]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 35:0-35:35 -/
+@[global_simps, irreducible]
+def uuid.UNIX_MS_LIMIT : Result Std.U64 := 1#u64 <<< 48#i32
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidV7State}::new]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 56:4-66:5
+    Visibility: public -/
+def uuid.issuer.UuidV7State.impl.new
+  (unix_ms : Std.U64) (counter : Std.U16) (entropy : Std.U64) :
+  Result (core.result.Result uuid.issuer.UuidV7State uuid.UuidError)
+  := do
+  let i ← uuid.UNIX_MS_LIMIT
+  if unix_ms < i
+  then
+    if counter <= uuid.COUNTER_MAX
+    then
+      let i1 ← uuid.ENTROPY_LIMIT
+      if entropy < i1
+      then
+        ok (core.result.Result.Ok
+          {
+            unix_time_ms := unix_ms,
+            sequence := counter,
+            random_bits := entropy
+          })
+      else ok (core.result.Result.Err uuid.UuidError.OutOfRange)
+    else ok (core.result.Result.Err uuid.UuidError.OutOfRange)
+  else ok (core.result.Result.Err uuid.UuidError.OutOfRange)
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidV7State}::unix_ms]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 70:4-72:5
+    Visibility: public -/
+def uuid.issuer.UuidV7State.impl.unix_ms
+  (self : uuid.issuer.UuidV7State) : Result Std.U64 := do
+  ok self.unix_time_ms
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidV7State}::counter]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 76:4-78:5
+    Visibility: public -/
+def uuid.issuer.UuidV7State.impl.counter
+  (self : uuid.issuer.UuidV7State) : Result Std.U16 := do
+  ok self.sequence
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidV7State}::entropy]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 82:4-84:5
+    Visibility: public -/
+def uuid.issuer.UuidV7State.impl.entropy
+  (self : uuid.issuer.UuidV7State) : Result Std.U64 := do
+  ok self.random_bits
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::from_words]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 127:4-136:5
+    Visibility: public -/
+def uuid.UUID.impl.from_words
+  (msb : Std.U64) (lsb : Std.U64) : Result uuid.UUID := do
+  let m ← lift (core.num.U64.to_be_bytes msb)
+  let l ← lift (core.num.U64.to_be_bytes lsb)
+  let i ← Array.index_usize m 0#usize
+  let i1 ← Array.index_usize m 1#usize
+  let i2 ← Array.index_usize m 2#usize
+  let i3 ← Array.index_usize m 3#usize
+  let i4 ← Array.index_usize m 4#usize
+  let i5 ← Array.index_usize m 5#usize
+  let i6 ← Array.index_usize m 6#usize
+  let i7 ← Array.index_usize m 7#usize
+  let i8 ← Array.index_usize l 0#usize
+  let i9 ← Array.index_usize l 1#usize
+  let i10 ← Array.index_usize l 2#usize
+  let i11 ← Array.index_usize l 3#usize
+  let i12 ← Array.index_usize l 4#usize
+  let i13 ← Array.index_usize l 5#usize
+  let i14 ← Array.index_usize l 6#usize
+  let i15 ← Array.index_usize l 7#usize
+  ok
+    {
+      bytes :=
+        (Array.make 16#usize [
+          i, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15
+          ])
+    }
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidV7State}::to_uuid]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 98:4-103:5
+    Visibility: public -/
+def uuid.issuer.UuidV7State.impl.to_uuid
+  (self : uuid.issuer.UuidV7State) : Result uuid.UUID := do
+  let i ← self.unix_time_ms <<< 16#i32
+  let i1 ← lift (i ||| 28672#u64)
+  let i2 ← lift (UScalar.cast .U64 self.sequence)
+  let i3 ← lift (i1 ||| i2)
+  let i4 ← 2#u64 <<< 62#i32
+  let i5 ← lift (i4 ||| self.random_bits)
+  uuid.UUID.impl.from_words i3 i5
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidV7State}::next]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 114:4-135:5
+    Visibility: public -/
+def uuid.issuer.UuidV7State.impl.next
+  (self : uuid.issuer.UuidV7State) (now_ms : Std.U64) (entropy : Std.U64) :
+  Result (core.result.Result uuid.issuer.UuidV7State uuid.UuidError)
+  := do
+  let i ← uuid.UNIX_MS_LIMIT
+  if now_ms >= i
+  then ok (core.result.Result.Err uuid.UuidError.OutOfRange)
+  else
+    let i1 ← uuid.ENTROPY_LIMIT
+    if entropy >= i1
+    then ok (core.result.Result.Err uuid.UuidError.OutOfRange)
+    else
+      if self.unix_time_ms < now_ms
+      then
+        ok (core.result.Result.Ok
+          { unix_time_ms := now_ms, sequence := 0#u16, random_bits := entropy })
+      else
+        if now_ms != self.unix_time_ms
+        then ok (core.result.Result.Err uuid.UuidError.ClockRollback)
+        else
+          if self.sequence < uuid.COUNTER_MAX
+          then
+            let i2 ← lift (core.num.U16.wrapping_add self.sequence 1#u16)
+            ok (core.result.Result.Ok
+              { unix_time_ms := now_ms, sequence := i2, random_bits := entropy
+              })
+          else ok (core.result.Result.Err uuid.UuidError.CounterExhausted)
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidIssuer}::empty]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 175:4-180:5
+    Visibility: public -/
+def uuid.issuer.UuidIssuer.impl.empty : Result uuid.issuer.UuidIssuer := do
+  ok { last_issued := none, issued_count := 0#u64 }
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidIssuer}::resume]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 189:4-198:5
+    Visibility: public -/
+def uuid.issuer.UuidIssuer.impl.resume
+  (newest : uuid.issuer.UuidV7State) (revision : Std.U64) :
+  Result (core.result.Result uuid.issuer.UuidIssuer uuid.UuidError)
+  := do
+  if revision = 0#u64
+  then ok (core.result.Result.Err uuid.UuidError.StaleRevision)
+  else
+    ok (core.result.Result.Ok
+      { last_issued := (some newest), issued_count := revision })
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidIssuer}::newest]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 211:4-216:5
+    Visibility: public -/
+def uuid.issuer.UuidIssuer.impl.newest
+  (self : uuid.issuer.UuidIssuer) :
+  Result (Option uuid.issuer.UuidV7State)
+  := do
+  match self.last_issued with
+  | none => ok none
+  | some _ => ok self.last_issued
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidIssuer}::revision]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 220:4-222:5
+    Visibility: public -/
+def uuid.issuer.UuidIssuer.impl.revision
+  (self : uuid.issuer.UuidIssuer) : Result Std.U64 := do
+  ok self.issued_count
+
+/-- [up_core::uuid::issuer::{up_core::uuid::issuer::UuidIssuer}::issue]:
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 233:4-258:5
+    Visibility: public -/
+def uuid.issuer.UuidIssuer.impl.issue
+  (self : uuid.issuer.UuidIssuer) (revision : Std.U64) (now_ms : Std.U64)
+  (entropy : Std.U64) :
+  Result ((core.result.Result uuid.UUID uuid.UuidError) ×
+    uuid.issuer.UuidIssuer)
+  := do
+  if revision != self.issued_count
+  then ok (core.result.Result.Err uuid.UuidError.StaleRevision, self)
+  else
+    let o ← lift (U64.checked_add self.issued_count 1#u64)
+    match o with
+    | none => ok (core.result.Result.Err uuid.UuidError.OutOfRange, self)
+    | some advanced =>
+      let i ← uuid.UNIX_MS_LIMIT
+      if now_ms >= i
+      then ok (core.result.Result.Err uuid.UuidError.OutOfRange, self)
+      else
+        let i1 ← uuid.ENTROPY_LIMIT
+        if entropy >= i1
+        then ok (core.result.Result.Err uuid.UuidError.OutOfRange, self)
+        else
+          match self.last_issued with
+          | none =>
+            let id ←
+              uuid.issuer.UuidV7State.impl.to_uuid
+                {
+                  unix_time_ms := now_ms,
+                  sequence := 0#u16,
+                  random_bits := entropy
+                }
+            ok (core.result.Result.Ok id,
+              {
+                last_issued :=
+                  (some
+                    {
+                      unix_time_ms := now_ms,
+                      sequence := 0#u16,
+                      random_bits := entropy
+                    }),
+                issued_count := advanced
+              })
+          | some previous =>
+            let r ← uuid.issuer.UuidV7State.impl.next previous now_ms entropy
+            match r with
+            | core.result.Result.Ok state =>
+              let id ← uuid.issuer.UuidV7State.impl.to_uuid state
+              ok (core.result.Result.Ok id,
+                { last_issued := (some state), issued_count := advanced })
+            | core.result.Result.Err e => ok (core.result.Result.Err e, self)
+
+/-- [up_core::uuid::TEXT_LEN]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 41:0-41:27 -/
+@[global_simps, irreducible] def uuid.TEXT_LEN : Std.Usize := 36#usize
+
+/-- [up_core::uuid::{impl core::clone::Clone for up_core::uuid::UUID}::clone]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 47:15-47:20
+    Visibility: public -/
+def uuid.UUID.Insts.CoreCloneClone.clone
+  (self : uuid.UUID) : Result uuid.UUID := do
+  ok self
+
+/-- Trait implementation: [up_core::uuid::{impl core::clone::Clone for up_core::uuid::UUID}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 47:15-47:20 -/
+@[reducible]
+def uuid.UUID.Insts.CoreCloneClone : core.clone.Clone uuid.UUID := {
+  clone := uuid.UUID.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::uuid::{impl core::marker::Copy for up_core::uuid::UUID}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 47:9-47:13 -/
+@[reducible]
+def uuid.UUID.Insts.CoreMarkerCopy : core.marker.Copy uuid.UUID := {
+  cloneInst := uuid.UUID.Insts.CoreCloneClone
+}
+
+/-- [up_core::uuid::{impl core::clone::Clone for up_core::uuid::UuidError}::clone]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 55:15-55:20
+    Visibility: public -/
+def uuid.UuidError.Insts.CoreCloneClone.clone
+  (self : uuid.UuidError) : Result uuid.UuidError := do
+  ok self
+
+/-- Trait implementation: [up_core::uuid::{impl core::clone::Clone for up_core::uuid::UuidError}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 55:15-55:20 -/
+@[reducible]
+def uuid.UuidError.Insts.CoreCloneClone : core.clone.Clone uuid.UuidError := {
+  clone := uuid.UuidError.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::uuid::{impl core::marker::Copy for up_core::uuid::UuidError}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 55:9-55:13 -/
+@[reducible]
+def uuid.UuidError.Insts.CoreMarkerCopy : core.marker.Copy uuid.UuidError := {
+  cloneInst := uuid.UuidError.Insts.CoreCloneClone
+}
+
+/-- [up_core::uuid::{impl core::cmp::PartialEq<up_core::uuid::UuidError> for up_core::uuid::UuidError}::eq]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 80:4-93:5
+    Visibility: public -/
+def uuid.UuidError.Insts.CoreCmpPartialEqUuidError.eq
+  (self : uuid.UuidError) (other : uuid.UuidError) : Result Bool := do
+  match self with
+  | uuid.UuidError.InvalidLength =>
+    match other with
+    | uuid.UuidError.InvalidLength => ok true
+    | uuid.UuidError.MisplacedHyphen => ok false
+    | uuid.UuidError.InvalidDigit => ok false
+    | uuid.UuidError.WrongVersion => ok false
+    | uuid.UuidError.WrongVariant => ok false
+    | uuid.UuidError.OutOfRange => ok false
+    | uuid.UuidError.StaleRevision => ok false
+    | uuid.UuidError.ClockRollback => ok false
+    | uuid.UuidError.CounterExhausted => ok false
+  | uuid.UuidError.MisplacedHyphen =>
+    match other with
+    | uuid.UuidError.InvalidLength => ok false
+    | uuid.UuidError.MisplacedHyphen => ok true
+    | uuid.UuidError.InvalidDigit => ok false
+    | uuid.UuidError.WrongVersion => ok false
+    | uuid.UuidError.WrongVariant => ok false
+    | uuid.UuidError.OutOfRange => ok false
+    | uuid.UuidError.StaleRevision => ok false
+    | uuid.UuidError.ClockRollback => ok false
+    | uuid.UuidError.CounterExhausted => ok false
+  | uuid.UuidError.InvalidDigit =>
+    match other with
+    | uuid.UuidError.InvalidLength => ok false
+    | uuid.UuidError.MisplacedHyphen => ok false
+    | uuid.UuidError.InvalidDigit => ok true
+    | uuid.UuidError.WrongVersion => ok false
+    | uuid.UuidError.WrongVariant => ok false
+    | uuid.UuidError.OutOfRange => ok false
+    | uuid.UuidError.StaleRevision => ok false
+    | uuid.UuidError.ClockRollback => ok false
+    | uuid.UuidError.CounterExhausted => ok false
+  | uuid.UuidError.WrongVersion =>
+    match other with
+    | uuid.UuidError.InvalidLength => ok false
+    | uuid.UuidError.MisplacedHyphen => ok false
+    | uuid.UuidError.InvalidDigit => ok false
+    | uuid.UuidError.WrongVersion => ok true
+    | uuid.UuidError.WrongVariant => ok false
+    | uuid.UuidError.OutOfRange => ok false
+    | uuid.UuidError.StaleRevision => ok false
+    | uuid.UuidError.ClockRollback => ok false
+    | uuid.UuidError.CounterExhausted => ok false
+  | uuid.UuidError.WrongVariant =>
+    match other with
+    | uuid.UuidError.InvalidLength => ok false
+    | uuid.UuidError.MisplacedHyphen => ok false
+    | uuid.UuidError.InvalidDigit => ok false
+    | uuid.UuidError.WrongVersion => ok false
+    | uuid.UuidError.WrongVariant => ok true
+    | uuid.UuidError.OutOfRange => ok false
+    | uuid.UuidError.StaleRevision => ok false
+    | uuid.UuidError.ClockRollback => ok false
+    | uuid.UuidError.CounterExhausted => ok false
+  | uuid.UuidError.OutOfRange =>
+    match other with
+    | uuid.UuidError.InvalidLength => ok false
+    | uuid.UuidError.MisplacedHyphen => ok false
+    | uuid.UuidError.InvalidDigit => ok false
+    | uuid.UuidError.WrongVersion => ok false
+    | uuid.UuidError.WrongVariant => ok false
+    | uuid.UuidError.OutOfRange => ok true
+    | uuid.UuidError.StaleRevision => ok false
+    | uuid.UuidError.ClockRollback => ok false
+    | uuid.UuidError.CounterExhausted => ok false
+  | uuid.UuidError.StaleRevision =>
+    match other with
+    | uuid.UuidError.InvalidLength => ok false
+    | uuid.UuidError.MisplacedHyphen => ok false
+    | uuid.UuidError.InvalidDigit => ok false
+    | uuid.UuidError.WrongVersion => ok false
+    | uuid.UuidError.WrongVariant => ok false
+    | uuid.UuidError.OutOfRange => ok false
+    | uuid.UuidError.StaleRevision => ok true
+    | uuid.UuidError.ClockRollback => ok false
+    | uuid.UuidError.CounterExhausted => ok false
+  | uuid.UuidError.ClockRollback =>
+    match other with
+    | uuid.UuidError.InvalidLength => ok false
+    | uuid.UuidError.MisplacedHyphen => ok false
+    | uuid.UuidError.InvalidDigit => ok false
+    | uuid.UuidError.WrongVersion => ok false
+    | uuid.UuidError.WrongVariant => ok false
+    | uuid.UuidError.OutOfRange => ok false
+    | uuid.UuidError.StaleRevision => ok false
+    | uuid.UuidError.ClockRollback => ok true
+    | uuid.UuidError.CounterExhausted => ok false
+  | uuid.UuidError.CounterExhausted =>
+    match other with
+    | uuid.UuidError.InvalidLength => ok false
+    | uuid.UuidError.MisplacedHyphen => ok false
+    | uuid.UuidError.InvalidDigit => ok false
+    | uuid.UuidError.WrongVersion => ok false
+    | uuid.UuidError.WrongVariant => ok false
+    | uuid.UuidError.OutOfRange => ok false
+    | uuid.UuidError.StaleRevision => ok false
+    | uuid.UuidError.ClockRollback => ok false
+    | uuid.UuidError.CounterExhausted => ok true
+
+/-- Trait implementation: [up_core::uuid::{impl core::cmp::PartialEq<up_core::uuid::UuidError> for up_core::uuid::UuidError}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 79:0-94:1 -/
+@[reducible]
+def uuid.UuidError.Insts.CoreCmpPartialEqUuidError : core.cmp.PartialEq
+  uuid.UuidError uuid.UuidError := {
+  eq := uuid.UuidError.Insts.CoreCmpPartialEqUuidError.eq
+}
+
+/-- Trait implementation: [up_core::uuid::{impl core::cmp::Eq for up_core::uuid::UuidError}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 96:0-96:24 -/
+@[reducible]
+def uuid.UuidError.Insts.CoreCmpEq : core.cmp.Eq uuid.UuidError := {
+  partialEqInst := uuid.UuidError.Insts.CoreCmpPartialEqUuidError
+}
+
+/-- [up_core::uuid::hyphen_at]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 99:0-101:1 -/
+def uuid.hyphen_at (text : Slice Std.U8) (i : Std.Usize) : Result Bool := do
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) text i
+  match o with
+  | none => ok false
+  | some i1 => match i1 with
+               | 45#uscalar => ok true
+               | _ => ok false
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::from_be_bytes]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 106:4-108:5
+    Visibility: public -/
+def uuid.UUID.impl.from_be_bytes
+  (bytes : Array Std.U8 16#usize) : Result uuid.UUID := do
+  ok { bytes }
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::to_be_bytes]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 112:4-114:5
+    Visibility: public -/
+def uuid.UUID.impl.to_be_bytes
+  (self : uuid.UUID) : Result (Array Std.U8 16#usize) := do
+  ok self.bytes
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::msb]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 140:4-143:5
+    Visibility: public -/
+def uuid.UUID.impl.msb (self : uuid.UUID) : Result Std.U64 := do
+  let i ← Array.index_usize self.bytes 0#usize
+  let i1 ← Array.index_usize self.bytes 1#usize
+  let i2 ← Array.index_usize self.bytes 2#usize
+  let i3 ← Array.index_usize self.bytes 3#usize
+  let i4 ← Array.index_usize self.bytes 4#usize
+  let i5 ← Array.index_usize self.bytes 5#usize
+  let i6 ← Array.index_usize self.bytes 6#usize
+  let i7 ← Array.index_usize self.bytes 7#usize
+  ok (core.num.U64.from_be_bytes
+    (Array.make 8#usize [ i, i1, i2, i3, i4, i5, i6, i7 ]))
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::lsb]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 147:4-150:5
+    Visibility: public -/
+def uuid.UUID.impl.lsb (self : uuid.UUID) : Result Std.U64 := do
+  let i ← Array.index_usize self.bytes 8#usize
+  let i1 ← Array.index_usize self.bytes 9#usize
+  let i2 ← Array.index_usize self.bytes 10#usize
+  let i3 ← Array.index_usize self.bytes 11#usize
+  let i4 ← Array.index_usize self.bytes 12#usize
+  let i5 ← Array.index_usize self.bytes 13#usize
+  let i6 ← Array.index_usize self.bytes 14#usize
+  let i7 ← Array.index_usize self.bytes 15#usize
+  ok (core.num.U64.from_be_bytes
+    (Array.make 8#usize [ i, i1, i2, i3, i4, i5, i6, i7 ]))
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::as_u128]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 154:4-156:5
+    Visibility: public -/
+def uuid.UUID.impl.as_u128 (self : uuid.UUID) : Result Std.U128 := do
+  ok (core.num.U128.from_be_bytes self.bytes)
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::timestamp_ms]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 160:4-162:5
+    Visibility: public -/
+def uuid.UUID.impl.timestamp_ms (self : uuid.UUID) : Result Std.U64 := do
+  let i ← uuid.UUID.impl.msb self
+  i >>> 16#i32
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::version]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 166:4-168:5
+    Visibility: public -/
+def uuid.UUID.impl.version (self : uuid.UUID) : Result Std.U8 := do
+  let i ← uuid.UUID.impl.msb self
+  let i1 ← i >>> 12#i32
+  let i2 ← lift (i1 &&& 15#u64)
+  ok (UScalar.cast .U8 i2)
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::variant]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 172:4-174:5
+    Visibility: public -/
+def uuid.UUID.impl.variant (self : uuid.UUID) : Result Std.U8 := do
+  let i ← uuid.UUID.impl.lsb self
+  let i1 ← i >>> 62#i32
+  ok (UScalar.cast .U8 i1)
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::is_uprotocol]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 178:4-180:5
+    Visibility: public -/
+def uuid.UUID.impl.is_uprotocol (self : uuid.UUID) : Result Bool := do
+  let i ← uuid.UUID.impl.version self
+  if i = 7#u8
+  then let i1 ← uuid.UUID.impl.variant self
+       ok (i1 = 2#u8)
+  else ok false
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::is_expired]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 197:4-205:5
+    Visibility: public -/
+def uuid.UUID.impl.is_expired
+  (self : uuid.UUID) (ttl_ms : Option Std.U32) (now_ms : Std.U64) :
+  Result Bool
+  := do
+  let duration ←
+    match ttl_ms with
+    | none => ok 0#u64
+    | some ttl => ok (UScalar.cast .U64 ttl)
+  if duration > 0#u64
+  then
+    let b ← uuid.UUID.impl.is_uprotocol self
+    if b
+    then
+      let i ← uuid.UUID.impl.timestamp_ms self
+      let i1 ← lift (core.num.U64.wrapping_add i duration)
+      ok (i1 < now_ms)
+    else ok true
+  else ok false
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::parse_hyphenated]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 227:4-261:5
+    Visibility: public -/
+def uuid.UUID.impl.parse_hyphenated
+  (text : Slice Std.U8) :
+  Result (core.result.Result uuid.UUID uuid.UuidError)
+  := do
+  let i := Slice.len text
+  if i != uuid.TEXT_LEN
+  then ok (core.result.Result.Err uuid.UuidError.InvalidLength)
+  else
+    let b ← uuid.hyphen_at text 8#usize
+    if b
+    then
+      let b1 ← uuid.hyphen_at text 13#usize
+      if b1
+      then
+        let b2 ← uuid.hyphen_at text 18#usize
+        if b2
+        then
+          let b3 ← uuid.hyphen_at text 23#usize
+          if b3
+          then
+            let o ←
+              core.slice.Slice.get (core.slice.index.SliceIndexRangeUsizeSlice
+                Std.U8) text { start := 0#usize, «end» := 8#usize }
+            let o1 ←
+              core.slice.Slice.get (core.slice.index.SliceIndexRangeUsizeSlice
+                Std.U8) text { start := 9#usize, «end» := 13#usize }
+            let o2 ←
+              core.slice.Slice.get (core.slice.index.SliceIndexRangeUsizeSlice
+                Std.U8) text { start := 14#usize, «end» := 18#usize }
+            let o3 ←
+              core.slice.Slice.get (core.slice.index.SliceIndexRangeUsizeSlice
+                Std.U8) text { start := 19#usize, «end» := 23#usize }
+            let o4 ←
+              core.slice.Slice.get (core.slice.index.SliceIndexRangeUsizeSlice
+                Std.U8) text { start := 24#usize, «end» := 28#usize }
+            let o5 ←
+              core.slice.Slice.get (core.slice.index.SliceIndexRangeUsizeSlice
+                Std.U8) text { start := 28#usize, «end» := 36#usize }
+            match o with
+            | none => ok (core.result.Result.Err uuid.UuidError.InvalidLength)
+            | some a =>
+              match o1 with
+              | none =>
+                ok (core.result.Result.Err uuid.UuidError.InvalidLength)
+              | some b4 =>
+                match o2 with
+                | none =>
+                  ok (core.result.Result.Err uuid.UuidError.InvalidLength)
+                | some c =>
+                  match o3 with
+                  | none =>
+                    ok (core.result.Result.Err uuid.UuidError.InvalidLength)
+                  | some d =>
+                    match o4 with
+                    | none =>
+                      ok (core.result.Result.Err uuid.UuidError.InvalidLength)
+                    | some e_high =>
+                      match o5 with
+                      | none =>
+                        ok (core.result.Result.Err
+                          uuid.UuidError.InvalidLength)
+                      | some e_low =>
+                        let r ← hex.decode_u32 a
+                        let r1 ← hex.decode_u16 b4
+                        let r2 ← hex.decode_u16 c
+                        let r3 ← hex.decode_u16 d
+                        let r4 ← hex.decode_u16 e_high
+                        let r5 ← hex.decode_u32 e_low
+                        match r with
+                        | core.result.Result.Ok a1 =>
+                          match r1 with
+                          | core.result.Result.Ok b5 =>
+                            match r2 with
+                            | core.result.Result.Ok c1 =>
+                              match r3 with
+                              | core.result.Result.Ok d1 =>
+                                match r4 with
+                                | core.result.Result.Ok e_high1 =>
+                                  match r5 with
+                                  | core.result.Result.Ok e_low1 =>
+                                    let i1 ← lift (UScalar.cast .U64 a1)
+                                    let i2 ← i1 <<< 32#i32
+                                    let i3 ← lift (UScalar.cast .U64 b5)
+                                    let i4 ← i3 <<< 16#i32
+                                    let i5 ← lift (i2 ||| i4)
+                                    let i6 ← lift (UScalar.cast .U64 c1)
+                                    let msb ← lift (i5 ||| i6)
+                                    let i7 ← lift (UScalar.cast .U64 d1)
+                                    let i8 ← i7 <<< 48#i32
+                                    let i9 ← lift (UScalar.cast .U64 e_high1)
+                                    let i10 ← i9 <<< 32#i32
+                                    let i11 ← lift (i8 ||| i10)
+                                    let i12 ← lift (UScalar.cast .U64 e_low1)
+                                    let lsb ← lift (i11 ||| i12)
+                                    let u ← uuid.UUID.impl.from_words msb lsb
+                                    ok (core.result.Result.Ok u)
+                                  | core.result.Result.Err _ =>
+                                    ok (core.result.Result.Err
+                                      uuid.UuidError.InvalidDigit)
+                                | core.result.Result.Err _ =>
+                                  ok (core.result.Result.Err
+                                    uuid.UuidError.InvalidDigit)
+                              | core.result.Result.Err _ =>
+                                ok (core.result.Result.Err
+                                  uuid.UuidError.InvalidDigit)
+                            | core.result.Result.Err _ =>
+                              ok (core.result.Result.Err
+                                uuid.UuidError.InvalidDigit)
+                          | core.result.Result.Err _ =>
+                            ok (core.result.Result.Err
+                              uuid.UuidError.InvalidDigit)
+                        | core.result.Result.Err _ =>
+                          ok (core.result.Result.Err
+                            uuid.UuidError.InvalidDigit)
+          else ok (core.result.Result.Err uuid.UuidError.MisplacedHyphen)
+        else ok (core.result.Result.Err uuid.UuidError.MisplacedHyphen)
+      else ok (core.result.Result.Err uuid.UuidError.MisplacedHyphen)
+    else ok (core.result.Result.Err uuid.UuidError.MisplacedHyphen)
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::parse_uprotocol]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 281:4-293:5
+    Visibility: public -/
+def uuid.UUID.impl.parse_uprotocol
+  (text : Slice Std.U8) :
+  Result (core.result.Result uuid.UUID uuid.UuidError)
+  := do
+  let r ← uuid.UUID.impl.parse_hyphenated text
+  match r with
+  | core.result.Result.Ok id =>
+    let i ← uuid.UUID.impl.version id
+    if i != 7#u8
+    then ok (core.result.Result.Err uuid.UuidError.WrongVersion)
+    else
+      let i1 ← uuid.UUID.impl.variant id
+      if i1 != 2#u8
+      then ok (core.result.Result.Err uuid.UuidError.WrongVariant)
+      else ok r
+  | core.result.Result.Err _ => ok r
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::to_hyphenated]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 306:4-328:5
+    Visibility: public -/
+def uuid.UUID.impl.to_hyphenated
+  (self : uuid.UUID) : Result (Array Std.U8 36#usize) := do
+  let b0 ← Array.index_usize self.bytes 0#usize
+  let b1 ← Array.index_usize self.bytes 1#usize
+  let b2 ← Array.index_usize self.bytes 2#usize
+  let b3 ← Array.index_usize self.bytes 3#usize
+  let b4 ← Array.index_usize self.bytes 4#usize
+  let b5 ← Array.index_usize self.bytes 5#usize
+  let b6 ← Array.index_usize self.bytes 6#usize
+  let b7 ← Array.index_usize self.bytes 7#usize
+  let b8 ← Array.index_usize self.bytes 8#usize
+  let b9 ← Array.index_usize self.bytes 9#usize
+  let b10 ← Array.index_usize self.bytes 10#usize
+  let b11 ← Array.index_usize self.bytes 11#usize
+  let b12 ← Array.index_usize self.bytes 12#usize
+  let b13 ← Array.index_usize self.bytes 13#usize
+  let b14 ← Array.index_usize self.bytes 14#usize
+  let b15 ← Array.index_usize self.bytes 15#usize
+  let a ← hex.encode_byte_lower b0
+  let h0 ← Array.index_usize a 0#usize
+  let l0 ← Array.index_usize a 1#usize
+  let a1 ← hex.encode_byte_lower b1
+  let h1 ← Array.index_usize a1 0#usize
+  let l1 ← Array.index_usize a1 1#usize
+  let a2 ← hex.encode_byte_lower b2
+  let h2 ← Array.index_usize a2 0#usize
+  let l2 ← Array.index_usize a2 1#usize
+  let a3 ← hex.encode_byte_lower b3
+  let h3 ← Array.index_usize a3 0#usize
+  let l3 ← Array.index_usize a3 1#usize
+  let a4 ← hex.encode_byte_lower b4
+  let h4 ← Array.index_usize a4 0#usize
+  let l4 ← Array.index_usize a4 1#usize
+  let a5 ← hex.encode_byte_lower b5
+  let h5 ← Array.index_usize a5 0#usize
+  let l5 ← Array.index_usize a5 1#usize
+  let a6 ← hex.encode_byte_lower b6
+  let h6 ← Array.index_usize a6 0#usize
+  let l6 ← Array.index_usize a6 1#usize
+  let a7 ← hex.encode_byte_lower b7
+  let h7 ← Array.index_usize a7 0#usize
+  let l7 ← Array.index_usize a7 1#usize
+  let a8 ← hex.encode_byte_lower b8
+  let h8 ← Array.index_usize a8 0#usize
+  let l8 ← Array.index_usize a8 1#usize
+  let a9 ← hex.encode_byte_lower b9
+  let h9 ← Array.index_usize a9 0#usize
+  let l9 ← Array.index_usize a9 1#usize
+  let a10 ← hex.encode_byte_lower b10
+  let h10 ← Array.index_usize a10 0#usize
+  let l10 ← Array.index_usize a10 1#usize
+  let a11 ← hex.encode_byte_lower b11
+  let h11 ← Array.index_usize a11 0#usize
+  let l11 ← Array.index_usize a11 1#usize
+  let a12 ← hex.encode_byte_lower b12
+  let h12 ← Array.index_usize a12 0#usize
+  let l12 ← Array.index_usize a12 1#usize
+  let a13 ← hex.encode_byte_lower b13
+  let h13 ← Array.index_usize a13 0#usize
+  let l13 ← Array.index_usize a13 1#usize
+  let a14 ← hex.encode_byte_lower b14
+  let h14 ← Array.index_usize a14 0#usize
+  let l14 ← Array.index_usize a14 1#usize
+  let a15 ← hex.encode_byte_lower b15
+  let h15 ← Array.index_usize a15 0#usize
+  let l15 ← Array.index_usize a15 1#usize
+  ok
+    (Array.make 36#usize [
+      h0, l0, h1, l1, h2, l2, h3, l3, 45#u8, h4, l4, h5, l5, 45#u8, h6, l6, h7,
+      l7, 45#u8, h8, l8, h9, l9, 45#u8, h10, l10, h11, l11, h12, l12, h13, l13,
+      h14, l14, h15, l15
+      ])
+
+/-- [up_core::uuid::{impl core::cmp::PartialEq<up_core::uuid::UUID> for up_core::uuid::UUID}::eq]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 332:4-334:5
+    Visibility: public -/
+def uuid.UUID.Insts.CoreCmpPartialEqUUID.eq
+  (self : uuid.UUID) (other : uuid.UUID) : Result Bool := do
+  let i ← uuid.UUID.impl.as_u128 self
+  let i1 ← uuid.UUID.impl.as_u128 other
+  ok (i = i1)
+
+/-- Trait implementation: [up_core::uuid::{impl core::cmp::PartialEq<up_core::uuid::UUID> for up_core::uuid::UUID}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 331:0-335:1 -/
+@[reducible]
+def uuid.UUID.Insts.CoreCmpPartialEqUUID : core.cmp.PartialEq uuid.UUID
+  uuid.UUID := {
+  eq := uuid.UUID.Insts.CoreCmpPartialEqUUID.eq
+}
+
+/-- Trait implementation: [up_core::uuid::{impl core::cmp::Eq for up_core::uuid::UUID}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 337:0-337:19 -/
+@[reducible]
+def uuid.UUID.Insts.CoreCmpEq : core.cmp.Eq uuid.UUID := {
+  partialEqInst := uuid.UUID.Insts.CoreCmpPartialEqUUID
+}
+
+/-- [up_core::uuid::{impl core::cmp::Ord for up_core::uuid::UUID}::cmp]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 341:4-350:5
+    Visibility: public -/
+def uuid.UUID.Insts.CoreCmpOrd.cmp
+  (self : uuid.UUID) (other : uuid.UUID) : Result Ordering := do
+  let key ← uuid.UUID.impl.as_u128 self
+  let other_key ← uuid.UUID.impl.as_u128 other
+  if key < other_key
+  then ok Ordering.lt
+  else if key = other_key
+       then ok Ordering.eq
+       else ok Ordering.gt
+
+/-- [up_core::uuid::{impl core::cmp::PartialOrd<up_core::uuid::UUID> for up_core::uuid::UUID}::partial_cmp]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 354:4-356:5
+    Visibility: public -/
+def uuid.UUID.Insts.CoreCmpPartialOrdUUID.partial_cmp
+  (self : uuid.UUID) (other : uuid.UUID) : Result (Option Ordering) := do
+  let o ← uuid.UUID.Insts.CoreCmpOrd.cmp self other
+  ok (some o)
+
+/-- Trait implementation: [up_core::uuid::{impl core::cmp::PartialOrd<up_core::uuid::UUID> for up_core::uuid::UUID}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 353:0-357:1 -/
+@[reducible]
+def uuid.UUID.Insts.CoreCmpPartialOrdUUID : core.cmp.PartialOrd uuid.UUID
+  uuid.UUID := {
+  partialEqInst := uuid.UUID.Insts.CoreCmpPartialEqUUID
+  partial_cmp := uuid.UUID.Insts.CoreCmpPartialOrdUUID.partial_cmp
+}
+
+/-- Trait implementation: [up_core::uuid::{impl core::cmp::Ord for up_core::uuid::UUID}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 339:0-351:1 -/
+@[reducible]
+def uuid.UUID.Insts.CoreCmpOrd : core.cmp.Ord uuid.UUID := {
+  eqInst := uuid.UUID.Insts.CoreCmpEq
+  partialOrdInst := uuid.UUID.Insts.CoreCmpPartialOrdUUID
+  cmp := uuid.UUID.Insts.CoreCmpOrd.cmp
+}
+
+/-- [up_core::uuid::{impl core::str::traits::FromStr<up_core::uuid::UuidError> for up_core::uuid::UUID}::from_str]:
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 363:4-365:5
+    Visibility: public -/
+def uuid.UUID.Insts.CoreStrTraitsFromStrUuidError.from_str
+  (text : Str) : Result (core.result.Result uuid.UUID uuid.UuidError) := do
+  let s ← core.str.Str.impl.as_bytes text
+  uuid.UUID.impl.parse_hyphenated s
+
+/-- Trait implementation: [up_core::uuid::{impl core::str::traits::FromStr<up_core::uuid::UuidError> for up_core::uuid::UUID}]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 359:0-366:1 -/
+@[reducible]
+def uuid.UUID.Insts.CoreStrTraitsFromStrUuidError : core.str.traits.FromStr
+  uuid.UUID uuid.UuidError := {
+  from_str := uuid.UUID.Insts.CoreStrTraitsFromStrUuidError.from_str
+}
+
 end UpCoreStatusHex

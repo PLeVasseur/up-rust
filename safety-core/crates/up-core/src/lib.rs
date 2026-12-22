@@ -10,15 +10,19 @@
 //!   [`UStatus`] carrier.
 //! * [`hex`]: checked hexadecimal digits, bytes and fields over ASCII bytes,
 //!   with the [`HexError`] refusal type.
+//! * [`uuid`]: RFC 9562 [`UUID`] values with hyphenated text, the
+//!   [`UuidError`] refusal type, UUIDv7 fields ([`UuidV7State`]) and the
+//!   move-only monotonic [`UuidIssuer`].
 //!
 //! Every public function is extracted with Charon and Aeneas and proved in
 //! Lean 4 against the pinned `UPProtocol.Spec` (`Spec/Prelude.lean`,
-//! `Spec/Basics/Status.lean`, `Spec/Basics/Hex.lean` and the domain `UStatus`
-//! of `Spec/Basics/Proto.lean`).
+//! `Spec/Basics/Status.lean`, `Spec/Basics/Hex.lean`, `Spec/Basics/UUID.lean`
+//! and the domain `UStatus` of `Spec/Basics/Proto.lean`).
 //!
-//! `Debug` is derived for every public type except under `--cfg charon`, so
+//! `Debug` is derived for every public type, and [`UUID`] implements
+//! `Display` as its hyphenated text, except under `--cfg charon`, so
 //! `core::fmt` never enters the extracted proof model while tests and shells
-//! still get `assert_eq!` and `{:?}`.
+//! still get `assert_eq!`, `{:?}` and `{}`.
 //!
 //! # Example
 //!
@@ -38,6 +42,8 @@
 
 pub mod hex;
 pub mod status;
+pub mod uuid;
 
 pub use hex::HexError;
 pub use status::{RefusalCode, UCode, UStatus, UStatusCode};
+pub use uuid::{UuidError, UuidIssuer, UuidV7State, UUID};

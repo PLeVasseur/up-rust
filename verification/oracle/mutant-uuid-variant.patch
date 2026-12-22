@@ -1,0 +1,5 @@
+--- a/src/uuid/mod.rs
++++ b/src/uuid/mod.rs
+@@ -288 +288 @@
+-        } else if id.variant() != 0b10 {
++        } else if id.variant() != 0b11 {

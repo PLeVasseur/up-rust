@@ -2,8 +2,10 @@
 //! G10 driver linked against the byte-identical `up_core` rlib built in scratch.
 #![forbid(unsafe_code)]
 
+use std::cmp::Ordering;
 use up_core::hex;
 use up_core::{HexError, RefusalCode, UCode, UStatus, UStatusCode};
+use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
 
 fn bytes(s: &str) -> Vec<u8> {
     if s == "-" || s == "_" {
@@ -114,8 +116,287 @@ fn parse_status(spec: &str) -> (i32, Option<String>, Vec<Vec<u8>>) {
     (parts[0].parse().unwrap(), message(parts[1]), details(parts[2]))
 }
 
+// ---- UUID (C5). Vectors carry integers only; both adapters derive the same inputs from them.
+
+fn n64(s: &str) -> u64 {
+    s.parse().unwrap()
+}
+
+fn uerr(e: UuidError) -> &'static str {
+    match e {
+        UuidError::InvalidLength => "InvalidLength",
+        UuidError::MisplacedHyphen => "MisplacedHyphen",
+        UuidError::InvalidDigit => "InvalidDigit",
+        UuidError::WrongVersion => "WrongVersion",
+        UuidError::WrongVariant => "WrongVariant",
+        UuidError::OutOfRange => "OutOfRange",
+        UuidError::StaleRevision => "StaleRevision",
+        UuidError::ClockRollback => "ClockRollback",
+        UuidError::CounterExhausted => "CounterExhausted",
+    }
+}
+
+fn utext(id: UUID) -> String {
+    String::from_utf8(id.to_hyphenated().to_vec()).unwrap()
+}
+
+fn uresult(r: Result<UUID, UuidError>) -> String {
+    match r {
+        Ok(id) => format!("ok,{},{}", id.msb(), id.lsb()),
+        Err(e) => uerr(e).into(),
+    }
+}
+
+fn ord(o: Ordering) -> &'static str {
+    match o {
+        Ordering::Less => "lt",
+        Ordering::Equal => "eq",
+        Ordering::Greater => "gt",
+    }
+}
+
+fn state(s: &UuidV7State) -> String {
+    format!("ok,{},{},{},{}", s.unix_ms(), s.counter(), s.entropy(), utext(s.to_uuid()))
+}
+
+/// Shape selector: 0 raw words, 1 version 7 + variant `10`, 2 version 7 + variant `11`,
+/// 3 version 4 + variant `10`.
+fn shape(m: u64, l: u64, s: u64) -> (u64, u64) {
+    let version = |v: u64| (m & !0xf000) | (v << 12);
+    let rfc = (l & !(3 << 62)) | (2 << 62);
+    match s {
+        0 => (m, l),
+        1 => (version(7), rfc),
+        2 => (version(7), l | (3 << 62)),
+        _ => (version(4), rfc),
+    }
+}
+
+/// Canonical lowercase 8-4-4-4-12 text, written here with `format!` (not by the crate).
+fn canon(m: u64, l: u64) -> Vec<u8> {
+    let h = format!("{m:016x}{l:016x}");
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]).into_bytes()
+}
+
+/// Text mutation: 0 none, 1 ASCII uppercase, 2 set byte, 3 truncate, 4 insert byte, 5 delete,
+/// 6 replace one byte by `é` (2 bytes), 7 replace two bytes by `é` (36 bytes, 35 characters).
+fn mutate(mut t: Vec<u8>, kind: u64, pos: usize, byte: u8) -> Vec<u8> {
+    match kind {
+        0 => {}
+        1 => t.make_ascii_uppercase(),
+        2 => {
+            if pos < t.len() {
+                t[pos] = byte;
+            }
+        }
+        3 => {
+            if pos < t.len() {
+                t.truncate(pos);
+            }
+        }
+        4 => {
+            if pos <= t.len() {
+                t.insert(pos, byte);
+            }
+        }
+        5 => {
+            if pos < t.len() {
+                t.remove(pos);
+            }
+        }
+        6 => {
+            if pos < t.len() {
+                t.splice(pos..pos + 1, [0xc3, 0xa9]);
+            }
+        }
+        _ => {
+            if pos + 1 < t.len() {
+                t.splice(pos..pos + 2, [0xc3, 0xa9]);
+            }
+        }
+    }
+    t
+}
+
+fn text_of(a: &[&str]) -> Vec<u8> {
+    let (m, l) = shape(n64(a[0]), n64(a[1]), n64(a[2]));
+    mutate(canon(m, l), n64(a[3]), n64(a[4]) as usize, n64(a[5]) as u8)
+}
+
+/// Four issuer steps from an empty or resumed issuer. Each step: revision selector (0 current,
+/// 1 current + 1, 2 zero), clock selector (5: `2^48`, else newest ms + d - 2) and entropy.
+fn issue_seq(a: &[u64]) -> String {
+    let (start, sa, sb, sc, srev) = (a[0], a[1], a[2] as u16, a[3], a[4]);
+    let mut issuer = if start == 0 {
+        UuidIssuer::empty()
+    } else {
+        let newest = UuidV7State::new(sa, sb, sc).ok().unwrap();
+        match UuidIssuer::resume(newest, srev) {
+            Ok(i) => i,
+            Err(e) => return format!("resume:{}", uerr(e)),
+        }
+    };
+    let mut out = Vec::new();
+    for k in 0..4 {
+        let (rsel, d, e) = (a[5 + 3 * k], a[6 + 3 * k], a[7 + 3 * k]);
+        let current = issuer.revision();
+        let rev = match rsel {
+            0 => current,
+            1 => current.wrapping_add(1),
+            _ => 0,
+        };
+        let base = issuer.newest().map_or(sa, UuidV7State::unix_ms);
+        let now = if d == 5 { 1 << 48 } else { (base + d).saturating_sub(2) };
+        match issuer.issue(rev, now, e) {
+            Ok(id) => out.push(format!("ok:{}", utext(id))),
+            Err(e) => out.push(uerr(e).into()),
+        }
+    }
+    format!(
+        "{}|rev={}|newest={}",
+        out.join(";"),
+        issuer.revision(),
+        opt(issuer.newest(), |s| format!("{}:{}:{}", s.unix_ms(), s.counter(), s.entropy()))
+    )
+}
+
+fn run_uuid(op: &str, a: &[&str]) -> String {
+    match op {
+        "uw" => {
+            let (m, l) = shape(n64(a[0]), n64(a[1]), n64(a[2]));
+            let id = UUID::from_words(m, l);
+            let rt = UUID::parse_hyphenated(&id.to_hyphenated()) == Ok(id)
+                && UUID::from_be_bytes(id.to_be_bytes()) == id
+                && id.clone() == id;
+            format!(
+                "{},{},{},{},{},{},{},{},{},{}",
+                id.timestamp_ms(),
+                id.version(),
+                id.variant(),
+                flag(id.is_uprotocol()),
+                id.as_u128(),
+                utext(id),
+                hex_of(&id.to_be_bytes()),
+                id.msb(),
+                id.lsb(),
+                flag(rt)
+            )
+        }
+        "ub" => {
+            let mut raw = [0u8; 16];
+            raw[..8].copy_from_slice(&n64(a[0]).to_be_bytes());
+            raw[8..].copy_from_slice(&n64(a[1]).to_be_bytes());
+            let id = UUID::from_be_bytes(raw);
+            format!("{},{},{}", id.msb(), id.lsb(), id.as_u128())
+        }
+        "up" => uresult(UUID::parse_hyphenated(&text_of(a))),
+        "uv" => uresult(UUID::parse_uprotocol(&text_of(a))),
+        "us" => {
+            let raw = text_of(a);
+            let r = std::str::from_utf8(&raw).unwrap().parse::<UUID>();
+            format!("{}|{}", uresult(r), flag(r.is_ok()))
+        }
+        "ue" => {
+            let (m, l) = shape(n64(a[0]), n64(a[1]), n64(a[2]));
+            let id = UUID::from_words(m, l);
+            let ttl = n64(a[4]);
+            let d = n64(a[5]);
+            let now = if d == 5 { u64::MAX } else { ((m >> 16) + ttl + d).saturating_sub(2) };
+            let ttl = if n64(a[3]) == 0 { None } else { Some(ttl as u32) };
+            flag(id.is_expired(ttl, now)).into()
+        }
+        "uc" => {
+            let (m1, l1) = (n64(a[0]), n64(a[1]));
+            let (m2, l2) = match n64(a[4]) {
+                0 => (n64(a[2]), n64(a[3])),
+                1 => (m1, l1),
+                2 => (m1, l1 ^ 1),
+                _ => (m1 ^ 1, l1),
+            };
+            let x = UUID::from_words(m1, l1);
+            let y = UUID::from_words(m2, l2);
+            format!(
+                "{},{},{},{},{},{},{},{},{}",
+                ord(x.cmp(&y)),
+                opt(x.partial_cmp(&y), |o| ord(o).into()),
+                flag(x == y),
+                flag(x != y),
+                flag(x < y),
+                flag(x <= y),
+                flag(x > y),
+                flag(x >= y),
+                flag(x.max(y) == y)
+            )
+        }
+        "vn" => match UuidV7State::new(n64(a[0]), n64(a[1]) as u16, n64(a[2])) {
+            Ok(s) => state(&s),
+            Err(e) => uerr(e).into(),
+        },
+        "vx" => {
+            let x = n64(a[0]);
+            let s = UuidV7State::new(x, n64(a[1]) as u16, n64(a[2])).ok().unwrap();
+            let d = n64(a[3]);
+            let now = if d == 5 { 1 << 48 } else { (x + d).saturating_sub(2) };
+            match s.next(now, n64(a[4])) {
+                Ok(t) => state(&t),
+                Err(e) => uerr(e).into(),
+            }
+        }
+        "vq" => {
+            let (x, y, z, w) = (n64(a[0]), n64(a[1]) as u16, n64(a[2]), n64(a[3]));
+            let s = UuidV7State::new(x, y, z).ok().unwrap();
+            let t = UuidV7State::new(x ^ u64::from(w == 1), y ^ u16::from(w == 2), z ^ u64::from(w == 3))
+                .ok()
+                .unwrap();
+            format!("{}{}", flag(s == t), flag(s != t))
+        }
+        "is" => issue_seq(&a.iter().map(|x| n64(x)).collect::<Vec<u64>>()),
+        _ => "invalid-vector".into(),
+    }
+}
+
+/// Coverage label of a UUID op, computed identically in `lean/Oracle.lean`.
+fn uuid_branch(op: &str, a: &[&str], out: &str) -> String {
+    let head = out.split(['|', ',', ':']).next().unwrap_or("");
+    match op {
+        "uw" => (if out.split(',').nth(3) == Some("1") { "v7" } else { "other" }).into(),
+        "ub" => "value".into(),
+        "ue" => (if out == "1" { "expired" } else { "live" }).into(),
+        "uc" => head.into(),
+        "vq" => (if out == "10" { "eq" } else { "ne" }).into(),
+        "vx" => {
+            if head == "ok" {
+                (if out.split(',').nth(2) == Some("0") { "ok-later" } else { "ok-same" }).into()
+            } else {
+                head.into()
+            }
+        }
+        "is" => {
+            if out.starts_with("resume:") {
+                return "resume-refused".into();
+            }
+            let first = out.split(['|', ';']).next().unwrap_or("");
+            let tok = if first.starts_with("ok:") { "ok" } else { first };
+            let v: Vec<u64> = a.iter().map(|x| n64(x)).collect();
+            if v[0] == 1 && v[4] == u64::MAX && tok == "OutOfRange" && v[5] == 0 && v[6] != 5 && v[7] < 1 << 62 {
+                "revision-boundary".into()
+            } else {
+                format!("{}-{}", if v[0] == 0 { "empty" } else { "resume" }, tok)
+            }
+        }
+        _ => head.into(),
+    }
+}
+
+const UUID_OPS: [&str; 11] = ["uw", "ub", "up", "uv", "us", "ue", "uc", "vn", "vx", "vq", "is"];
+
 fn run(line: &str) -> String {
     let w: Vec<&str> = line.split(' ').collect();
+    if let Some((op, args)) = w.split_first() {
+        if UUID_OPS.contains(op) {
+            return run_uuid(op, args);
+        }
+    }
     match w.as_slice() {
         ["ucode", n] => opt(UCode::from_i32(n.parse().unwrap()), |c| {
             let refusal = opt(RefusalCode::from_code(c), |r| r.code().to_i32().to_string());
@@ -238,6 +519,9 @@ const UVH_ERRORS: [&str; 5] = ["InvalidDigit", "InvalidLength", "NibbleOutOfRang
 /// canonical codes is a required branch. Status carriers: `into_result` outcome and message class.
 /// `seq`: `eq`, or the first input component that differs.
 fn uvh_branch(op: &str, args: &[&str], out: &str) -> String {
+    if UUID_OPS.contains(&op) {
+        return uuid_branch(op, args, out);
+    }
     let f: Vec<&str> = out.split(',').collect();
     if out == "none" {
         return "none".into();

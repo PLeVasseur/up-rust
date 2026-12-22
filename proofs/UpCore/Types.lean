@@ -21,6 +21,14 @@ set_option maxRecDepth 2048
 
 namespace UpCoreStatusHex
 
+/-- Trait declaration: [core::str::traits::FromStr]
+    Source: '/rustc/library/core/src/str/traits.rs', lines 870:0-870:30
+    Name pattern: [core::str::traits::FromStr]
+    Visibility: public -/
+@[rust_trait "core::str::traits::FromStr"]
+structure core.str.traits.FromStr (Self : Type _) (Self_Err : Type _) where
+  from_str : Str → Result (core.result.Result Self Self_Err)
+
 /-- [up_core::hex::HexError]
     Source: 'crates/up-core/src/hex.rs', lines 32:0-41:1
     Visibility: public -/
@@ -73,5 +81,41 @@ structure status.UStatus where
   status_code : status.UStatusCode
   developer_message : Option Str
   detail_payloads : Slice (Slice Std.U8)
+
+/-- [up_core::uuid::issuer::UuidV7State]
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 24:0-28:1
+    Visibility: public -/
+structure uuid.issuer.UuidV7State where
+  unix_time_ms : Std.U64
+  sequence : Std.U16
+  random_bits : Std.U64
+
+/-- [up_core::uuid::UuidError]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 58:0-77:1
+    Visibility: public -/
+@[discriminant isize]
+inductive uuid.UuidError where
+| InvalidLength : uuid.UuidError
+| MisplacedHyphen : uuid.UuidError
+| InvalidDigit : uuid.UuidError
+| WrongVersion : uuid.UuidError
+| WrongVariant : uuid.UuidError
+| OutOfRange : uuid.UuidError
+| StaleRevision : uuid.UuidError
+| ClockRollback : uuid.UuidError
+| CounterExhausted : uuid.UuidError
+
+/-- [up_core::uuid::UUID]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 50:0-52:1
+    Visibility: public -/
+structure uuid.UUID where
+  bytes : Array Std.U8 16#usize
+
+/-- [up_core::uuid::issuer::UuidIssuer]
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 167:0-170:1
+    Visibility: public -/
+structure uuid.issuer.UuidIssuer where
+  last_issued : Option uuid.issuer.UuidV7State
+  issued_count : Std.U64
 
 end UpCoreStatusHex

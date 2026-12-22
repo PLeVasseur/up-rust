@@ -1,0 +1,5 @@
+--- a/src/uuid/issuer.rs
++++ b/src/uuid/issuer.rs
+@@ -125 +125 @@
+-        } else if self.sequence < COUNTER_MAX {
++        } else if self.sequence <= COUNTER_MAX {
