@@ -1,0 +1,5 @@
+--- a/src/uuid/mod.rs
++++ b/src/uuid/mod.rs
+@@ -208 +208 @@
+-        self.version() == 7 && self.variant() == 0b10
++        self.version() == 7

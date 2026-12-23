@@ -1,0 +1,5 @@
+--- a/src/loopback.rs
++++ b/src/loopback.rs
+@@ -607 +607 @@
+-                if *expected == present {
++                if *expected == present || *expected != present {

@@ -120,6 +120,14 @@ impl<const N: usize> TokenBuf<N> {
         }
     }
 
+    /// Materialize a credential only at a same-capacity transport boundary.
+    #[inline(always)]
+    pub(super) fn snapshot(&self) -> Self {
+        Self {
+            text: self.text.clone(),
+        }
+    }
+
     /// The stored bytes, for explicit use and never for logging.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {

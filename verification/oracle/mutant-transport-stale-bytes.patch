@@ -1,0 +1,5 @@
+--- a/src/loopback.rs
++++ b/src/loopback.rs
+@@ -300 +300 @@
+-            target.bytes = [0; MTU];
++            target.bytes = target.bytes;

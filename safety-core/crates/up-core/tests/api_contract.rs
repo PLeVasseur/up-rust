@@ -661,3 +661,346 @@ mod attributes {
         assert_eq!(RefusalCode::from_code(up_core::UCode::Ok), None);
     }
 }
+
+/// Frames, tokens, transports and wire traits.
+mod transport {
+    use super::{hash_of, size_of, Debug, Display, Error, Hash};
+    use up_core::{
+        deliver_copy, deliver_loan, AdmissionPath, CommitRefused, DeliveryError, DrainMark,
+        EncodingId, Exposure, FrameMeta, HandoffRefused, LayoutError, LeaseState, LeaseTable,
+        Loopback, PayloadSizing, ReturnRefused, RouteDirection, RouteHandle, RouteSetup, RxCopy,
+        RxLease, RxPoll, ServiceReport, TransportOrigin, TxReservation, UAttributes,
+        UAttributesRef, UCode, UOwnedTransportCore, UStatusCode, UTransportCore,
+        UZeroCopyTransportCore, WireFormatId,
+    };
+
+    assert_impl!(
+        AdmissionPath, CommitRefused, DeliveryError, ReturnRefused, DrainMark, Exposure, FrameMeta, FrameMeta<8, 300>,
+        HandoffRefused, LeaseState, PayloadSizing, RouteDirection, RouteHandle, RouteSetup, RxCopy,
+        RxLease, RxPoll, ServiceReport, TransportOrigin, TxReservation, WireFormatId
+        => Send + Sync + Debug + PartialEq + Eq
+    );
+    assert_impl!(LeaseTable<4>, Loopback<4, 64> => Send + Sync + Debug);
+    assert_not_impl!(FrameMeta: Clone);
+    assert_not_impl!(FrameMeta<0, 0>: Clone);
+    assert_not_impl!(FrameMeta<8, 300>: Clone);
+    assert_not_impl!(FrameMeta<8, 300>: Copy);
+    assert_impl!(DrainMark, RouteHandle, TransportOrigin, WireFormatId => Hash + Ord);
+    assert_impl!(
+        AdmissionPath, Exposure, LeaseState, PayloadSizing, RouteDirection, RouteSetup => Hash
+    );
+    assert_impl!(DeliveryError, ReturnRefused, CommitRefused, HandoffRefused, UStatusCode => Display + Error);
+    assert_impl!(Exposure => Display);
+
+    assert_small_copy!(AdmissionPath, 64);
+    assert_not_impl!(CommitRefused: Copy);
+    assert_not_impl!(CommitRefused: Clone);
+    assert_not_impl!(ReturnRefused: Copy);
+    assert_not_impl!(ReturnRefused: Clone);
+    assert_not_impl!(DeliveryError: Copy);
+    assert_not_impl!(DeliveryError: Clone);
+    assert_not_impl!(UStatusCode: From<DeliveryError>);
+    assert_not_impl!(UStatusCode: From<ReturnRefused>);
+    assert_small_copy!(DrainMark, 64);
+    assert_small_copy!(Exposure, 64);
+    assert_impl!(LayoutError => Send + Sync + Debug + PartialEq + Eq + Hash + Display + Error);
+    assert_small_copy!(LayoutError, 64);
+    assert_small_copy!(LeaseState, 64);
+    assert_small_copy!(PayloadSizing, 64);
+    assert_small_copy!(RouteDirection, 64);
+    assert_small_copy!(RouteHandle, 64);
+    assert_small_copy!(RouteSetup, 64);
+    assert_small_copy!(RxCopy, 64);
+    assert_small_copy!(ServiceReport, 64);
+    assert_small_copy!(TransportOrigin, 64);
+    assert_small_copy!(WireFormatId, 64);
+    // Large at any capacity, and it may hold a credential.
+    assert_not_impl!(FrameMeta: Copy);
+    assert_not_impl!(FrameMeta<0, 0>: Copy);
+    // Custody: a copy could commit, abort or return a slot twice.
+    assert_not_impl!(TxReservation: Copy);
+    assert_not_impl!(TxReservation: Clone);
+    assert_not_impl!(RxLease: Copy);
+    assert_not_impl!(RxLease: Clone);
+    assert_not_impl!(RxPoll: Clone);
+    assert_not_impl!(HandoffRefused: Clone);
+    assert_not_impl!(LeaseTable<4>: Copy);
+    assert_not_impl!(LeaseTable<4>: Clone);
+    assert_not_impl!(Loopback<4, 64>: Copy);
+    assert_not_impl!(Loopback<4, 64>: Clone);
+    // An error that holds a reservation must not turn into a bare status.
+    assert_not_impl!(UStatusCode: From<HandoffRefused>);
+    assert_not_impl!(UStatusCode: From<CommitRefused>);
+
+    // The default capacities are part of the API, on the traits too.
+    const _: fn(FrameMeta) -> FrameMeta<2048, 128> = |frame| frame;
+    assert_impl!(
+        Loopback<2, 8>, Loopback<2, 8, 2048, 128>
+        => UTransportCore + UOwnedTransportCore + UZeroCopyTransportCore
+    );
+
+    #[test]
+    fn native_layout_diagnostics() {
+        struct Word;
+        impl up_core::UpNativeLayout for Word {
+            const LAYOUT_ID: u32 = 4;
+            const SIZE: usize = 12;
+            const ALIGN: usize = 4;
+            const LITTLE_ENDIAN: bool = true;
+            const GENERATION: u32 = 1;
+            const INITIALIZED: usize = 9;
+        }
+        let validate: fn(usize, usize) -> Result<(), LayoutError> =
+            up_core::validate_layout::<Word>;
+        let admits: fn(usize, usize) -> bool = up_core::layout_admits::<Word>;
+        assert_eq!(validate(12, 4).is_ok(), admits(12, 4));
+        for error in [
+            LayoutError::IncoherentDeclaration,
+            LayoutError::ShortRegion,
+            LayoutError::IncompatibleAlignment,
+        ] {
+            let message = error.to_string();
+            assert!(!message.is_empty());
+            assert_eq!(format!("{error:>64}"), format!("{message:>64}"));
+        }
+    }
+
+    /// Exact signatures. A frame is described and a slot reserved without the
+    /// payload, a view keeps absent apart from empty, and a commit says whether
+    /// it was exposed.
+    #[test]
+    fn signatures_are_exact() {
+        type Bus = Loopback<2, 8, 0>;
+        type Bytes<'a> = Result<Option<&'a [u8]>, UStatusCode>;
+        type Meta<'a> = Result<&'a FrameMeta<0>, UStatusCode>;
+        type Made = Result<FrameMeta<0>, UStatusCode>;
+        use UZeroCopyTransportCore as Core;
+        let _: fn(&FrameMeta<0>) -> Result<(), UStatusCode> = FrameMeta::validate_for_send;
+        let _: fn(&UAttributes<0>, Option<usize>) -> Result<(), UStatusCode> =
+            FrameMeta::check_attributes_len;
+        type Submit<T, E> = fn(&mut Bus, T, &FrameMeta<0>, Option<&[u8]>) -> Result<(), E>;
+        type Prepare = fn(&mut Bus, &FrameMeta<0>, RouteSetup) -> Result<RouteHandle, UStatusCode>;
+        type Receive = fn(
+            &mut Bus,
+            RouteHandle,
+            DrainMark,
+            &mut FrameMeta<0>,
+            &mut [u8],
+        ) -> Result<RxCopy, UStatusCode>;
+        let _: Prepare = Core::prepare_loan_route;
+        let _: Prepare = UOwnedTransportCore::prepare_owned_route;
+        let _: Prepare = UTransportCore::prepare_classic_route;
+        type Deliver = fn(
+            &mut Bus,
+            RouteHandle,
+            DrainMark,
+            &mut FrameMeta<0>,
+            &mut [u8],
+        ) -> Result<RxCopy, DeliveryError>;
+        type Retry =
+            fn(&mut Bus, RxLease, &mut FrameMeta<0>, &mut [u8]) -> Result<RxCopy, DeliveryError>;
+        let _: Deliver = deliver_copy;
+        let _: Retry = deliver_loan;
+        let _: fn(&mut Bus, RxLease) -> Result<(), ReturnRefused> = Core::return_loan;
+        let _: Receive = UOwnedTransportCore::try_receive_owned;
+        let _: Receive = UTransportCore::try_receive_classic;
+        let _: fn(&mut Bus, RouteHandle, Option<usize>) -> Result<TxReservation, UStatusCode> =
+            UOwnedTransportCore::reserve_owned;
+        let _: fn(&mut Bus, TxReservation) -> Result<(), CommitRefused> =
+            UOwnedTransportCore::abort_owned;
+        let _: fn(&mut Bus, TxReservation) -> Result<(), CommitRefused> = Core::abort_loan;
+        let _: fn(&Bus) -> DrainMark = UTransportCore::classic_drain_mark;
+        let _: fn(&Bus) -> DrainMark = UOwnedTransportCore::owned_drain_mark;
+        let _: fn(&Bus) -> DrainMark = Core::loan_drain_mark;
+        let _: Submit<RouteHandle, CommitRefused> = UTransportCore::send;
+        let _: Submit<TxReservation, HandoffRefused> = UOwnedTransportCore::handoff;
+        let _: fn(&UAttributesRef<'_>, Option<usize>, WireFormatId) -> Made = FrameMeta::for_len;
+        let _: fn(&mut Bus, RouteHandle, &FrameMeta<0>) -> Result<TxReservation, UStatusCode> =
+            Core::reserve_loan;
+        let _: fn(&mut Bus, TxReservation, Option<u32>) -> Result<(), CommitRefused> =
+            Core::commit_loan;
+        let _: fn(&mut Bus, RouteHandle, DrainMark) -> Result<RxPoll, UStatusCode> =
+            Core::try_receive_loan;
+        let _: for<'a> fn(&'a Bus, &RxLease) -> Bytes<'a> = Core::view;
+        let _: for<'a> fn(&'a Bus, &RxLease) -> Meta<'a> = Core::lease_meta;
+        let _: fn(&mut Bus, u32) -> Result<ServiceReport, UStatusCode> = Core::service;
+    }
+
+    // Tokens and pre-exposure refusals can be issued, and tables placed, in constants.
+    const ISSUED: TxReservation = TxReservation::issue(TransportOrigin(1), 2, 3, 4);
+    const LOANED: RxLease = RxLease::issue(TransportOrigin(1), 2, 3);
+    const REFUSED_COMMIT: CommitRefused =
+        CommitRefused::not_exposed(UStatusCode::from_code(UCode::Ok));
+    const REFUSED_HANDOFF: HandoffRefused = HandoffRefused::not_exposed(
+        UStatusCode::from_code(UCode::Unavailable),
+        Some(TxReservation::issue(TransportOrigin(1), 2, 3, 4)),
+    );
+    static TABLE: LeaseTable<2> = LeaseTable::new(TransportOrigin(1));
+
+    #[test]
+    fn issued_tokens_carry_every_field() {
+        assert_eq!(ISSUED.origin(), LOANED.origin());
+        assert_eq!((ISSUED.slot(), LOANED.slot()), (2, 2));
+        assert_eq!((ISSUED.generation(), LOANED.generation()), (3, 3));
+        assert_eq!(ISSUED.capacity(), 4);
+        assert_ne!(ISSUED, TxReservation::issue(TransportOrigin(9), 2, 3, 4));
+        assert_ne!(LOANED, RxLease::issue(TransportOrigin(9), 2, 3));
+        assert_eq!(REFUSED_COMMIT.status(), UCode::Internal.into());
+        assert_eq!(REFUSED_COMMIT.exposure(), Exposure::NotExposed);
+        assert_eq!(REFUSED_HANDOFF.status(), UCode::Unavailable.into());
+        assert_eq!(REFUSED_HANDOFF.exposure(), Exposure::NotExposed);
+        assert_eq!(
+            REFUSED_HANDOFF.into_reservation(),
+            Some(TxReservation::issue(TransportOrigin(1), 2, 3, 4))
+        );
+        assert_eq!(TABLE.free_slots(), 2);
+        assert!(size_of::<RxPoll>() <= 24 && size_of::<HandoffRefused>() <= 32);
+        assert!(size_of::<DeliveryError>() <= 40 && size_of::<CommitRefused>() <= 40);
+    }
+
+    /// A loopback that holds one frame with this token and payload, in each
+    /// custody state, and every value that lends or describes it.
+    fn renderings(token: &[u8], payload: &[u8]) -> Result<Vec<String>, Box<dyn Error>> {
+        let reply: up_core::UUri = "/BB/1/1/0".parse()?;
+        let method: up_core::UUri = "/AA/1/1/7".parse()?;
+        let id = up_core::UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
+        let mut header = UAttributesRef::request(
+            id,
+            up_core::ReplyAddress::new(&reply)?,
+            up_core::MethodAddress::new(&method)?,
+            1000,
+        )?;
+        header.encoding = Some(EncodingId(1));
+        header.token = Some(token);
+        header.validate(true)?;
+
+        let frame = FrameMeta::<64>::describe(&header, Some(payload), WireFormatId(1))?;
+        let mut bus = Loopback::<2, 64, 64>::new(TransportOrigin(1));
+        let (path, both) = (
+            AdmissionPath::DirectTrustedSealed,
+            RouteDirection::Bidirectional,
+        );
+        let setup = RouteSetup::new(path, both, 8, 64)?;
+        let route = UZeroCopyTransportCore::prepare_loan_route(&mut bus, &frame, setup)?;
+        let mut shown = Vec::new();
+        let mut show =
+            |value: &dyn Debug| shown.extend([format!("{value:?}"), format!("{value:#?}")]);
+        let tx = UZeroCopyTransportCore::reserve_loan(&mut bus, route, &frame)?;
+        bus.slot_mut(&tx)?.copy_from_slice(payload);
+        show(&bus);
+        UZeroCopyTransportCore::commit_loan(&mut bus, tx, Some(u32::try_from(payload.len())?))?;
+        show(&bus);
+        let mark = UZeroCopyTransportCore::loan_drain_mark(&bus);
+        let RxPoll::Frame(rx) = UZeroCopyTransportCore::try_receive_loan(&mut bus, route, mark)?
+        else {
+            return Err("no frame".into());
+        };
+        show(&bus);
+        show(&frame);
+        show(&bus.lease_meta(&rx)?);
+        Ok(shown)
+    }
+
+    #[test]
+    fn debug_shows_neither_tokens_nor_payloads() -> Result<(), Box<dyn Error>> {
+        let first = renderings(b"hunter2-secret-a", b"private-payload!")?;
+        assert_eq!(first, renderings(b"short", b"private-payload!")?);
+        assert_eq!(first, renderings(b"", b"private-payload!")?);
+        assert!(first == renderings(b"QWxhZGRpbjpvcGVu", b"\x00\xff0123456789abcd")?);
+        for text in &first {
+            for part in [
+                "hunter2", "private", "104, 117", "112, 114", "0x70", "68, 75",
+            ] {
+                assert!(!text.contains(part), "{part}");
+            }
+            assert!(text.contains("<redacted>"));
+        }
+        assert!(first.iter().any(|text| text.contains("<64 bytes>")));
+        Ok(())
+    }
+
+    #[test]
+    fn refusals_display_text_and_honour_padding() -> Result<(), Box<dyn Error>> {
+        for status in [
+            UStatusCode::from(UCode::FailedPrecondition),
+            UStatusCode::from_raw(i32::MIN),
+        ] {
+            for (error, prefix) in [
+                (DeliveryError::Poll(status), "poll failed"),
+                (DeliveryError::Retained(status, LOANED), "loan retained"),
+                (
+                    DeliveryError::Return(ReturnRefused::consumed(status)),
+                    "frame copied, return failed",
+                ),
+            ] {
+                let text = format!("{prefix}: {status}");
+                assert_eq!(error.to_string(), text);
+                assert_eq!(format!("{error:>130}"), format!("{text:>130}"));
+                match error {
+                    DeliveryError::Retained(_, loan) => assert_eq!(loan, LOANED),
+                    DeliveryError::Return(failure) => assert_eq!(failure.into_loan(), None),
+                    DeliveryError::Poll(code) => assert_eq!(code, status),
+                }
+            }
+        }
+        let mut texts = Vec::new();
+        for exposure in [Exposure::NotExposed, Exposure::Uncertain] {
+            for status in [
+                UStatusCode::from(UCode::FailedPrecondition),
+                UStatusCode::from_raw(i32::MIN),
+            ] {
+                let commit = CommitRefused::new(status, exposure).ok_or("commit")?;
+                let spent = HandoffRefused::new(status, exposure, None).map_err(|_| "spent")?;
+                let kept = HandoffRefused::new(status, exposure, Some(ISSUED));
+                let mut errors = vec![&commit as &dyn Error, &spent];
+                match &kept {
+                    Ok(error) => errors.push(error),
+                    Err(ticket) => {
+                        assert_eq!(exposure, Exposure::Uncertain);
+                        assert_eq!(*ticket, Some(ISSUED));
+                    }
+                }
+                for error in errors {
+                    let text = error.to_string();
+                    assert_eq!(format!("{error:>130}"), format!("{text:>130}"));
+                    texts.push(text);
+                }
+            }
+        }
+        assert_eq!(
+            texts.first().map(String::as_str),
+            Some("commit refused with FAILED_PRECONDITION: no receiver has seen the frame")
+        );
+        let count = texts.len();
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), count);
+        assert_eq!(
+            format!("{:>10}", UStatusCode::from(UCode::Ok)),
+            "        OK"
+        );
+        assert_eq!(UStatusCode::from_raw(-7).to_string(), "status -7");
+        Ok(())
+    }
+
+    #[test]
+    fn equality_and_hash_agree() {
+        let handle = |o, i, g| RouteHandle::new(TransportOrigin(o), i, g);
+        let handles = [
+            handle(1, 2, 3),
+            handle(1, 2, 4),
+            handle(1, 3, 3),
+            handle(2, 2, 3),
+        ];
+        for (i, a) in handles.iter().enumerate() {
+            for (j, b) in handles.iter().enumerate() {
+                assert_eq!((a == b, a.cmp(b)), (i == j, i.cmp(&j)));
+                assert_eq!(a == b, hash_of(a) == hash_of(b));
+            }
+        }
+        assert_eq!(hash_of(&LeaseState::Free), hash_of(&LeaseState::Free));
+        assert_ne!(hash_of(&LeaseState::Free), hash_of(&LeaseState::Ready));
+        assert_eq!(hash_of(&WireFormatId(7)), hash_of(&WireFormatId(7)));
+        assert!(size_of::<UAttributes>() > 2048 && size_of::<FrameMeta>() > 2048);
+    }
+}

@@ -63,7 +63,7 @@ pub struct UAttributes<
     encoding: Option<EncodingId>,
 }
 
-fn copy_uuri(address: Option<&UUri>) -> Option<UUri> {
+pub(crate) fn copy_uuri(address: Option<&UUri>) -> Option<UUri> {
     match address {
         Some(address) => Some(address.clone()),
         None => None,
@@ -109,6 +109,32 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
             traceparent,
             encoding: view.encoding,
         })
+    }
+
+    /// Same-capacity storage for a transport slot. Every inline byte comes
+    /// from the original bounded buffer, including its zeroed unused tail.
+    #[inline(always)]
+    pub(crate) fn snapshot(&self) -> Self {
+        Self {
+            kind: self.kind,
+            id: self.id,
+            source: copy_uuri(self.source()),
+            sink: copy_uuri(self.sink()),
+            priority: self.priority,
+            ttl: self.ttl,
+            permission_level: self.permission_level,
+            token: match &self.token {
+                Some(t) => Some(t.snapshot()),
+                None => None,
+            },
+            request_id: self.request_id,
+            commstatus: self.commstatus,
+            traceparent: match &self.traceparent {
+                Some(t) => Some(t.clone()),
+                None => None,
+            },
+            encoding: self.encoding,
+        }
     }
 
     /// Borrow as the header that was copied.

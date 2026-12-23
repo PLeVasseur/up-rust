@@ -1,0 +1,5 @@
+--- a/src/loopback.rs
++++ b/src/loopback.rs
+@@ -635 +635 @@
+-            metadata.validate_for_send()
++            Ok(())

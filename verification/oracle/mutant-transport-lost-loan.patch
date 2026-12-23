@@ -1,0 +1,7 @@
+--- a/src/transport.rs
++++ b/src/transport.rs
+@@ -809,3 +809,3 @@
+     ) {
+-        Err(status) => Err(DeliveryError::Retained(status, loan)),
++        Err(status) => { let _ = port.return_loan(loan); Err(DeliveryError::Poll(status)) },
+         Ok(copied) => match port.return_loan(loan) {

@@ -1,0 +1,7 @@
+--- a/src/transport.rs
++++ b/src/transport.rs
+@@ -220,3 +220,3 @@
+         if let Exposure::Uncertain = exposure {
+-            if reservation.is_some() {
++            if false {
+                 return Err(reservation);

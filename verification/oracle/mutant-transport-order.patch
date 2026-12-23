@@ -1,0 +1,5 @@
+--- a/src/lease.rs
++++ b/src/lease.rs
+@@ -560 +560 @@
+-                if sequence < best {
++                if best == NONE_READY {

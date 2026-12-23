@@ -59,8 +59,10 @@ mod validate;
 
 pub use encoding::{EncodingClass, EncodingId};
 pub use endpoint::{EndpointError, MethodAddress, ReplyAddress, TopicAddress};
+pub(crate) use header::same_uuri;
 pub use header::{UAttributesRef, UMessage};
 pub use kind::{UMessageType, UPriority};
+pub(crate) use owned::copy_uuri;
 pub use owned::UAttributes;
 pub use send::{SendDecision, SendOutcomes, SendRefusal};
 pub use text::TokenBuf;

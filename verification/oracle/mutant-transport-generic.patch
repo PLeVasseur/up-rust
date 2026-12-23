@@ -1,0 +1,9 @@
+--- a/src/transport.rs
++++ b/src/transport.rs
+@@ -725,6 +725,2 @@
+     }
+-    match metadata.validate_for_send() {
+-        Ok(()) => {}
+-        Err(code) => return Err(CommitRefused::not_exposed(code)),
+-    }
+     let reservation = match port.reserve_loan(route, metadata) {

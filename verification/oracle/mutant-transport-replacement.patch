@@ -1,0 +1,4 @@
+--- a/src/loopback.rs
++++ b/src/loopback.rs
+@@ -601,0 +602 @@
++            Some(Some(_)) => return Ok(()),

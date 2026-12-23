@@ -1,0 +1,7 @@
+--- a/src/frame.rs
++++ b/src/frame.rs
+@@ -376,3 +376,3 @@
+                 PayloadSizing::Bounded => len <= most,
+-                PayloadSizing::Fixed => len == most,
++                PayloadSizing::Fixed => len <= most,
+             },

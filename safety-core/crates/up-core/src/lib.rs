@@ -23,6 +23,16 @@
 //!   owned ([`UAttributes`]), its fail-closed validation with the reason for a
 //!   refusal ([`UAttributesValidationError`]), and checked submission of a
 //!   [`UMessage`] ([`SendDecision`]).
+//! * [`frame`]: [`FrameMeta`], the metadata of one frame, and the routes that
+//!   frames travel on ([`RouteSetup`], [`RouteHandle`]).
+//! * [`transport`]: the synchronous transport cores [`UTransportCore`],
+//!   [`UOwnedTransportCore`] and [`UZeroCopyTransportCore`], which other crates
+//!   can implement, and helpers that work on every zero-copy transport.
+//! * [`lease`]: the tokens of a slot ([`TxReservation`], [`RxLease`]) and a
+//!   table that tracks them ([`LeaseTable`]).
+//! * [`wire`]: the traits of a wire format ([`USerializedWire`],
+//!   [`UNativeWire`]). No format is defined here.
+//! * [`loopback`]: [`Loopback`], an in-process transport without a heap.
 //!
 //! Charon and Aeneas extract the core operations for Lean 4. The inventory
 //! in `proofs/coverage.json` distinguishes refinements of the pinned
@@ -67,10 +77,15 @@
 #![cfg_attr(not(charon), deny(missing_debug_implementations))]
 
 pub mod attributes;
+pub mod frame;
 pub mod hex;
+pub mod lease;
+pub mod loopback;
 pub mod status;
+pub mod transport;
 pub mod uri;
 pub mod uuid;
+pub mod wire;
 
 pub use attributes::{
     EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, SendDecision,
@@ -78,7 +93,22 @@ pub use attributes::{
     UAttributes, UAttributesError, UAttributesRef, UAttributesValidationError, UMessage,
     UMessageType, UPriority,
 };
+pub use frame::{
+    AdmissionPath, DrainMark, FrameMeta, PayloadSizing, RouteDirection, RouteHandle, RouteSetup,
+    TransportOrigin, WireFormatId,
+};
 pub use hex::HexError;
+pub use lease::{LeaseState, LeaseTable, RxLease, TxReservation};
+pub use loopback::Loopback;
 pub use status::{RefusalCode, UCode, UStatus, UStatusCode};
+pub use transport::{
+    deliver_copy, deliver_loan, publish_copy, write_at, CommitRefused, DeliveryError, Exposure,
+    HandoffRefused, ReturnRefused, RxCopy, RxPoll, ServiceReport, UOwnedTransportCore,
+    UTransportCore, UZeroCopyTransportCore,
+};
 pub use uri::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 pub use uuid::{UuidError, UuidIssuer, UuidV7State, UUID};
+pub use wire::{
+    encode_checked, inspect_checked, layout_admits, validate_layout, write_checked, LayoutError,
+    UNativeWire, USerializedWire, UpNativeLayout,
+};

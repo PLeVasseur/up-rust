@@ -64,10 +64,12 @@ def attributes.encoding.EncodingId.Insts.CoreCmpPartialEqEncodingId.eq
 /-- Trait implementation: [up_core::attributes::encoding::{impl core::cmp::PartialEq<up_core::attributes::encoding::EncodingId> for up_core::attributes::encoding::EncodingId}]
     Source: 'crates/up-core/src/attributes/encoding.rs', lines 13:0-17:1 -/
 @[reducible]
-def attributes.encoding.EncodingId.Insts.CoreCmpPartialEqEncodingId :
+impl_def attributes.encoding.EncodingId.Insts.CoreCmpPartialEqEncodingId :
   core.cmp.PartialEq attributes.encoding.EncodingId
   attributes.encoding.EncodingId := {
   eq := attributes.encoding.EncodingId.Insts.CoreCmpPartialEqEncodingId.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    attributes.encoding.EncodingId.Insts.CoreCmpPartialEqEncodingId
 }
 
 /-- Trait implementation: [up_core::attributes::encoding::{impl core::cmp::Eq for up_core::attributes::encoding::EncodingId}]
@@ -2629,11 +2631,13 @@ def attributes.header.UAttributesRef.Insts.CoreCmpPartialEqUAttributesRef.eq
 /-- Trait implementation: [up_core::attributes::header::{impl core::cmp::PartialEq<up_core::attributes::header::UAttributesRef<'_0>> for up_core::attributes::header::UAttributesRef<'_0>}]
     Source: 'crates/up-core/src/attributes/header.rs', lines 143:0-158:1 -/
 @[reducible]
-def attributes.header.UAttributesRef.Insts.CoreCmpPartialEqUAttributesRef :
-  core.cmp.PartialEq attributes.header.UAttributesRef
+impl_def attributes.header.UAttributesRef.Insts.CoreCmpPartialEqUAttributesRef
+  : core.cmp.PartialEq attributes.header.UAttributesRef
   attributes.header.UAttributesRef := {
   eq :=
     attributes.header.UAttributesRef.Insts.CoreCmpPartialEqUAttributesRef.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    attributes.header.UAttributesRef.Insts.CoreCmpPartialEqUAttributesRef
 }
 
 /-- Trait implementation: [up_core::attributes::header::{impl core::cmp::Eq for up_core::attributes::header::UAttributesRef<'_0>}]
@@ -2697,9 +2701,11 @@ def attributes.header.UMessage.Insts.CoreCmpPartialEqUMessage.eq
 /-- Trait implementation: [up_core::attributes::header::{impl core::cmp::PartialEq<up_core::attributes::header::UMessage<'_0>> for up_core::attributes::header::UMessage<'_0>}]
     Source: 'crates/up-core/src/attributes/header.rs', lines 194:0-198:1 -/
 @[reducible]
-def attributes.header.UMessage.Insts.CoreCmpPartialEqUMessage :
+impl_def attributes.header.UMessage.Insts.CoreCmpPartialEqUMessage :
   core.cmp.PartialEq attributes.header.UMessage attributes.header.UMessage := {
   eq := attributes.header.UMessage.Insts.CoreCmpPartialEqUMessage.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    attributes.header.UMessage.Insts.CoreCmpPartialEqUMessage
 }
 
 /-- Trait implementation: [up_core::attributes::header::{impl core::cmp::Eq for up_core::attributes::header::UMessage<'_0>}]
@@ -2738,10 +2744,12 @@ def attributes.kind.UMessageType.Insts.CoreMarkerCopy : core.marker.Copy
 /-- Trait implementation: [up_core::attributes::kind::{impl core::cmp::PartialEq<up_core::attributes::kind::UMessageType> for up_core::attributes::kind::UMessageType}]
     Source: 'crates/up-core/src/attributes/kind.rs', lines 23:0-27:1 -/
 @[reducible]
-def attributes.kind.UMessageType.Insts.CoreCmpPartialEqUMessageType :
+impl_def attributes.kind.UMessageType.Insts.CoreCmpPartialEqUMessageType :
   core.cmp.PartialEq attributes.kind.UMessageType attributes.kind.UMessageType
   := {
   eq := attributes.kind.UMessageType.Insts.CoreCmpPartialEqUMessageType.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    attributes.kind.UMessageType.Insts.CoreCmpPartialEqUMessageType
 }
 
 /-- Trait implementation: [up_core::attributes::kind::{impl core::cmp::Eq for up_core::attributes::kind::UMessageType}]
@@ -2822,9 +2830,11 @@ def attributes.kind.UPriority.Insts.CoreCmpPartialEqUPriority.eq
 /-- Trait implementation: [up_core::attributes::kind::{impl core::cmp::PartialEq<up_core::attributes::kind::UPriority> for up_core::attributes::kind::UPriority}]
     Source: 'crates/up-core/src/attributes/kind.rs', lines 123:0-127:1 -/
 @[reducible]
-def attributes.kind.UPriority.Insts.CoreCmpPartialEqUPriority :
+impl_def attributes.kind.UPriority.Insts.CoreCmpPartialEqUPriority :
   core.cmp.PartialEq attributes.kind.UPriority attributes.kind.UPriority := {
   eq := attributes.kind.UPriority.Insts.CoreCmpPartialEqUPriority.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    attributes.kind.UPriority.Insts.CoreCmpPartialEqUPriority
 }
 
 /-- Trait implementation: [up_core::attributes::kind::{impl core::cmp::Eq for up_core::attributes::kind::UPriority}]
@@ -2925,19 +2935,19 @@ def attributes.kind.UPriority.impl.effective_i32
   else ok raw
 
 /-- [up_core::attributes::DEFAULT_TOKEN_CAPACITY]
-    Source: 'crates/up-core/src/attributes/mod.rs', lines 72:0-72:47
+    Source: 'crates/up-core/src/attributes/mod.rs', lines 74:0-74:47
     Visibility: public -/
 @[global_simps, irreducible]
 def attributes.DEFAULT_TOKEN_CAPACITY : Std.Usize := 2048#usize
 
 /-- [up_core::attributes::DEFAULT_TRACEPARENT_CAPACITY]
-    Source: 'crates/up-core/src/attributes/mod.rs', lines 76:0-76:52
+    Source: 'crates/up-core/src/attributes/mod.rs', lines 78:0-78:52
     Visibility: public -/
 @[global_simps, irreducible]
 def attributes.DEFAULT_TRACEPARENT_CAPACITY : Std.Usize := 128#usize
 
 /-- [up_core::attributes::{impl core::clone::Clone for up_core::attributes::UAttributesError}::clone]:
-    Source: 'crates/up-core/src/attributes/mod.rs', lines 80:15-80:20
+    Source: 'crates/up-core/src/attributes/mod.rs', lines 82:15-82:20
     Visibility: public -/
 def attributes.UAttributesError.Insts.CoreCloneClone.clone
   (self : attributes.UAttributesError) :
@@ -2946,7 +2956,7 @@ def attributes.UAttributesError.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [up_core::attributes::{impl core::clone::Clone for up_core::attributes::UAttributesError}]
-    Source: 'crates/up-core/src/attributes/mod.rs', lines 80:15-80:20 -/
+    Source: 'crates/up-core/src/attributes/mod.rs', lines 82:15-82:20 -/
 @[reducible]
 def attributes.UAttributesError.Insts.CoreCloneClone : core.clone.Clone
   attributes.UAttributesError := {
@@ -2954,7 +2964,7 @@ def attributes.UAttributesError.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::attributes::{impl core::marker::Copy for up_core::attributes::UAttributesError}]
-    Source: 'crates/up-core/src/attributes/mod.rs', lines 80:9-80:13 -/
+    Source: 'crates/up-core/src/attributes/mod.rs', lines 82:9-82:13 -/
 @[reducible]
 def attributes.UAttributesError.Insts.CoreMarkerCopy : core.marker.Copy
   attributes.UAttributesError := {
@@ -3193,6 +3203,89 @@ def attributes.owned.UAttributes.impl.from_ref
         | core.result.Result.Err error => ok (core.result.Result.Err error)
     | core.result.Result.Err error => ok (core.result.Result.Err error)
 
+/-- [up_core::attributes::text::{impl core::clone::Clone for up_core::attributes::text::BoundedText<N>}::clone]:
+    Source: 'crates/up-core/src/attributes/text.rs', lines 31:9-31:14
+    Visibility: public -/
+def attributes.text.BoundedText.Insts.CoreCloneClone.clone
+  {N : Std.Usize} (self : attributes.text.BoundedText N) :
+  Result (attributes.text.BoundedText N)
+  := do
+  let i ← lift (core.clone.impls.CloneUsize.clone self.length)
+  let a ← core.array.CloneArray.clone core.clone.CloneU8 self.bytes
+  ok { length := i, bytes := a }
+
+/-- [up_core::attributes::trace::{impl core::clone::Clone for up_core::attributes::trace::TraceParent<N>}::clone]:
+    Source: 'crates/up-core/src/attributes/trace.rs', lines 23:9-23:14
+    Visibility: public -/
+def attributes.trace.TraceParent.Insts.CoreCloneClone.clone
+  {N : Std.Usize} (self : attributes.trace.TraceParent N) :
+  Result (attributes.trace.TraceParent N)
+  := do
+  let bt ← attributes.text.BoundedText.Insts.CoreCloneClone.clone self.text
+  ok { text := bt }
+
+/-- [up_core::attributes::text::{up_core::attributes::text::TokenBuf<N>}::snapshot]:
+    Source: 'crates/up-core/src/attributes/text.rs', lines 125:4-129:5 -/
+def attributes.text.TokenBuf.impl.snapshot
+  {N : Std.Usize} (self : attributes.text.TokenBuf N) :
+  Result (attributes.text.TokenBuf N)
+  := do
+  let bt ← attributes.text.BoundedText.Insts.CoreCloneClone.clone self.text
+  ok { text := bt }
+
+/-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::sink]:
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 182:4-187:5
+    Visibility: public -/
+def attributes.owned.UAttributes.impl.sink
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : attributes.owned.UAttributes TOKEN_CAP TRACE_CAP) :
+  Result (Option uri.UUri)
+  := do
+  match self.sink with
+  | none => ok none
+  | some _ => ok self.sink
+
+/-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::source]:
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 173:4-178:5
+    Visibility: public -/
+def attributes.owned.UAttributes.impl.source
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : attributes.owned.UAttributes TOKEN_CAP TRACE_CAP) :
+  Result (Option uri.UUri)
+  := do
+  match self.source with
+  | none => ok none
+  | some _ => ok self.source
+
+/-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::snapshot]:
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 117:4-138:5 -/
+def attributes.owned.UAttributes.impl.snapshot
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : attributes.owned.UAttributes TOKEN_CAP TRACE_CAP) :
+  Result (attributes.owned.UAttributes TOKEN_CAP TRACE_CAP)
+  := do
+  let o ← attributes.owned.UAttributes.impl.source self
+  let o1 ← attributes.owned.copy_uuri o
+  let o2 ← attributes.owned.UAttributes.impl.sink self
+  let o3 ← attributes.owned.copy_uuri o2
+  let o4 ←
+    match self.token with
+    | none => ok none
+    | some t =>
+      do
+      let tb ← attributes.text.TokenBuf.impl.snapshot t
+      ok (some tb)
+  match self.traceparent with
+  | none => ok { self with source := o1, sink := o3, token := o4 }
+  | some t =>
+    let tp ← attributes.trace.TraceParent.Insts.CoreCloneClone.clone t
+    ok
+      {
+        self
+          with
+          source := o1, sink := o3, token := o4, traceparent := (some tp)
+      }
+
 /-- [up_core::attributes::text::{up_core::attributes::text::BoundedText<N>}::as_bytes]:
     Source: 'crates/up-core/src/attributes/text.rs', lines 67:4-73:5 -/
 def attributes.text.BoundedText.impl.as_bytes
@@ -3217,7 +3310,7 @@ def attributes.trace.TraceParent.impl.as_bytes
   attributes.text.BoundedText.impl.as_bytes self.text
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::traceparent]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 204:4-209:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 230:4-235:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.traceparent
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3231,7 +3324,7 @@ def attributes.owned.UAttributes.impl.traceparent
     ok (some s)
 
 /-- [up_core::attributes::text::{up_core::attributes::text::TokenBuf<N>}::as_bytes]:
-    Source: 'crates/up-core/src/attributes/text.rs', lines 125:4-127:5
+    Source: 'crates/up-core/src/attributes/text.rs', lines 133:4-135:5
     Visibility: public -/
 def attributes.text.TokenBuf.impl.as_bytes
   {N : Std.Usize} (self : attributes.text.TokenBuf N) :
@@ -3240,7 +3333,7 @@ def attributes.text.TokenBuf.impl.as_bytes
   attributes.text.BoundedText.impl.as_bytes self.text
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::token]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 183:4-188:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 209:4-214:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.token
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3253,32 +3346,8 @@ def attributes.owned.UAttributes.impl.token
     let s ← attributes.text.TokenBuf.impl.as_bytes text
     ok (some s)
 
-/-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::sink]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 156:4-161:5
-    Visibility: public -/
-def attributes.owned.UAttributes.impl.sink
-  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
-  (self : attributes.owned.UAttributes TOKEN_CAP TRACE_CAP) :
-  Result (Option uri.UUri)
-  := do
-  match self.sink with
-  | none => ok none
-  | some _ => ok self.sink
-
-/-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::source]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 147:4-152:5
-    Visibility: public -/
-def attributes.owned.UAttributes.impl.source
-  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
-  (self : attributes.owned.UAttributes TOKEN_CAP TRACE_CAP) :
-  Result (Option uri.UUri)
-  := do
-  match self.source with
-  | none => ok none
-  | some _ => ok self.source
-
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::as_attributes_ref]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 116:4-131:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 142:4-157:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.as_attributes_ref
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3306,7 +3375,7 @@ def attributes.owned.UAttributes.impl.as_attributes_ref
     }
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::kind]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 135:4-137:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 161:4-163:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.kind
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3316,7 +3385,7 @@ def attributes.owned.UAttributes.impl.kind
   ok self.kind
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::id]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 141:4-143:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 167:4-169:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.id
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3326,7 +3395,7 @@ def attributes.owned.UAttributes.impl.id
   ok self.id
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::priority]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 165:4-167:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 191:4-193:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.priority
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3336,7 +3405,7 @@ def attributes.owned.UAttributes.impl.priority
   ok self.priority
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::ttl]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 171:4-173:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 197:4-199:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.ttl
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3346,7 +3415,7 @@ def attributes.owned.UAttributes.impl.ttl
   ok self.ttl
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::permission_level]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 177:4-179:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 203:4-205:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.permission_level
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3356,7 +3425,7 @@ def attributes.owned.UAttributes.impl.permission_level
   ok self.permission_level
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::request_id]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 192:4-194:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 218:4-220:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.request_id
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3366,7 +3435,7 @@ def attributes.owned.UAttributes.impl.request_id
   ok self.request_id
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::commstatus]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 198:4-200:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 224:4-226:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.commstatus
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3376,7 +3445,7 @@ def attributes.owned.UAttributes.impl.commstatus
   ok self.commstatus
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::encoding]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 213:4-215:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 239:4-241:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.encoding
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3401,7 +3470,7 @@ def attributes.validate.UAttributesRef.impl.is_valid_with
   | core.result.Result.Err _ => ok false
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::is_valid_with]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 219:4-221:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 245:4-247:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.is_valid_with
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3423,7 +3492,7 @@ def attributes.validate.UAttributesRef.impl.is_valid
     attributes.trace.TraceRules.KnownPrefix has_payload
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::is_valid]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 225:4-227:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 251:4-253:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.is_valid
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3435,7 +3504,7 @@ def attributes.owned.UAttributes.impl.is_valid
   attributes.validate.UAttributesRef.impl.is_valid ur has_payload
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::validate_with]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 234:4-240:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 260:4-266:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.validate_with
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3448,7 +3517,7 @@ def attributes.owned.UAttributes.impl.validate_with
   attributes.validate.UAttributesRef.impl.validate_with ur rules has_payload
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::validate]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 247:4-249:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 273:4-275:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.validate
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3461,7 +3530,7 @@ def attributes.owned.UAttributes.impl.validate
   attributes.validate.UAttributesRef.impl.validate ur has_payload
 
 /-- [up_core::attributes::owned::{impl core::cmp::PartialEq<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>> for up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::eq]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 257:4-270:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 283:4-296:5
     Visibility: public -/
 def attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes.eq
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3531,17 +3600,20 @@ def attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes.eq
   else ok false
 
 /-- Trait implementation: [up_core::attributes::owned::{impl core::cmp::PartialEq<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>> for up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}]
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 254:0-271:1 -/
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 280:0-297:1 -/
 @[reducible]
-def attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes (TOKEN_CAP :
-  Std.Usize) (TRACE_CAP : Std.Usize) : core.cmp.PartialEq
+impl_def attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes
+  (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) : core.cmp.PartialEq
   (attributes.owned.UAttributes TOKEN_CAP TRACE_CAP)
   (attributes.owned.UAttributes TOKEN_CAP TRACE_CAP) := {
   eq := attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    (attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes TOKEN_CAP
+    TRACE_CAP)
 }
 
 /-- Trait implementation: [up_core::attributes::owned::{impl core::cmp::Eq for up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}]
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 273:0-273:96 -/
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 299:0-299:96 -/
 @[reducible]
 def attributes.owned.UAttributes.Insts.CoreCmpEq (TOKEN_CAP : Std.Usize)
   (TRACE_CAP : Std.Usize) : core.cmp.Eq (attributes.owned.UAttributes TOKEN_CAP
@@ -3719,17 +3791,6 @@ def attributes.send.SendDecision.impl.decide
   attributes.send.SendDecision.impl.decide_with
     attributes.trace.TraceRules.KnownPrefix message outcomes
 
-/-- [up_core::attributes::text::{impl core::clone::Clone for up_core::attributes::text::BoundedText<N>}::clone]:
-    Source: 'crates/up-core/src/attributes/text.rs', lines 31:9-31:14
-    Visibility: public -/
-def attributes.text.BoundedText.Insts.CoreCloneClone.clone
-  {N : Std.Usize} (self : attributes.text.BoundedText N) :
-  Result (attributes.text.BoundedText N)
-  := do
-  let i ← lift (core.clone.impls.CloneUsize.clone self.length)
-  let a ← core.array.CloneArray.clone core.clone.CloneU8 self.bytes
-  ok { length := i, bytes := a }
-
 /-- Trait implementation: [up_core::attributes::text::{impl core::clone::Clone for up_core::attributes::text::BoundedText<N>}]
     Source: 'crates/up-core/src/attributes/text.rs', lines 31:9-31:14 -/
 @[reducible]
@@ -3747,14 +3808,14 @@ def attributes.text.BoundedText.impl.len
   ok self.length
 
 /-- [up_core::attributes::text::{up_core::attributes::text::TokenBuf<N>}::len]:
-    Source: 'crates/up-core/src/attributes/text.rs', lines 131:4-133:5
+    Source: 'crates/up-core/src/attributes/text.rs', lines 139:4-141:5
     Visibility: public -/
 def attributes.text.TokenBuf.impl.len
   {N : Std.Usize} (self : attributes.text.TokenBuf N) : Result Std.Usize := do
   attributes.text.BoundedText.impl.len self.text
 
 /-- [up_core::attributes::text::{up_core::attributes::text::TokenBuf<N>}::is_empty]:
-    Source: 'crates/up-core/src/attributes/text.rs', lines 137:4-139:5
+    Source: 'crates/up-core/src/attributes/text.rs', lines 145:4-147:5
     Visibility: public -/
 def attributes.text.TokenBuf.impl.is_empty
   {N : Std.Usize} (self : attributes.text.TokenBuf N) : Result Bool := do
@@ -3762,14 +3823,14 @@ def attributes.text.TokenBuf.impl.is_empty
   ok (i = 0#usize)
 
 /-- [up_core::attributes::text::{up_core::attributes::text::TokenBuf<N>}::capacity]:
-    Source: 'crates/up-core/src/attributes/text.rs', lines 143:4-145:5
+    Source: 'crates/up-core/src/attributes/text.rs', lines 151:4-153:5
     Visibility: public -/
 def attributes.text.TokenBuf.impl.capacity
   {N : Std.Usize} (self : attributes.text.TokenBuf N) : Result Std.Usize := do
   ok N
 
 /-- [up_core::attributes::text::{impl core::cmp::PartialEq<up_core::attributes::text::TokenBuf<N>> for up_core::attributes::text::TokenBuf<N>}::eq]:
-    Source: 'crates/up-core/src/attributes/text.rs', lines 151:4-153:5
+    Source: 'crates/up-core/src/attributes/text.rs', lines 159:4-161:5
     Visibility: public -/
 def attributes.text.TokenBuf.Insts.CoreCmpPartialEqTokenBuf.eq
   {N : Std.Usize} (self : attributes.text.TokenBuf N)
@@ -3781,31 +3842,23 @@ def attributes.text.TokenBuf.Insts.CoreCmpPartialEqTokenBuf.eq
   attributes.text.bytes_equal s s1
 
 /-- Trait implementation: [up_core::attributes::text::{impl core::cmp::PartialEq<up_core::attributes::text::TokenBuf<N>> for up_core::attributes::text::TokenBuf<N>}]
-    Source: 'crates/up-core/src/attributes/text.rs', lines 150:0-154:1 -/
+    Source: 'crates/up-core/src/attributes/text.rs', lines 158:0-162:1 -/
 @[reducible]
-def attributes.text.TokenBuf.Insts.CoreCmpPartialEqTokenBuf (N : Std.Usize) :
-  core.cmp.PartialEq (attributes.text.TokenBuf N) (attributes.text.TokenBuf N)
-  := {
+impl_def attributes.text.TokenBuf.Insts.CoreCmpPartialEqTokenBuf (N :
+  Std.Usize) : core.cmp.PartialEq (attributes.text.TokenBuf N)
+  (attributes.text.TokenBuf N) := {
   eq := attributes.text.TokenBuf.Insts.CoreCmpPartialEqTokenBuf.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    (attributes.text.TokenBuf.Insts.CoreCmpPartialEqTokenBuf N)
 }
 
 /-- Trait implementation: [up_core::attributes::text::{impl core::cmp::Eq for up_core::attributes::text::TokenBuf<N>}]
-    Source: 'crates/up-core/src/attributes/text.rs', lines 156:0-156:42 -/
+    Source: 'crates/up-core/src/attributes/text.rs', lines 164:0-164:42 -/
 @[reducible]
 def attributes.text.TokenBuf.Insts.CoreCmpEq (N : Std.Usize) : core.cmp.Eq
   (attributes.text.TokenBuf N) := {
   partialEqInst := attributes.text.TokenBuf.Insts.CoreCmpPartialEqTokenBuf N
 }
-
-/-- [up_core::attributes::trace::{impl core::clone::Clone for up_core::attributes::trace::TraceParent<N>}::clone]:
-    Source: 'crates/up-core/src/attributes/trace.rs', lines 23:9-23:14
-    Visibility: public -/
-def attributes.trace.TraceParent.Insts.CoreCloneClone.clone
-  {N : Std.Usize} (self : attributes.trace.TraceParent N) :
-  Result (attributes.trace.TraceParent N)
-  := do
-  let bt ← attributes.text.BoundedText.Insts.CoreCloneClone.clone self.text
-  ok { text := bt }
 
 /-- Trait implementation: [up_core::attributes::trace::{impl core::clone::Clone for up_core::attributes::trace::TraceParent<N>}]
     Source: 'crates/up-core/src/attributes/trace.rs', lines 23:9-23:14 -/
@@ -3878,10 +3931,12 @@ def attributes.trace.TraceParent.Insts.CoreCmpPartialEqTraceParent.eq
 /-- Trait implementation: [up_core::attributes::trace::{impl core::cmp::PartialEq<up_core::attributes::trace::TraceParent<N>> for up_core::attributes::trace::TraceParent<N>}]
     Source: 'crates/up-core/src/attributes/trace.rs', lines 84:0-88:1 -/
 @[reducible]
-def attributes.trace.TraceParent.Insts.CoreCmpPartialEqTraceParent (N :
+impl_def attributes.trace.TraceParent.Insts.CoreCmpPartialEqTraceParent (N :
   Std.Usize) : core.cmp.PartialEq (attributes.trace.TraceParent N)
   (attributes.trace.TraceParent N) := {
   eq := attributes.trace.TraceParent.Insts.CoreCmpPartialEqTraceParent.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    (attributes.trace.TraceParent.Insts.CoreCmpPartialEqTraceParent N)
 }
 
 /-- Trait implementation: [up_core::attributes::trace::{impl core::cmp::Eq for up_core::attributes::trace::TraceParent<N>}]
@@ -4001,6 +4056,746 @@ def attributes.validate.UMessage.impl.can_send
   attributes.validate.UMessage.impl.can_send_with self
     attributes.trace.TraceRules.KnownPrefix
 
+/-- [up_core::frame::MAX_FRAME_LEN]
+    Source: 'crates/up-core/src/frame.rs', lines 39:0-39:41 -/
+@[global_simps, irreducible]
+def frame.MAX_FRAME_LEN : Std.Usize := 4294967295#usize
+
+/-- [up_core::frame::MAX_ROUTE_ALIGN]
+    Source: 'crates/up-core/src/frame.rs', lines 42:0-42:34 -/
+@[global_simps, irreducible] def frame.MAX_ROUTE_ALIGN : Std.U32 := 4096#u32
+
+/-- [up_core::frame::{impl core::clone::Clone for up_core::frame::WireFormatId}::clone]:
+    Source: 'crates/up-core/src/frame.rs', lines 47:15-47:20
+    Visibility: public -/
+def frame.WireFormatId.Insts.CoreCloneClone.clone
+  (self : frame.WireFormatId) : Result frame.WireFormatId := do
+  ok self
+
+/-- Trait implementation: [up_core::frame::{impl core::clone::Clone for up_core::frame::WireFormatId}]
+    Source: 'crates/up-core/src/frame.rs', lines 47:15-47:20 -/
+@[reducible]
+def frame.WireFormatId.Insts.CoreCloneClone : core.clone.Clone
+  frame.WireFormatId := {
+  clone := frame.WireFormatId.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::marker::Copy for up_core::frame::WireFormatId}]
+    Source: 'crates/up-core/src/frame.rs', lines 47:9-47:13 -/
+@[reducible]
+def frame.WireFormatId.Insts.CoreMarkerCopy : core.marker.Copy
+  frame.WireFormatId := {
+  cloneInst := frame.WireFormatId.Insts.CoreCloneClone
+}
+
+/-- [up_core::frame::{impl core::cmp::PartialEq<up_core::frame::WireFormatId> for up_core::frame::WireFormatId}::eq]:
+    Source: 'crates/up-core/src/frame.rs', lines 52:4-54:5
+    Visibility: public -/
+def frame.WireFormatId.Insts.CoreCmpPartialEqWireFormatId.eq
+  (self : frame.WireFormatId) (other : frame.WireFormatId) : Result Bool := do
+  ok (self = other)
+
+/-- Trait implementation: [up_core::frame::{impl core::cmp::PartialEq<up_core::frame::WireFormatId> for up_core::frame::WireFormatId}]
+    Source: 'crates/up-core/src/frame.rs', lines 51:0-55:1 -/
+@[reducible]
+impl_def frame.WireFormatId.Insts.CoreCmpPartialEqWireFormatId :
+  core.cmp.PartialEq frame.WireFormatId frame.WireFormatId := {
+  eq := frame.WireFormatId.Insts.CoreCmpPartialEqWireFormatId.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    frame.WireFormatId.Insts.CoreCmpPartialEqWireFormatId
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::cmp::Eq for up_core::frame::WireFormatId}]
+    Source: 'crates/up-core/src/frame.rs', lines 57:0-57:27 -/
+@[reducible]
+def frame.WireFormatId.Insts.CoreCmpEq : core.cmp.Eq frame.WireFormatId := {
+  partialEqInst := frame.WireFormatId.Insts.CoreCmpPartialEqWireFormatId
+}
+
+/-- [up_core::status::{up_core::status::UCode}::to_i32]:
+    Source: 'crates/up-core/src/status.rs', lines 80:4-100:5
+    Visibility: public -/
+def status.UCode.impl.to_i32 (self : status.UCode) : Result Std.I32 := do
+  match self with
+  | status.UCode.Ok => ok 0#i32
+  | status.UCode.Cancelled => ok 1#i32
+  | status.UCode.Unknown => ok 2#i32
+  | status.UCode.InvalidArgument => ok 3#i32
+  | status.UCode.DeadlineExceeded => ok 4#i32
+  | status.UCode.NotFound => ok 5#i32
+  | status.UCode.AlreadyExists => ok 6#i32
+  | status.UCode.PermissionDenied => ok 7#i32
+  | status.UCode.ResourceExhausted => ok 8#i32
+  | status.UCode.FailedPrecondition => ok 9#i32
+  | status.UCode.Aborted => ok 10#i32
+  | status.UCode.OutOfRange => ok 11#i32
+  | status.UCode.Unimplemented => ok 12#i32
+  | status.UCode.Internal => ok 13#i32
+  | status.UCode.Unavailable => ok 14#i32
+  | status.UCode.DataLoss => ok 15#i32
+  | status.UCode.Unauthenticated => ok 16#i32
+
+/-- [up_core::status::{up_core::status::UStatusCode}::from_code]:
+    Source: 'crates/up-core/src/status.rs', lines 221:4-223:5
+    Visibility: public -/
+def status.UStatusCode.impl.from_code
+  (code : status.UCode) : Result status.UStatusCode := do
+  let i ← status.UCode.impl.to_i32 code
+  ok { raw := i }
+
+/-- [up_core::frame::checked_len]:
+    Source: 'crates/up-core/src/frame.rs', lines 92:0-111:1 -/
+def frame.checked_len
+  (payload_len : Option Std.Usize) (encoded : Bool) :
+  Result (core.result.Result (Option Std.U32) status.UStatusCode)
+  := do
+  match payload_len with
+  | none =>
+    if encoded
+    then
+      let uc ← status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+      ok (core.result.Result.Err uc)
+    else ok (core.result.Result.Ok none)
+  | some len =>
+    if len > frame.MAX_FRAME_LEN
+    then
+      let uc ← status.UStatusCode.impl.from_code status.UCode.OutOfRange
+      ok (core.result.Result.Err uc)
+    else
+      if encoded
+      then
+        let i ← lift (UScalar.cast .U32 len)
+        ok (core.result.Result.Ok (some i))
+      else
+        let uc ←
+          status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+        ok (core.result.Result.Err uc)
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::for_len]:
+    Source: 'crates/up-core/src/frame.rs', lines 129:4-146:5
+    Visibility: public -/
+def frame.FrameMeta.impl.for_len
+  (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize)
+  (header : attributes.header.UAttributesRef) (payload_len : Option Std.Usize)
+  (format : frame.WireFormatId) :
+  Result (core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
+    status.UStatusCode)
+  := do
+  let b := core.option.Option.is_some header.encoding
+  let r ← frame.checked_len payload_len b
+  match r with
+  | core.result.Result.Ok len =>
+    let r1 ←
+      attributes.owned.UAttributes.impl.from_ref TOKEN_CAP TRACE_CAP header
+    match r1 with
+    | core.result.Result.Ok owned =>
+      ok (core.result.Result.Ok
+        { attributes := owned, payload_len := len, format })
+    | core.result.Result.Err _ =>
+      let uc ←
+        status.UStatusCode.impl.from_code status.UCode.ResourceExhausted
+      ok (core.result.Result.Err uc)
+  | core.result.Result.Err refusal => ok (core.result.Result.Err refusal)
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::check_attributes_len]:
+    Source: 'crates/up-core/src/frame.rs', lines 156:4-164:5
+    Visibility: public -/
+def frame.FrameMeta.impl.check_attributes_len
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (header : attributes.owned.UAttributes TOKEN_CAP TRACE_CAP)
+  (payload_len : Option Std.Usize) :
+  Result (core.result.Result Unit status.UStatusCode)
+  := do
+  let o ← attributes.owned.UAttributes.impl.encoding header
+  let b := core.option.Option.is_some o
+  let r ← frame.checked_len payload_len b
+  match r with
+  | core.result.Result.Ok _ => ok (core.result.Result.Ok ())
+  | core.result.Result.Err code => ok (core.result.Result.Err code)
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::write_slot]:
+    Source: 'crates/up-core/src/frame.rs', lines 169:4-175:5 -/
+def frame.FrameMeta.impl.write_slot
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (slot : Option (frame.FrameMeta TOKEN_CAP TRACE_CAP)) :
+  Result (Option (frame.FrameMeta TOKEN_CAP TRACE_CAP))
+  := do
+  let u ← attributes.owned.UAttributes.impl.snapshot self.attributes
+  ok (some { self with attributes := u })
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::write_to]:
+    Source: 'crates/up-core/src/frame.rs', lines 179:4-183:5 -/
+def frame.FrameMeta.impl.write_to
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (out : frame.FrameMeta TOKEN_CAP TRACE_CAP) :
+  Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  := do
+  let u ← attributes.owned.UAttributes.impl.snapshot self.attributes
+  ok { self with attributes := u }
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::payload_len]:
+    Source: 'crates/up-core/src/frame.rs', lines 267:4-269:5
+    Visibility: public -/
+def frame.FrameMeta.impl.payload_len
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : frame.FrameMeta TOKEN_CAP TRACE_CAP) :
+  Result (Option Std.U32)
+  := do
+  ok self.payload_len
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::attributes]:
+    Source: 'crates/up-core/src/frame.rs', lines 261:4-263:5
+    Visibility: public -/
+def frame.FrameMeta.impl.attributes
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : frame.FrameMeta TOKEN_CAP TRACE_CAP) :
+  Result (attributes.owned.UAttributes TOKEN_CAP TRACE_CAP)
+  := do
+  ok self.attributes
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::validate_for_send]:
+    Source: 'crates/up-core/src/frame.rs', lines 192:4-197:5
+    Visibility: public -/
+def frame.FrameMeta.impl.validate_for_send
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : frame.FrameMeta TOKEN_CAP TRACE_CAP) :
+  Result (core.result.Result Unit status.UStatusCode)
+  := do
+  let u ← frame.FrameMeta.impl.attributes self
+  let o ← frame.FrameMeta.impl.payload_len self
+  let b := core.option.Option.is_some o
+  let r ← attributes.owned.UAttributes.impl.validate u b
+  match r with
+  | core.result.Result.Ok _ => ok (core.result.Result.Ok ())
+  | core.result.Result.Err _ =>
+    let uc ← status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+    ok (core.result.Result.Err uc)
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::from_attributes]:
+    Source: 'crates/up-core/src/frame.rs', lines 206:4-219:5
+    Visibility: public -/
+def frame.FrameMeta.impl.from_attributes
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (header : attributes.owned.UAttributes TOKEN_CAP TRACE_CAP)
+  (payload_len : Option Std.Usize) (format : frame.WireFormatId) :
+  Result (core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
+    status.UStatusCode)
+  := do
+  let o ← attributes.owned.UAttributes.impl.encoding header
+  let b := core.option.Option.is_some o
+  let r ← frame.checked_len payload_len b
+  match r with
+  | core.result.Result.Ok payload_len1 =>
+    ok (core.result.Result.Ok
+      { attributes := header, payload_len := payload_len1, format })
+  | core.result.Result.Err refusal => ok (core.result.Result.Err refusal)
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::describe]:
+    Source: 'crates/up-core/src/frame.rs', lines 227:4-236:5
+    Visibility: public -/
+def frame.FrameMeta.impl.describe
+  (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize)
+  (header : attributes.header.UAttributesRef) (payload : Option (Slice Std.U8))
+  (format : frame.WireFormatId) :
+  Result (core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
+    status.UStatusCode)
+  := do
+  match payload with
+  | none => frame.FrameMeta.impl.for_len TOKEN_CAP TRACE_CAP header none format
+  | some bytes =>
+    let i := Slice.len bytes
+    frame.FrameMeta.impl.for_len TOKEN_CAP TRACE_CAP header (some i) format
+
+/-- [up_core::frame::{up_core::frame::PayloadSizing}::admits]:
+    Source: 'crates/up-core/src/frame.rs', lines 372:4-381:5
+    Visibility: public -/
+def frame.PayloadSizing.impl.admits
+  (self : frame.PayloadSizing) (reserved : Option Std.U32)
+  (written : Option Std.U32) :
+  Result Bool
+  := do
+  match reserved with
+  | none => match written with
+            | none => ok true
+            | some _ => ok false
+  | some most =>
+    match written with
+    | none => ok false
+    | some len =>
+      match self with
+      | frame.PayloadSizing.Bounded => ok (len <= most)
+      | frame.PayloadSizing.Fixed => ok (len = most)
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::record_written]:
+    Source: 'crates/up-core/src/frame.rs', lines 246:4-257:5
+    Visibility: public -/
+def frame.FrameMeta.impl.record_written
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : frame.FrameMeta TOKEN_CAP TRACE_CAP) (sizing : frame.PayloadSizing)
+  (written : Option Std.U32) :
+  Result ((core.result.Result Unit status.UStatusCode) × (frame.FrameMeta
+    TOKEN_CAP TRACE_CAP))
+  := do
+  let b ← frame.PayloadSizing.impl.admits sizing self.payload_len written
+  if b
+  then ok (core.result.Result.Ok (), { self with payload_len := written })
+  else
+    let uc ← status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+    ok (core.result.Result.Err uc, self)
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::wire_format]:
+    Source: 'crates/up-core/src/frame.rs', lines 273:4-275:5
+    Visibility: public -/
+def frame.FrameMeta.impl.wire_format
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : frame.FrameMeta TOKEN_CAP TRACE_CAP) :
+  Result frame.WireFormatId
+  := do
+  ok self.format
+
+/-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::describes]:
+    Source: 'crates/up-core/src/frame.rs', lines 279:4-285:5
+    Visibility: public -/
+def frame.FrameMeta.impl.describes
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload : Option (Slice Std.U8)) :
+  Result Bool
+  := do
+  match self.payload_len with
+  | none => match payload with
+            | none => ok true
+            | some _ => ok false
+  | some len =>
+    match payload with
+    | none => ok false
+    | some bytes =>
+      let i := Slice.len bytes
+      if i <= frame.MAX_FRAME_LEN
+      then
+        let i1 ← lift (UScalar.cast .Usize len)
+        let i2 := Slice.len bytes
+        ok (i1 = i2)
+      else ok false
+
+/-- [up_core::frame::{impl core::cmp::PartialEq<up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>> for up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::eq]:
+    Source: 'crates/up-core/src/frame.rs', lines 291:4-298:5
+    Visibility: public -/
+def frame.FrameMeta.Insts.CoreCmpPartialEqFrameMeta.eq
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (self : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (other : frame.FrameMeta TOKEN_CAP TRACE_CAP) :
+  Result Bool
+  := do
+  let same_len ←
+    match self.payload_len with
+    | none =>
+      match other.payload_len with
+      | none => ok true
+      | some _ => ok false
+    | some a =>
+      match other.payload_len with
+      | none => ok false
+      | some b => ok (a = b)
+  if same_len
+  then
+    let b ←
+      frame.WireFormatId.Insts.CoreCmpPartialEqWireFormatId.eq self.format
+        other.format
+    if b
+    then
+      attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes.eq
+        self.attributes other.attributes
+    else ok false
+  else ok false
+
+/-- Trait implementation: [up_core::frame::{impl core::cmp::PartialEq<up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>> for up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/frame.rs', lines 290:0-299:1 -/
+@[reducible]
+impl_def frame.FrameMeta.Insts.CoreCmpPartialEqFrameMeta (TOKEN_CAP :
+  Std.Usize) (TRACE_CAP : Std.Usize) : core.cmp.PartialEq (frame.FrameMeta
+  TOKEN_CAP TRACE_CAP) (frame.FrameMeta TOKEN_CAP TRACE_CAP) := {
+  eq := frame.FrameMeta.Insts.CoreCmpPartialEqFrameMeta.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    (frame.FrameMeta.Insts.CoreCmpPartialEqFrameMeta TOKEN_CAP TRACE_CAP)
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::cmp::Eq for up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/frame.rs', lines 301:0-301:94 -/
+@[reducible]
+def frame.FrameMeta.Insts.CoreCmpEq (TOKEN_CAP : Std.Usize) (TRACE_CAP :
+  Std.Usize) : core.cmp.Eq (frame.FrameMeta TOKEN_CAP TRACE_CAP) := {
+  partialEqInst := frame.FrameMeta.Insts.CoreCmpPartialEqFrameMeta TOKEN_CAP
+    TRACE_CAP
+}
+
+/-- [up_core::frame::{impl core::clone::Clone for up_core::frame::AdmissionPath}::clone]:
+    Source: 'crates/up-core/src/frame.rs', lines 306:15-306:20
+    Visibility: public -/
+def frame.AdmissionPath.Insts.CoreCloneClone.clone
+  (self : frame.AdmissionPath) : Result frame.AdmissionPath := do
+  ok self
+
+/-- Trait implementation: [up_core::frame::{impl core::clone::Clone for up_core::frame::AdmissionPath}]
+    Source: 'crates/up-core/src/frame.rs', lines 306:15-306:20 -/
+@[reducible]
+def frame.AdmissionPath.Insts.CoreCloneClone : core.clone.Clone
+  frame.AdmissionPath := {
+  clone := frame.AdmissionPath.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::marker::Copy for up_core::frame::AdmissionPath}]
+    Source: 'crates/up-core/src/frame.rs', lines 306:9-306:13 -/
+@[reducible]
+def frame.AdmissionPath.Insts.CoreMarkerCopy : core.marker.Copy
+  frame.AdmissionPath := {
+  cloneInst := frame.AdmissionPath.Insts.CoreCloneClone
+}
+
+/-- [up_core::frame::{impl core::clone::Clone for up_core::frame::RouteDirection}::clone]:
+    Source: 'crates/up-core/src/frame.rs', lines 319:15-319:20
+    Visibility: public -/
+def frame.RouteDirection.Insts.CoreCloneClone.clone
+  (self : frame.RouteDirection) : Result frame.RouteDirection := do
+  ok self
+
+/-- Trait implementation: [up_core::frame::{impl core::clone::Clone for up_core::frame::RouteDirection}]
+    Source: 'crates/up-core/src/frame.rs', lines 319:15-319:20 -/
+@[reducible]
+def frame.RouteDirection.Insts.CoreCloneClone : core.clone.Clone
+  frame.RouteDirection := {
+  clone := frame.RouteDirection.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::marker::Copy for up_core::frame::RouteDirection}]
+    Source: 'crates/up-core/src/frame.rs', lines 319:9-319:13 -/
+@[reducible]
+def frame.RouteDirection.Insts.CoreMarkerCopy : core.marker.Copy
+  frame.RouteDirection := {
+  cloneInst := frame.RouteDirection.Insts.CoreCloneClone
+}
+
+/-- [up_core::frame::{up_core::frame::RouteDirection}::allows_send]:
+    Source: 'crates/up-core/src/frame.rs', lines 333:4-338:5
+    Visibility: public -/
+def frame.RouteDirection.impl.allows_send
+  (self : frame.RouteDirection) : Result Bool := do
+  match self with
+  | frame.RouteDirection.SendOnly => ok true
+  | frame.RouteDirection.ReceiveOnly => ok false
+  | frame.RouteDirection.Bidirectional => ok true
+
+/-- [up_core::frame::{up_core::frame::RouteDirection}::allows_receive]:
+    Source: 'crates/up-core/src/frame.rs', lines 342:4-347:5
+    Visibility: public -/
+def frame.RouteDirection.impl.allows_receive
+  (self : frame.RouteDirection) : Result Bool := do
+  match self with
+  | frame.RouteDirection.SendOnly => ok false
+  | frame.RouteDirection.ReceiveOnly => ok true
+  | frame.RouteDirection.Bidirectional => ok true
+
+/-- [up_core::frame::{impl core::clone::Clone for up_core::frame::PayloadSizing}::clone]:
+    Source: 'crates/up-core/src/frame.rs', lines 352:15-352:20
+    Visibility: public -/
+def frame.PayloadSizing.Insts.CoreCloneClone.clone
+  (self : frame.PayloadSizing) : Result frame.PayloadSizing := do
+  ok self
+
+/-- Trait implementation: [up_core::frame::{impl core::clone::Clone for up_core::frame::PayloadSizing}]
+    Source: 'crates/up-core/src/frame.rs', lines 352:15-352:20 -/
+@[reducible]
+def frame.PayloadSizing.Insts.CoreCloneClone : core.clone.Clone
+  frame.PayloadSizing := {
+  clone := frame.PayloadSizing.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::marker::Copy for up_core::frame::PayloadSizing}]
+    Source: 'crates/up-core/src/frame.rs', lines 352:9-352:13 -/
+@[reducible]
+def frame.PayloadSizing.Insts.CoreMarkerCopy : core.marker.Copy
+  frame.PayloadSizing := {
+  cloneInst := frame.PayloadSizing.Insts.CoreCloneClone
+}
+
+/-- [up_core::frame::{impl core::clone::Clone for up_core::frame::RouteSetup}::clone]:
+    Source: 'crates/up-core/src/frame.rs', lines 398:15-398:20
+    Visibility: public -/
+def frame.RouteSetup.Insts.CoreCloneClone.clone
+  (self : frame.RouteSetup) : Result frame.RouteSetup := do
+  ok self
+
+/-- Trait implementation: [up_core::frame::{impl core::clone::Clone for up_core::frame::RouteSetup}]
+    Source: 'crates/up-core/src/frame.rs', lines 398:15-398:20 -/
+@[reducible]
+def frame.RouteSetup.Insts.CoreCloneClone : core.clone.Clone frame.RouteSetup
+  := {
+  clone := frame.RouteSetup.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::marker::Copy for up_core::frame::RouteSetup}]
+    Source: 'crates/up-core/src/frame.rs', lines 398:9-398:13 -/
+@[reducible]
+def frame.RouteSetup.Insts.CoreMarkerCopy : core.marker.Copy frame.RouteSetup
+  := {
+  cloneInst := frame.RouteSetup.Insts.CoreCloneClone
+}
+
+/-- [up_core::frame::is_route_align]:
+    Source: 'crates/up-core/src/frame.rs', lines 505:0-511:1 -/
+def frame.is_route_align (align : Std.U32) : Result Bool := do
+  if align = 0#u32
+  then ok false
+  else
+    if align > frame.MAX_ROUTE_ALIGN
+    then ok false
+    else
+      let i ← lift (core.num.U32.wrapping_sub align 1#u32)
+      let i1 ← lift (align &&& i)
+      ok (i1 = 0#u32)
+
+/-- [up_core::frame::{up_core::frame::RouteSetup}::new]:
+    Source: 'crates/up-core/src/frame.rs', lines 419:4-437:5
+    Visibility: public -/
+def frame.RouteSetup.impl.new
+  (path : frame.AdmissionPath) (direction : frame.RouteDirection)
+  (align : Std.U32) (max_payload_len : Std.U32) :
+  Result (core.result.Result frame.RouteSetup status.UStatusCode)
+  := do
+  let b ← frame.is_route_align align
+  if b
+  then
+    ok (core.result.Result.Ok
+      {
+        path,
+        direction,
+        align,
+        max_payload_len,
+        max_metadata_len := none,
+        sizing := frame.PayloadSizing.Bounded
+      })
+  else
+    let uc ← status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+    ok (core.result.Result.Err uc)
+
+/-- [up_core::frame::{up_core::frame::RouteSetup}::with_max_metadata_len]:
+    Source: 'crates/up-core/src/frame.rs', lines 441:4-450:5
+    Visibility: public -/
+def frame.RouteSetup.impl.with_max_metadata_len
+  (self : frame.RouteSetup) (len : Std.U32) : Result frame.RouteSetup := do
+  ok { self with max_metadata_len := (some len) }
+
+/-- [up_core::frame::{up_core::frame::RouteSetup}::with_sizing]:
+    Source: 'crates/up-core/src/frame.rs', lines 454:4-463:5
+    Visibility: public -/
+def frame.RouteSetup.impl.with_sizing
+  (self : frame.RouteSetup) (sizing : frame.PayloadSizing) :
+  Result frame.RouteSetup
+  := do
+  ok { self with sizing }
+
+/-- [up_core::frame::{up_core::frame::RouteSetup}::path]:
+    Source: 'crates/up-core/src/frame.rs', lines 467:4-469:5
+    Visibility: public -/
+def frame.RouteSetup.impl.path
+  (self : frame.RouteSetup) : Result frame.AdmissionPath := do
+  ok self.path
+
+/-- [up_core::frame::{up_core::frame::RouteSetup}::direction]:
+    Source: 'crates/up-core/src/frame.rs', lines 473:4-475:5
+    Visibility: public -/
+def frame.RouteSetup.impl.direction
+  (self : frame.RouteSetup) : Result frame.RouteDirection := do
+  ok self.direction
+
+/-- [up_core::frame::{up_core::frame::RouteSetup}::align]:
+    Source: 'crates/up-core/src/frame.rs', lines 479:4-481:5
+    Visibility: public -/
+def frame.RouteSetup.impl.align
+  (self : frame.RouteSetup) : Result Std.U32 := do
+  ok self.align
+
+/-- [up_core::frame::{up_core::frame::RouteSetup}::max_payload_len]:
+    Source: 'crates/up-core/src/frame.rs', lines 485:4-487:5
+    Visibility: public -/
+def frame.RouteSetup.impl.max_payload_len
+  (self : frame.RouteSetup) : Result Std.U32 := do
+  ok self.max_payload_len
+
+/-- [up_core::frame::{up_core::frame::RouteSetup}::max_metadata_len]:
+    Source: 'crates/up-core/src/frame.rs', lines 492:4-494:5
+    Visibility: public -/
+def frame.RouteSetup.impl.max_metadata_len
+  (self : frame.RouteSetup) : Result (Option Std.U32) := do
+  ok self.max_metadata_len
+
+/-- [up_core::frame::{up_core::frame::RouteSetup}::sizing]:
+    Source: 'crates/up-core/src/frame.rs', lines 498:4-500:5
+    Visibility: public -/
+def frame.RouteSetup.impl.sizing
+  (self : frame.RouteSetup) : Result frame.PayloadSizing := do
+  ok self.sizing
+
+/-- [up_core::frame::{impl core::clone::Clone for up_core::frame::TransportOrigin}::clone]:
+    Source: 'crates/up-core/src/frame.rs', lines 519:15-519:20
+    Visibility: public -/
+def frame.TransportOrigin.Insts.CoreCloneClone.clone
+  (self : frame.TransportOrigin) : Result frame.TransportOrigin := do
+  ok self
+
+/-- Trait implementation: [up_core::frame::{impl core::clone::Clone for up_core::frame::TransportOrigin}]
+    Source: 'crates/up-core/src/frame.rs', lines 519:15-519:20 -/
+@[reducible]
+def frame.TransportOrigin.Insts.CoreCloneClone : core.clone.Clone
+  frame.TransportOrigin := {
+  clone := frame.TransportOrigin.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::marker::Copy for up_core::frame::TransportOrigin}]
+    Source: 'crates/up-core/src/frame.rs', lines 519:9-519:13 -/
+@[reducible]
+def frame.TransportOrigin.Insts.CoreMarkerCopy : core.marker.Copy
+  frame.TransportOrigin := {
+  cloneInst := frame.TransportOrigin.Insts.CoreCloneClone
+}
+
+/-- [up_core::frame::{impl core::cmp::PartialEq<up_core::frame::TransportOrigin> for up_core::frame::TransportOrigin}::eq]:
+    Source: 'crates/up-core/src/frame.rs', lines 524:4-526:5
+    Visibility: public -/
+def frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin.eq
+  (self : frame.TransportOrigin) (other : frame.TransportOrigin) :
+  Result Bool
+  := do
+  ok (self = other)
+
+/-- Trait implementation: [up_core::frame::{impl core::cmp::PartialEq<up_core::frame::TransportOrigin> for up_core::frame::TransportOrigin}]
+    Source: 'crates/up-core/src/frame.rs', lines 523:0-527:1 -/
+@[reducible]
+impl_def frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin :
+  core.cmp.PartialEq frame.TransportOrigin frame.TransportOrigin := {
+  eq := frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::cmp::Eq for up_core::frame::TransportOrigin}]
+    Source: 'crates/up-core/src/frame.rs', lines 529:0-529:30 -/
+@[reducible]
+def frame.TransportOrigin.Insts.CoreCmpEq : core.cmp.Eq frame.TransportOrigin
+  := {
+  partialEqInst := frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin
+}
+
+/-- [up_core::frame::{impl core::clone::Clone for up_core::frame::RouteHandle}::clone]:
+    Source: 'crates/up-core/src/frame.rs', lines 534:15-534:20
+    Visibility: public -/
+def frame.RouteHandle.Insts.CoreCloneClone.clone
+  (self : frame.RouteHandle) : Result frame.RouteHandle := do
+  ok self
+
+/-- Trait implementation: [up_core::frame::{impl core::clone::Clone for up_core::frame::RouteHandle}]
+    Source: 'crates/up-core/src/frame.rs', lines 534:15-534:20 -/
+@[reducible]
+def frame.RouteHandle.Insts.CoreCloneClone : core.clone.Clone frame.RouteHandle
+  := {
+  clone := frame.RouteHandle.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::marker::Copy for up_core::frame::RouteHandle}]
+    Source: 'crates/up-core/src/frame.rs', lines 534:9-534:13 -/
+@[reducible]
+def frame.RouteHandle.Insts.CoreMarkerCopy : core.marker.Copy frame.RouteHandle
+  := {
+  cloneInst := frame.RouteHandle.Insts.CoreCloneClone
+}
+
+/-- [up_core::frame::{up_core::frame::RouteHandle}::new]:
+    Source: 'crates/up-core/src/frame.rs', lines 546:4-552:5
+    Visibility: public -/
+def frame.RouteHandle.impl.new
+  (origin : frame.TransportOrigin) (index : Std.U32) (generation : Std.U32) :
+  Result frame.RouteHandle
+  := do
+  ok { origin, index, generation }
+
+/-- [up_core::frame::{up_core::frame::RouteHandle}::origin]:
+    Source: 'crates/up-core/src/frame.rs', lines 556:4-558:5
+    Visibility: public -/
+def frame.RouteHandle.impl.origin
+  (self : frame.RouteHandle) : Result frame.TransportOrigin := do
+  ok self.origin
+
+/-- [up_core::frame::{up_core::frame::RouteHandle}::index]:
+    Source: 'crates/up-core/src/frame.rs', lines 562:4-564:5
+    Visibility: public -/
+def frame.RouteHandle.impl.index
+  (self : frame.RouteHandle) : Result Std.U32 := do
+  ok self.index
+
+/-- [up_core::frame::{up_core::frame::RouteHandle}::generation]:
+    Source: 'crates/up-core/src/frame.rs', lines 568:4-570:5
+    Visibility: public -/
+def frame.RouteHandle.impl.generation
+  (self : frame.RouteHandle) : Result Std.U32 := do
+  ok self.generation
+
+/-- [up_core::frame::{impl core::cmp::PartialEq<up_core::frame::RouteHandle> for up_core::frame::RouteHandle}::eq]:
+    Source: 'crates/up-core/src/frame.rs', lines 574:4-578:5
+    Visibility: public -/
+def frame.RouteHandle.Insts.CoreCmpPartialEqRouteHandle.eq
+  (self : frame.RouteHandle) (other : frame.RouteHandle) : Result Bool := do
+  let b ←
+    frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin.eq self.origin
+      other.origin
+  if b
+  then
+    if self.index = other.index
+    then ok (self.generation = other.generation)
+    else ok false
+  else ok false
+
+/-- Trait implementation: [up_core::frame::{impl core::cmp::PartialEq<up_core::frame::RouteHandle> for up_core::frame::RouteHandle}]
+    Source: 'crates/up-core/src/frame.rs', lines 573:0-579:1 -/
+@[reducible]
+impl_def frame.RouteHandle.Insts.CoreCmpPartialEqRouteHandle :
+  core.cmp.PartialEq frame.RouteHandle frame.RouteHandle := {
+  eq := frame.RouteHandle.Insts.CoreCmpPartialEqRouteHandle.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    frame.RouteHandle.Insts.CoreCmpPartialEqRouteHandle
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::cmp::Eq for up_core::frame::RouteHandle}]
+    Source: 'crates/up-core/src/frame.rs', lines 581:0-581:26 -/
+@[reducible]
+def frame.RouteHandle.Insts.CoreCmpEq : core.cmp.Eq frame.RouteHandle := {
+  partialEqInst := frame.RouteHandle.Insts.CoreCmpPartialEqRouteHandle
+}
+
+/-- [up_core::frame::{impl core::clone::Clone for up_core::frame::DrainMark}::clone]:
+    Source: 'crates/up-core/src/frame.rs', lines 591:15-591:20
+    Visibility: public -/
+def frame.DrainMark.Insts.CoreCloneClone.clone
+  (self : frame.DrainMark) : Result frame.DrainMark := do
+  ok self
+
+/-- Trait implementation: [up_core::frame::{impl core::clone::Clone for up_core::frame::DrainMark}]
+    Source: 'crates/up-core/src/frame.rs', lines 591:15-591:20 -/
+@[reducible]
+def frame.DrainMark.Insts.CoreCloneClone : core.clone.Clone frame.DrainMark
+  := {
+  clone := frame.DrainMark.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::frame::{impl core::marker::Copy for up_core::frame::DrainMark}]
+    Source: 'crates/up-core/src/frame.rs', lines 591:9-591:13 -/
+@[reducible]
+def frame.DrainMark.Insts.CoreMarkerCopy : core.marker.Copy frame.DrainMark
+  := {
+  cloneInst := frame.DrainMark.Insts.CoreCloneClone
+}
+
 /-- [up_core::hex::{impl core::clone::Clone for up_core::hex::HexError}::clone]:
     Source: 'crates/up-core/src/hex.rs', lines 30:15-30:20
     Visibility: public -/
@@ -4056,9 +4851,11 @@ def hex.HexError.Insts.CoreCmpPartialEqHexError.eq
 /-- Trait implementation: [up_core::hex::{impl core::cmp::PartialEq<up_core::hex::HexError> for up_core::hex::HexError}]
     Source: 'crates/up-core/src/hex.rs', lines 43:0-53:1 -/
 @[reducible]
-def hex.HexError.Insts.CoreCmpPartialEqHexError : core.cmp.PartialEq
+impl_def hex.HexError.Insts.CoreCmpPartialEqHexError : core.cmp.PartialEq
   hex.HexError hex.HexError := {
   eq := hex.HexError.Insts.CoreCmpPartialEqHexError.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    hex.HexError.Insts.CoreCmpPartialEqHexError
 }
 
 /-- Trait implementation: [up_core::hex::{impl core::cmp::Eq for up_core::hex::HexError}]
@@ -4451,6 +5248,2767 @@ def hex.encode_u16_short_upper
       then ok (Array.make 4#usize [ d2, d1, d0, 0#u8 ], 3#usize)
       else ok (Array.make 4#usize [ d3, d2, d1, d0 ], 4#usize)
 
+/-- [up_core::lease::{impl core::clone::Clone for up_core::lease::LeaseState}::clone]:
+    Source: 'crates/up-core/src/lease.rs', lines 51:15-51:20
+    Visibility: public -/
+def lease.LeaseState.Insts.CoreCloneClone.clone
+  (self : lease.LeaseState) : Result lease.LeaseState := do
+  ok self
+
+/-- Trait implementation: [up_core::lease::{impl core::clone::Clone for up_core::lease::LeaseState}]
+    Source: 'crates/up-core/src/lease.rs', lines 51:15-51:20 -/
+@[reducible]
+def lease.LeaseState.Insts.CoreCloneClone : core.clone.Clone lease.LeaseState
+  := {
+  clone := lease.LeaseState.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::lease::{impl core::marker::Copy for up_core::lease::LeaseState}]
+    Source: 'crates/up-core/src/lease.rs', lines 51:9-51:13 -/
+@[reducible]
+def lease.LeaseState.Insts.CoreMarkerCopy : core.marker.Copy lease.LeaseState
+  := {
+  cloneInst := lease.LeaseState.Insts.CoreCloneClone
+}
+
+/-- [up_core::lease::{impl core::cmp::PartialEq<up_core::lease::LeaseState> for up_core::lease::LeaseState}::eq]:
+    Source: 'crates/up-core/src/lease.rs', lines 65:4-73:5
+    Visibility: public -/
+def lease.LeaseState.Insts.CoreCmpPartialEqLeaseState.eq
+  (self : lease.LeaseState) (other : lease.LeaseState) : Result Bool := do
+  match self with
+  | lease.LeaseState.Free =>
+    match other with
+    | lease.LeaseState.Free => ok true
+    | lease.LeaseState.Reserved => ok false
+    | lease.LeaseState.Ready => ok false
+    | lease.LeaseState.Loaned => ok false
+  | lease.LeaseState.Reserved =>
+    match other with
+    | lease.LeaseState.Free => ok false
+    | lease.LeaseState.Reserved => ok true
+    | lease.LeaseState.Ready => ok false
+    | lease.LeaseState.Loaned => ok false
+  | lease.LeaseState.Ready =>
+    match other with
+    | lease.LeaseState.Free => ok false
+    | lease.LeaseState.Reserved => ok false
+    | lease.LeaseState.Ready => ok true
+    | lease.LeaseState.Loaned => ok false
+  | lease.LeaseState.Loaned =>
+    match other with
+    | lease.LeaseState.Free => ok false
+    | lease.LeaseState.Reserved => ok false
+    | lease.LeaseState.Ready => ok false
+    | lease.LeaseState.Loaned => ok true
+
+/-- Trait implementation: [up_core::lease::{impl core::cmp::PartialEq<up_core::lease::LeaseState> for up_core::lease::LeaseState}]
+    Source: 'crates/up-core/src/lease.rs', lines 64:0-74:1 -/
+@[reducible]
+impl_def lease.LeaseState.Insts.CoreCmpPartialEqLeaseState : core.cmp.PartialEq
+  lease.LeaseState lease.LeaseState := {
+  eq := lease.LeaseState.Insts.CoreCmpPartialEqLeaseState.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    lease.LeaseState.Insts.CoreCmpPartialEqLeaseState
+}
+
+/-- Trait implementation: [up_core::lease::{impl core::cmp::Eq for up_core::lease::LeaseState}]
+    Source: 'crates/up-core/src/lease.rs', lines 76:0-76:25 -/
+@[reducible]
+def lease.LeaseState.Insts.CoreCmpEq : core.cmp.Eq lease.LeaseState := {
+  partialEqInst := lease.LeaseState.Insts.CoreCmpPartialEqLeaseState
+}
+
+/-- [up_core::lease::{up_core::lease::TxReservation}::issue]:
+    Source: 'crates/up-core/src/lease.rs', lines 126:4-139:5
+    Visibility: public -/
+def lease.TxReservation.impl.issue
+  (origin : frame.TransportOrigin) (slot : Std.U32) (generation : Std.U64)
+  (capacity : Std.U32) :
+  Result lease.TxReservation
+  := do
+  ok { «local» := false, origin, slot, generation, capacity }
+
+/-- [up_core::lease::{up_core::lease::TxReservation}::origin]:
+    Source: 'crates/up-core/src/lease.rs', lines 143:4-145:5
+    Visibility: public -/
+def lease.TxReservation.impl.origin
+  (self : lease.TxReservation) : Result frame.TransportOrigin := do
+  ok self.origin
+
+/-- [up_core::lease::{up_core::lease::TxReservation}::slot]:
+    Source: 'crates/up-core/src/lease.rs', lines 149:4-151:5
+    Visibility: public -/
+def lease.TxReservation.impl.slot
+  (self : lease.TxReservation) : Result Std.U32 := do
+  ok self.slot
+
+/-- [up_core::lease::{up_core::lease::TxReservation}::generation]:
+    Source: 'crates/up-core/src/lease.rs', lines 155:4-157:5
+    Visibility: public -/
+def lease.TxReservation.impl.generation
+  (self : lease.TxReservation) : Result Std.U64 := do
+  ok self.generation
+
+/-- [up_core::lease::{up_core::lease::TxReservation}::capacity]:
+    Source: 'crates/up-core/src/lease.rs', lines 161:4-163:5
+    Visibility: public -/
+def lease.TxReservation.impl.capacity
+  (self : lease.TxReservation) : Result Std.U32 := do
+  ok self.capacity
+
+/-- [up_core::lease::{up_core::lease::RxLease}::issue]:
+    Source: 'crates/up-core/src/lease.rs', lines 213:4-220:5
+    Visibility: public -/
+def lease.RxLease.impl.issue
+  (origin : frame.TransportOrigin) (slot : Std.U32) (generation : Std.U64) :
+  Result lease.RxLease
+  := do
+  ok { «local» := false, origin, slot, generation }
+
+/-- [up_core::lease::{up_core::lease::RxLease}::origin]:
+    Source: 'crates/up-core/src/lease.rs', lines 224:4-226:5
+    Visibility: public -/
+def lease.RxLease.impl.origin
+  (self : lease.RxLease) : Result frame.TransportOrigin := do
+  ok self.origin
+
+/-- [up_core::lease::{up_core::lease::RxLease}::slot]:
+    Source: 'crates/up-core/src/lease.rs', lines 230:4-232:5
+    Visibility: public -/
+def lease.RxLease.impl.slot (self : lease.RxLease) : Result Std.U32 := do
+  ok self.slot
+
+/-- [up_core::lease::{up_core::lease::RxLease}::generation]:
+    Source: 'crates/up-core/src/lease.rs', lines 236:4-238:5
+    Visibility: public -/
+def lease.RxLease.impl.generation (self : lease.RxLease) : Result Std.U64 := do
+  ok self.generation
+
+/-- [up_core::lease::{impl core::clone::Clone for up_core::lease::Cell}::clone]:
+    Source: 'crates/up-core/src/lease.rs', lines 242:15-242:20
+    Visibility: public -/
+def lease.Cell.Insts.CoreCloneClone.clone
+  (self : lease.Cell) : Result lease.Cell := do
+  ok self
+
+/-- Trait implementation: [up_core::lease::{impl core::clone::Clone for up_core::lease::Cell}]
+    Source: 'crates/up-core/src/lease.rs', lines 242:15-242:20 -/
+@[reducible]
+def lease.Cell.Insts.CoreCloneClone : core.clone.Clone lease.Cell := {
+  clone := lease.Cell.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::lease::{impl core::marker::Copy for up_core::lease::Cell}]
+    Source: 'crates/up-core/src/lease.rs', lines 242:9-242:13 -/
+@[reducible]
+def lease.Cell.Insts.CoreMarkerCopy : core.marker.Copy lease.Cell := {
+  cloneInst := lease.Cell.Insts.CoreCloneClone
+}
+
+/-- [up_core::lease::NO_ROUTE]
+    Source: 'crates/up-core/src/lease.rs', lines 254:0-254:73 -/
+@[global_simps, irreducible]
+def lease.NO_ROUTE : Result frame.RouteHandle :=
+  frame.RouteHandle.impl.new 0#u32 0#u32 0#u32
+
+/-- [up_core::lease::FRESH]
+    Source: 'crates/up-core/src/lease.rs', lines 257:0-264:2 -/
+@[global_simps, irreducible]
+def lease.FRESH : Result lease.Cell := do
+  let rh ← lease.NO_ROUTE
+  ok
+    {
+      state := lease.LeaseState.Free,
+      generation := 0#u64,
+      route := rh,
+      capacity := 0#u32,
+      len := 0#u32,
+      sequence := 0#u64
+    }
+
+/-- [up_core::lease::refused]:
+    Source: 'crates/up-core/src/lease.rs', lines 281:0-283:1 -/
+def lease.refused : Result status.UStatusCode := do
+  status.UStatusCode.impl.from_code status.UCode.FailedPrecondition
+
+/-- [up_core::lease::recycled]:
+    Source: 'crates/up-core/src/lease.rs', lines 286:0-295:1 -/
+def lease.recycled (cell : lease.Cell) : Result lease.Cell := do
+  let i ← lift (core.num.U64.wrapping_add cell.generation 1#u64)
+  let rh ← lease.NO_ROUTE
+  ok
+    {
+      state := lease.LeaseState.Free,
+      generation := i,
+      route := rh,
+      capacity := 0#u32,
+      len := 0#u32,
+      sequence := 0#u64
+    }
+
+/-- [up_core::lease::NONE_READY]
+    Source: 'crates/up-core/src/lease.rs', lines 298:0-298:46 -/
+@[global_simps, irreducible]
+def lease.NONE_READY : Std.U64 := 18446744073709551615#u64
+
+/-- [up_core::lease::ready_sequence]:
+    Source: 'crates/up-core/src/lease.rs', lines 302:0-307:1 -/
+def lease.ready_sequence
+  (cell : lease.Cell) (route : frame.RouteHandle) (mark : Std.U64) :
+  Result Std.U64
+  := do
+  let b ←
+    core.cmp.PartialEq.ne.trait_default
+      lease.LeaseState.Insts.CoreCmpPartialEqLeaseState cell.state
+      lease.LeaseState.Ready
+  if b
+  then ok lease.NONE_READY
+  else
+    let b1 ←
+      core.cmp.PartialEq.ne.trait_default
+        frame.RouteHandle.Insts.CoreCmpPartialEqRouteHandle cell.route route
+    if b1
+    then ok lease.NONE_READY
+    else
+      if cell.sequence >= mark
+      then ok lease.NONE_READY
+      else ok cell.sequence
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::new]:
+    Source: 'crates/up-core/src/lease.rs', lines 313:4-319:5
+    Visibility: public -/
+def lease.LeaseTable.impl.new
+  (N : Std.Usize) (origin : frame.TransportOrigin) :
+  Result (lease.LeaseTable N)
+  := do
+  let c ← lease.FRESH
+  let a := Array.repeat N c
+  ok { origin, cells := a, next_sequence := 0#u64 }
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::state]:
+    Source: 'crates/up-core/src/lease.rs', lines 323:4-328:5
+    Visibility: public -/
+def lease.LeaseTable.impl.state
+  {N : Std.Usize} (self : lease.LeaseTable N) (slot : Std.Usize) :
+  Result (Option lease.LeaseState)
+  := do
+  let s ← lift (Array.to_slice self.cells)
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice lease.Cell) s
+      slot
+  match o with
+  | none => ok none
+  | some cell => ok (some cell.state)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::origin]:
+    Source: 'crates/up-core/src/lease.rs', lines 332:4-334:5
+    Visibility: public -/
+def lease.LeaseTable.impl.origin
+  {N : Std.Usize} (self : lease.LeaseTable N) :
+  Result frame.TransportOrigin
+  := do
+  ok self.origin
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::drain_mark]:
+    Source: 'crates/up-core/src/lease.rs', lines 338:4-340:5
+    Visibility: public -/
+def lease.LeaseTable.impl.drain_mark
+  {N : Std.Usize} (self : lease.LeaseTable N) : Result frame.DrainMark := do
+  ok self.next_sequence
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::free_slots]: loop body 0:
+    Source: 'crates/up-core/src/lease.rs', lines 347:8-362:5
+    Visibility: public -/
+@[rust_loop_body]
+def lease.LeaseTable.impl.free_slots_loop.body
+  {N : Std.Usize} (self : lease.LeaseTable N) (count : Std.Usize)
+  (index : Std.Usize) :
+  Result (ControlFlow (Std.Usize × Std.Usize) Std.Usize)
+  := do
+  if index < N
+  then
+    let s ← lift (Array.to_slice self.cells)
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice lease.Cell) s
+        index
+    match o with
+    | none =>
+      let o1 ← lift (Usize.checked_add index 1#usize)
+      match o1 with
+      | none => ok (done count)
+      | some next => ok (cont (count, next))
+    | some cell =>
+      let b ←
+        lease.LeaseState.Insts.CoreCmpPartialEqLeaseState.eq cell.state
+          lease.LeaseState.Free
+      if b
+      then
+        let o1 ← lift (Usize.checked_add count 1#usize)
+        match o1 with
+        | none => ok (done count)
+        | some next =>
+          let o2 ← lift (Usize.checked_add index 1#usize)
+          match o2 with
+          | none => ok (done next)
+          | some next1 => ok (cont (next, next1))
+      else
+        let o1 ← lift (Usize.checked_add index 1#usize)
+        match o1 with
+        | none => ok (done count)
+        | some next => ok (cont (count, next))
+  else ok (done count)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::free_slots]: loop 0:
+    Source: 'crates/up-core/src/lease.rs', lines 347:8-362:5
+    Visibility: public -/
+@[rust_loop]
+def lease.LeaseTable.impl.free_slots_loop
+  {N : Std.Usize} (self : lease.LeaseTable N) (count : Std.Usize)
+  (index : Std.Usize) :
+  Result Std.Usize
+  := do
+  loop
+    (fun (count1, index1) => lease.LeaseTable.impl.free_slots_loop.body self
+      count1 index1)
+    (count, index)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::free_slots]:
+    Source: 'crates/up-core/src/lease.rs', lines 344:4-362:5
+    Visibility: public -/
+@[reducible]
+def lease.LeaseTable.impl.free_slots
+  {N : Std.Usize} (self : lease.LeaseTable N) : Result Std.Usize := do
+  lease.LeaseTable.impl.free_slots_loop self 0#usize 0#usize
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::first_free]: loop body 0:
+    Source: 'crates/up-core/src/lease.rs', lines 367:8-382:5 -/
+@[rust_loop_body]
+def lease.LeaseTable.impl.first_free_loop.body
+  {N : Std.Usize} (self : lease.LeaseTable N) (index : Std.Usize) :
+  Result (ControlFlow Std.Usize (Option Std.Usize))
+  := do
+  if index < N
+  then
+    let s ← lift (Array.to_slice self.cells)
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice lease.Cell) s
+        index
+    match o with
+    | none => ok (done none)
+    | some cell =>
+      let b ←
+        lease.LeaseState.Insts.CoreCmpPartialEqLeaseState.eq cell.state
+          lease.LeaseState.Free
+      if b
+      then ok (done (some index))
+      else
+        let o1 ← lift (Usize.checked_add index 1#usize)
+        match o1 with
+        | none => ok (done none)
+        | some next => ok (cont next)
+  else ok (done none)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::first_free]: loop 0:
+    Source: 'crates/up-core/src/lease.rs', lines 367:8-382:5 -/
+@[rust_loop]
+def lease.LeaseTable.impl.first_free_loop
+  {N : Std.Usize} (self : lease.LeaseTable N) (index : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  loop
+    (fun index1 => lease.LeaseTable.impl.first_free_loop.body self index1)
+    index
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::first_free]:
+    Source: 'crates/up-core/src/lease.rs', lines 365:4-382:5 -/
+@[reducible]
+def lease.LeaseTable.impl.first_free
+  {N : Std.Usize} (self : lease.LeaseTable N) : Result (Option Std.Usize) := do
+  lease.LeaseTable.impl.first_free_loop self 0#usize
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::store]:
+    Source: 'crates/up-core/src/lease.rs', lines 471:4-475:5 -/
+def lease.LeaseTable.impl.store
+  {N : Std.Usize} (self : lease.LeaseTable N) (slot : Std.U32)
+  (cell : lease.Cell) :
+  Result (lease.LeaseTable N)
+  := do
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut self.cells)
+  let i ← lift (UScalar.cast .Usize slot)
+  let (o, get_mut_back) ←
+    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice lease.Cell)
+      s i
+  match o with
+  | none =>
+    let s1 := get_mut_back none
+    let a := to_slice_mut_back s1
+    ok { self with cells := a }
+  | some _ =>
+    let s1 := get_mut_back (some cell)
+    let a := to_slice_mut_back s1
+    ok { self with cells := a }
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::reserve]:
+    Source: 'crates/up-core/src/lease.rs', lines 393:4-428:5
+    Visibility: public -/
+def lease.LeaseTable.impl.reserve
+  {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
+  (capacity : Std.U32) :
+  Result ((core.result.Result lease.TxReservation status.UStatusCode) ×
+    (lease.LeaseTable N))
+  := do
+  let o ← lease.LeaseTable.impl.first_free self
+  match o with
+  | none =>
+    let uc ← status.UStatusCode.impl.from_code status.UCode.ResourceExhausted
+    ok (core.result.Result.Err uc, self)
+  | some index =>
+    if index > 4294967295#usize
+    then
+      let uc ← status.UStatusCode.impl.from_code status.UCode.OutOfRange
+      ok (core.result.Result.Err uc, self)
+    else
+      let s ← lift (Array.to_slice self.cells)
+      let o1 ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice lease.Cell)
+          s index
+      match o1 with
+      | none =>
+        let uc ←
+          status.UStatusCode.impl.from_code status.UCode.ResourceExhausted
+        ok (core.result.Result.Err uc, self)
+      | some cell =>
+        let slot ← lift (UScalar.cast .U32 index)
+        let self1 ←
+          lease.LeaseTable.impl.store self slot
+            {
+              cell
+                with
+                state := lease.LeaseState.Reserved,
+                route,
+                capacity,
+                len := 0#u32,
+                sequence := 0#u64
+            }
+        ok (core.result.Result.Ok
+          {
+            «local» := true,
+            origin := self1.origin,
+            slot,
+            generation := cell.generation,
+            capacity
+          }, self1)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::live]:
+    Source: 'crates/up-core/src/lease.rs', lines 432:4-453:5 -/
+def lease.LeaseTable.impl.live
+  {N : Std.Usize} (self : lease.LeaseTable N) («local» : Bool)
+  (origin : frame.TransportOrigin) (slot : Std.U32) (generation : Std.U64)
+  (expected : lease.LeaseState) :
+  Result (Option lease.Cell)
+  := do
+  if «local»
+  then
+    let b ←
+      core.cmp.PartialEq.ne.trait_default
+        frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin origin
+        self.origin
+    if b
+    then ok none
+    else
+      let s ← lift (Array.to_slice self.cells)
+      let i ← lift (UScalar.cast .Usize slot)
+      let o ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice lease.Cell)
+          s i
+      match o with
+      | none => ok none
+      | some cell =>
+        let b1 ←
+          lease.LeaseState.Insts.CoreCmpPartialEqLeaseState.eq cell.state
+            expected
+        if b1
+        then if cell.generation = generation
+             then ok o
+             else ok none
+        else ok none
+  else ok none
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::live_tx]:
+    Source: 'crates/up-core/src/lease.rs', lines 457:4-468:5 -/
+def lease.LeaseTable.impl.live_tx
+  {N : Std.Usize} (self : lease.LeaseTable N)
+  (reservation : lease.TxReservation) :
+  Result (Option lease.Cell)
+  := do
+  let o ←
+    lease.LeaseTable.impl.live self reservation.local reservation.origin
+      reservation.slot reservation.generation lease.LeaseState.Reserved
+  match o with
+  | none => ok none
+  | some cell => if reservation.capacity = cell.capacity
+                 then ok o
+                 else ok none
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::reserved]:
+    Source: 'crates/up-core/src/lease.rs', lines 483:4-488:5
+    Visibility: public -/
+def lease.LeaseTable.impl.reserved
+  {N : Std.Usize} (self : lease.LeaseTable N)
+  (reservation : lease.TxReservation) :
+  Result (core.result.Result (frame.RouteHandle × Std.U32) status.UStatusCode)
+  := do
+  let o ← lease.LeaseTable.impl.live_tx self reservation
+  match o with
+  | none => let uc ← lease.refused
+            ok (core.result.Result.Err uc)
+  | some cell => ok (core.result.Result.Ok (cell.route, cell.capacity))
+
+/-- [up_core::status::{up_core::status::UStatusCode}::is_ok]:
+    Source: 'crates/up-core/src/status.rs', lines 240:4-242:5
+    Visibility: public -/
+def status.UStatusCode.impl.is_ok
+  (self : status.UStatusCode) : Result Bool := do
+  ok (self.raw = 0#i32)
+
+/-- [up_core::transport::{up_core::transport::CommitRefused}::new]:
+    Source: 'crates/up-core/src/transport.rs', lines 99:4-109:5
+    Visibility: public -/
+def transport.CommitRefused.impl.new
+  (code : status.UStatusCode) (exposure : transport.Exposure) :
+  Result (Option transport.CommitRefused)
+  := do
+  let b ← status.UStatusCode.impl.is_ok code
+  if b
+  then ok none
+  else ok (some { status := code, exposure, reservation := none })
+
+/-- [up_core::transport::{up_core::transport::CommitRefused}::not_exposed]:
+    Source: 'crates/up-core/src/transport.rs', lines 141:4-150:5
+    Visibility: public -/
+def transport.CommitRefused.impl.not_exposed
+  (code : status.UStatusCode) : Result transport.CommitRefused := do
+  let o ← transport.CommitRefused.impl.new code transport.Exposure.NotExposed
+  match o with
+  | none =>
+    let uc ← status.UStatusCode.impl.from_code status.UCode.Internal
+    ok
+      {
+        status := uc,
+        exposure := transport.Exposure.NotExposed,
+        reservation := none
+      }
+  | some error => ok error
+
+/-- [up_core::transport::{up_core::transport::CommitRefused}::rejected]:
+    Source: 'crates/up-core/src/transport.rs', lines 79:4-89:5
+    Visibility: public -/
+def transport.CommitRefused.impl.rejected
+  (issuer : frame.TransportOrigin) (tx : lease.TxReservation) :
+  Result transport.CommitRefused
+  := do
+  let uc ← status.UStatusCode.impl.from_code status.UCode.FailedPrecondition
+  let «to» ← lease.TxReservation.impl.origin tx
+  if «to» != issuer
+  then
+    ok
+      {
+        status := uc,
+        exposure := transport.Exposure.NotExposed,
+        reservation := (some tx)
+      }
+  else
+    ok
+      {
+        status := uc,
+        exposure := transport.Exposure.NotExposed,
+        reservation := none
+      }
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::commit]:
+    Source: 'crates/up-core/src/lease.rs', lines 500:4-533:5
+    Visibility: public -/
+def lease.LeaseTable.impl.commit
+  {N : Std.Usize} (self : lease.LeaseTable N)
+  (reservation : lease.TxReservation) (len : Std.U32) :
+  Result ((core.result.Result Unit transport.CommitRefused) ×
+    (lease.LeaseTable N))
+  := do
+  let o ← lease.LeaseTable.impl.live_tx self reservation
+  match o with
+  | none =>
+    let cr ← transport.CommitRefused.impl.rejected self.origin reservation
+    ok (core.result.Result.Err cr, self)
+  | some cell =>
+    if len > cell.capacity
+    then
+      let c ← lease.recycled cell
+      let self1 ← lease.LeaseTable.impl.store self reservation.slot c
+      let uc ← status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+      let cr ← transport.CommitRefused.impl.not_exposed uc
+      ok (core.result.Result.Err cr, self1)
+    else
+      let o1 ← lift (U64.checked_add self.next_sequence 1#u64)
+      match o1 with
+      | none =>
+        let c ← lease.recycled cell
+        let self1 ← lease.LeaseTable.impl.store self reservation.slot c
+        let uc ←
+          status.UStatusCode.impl.from_code status.UCode.ResourceExhausted
+        let cr ← transport.CommitRefused.impl.not_exposed uc
+        ok (core.result.Result.Err cr, self1)
+      | some next =>
+        let self1 ←
+          lease.LeaseTable.impl.store self reservation.slot
+            {
+              cell
+                with
+                state := lease.LeaseState.Ready,
+                len,
+                sequence := self.next_sequence
+            }
+        ok (core.result.Result.Ok (), { self1 with next_sequence := next })
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::abort]:
+    Source: 'crates/up-core/src/lease.rs', lines 542:4-550:5
+    Visibility: public -/
+def lease.LeaseTable.impl.abort
+  {N : Std.Usize} (self : lease.LeaseTable N)
+  (reservation : lease.TxReservation) :
+  Result ((core.result.Result Unit transport.CommitRefused) ×
+    (lease.LeaseTable N))
+  := do
+  let o ← lease.LeaseTable.impl.live_tx self reservation
+  match o with
+  | none =>
+    let cr ← transport.CommitRefused.impl.rejected self.origin reservation
+    ok (core.result.Result.Err cr, self)
+  | some cell =>
+    let c ← lease.recycled cell
+    let self1 ← lease.LeaseTable.impl.store self reservation.slot c
+    ok (core.result.Result.Ok (), self1)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::oldest_sequence]: loop body 0:
+    Source: 'crates/up-core/src/lease.rs', lines 557:8-566:9 -/
+@[rust_loop_body]
+def lease.LeaseTable.impl.oldest_sequence_loop.body
+  {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
+  (mark : Std.U64) (best : Std.U64) (index : Std.Usize) :
+  Result (ControlFlow (Std.U64 × Std.Usize) Std.U64)
+  := do
+  if index < N
+  then
+    let s ← lift (Array.to_slice self.cells)
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice lease.Cell) s
+        index
+    let best1 ←
+      match o with
+      | none => ok best
+      | some cell =>
+        do
+        let sequence ← lease.ready_sequence cell route mark
+        if sequence < best
+        then ok sequence
+        else ok best
+    let index1 ← lift (core.num.Usize.wrapping_add index 1#usize)
+    ok (cont (best1, index1))
+  else ok (done best)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::oldest_sequence]: loop 0:
+    Source: 'crates/up-core/src/lease.rs', lines 557:8-566:9 -/
+@[rust_loop]
+def lease.LeaseTable.impl.oldest_sequence_loop
+  {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
+  (mark : Std.U64) (best : Std.U64) (index : Std.Usize) :
+  Result Std.U64
+  := do
+  loop
+    (fun (best1, index1) => lease.LeaseTable.impl.oldest_sequence_loop.body
+      self route mark best1 index1)
+    (best, index)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::oldest_sequence]:
+    Source: 'crates/up-core/src/lease.rs', lines 554:4-568:5 -/
+@[reducible]
+def lease.LeaseTable.impl.oldest_sequence
+  {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
+  (mark : Std.U64) :
+  Result Std.U64
+  := do
+  lease.LeaseTable.impl.oldest_sequence_loop self route mark lease.NONE_READY
+    0#usize
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::ready_at]: loop body 0:
+    Source: 'crates/up-core/src/lease.rs', lines 574:8-589:5 -/
+@[rust_loop_body]
+def lease.LeaseTable.impl.ready_at_loop.body
+  {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
+  (mark : Std.U64) (sequence : Std.U64) (index : Std.Usize) :
+  Result (ControlFlow Std.Usize (Option Std.Usize))
+  := do
+  if index < N
+  then
+    let s ← lift (Array.to_slice self.cells)
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice lease.Cell) s
+        index
+    match o with
+    | none => ok (done none)
+    | some cell =>
+      let i ← lease.ready_sequence cell route mark
+      if i = sequence
+      then ok (done (some index))
+      else
+        let o1 ← lift (Usize.checked_add index 1#usize)
+        match o1 with
+        | none => ok (done none)
+        | some next => ok (cont next)
+  else ok (done none)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::ready_at]: loop 0:
+    Source: 'crates/up-core/src/lease.rs', lines 574:8-589:5 -/
+@[rust_loop]
+def lease.LeaseTable.impl.ready_at_loop
+  {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
+  (mark : Std.U64) (sequence : Std.U64) (index : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  loop
+    (fun index1 => lease.LeaseTable.impl.ready_at_loop.body self route mark
+      sequence index1)
+    index
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::ready_at]:
+    Source: 'crates/up-core/src/lease.rs', lines 572:4-589:5 -/
+@[reducible]
+def lease.LeaseTable.impl.ready_at
+  {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
+  (mark : Std.U64) (sequence : Std.U64) :
+  Result (Option Std.Usize)
+  := do
+  lease.LeaseTable.impl.ready_at_loop self route mark sequence 0#usize
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::oldest_ready]:
+    Source: 'crates/up-core/src/lease.rs', lines 592:4-598:5 -/
+def lease.LeaseTable.impl.oldest_ready
+  {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
+  (mark : Std.U64) :
+  Result (Option Std.Usize)
+  := do
+  let sequence ← lease.LeaseTable.impl.oldest_sequence self route mark
+  if sequence = lease.NONE_READY
+  then ok none
+  else lease.LeaseTable.impl.ready_at self route mark sequence
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::take_ready]:
+    Source: 'crates/up-core/src/lease.rs', lines 603:4-633:5
+    Visibility: public -/
+def lease.LeaseTable.impl.take_ready
+  {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
+  (mark : frame.DrainMark) :
+  Result ((Option lease.RxLease) × (lease.LeaseTable N))
+  := do
+  let o ← lease.LeaseTable.impl.oldest_ready self route mark
+  match o with
+  | none => ok (none, self)
+  | some index =>
+    if index > 4294967295#usize
+    then ok (none, self)
+    else
+      let s ← lift (Array.to_slice self.cells)
+      let o1 ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice lease.Cell)
+          s index
+      match o1 with
+      | none => ok (none, self)
+      | some cell =>
+        let slot ← lift (UScalar.cast .U32 index)
+        let self1 ←
+          lease.LeaseTable.impl.store self slot
+            { cell with state := lease.LeaseState.Loaned }
+        ok (some
+          {
+            «local» := true,
+            origin := self1.origin,
+            slot,
+            generation := cell.generation
+          }, self1)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::ready_len]:
+    Source: 'crates/up-core/src/lease.rs', lines 641:4-652:5
+    Visibility: public -/
+def lease.LeaseTable.impl.ready_len
+  {N : Std.Usize} (self : lease.LeaseTable N) (loan : lease.RxLease) :
+  Result (core.result.Result Std.U32 status.UStatusCode)
+  := do
+  let o ←
+    lease.LeaseTable.impl.live self loan.local loan.origin loan.slot
+      loan.generation lease.LeaseState.Loaned
+  match o with
+  | none => let uc ← lease.refused
+            ok (core.result.Result.Err uc)
+  | some cell => ok (core.result.Result.Ok cell.len)
+
+/-- [up_core::transport::{up_core::transport::ReturnRefused}::rejected]:
+    Source: 'crates/up-core/src/transport.rs', lines 164:4-173:5
+    Visibility: public -/
+def transport.ReturnRefused.impl.rejected
+  (issuer : frame.TransportOrigin) (loan : lease.RxLease) :
+  Result transport.ReturnRefused
+  := do
+  let uc ← status.UStatusCode.impl.from_code status.UCode.FailedPrecondition
+  let «to» ← lease.RxLease.impl.origin loan
+  if «to» != issuer
+  then ok { status := uc, loan := (some loan) }
+  else ok { status := uc, loan := none }
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::unloan]:
+    Source: 'crates/up-core/src/lease.rs', lines 662:4-686:5
+    Visibility: public -/
+def lease.LeaseTable.impl.unloan
+  {N : Std.Usize} (self : lease.LeaseTable N) (loan : lease.RxLease) :
+  Result ((core.result.Result Unit transport.ReturnRefused) ×
+    (lease.LeaseTable N))
+  := do
+  let o ←
+    lease.LeaseTable.impl.live self loan.local loan.origin loan.slot
+      loan.generation lease.LeaseState.Loaned
+  match o with
+  | none =>
+    let rr ← transport.ReturnRefused.impl.rejected self.origin loan
+    ok (core.result.Result.Err rr, self)
+  | some cell =>
+    let self1 ←
+      lease.LeaseTable.impl.store self loan.slot
+        { cell with state := lease.LeaseState.Ready }
+    ok (core.result.Result.Ok (), self1)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::release]:
+    Source: 'crates/up-core/src/lease.rs', lines 695:4-709:5
+    Visibility: public -/
+def lease.LeaseTable.impl.release
+  {N : Std.Usize} (self : lease.LeaseTable N) (loan : lease.RxLease) :
+  Result ((core.result.Result Unit transport.ReturnRefused) ×
+    (lease.LeaseTable N))
+  := do
+  let o ←
+    lease.LeaseTable.impl.live self loan.local loan.origin loan.slot
+      loan.generation lease.LeaseState.Loaned
+  match o with
+  | none =>
+    let rr ← transport.ReturnRefused.impl.rejected self.origin loan
+    ok (core.result.Result.Err rr, self)
+  | some cell =>
+    let c ← lease.recycled cell
+    let self1 ← lease.LeaseTable.impl.store self loan.slot c
+    ok (core.result.Result.Ok (), self1)
+
+/-- [up_core::lease::{up_core::lease::LeaseTable<N>}::discard]:
+    Source: 'crates/up-core/src/lease.rs', lines 713:4-723:5
+    Visibility: public -/
+def lease.LeaseTable.impl.discard
+  {N : Std.Usize} (self : lease.LeaseTable N) (slot : Std.U32)
+  (route : frame.RouteHandle) :
+  Result (Bool × (lease.LeaseTable N))
+  := do
+  let s ← lift (Array.to_slice self.cells)
+  let i ← lift (UScalar.cast .Usize slot)
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice lease.Cell) s i
+  match o with
+  | none => ok (false, self)
+  | some cell =>
+    let b ←
+      lease.LeaseState.Insts.CoreCmpPartialEqLeaseState.eq cell.state
+        lease.LeaseState.Ready
+    let queued ←
+      if b
+      then
+        frame.RouteHandle.Insts.CoreCmpPartialEqRouteHandle.eq cell.route route
+      else ok false
+    if queued
+    then
+      let c ← lease.recycled cell
+      let self1 ← lease.LeaseTable.impl.store self slot c
+      ok (queued, self1)
+    else ok (queued, self)
+
+/-- [up_core::loopback::LOOPBACK_ALIGN]
+    Source: 'crates/up-core/src/loopback.rs', lines 63:0-63:35
+    Visibility: public -/
+@[global_simps, irreducible] def loopback.LOOPBACK_ALIGN : Std.U32 := 64#u32
+
+/-- [up_core::uri::{up_core::uri::UUri}::is_valid]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 504:4-506:5
+    Visibility: public -/
+def uri.UUri.impl.is_valid (self : uri.UUri) : Result Bool := do
+  let b ← uri.authority.AuthorityName.impl.is_valid self.authority_field
+  if b
+  then uri.EntityId.impl.is_valid self.entity_field
+  else ok false
+
+/-- [up_core::loopback::valid_endpoints]:
+    Source: 'crates/up-core/src/loopback.rs', lines 81:0-93:1 -/
+def loopback.valid_endpoints
+  (source : Option uri.UUri) (sink : Option uri.UUri) : Result Bool := do
+  match source with
+  | none => ok false
+  | some source1 =>
+    let b ← uri.UUri.impl.is_valid source1
+    if b
+    then
+      let b1 ← uri.UUri.impl.is_concrete source1
+      if b1
+      then
+        match sink with
+        | none => ok true
+        | some sink1 => uri.UUri.impl.is_valid sink1
+      else ok false
+    else ok false
+
+/-- [up_core::loopback::address_ref]:
+    Source: 'crates/up-core/src/loopback.rs', lines 95:0-100:1 -/
+def loopback.address_ref
+  (address : Option uri.UUri) : Result (Option uri.UUri) := do
+  match address with
+  | none => ok none
+  | some _ => ok address
+
+/-- [up_core::loopback::{up_core::loopback::Route}::matches]:
+    Source: 'crates/up-core/src/loopback.rs', lines 104:4-108:5 -/
+def loopback.Route.impl.matches
+  {T : Std.Usize} {U : Std.Usize} (self : loopback.Route)
+  (m : frame.FrameMeta T U) :
+  Result Bool
+  := do
+  let wfi ← frame.FrameMeta.impl.wire_format m
+  let b ←
+    frame.WireFormatId.Insts.CoreCmpPartialEqWireFormatId.eq self.format wfi
+  if b
+  then
+    let o ← loopback.address_ref self.source
+    let u ← frame.FrameMeta.impl.attributes m
+    let o1 ← attributes.owned.UAttributes.impl.source u
+    let b1 ← attributes.header.same_uuri o o1
+    if b1
+    then
+      let o2 ← loopback.address_ref self.sink
+      let o3 ← attributes.owned.UAttributes.impl.sink u
+      attributes.header.same_uuri o2 o3
+    else ok false
+  else ok false
+
+/-- [up_core::loopback::LAST_GENERATION]
+    Source: 'crates/up-core/src/loopback.rs', lines 120:0-120:41 -/
+@[global_simps, irreducible]
+def loopback.LAST_GENERATION : Std.U32 := 4294967295#u32
+
+/-- [up_core::loopback::status]:
+    Source: 'crates/up-core/src/loopback.rs', lines 147:0-149:1 -/
+def loopback.status (code : status.UCode) : Result status.UStatusCode := do
+  status.UStatusCode.impl.from_code code
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnMut<(usize,), up_core::loopback::RouteEntry> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#2}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::call_mut]:
+    Source: 'crates/up-core/src/loopback.rs', lines 165:41-168:13 -/
+def
+  loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry.call_mut
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize}
+  (c : loopback.Loopback.new.closure_2 SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (tupled_args : Std.Usize) :
+  Result (loopback.RouteEntry × (loopback.Loopback.new.closure_2 SLOTS MTU
+    TOKEN_CAP TRACE_CAP))
+  := do
+  ok ({ generation := 0#u32, admitted := none }, c)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnOnce<(usize,), up_core::loopback::RouteEntry> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#2}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::call_once]:
+    Source: 'crates/up-core/src/loopback.rs', lines 165:41-168:13 -/
+def
+  loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeRouteEntry.call_once
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize}
+  (c : loopback.Loopback.new.closure_2 SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (i : Std.Usize) :
+  Result loopback.RouteEntry
+  := do
+  let (re, _) ←
+    loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry.call_mut
+      c i
+  ok re
+
+/-- Trait implementation: [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnOnce<(usize,), up_core::loopback::RouteEntry> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#2}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/loopback.rs', lines 165:41-168:13 -/
+@[reducible]
+def
+  loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeRouteEntry
+  (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP :
+  Std.Usize) : core.ops.function.FnOnce (loopback.Loopback.new.closure_2 SLOTS
+  MTU TOKEN_CAP TRACE_CAP) Std.Usize loopback.RouteEntry := {
+  call_once :=
+    loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeRouteEntry.call_once
+}
+
+/-- Trait implementation: [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnMut<(usize,), up_core::loopback::RouteEntry> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#2}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/loopback.rs', lines 165:41-168:13 -/
+@[reducible]
+def
+  loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry
+  (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP :
+  Std.Usize) : core.ops.function.FnMut (loopback.Loopback.new.closure_2 SLOTS
+  MTU TOKEN_CAP TRACE_CAP) Std.Usize loopback.RouteEntry := {
+  FnOnceInst :=
+    loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeRouteEntry
+    SLOTS MTU TOKEN_CAP TRACE_CAP
+  call_mut :=
+    loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry.call_mut
+}
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnMut<(usize,), core::option::Option<up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>>> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#1}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::call_mut]:
+    Source: 'crates/up-core/src/loopback.rs', lines 163:40-163:48 -/
+def
+  loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeOptionFrameMeta.call_mut
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize}
+  (c : loopback.Loopback.new.closure_1 SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (tupled_args : Std.Usize) :
+  Result ((Option (frame.FrameMeta TOKEN_CAP TRACE_CAP)) ×
+    (loopback.Loopback.new.closure_1 SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  ok (none, c)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnOnce<(usize,), core::option::Option<up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>>> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#1}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::call_once]:
+    Source: 'crates/up-core/src/loopback.rs', lines 163:40-163:48 -/
+def
+  loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionFrameMeta.call_once
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize}
+  (c : loopback.Loopback.new.closure_1 SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (i : Std.Usize) :
+  Result (Option (frame.FrameMeta TOKEN_CAP TRACE_CAP))
+  := do
+  let (o, _) ←
+    loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeOptionFrameMeta.call_mut
+      c i
+  ok o
+
+/-- Trait implementation: [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnOnce<(usize,), core::option::Option<up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>>> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#1}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/loopback.rs', lines 163:40-163:48 -/
+@[reducible]
+def
+  loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionFrameMeta
+  (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP :
+  Std.Usize) : core.ops.function.FnOnce (loopback.Loopback.new.closure_1 SLOTS
+  MTU TOKEN_CAP TRACE_CAP) Std.Usize (Option (frame.FrameMeta TOKEN_CAP
+  TRACE_CAP)) := {
+  call_once :=
+    loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionFrameMeta.call_once
+}
+
+/-- Trait implementation: [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnMut<(usize,), core::option::Option<up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>>> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#1}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/loopback.rs', lines 163:40-163:48 -/
+@[reducible]
+def
+  loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeOptionFrameMeta
+  (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP :
+  Std.Usize) : core.ops.function.FnMut (loopback.Loopback.new.closure_1 SLOTS
+  MTU TOKEN_CAP TRACE_CAP) Std.Usize (Option (frame.FrameMeta TOKEN_CAP
+  TRACE_CAP)) := {
+  FnOnceInst :=
+    loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionFrameMeta
+    SLOTS MTU TOKEN_CAP TRACE_CAP
+  call_mut :=
+    loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeOptionFrameMeta.call_mut
+}
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnMut<(usize,), up_core::loopback::Slot<MTU>> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::call_mut]:
+    Source: 'crates/up-core/src/loopback.rs', lines 162:40-162:68 -/
+def
+  loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeSlot.call_mut
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (c : loopback.Loopback.new.closure SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (tupled_args : Std.Usize) :
+  Result ((loopback.Slot MTU) × (loopback.Loopback.new.closure SLOTS MTU
+    TOKEN_CAP TRACE_CAP))
+  := do
+  let a := Array.repeat MTU 0#u8
+  ok ({ bytes := a }, c)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnOnce<(usize,), up_core::loopback::Slot<MTU>> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::call_once]:
+    Source: 'crates/up-core/src/loopback.rs', lines 162:40-162:68 -/
+def
+  loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeSlot.call_once
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (c : loopback.Loopback.new.closure SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (i : Std.Usize) :
+  Result (loopback.Slot MTU)
+  := do
+  let (s, _) ←
+    loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeSlot.call_mut
+      c i
+  ok s
+
+/-- Trait implementation: [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnOnce<(usize,), up_core::loopback::Slot<MTU>> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/loopback.rs', lines 162:40-162:68 -/
+@[reducible]
+def loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeSlot
+  (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP :
+  Std.Usize) : core.ops.function.FnOnce (loopback.Loopback.new.closure SLOTS
+  MTU TOKEN_CAP TRACE_CAP) Std.Usize (loopback.Slot MTU) := {
+  call_once :=
+    loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeSlot.call_once
+}
+
+/-- Trait implementation: [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{impl core::ops::function::FnMut<(usize,), up_core::loopback::Slot<MTU>> for up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure}<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/loopback.rs', lines 162:40-162:68 -/
+@[reducible]
+def loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeSlot
+  (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP :
+  Std.Usize) : core.ops.function.FnMut (loopback.Loopback.new.closure SLOTS MTU
+  TOKEN_CAP TRACE_CAP) Std.Usize (loopback.Slot MTU) := {
+  FnOnceInst :=
+    loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeSlot
+    SLOTS MTU TOKEN_CAP TRACE_CAP
+  call_mut :=
+    loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeSlot.call_mut
+}
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new]:
+    Source: 'crates/up-core/src/loopback.rs', lines 159:4-170:5
+    Visibility: public -/
+def loopback.Loopback.impl.new
+  (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP :
+  Std.Usize) (origin : frame.TransportOrigin) :
+  Result (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  := do
+  let lt ← lease.LeaseTable.impl.new SLOTS origin
+  let a ←
+    core.array.from_fn SLOTS
+      (loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeSlot
+      SLOTS MTU TOKEN_CAP TRACE_CAP) ()
+  let a1 ←
+    core.array.from_fn SLOTS
+      (loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeOptionFrameMeta
+      SLOTS MTU TOKEN_CAP TRACE_CAP) ()
+  let a2 := Array.repeat SLOTS false
+  let a3 ←
+    core.array.from_fn SLOTS
+      (loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry
+      SLOTS MTU TOKEN_CAP TRACE_CAP) ()
+  ok
+    { lanes := lt, slots := a, metas := a1, owned_present := a2, routes := a3 }
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::free_slots]:
+    Source: 'crates/up-core/src/loopback.rs', lines 174:4-176:5
+    Visibility: public -/
+def loopback.Loopback.impl.free_slots
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP) :
+  Result Std.Usize
+  := do
+  lease.LeaseTable.impl.free_slots self.lanes
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::route]:
+    Source: 'crates/up-core/src/loopback.rs', lines 179:4-196:5 -/
+def loopback.Loopback.impl.route
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) :
+  Result (core.result.Result loopback.Route status.UStatusCode)
+  := do
+  let «to» ← frame.RouteHandle.impl.origin route
+  let to1 ← lease.LeaseTable.impl.origin self.lanes
+  let b ←
+    core.cmp.PartialEq.ne.trait_default
+      frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin «to» to1
+  if b
+  then
+    let uc ← loopback.status status.UCode.NotFound
+    ok (core.result.Result.Err uc)
+  else
+    let s ← lift (Array.to_slice self.routes)
+    let i ← frame.RouteHandle.impl.index route
+    let i1 ← lift (UScalar.cast .Usize i)
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+        loopback.RouteEntry) s i1
+    match o with
+    | none =>
+      let uc ← loopback.status status.UCode.NotFound
+      ok (core.result.Result.Err uc)
+    | some entry =>
+      match entry.admitted with
+      | none =>
+        let uc ← loopback.status status.UCode.NotFound
+        ok (core.result.Result.Err uc)
+      | some found =>
+        let i2 ← frame.RouteHandle.impl.generation route
+        if entry.generation = i2
+        then ok (core.result.Result.Ok found)
+        else
+          let uc ← loopback.status status.UCode.NotFound
+          ok (core.result.Result.Err uc)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::set_route]:
+    Source: 'crates/up-core/src/loopback.rs', lines 267:4-271:5 -/
+def loopback.Loopback.impl.set_route
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (index : Std.Usize) (entry : loopback.RouteEntry) :
+  Result (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  := do
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut self.routes)
+  let (o, get_mut_back) ←
+    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice
+      loopback.RouteEntry) s index
+  match o with
+  | none =>
+    let s1 := get_mut_back none
+    let a := to_slice_mut_back s1
+    ok { self with routes := a }
+  | some _ =>
+    let s1 := get_mut_back (some entry)
+    let a := to_slice_mut_back s1
+    ok { self with routes := a }
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::first_closed_route]: loop body 0:
+    Source: 'crates/up-core/src/loopback.rs', lines 249:8-264:5 -/
+@[rust_loop_body]
+def loopback.Loopback.impl.first_closed_route_loop.body
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (index : Std.Usize) :
+  Result (ControlFlow Std.Usize (Option Std.Usize))
+  := do
+  if index < SLOTS
+  then
+    let s ← lift (Array.to_slice self.routes)
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+        loopback.RouteEntry) s index
+    match o with
+    | none => ok (done none)
+    | some entry =>
+      let b := core.option.Option.is_none entry.admitted
+      if b
+      then
+        if entry.generation != loopback.LAST_GENERATION
+        then ok (done (some index))
+        else
+          let o1 ← lift (Usize.checked_add index 1#usize)
+          match o1 with
+          | none => ok (done none)
+          | some next => ok (cont next)
+      else
+        let o1 ← lift (Usize.checked_add index 1#usize)
+        match o1 with
+        | none => ok (done none)
+        | some next => ok (cont next)
+  else ok (done none)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::first_closed_route]: loop 0:
+    Source: 'crates/up-core/src/loopback.rs', lines 249:8-264:5 -/
+@[rust_loop]
+def loopback.Loopback.impl.first_closed_route_loop
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (index : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  loop
+    (fun index1 => loopback.Loopback.impl.first_closed_route_loop.body self
+      index1)
+    index
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::first_closed_route]:
+    Source: 'crates/up-core/src/loopback.rs', lines 247:4-264:5 -/
+@[reducible]
+def loopback.Loopback.impl.first_closed_route
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP) :
+  Result (Option Std.Usize)
+  := do
+  loopback.Loopback.impl.first_closed_route_loop self 0#usize
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::admit_route]:
+    Source: 'crates/up-core/src/loopback.rs', lines 202:4-244:5 -/
+def loopback.Loopback.impl.admit_route
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP) (setup : frame.RouteSetup) :
+  Result ((core.result.Result frame.RouteHandle status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let u ← frame.FrameMeta.impl.attributes metadata
+  let o ← attributes.owned.UAttributes.impl.source u
+  let o1 ← attributes.owned.UAttributes.impl.sink u
+  let b ← loopback.valid_endpoints o o1
+  if b
+  then
+    let i ← frame.RouteSetup.impl.align setup
+    if i > loopback.LOOPBACK_ALIGN
+    then
+      let uc ← loopback.status status.UCode.FailedPrecondition
+      ok (core.result.Result.Err uc, self)
+    else
+      let i1 ← frame.RouteSetup.impl.max_payload_len setup
+      let i2 ← lift (UScalar.cast .Usize i1)
+      if i2 > MTU
+      then
+        let uc ← loopback.status status.UCode.ResourceExhausted
+        ok (core.result.Result.Err uc, self)
+      else
+        let o2 ← loopback.Loopback.impl.first_closed_route self
+        match o2 with
+        | none =>
+          let uc ← loopback.status status.UCode.ResourceExhausted
+          ok (core.result.Result.Err uc, self)
+        | some index =>
+          if index > 4294967295#usize
+          then
+            let uc ← loopback.status status.UCode.OutOfRange
+            ok (core.result.Result.Err uc, self)
+          else
+            let s ← lift (Array.to_slice self.routes)
+            let o3 ←
+              core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                loopback.RouteEntry) s index
+            match o3 with
+            | none =>
+              let uc ← loopback.status status.UCode.ResourceExhausted
+              ok (core.result.Result.Err uc, self)
+            | some entry =>
+              let wfi ← frame.FrameMeta.impl.wire_format metadata
+              let o4 ← attributes.owned.UAttributes.impl.source u
+              let o5 ← attributes.owned.copy_uuri o4
+              let o6 ← attributes.owned.UAttributes.impl.sink u
+              let o7 ← attributes.owned.copy_uuri o6
+              let self1 ←
+                loopback.Loopback.impl.set_route self index
+                  {
+                    entry
+                      with
+                      admitted :=
+                        (some
+                          { setup, format := wfi, source := o5, sink := o7 })
+                  }
+              let «to» ← lease.LeaseTable.impl.origin self1.lanes
+              let i3 ← lift (UScalar.cast .U32 index)
+              let rh ← frame.RouteHandle.impl.new «to» i3 entry.generation
+              ok (core.result.Result.Ok rh, self1)
+  else
+    let uc ← loopback.status status.UCode.InvalidArgument
+    ok (core.result.Result.Err uc, self)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::set_meta]:
+    Source: 'crates/up-core/src/loopback.rs', lines 326:4-333:5 -/
+def loopback.Loopback.impl.set_meta
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (slot : Std.Usize) (entry : Option (frame.FrameMeta TOKEN_CAP TRACE_CAP)) :
+  Result (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  := do
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut self.metas)
+  let (o, get_mut_back) ←
+    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice (Option
+      (frame.FrameMeta TOKEN_CAP TRACE_CAP))) s slot
+  match o with
+  | none =>
+    let s1 := get_mut_back none
+    let a := to_slice_mut_back s1
+    ok { self with metas := a }
+  | some target =>
+    match entry with
+    | none =>
+      let s1 := get_mut_back (some none)
+      let a := to_slice_mut_back s1
+      ok { self with metas := a }
+    | some metadata =>
+      let target1 ← frame.FrameMeta.impl.write_slot metadata target
+      let s1 := get_mut_back (some target1)
+      let a := to_slice_mut_back s1
+      ok { self with metas := a }
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::wipe_bytes]:
+    Source: 'crates/up-core/src/loopback.rs', lines 319:4-323:5 -/
+def loopback.Loopback.impl.wipe_bytes
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (slot : Std.Usize) :
+  Result (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  := do
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut self.slots)
+  let (o, get_mut_back) ←
+    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice
+      (loopback.Slot MTU)) s slot
+  match o with
+  | none =>
+    let s1 := get_mut_back none
+    let a := to_slice_mut_back s1
+    ok { self with slots := a }
+  | some _ =>
+    let a := Array.repeat MTU 0#u8
+    let s1 := get_mut_back (some { bytes := a })
+    let a1 := to_slice_mut_back s1
+    ok { self with slots := a1 }
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::wipe]:
+    Source: 'crates/up-core/src/loopback.rs', lines 336:4-339:5 -/
+def loopback.Loopback.impl.wipe
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (slot : Std.Usize) :
+  Result (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  := do
+  let self1 ← loopback.Loopback.impl.wipe_bytes self slot
+  loopback.Loopback.impl.set_meta self1 slot none
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::discard_queued]: loop body 0:
+    Source: 'crates/up-core/src/loopback.rs', lines 309:8-315:9 -/
+@[rust_loop_body]
+def loopback.Loopback.impl.discard_queued_loop.body
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (route : frame.RouteHandle)
+  (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP) (index : Std.Usize)
+  :
+  Result (ControlFlow ((loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP) ×
+    Std.Usize) (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  if index < SLOTS
+  then
+    let self1 ←
+      if index <= 4294967295#usize
+      then
+        do
+        let i ← lift (UScalar.cast .U32 index)
+        let (b, lt) ← lease.LeaseTable.impl.discard self.lanes i route
+        if b
+        then loopback.Loopback.impl.wipe { self with lanes := lt } index
+        else ok { self with lanes := lt }
+      else ok self
+    let index1 ← lift (core.num.Usize.wrapping_add index 1#usize)
+    ok (cont (self1, index1))
+  else ok (done self)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::discard_queued]: loop 0:
+    Source: 'crates/up-core/src/loopback.rs', lines 309:8-315:9 -/
+@[rust_loop]
+def loopback.Loopback.impl.discard_queued_loop
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (index : Std.Usize) :
+  Result (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  := do
+  loop
+    (fun (self1, index1) => loopback.Loopback.impl.discard_queued_loop.body
+      route self1 index1)
+    (self, index)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::discard_queued]:
+    Source: 'crates/up-core/src/loopback.rs', lines 307:4-316:5 -/
+@[reducible]
+def loopback.Loopback.impl.discard_queued
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) :
+  Result (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  := do
+  loopback.Loopback.impl.discard_queued_loop self route 0#usize
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::retire_route]:
+    Source: 'crates/up-core/src/loopback.rs', lines 275:4-304:5 -/
+def loopback.Loopback.impl.retire_route
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) :
+  Result ((core.result.Result Unit status.UStatusCode) × (loopback.Loopback
+    SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let «to» ← frame.RouteHandle.impl.origin route
+  let to1 ← lease.LeaseTable.impl.origin self.lanes
+  let b ←
+    core.cmp.PartialEq.ne.trait_default
+      frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin «to» to1
+  if b
+  then
+    let uc ← loopback.status status.UCode.NotFound
+    ok (core.result.Result.Err uc, self)
+  else
+    let i ← frame.RouteHandle.impl.index route
+    let index ← lift (UScalar.cast .Usize i)
+    let s ← lift (Array.to_slice self.routes)
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+        loopback.RouteEntry) s index
+    match o with
+    | none =>
+      let uc ← loopback.status status.UCode.NotFound
+      ok (core.result.Result.Err uc, self)
+    | some entry =>
+      let i1 ← frame.RouteHandle.impl.generation route
+      if i1 < entry.generation
+      then ok (core.result.Result.Ok (), self)
+      else
+        if i1 > entry.generation
+        then
+          let uc ← loopback.status status.UCode.NotFound
+          ok (core.result.Result.Err uc, self)
+        else
+          let b1 := core.option.Option.is_none entry.admitted
+          if b1
+          then
+            let uc ← loopback.status status.UCode.NotFound
+            ok (core.result.Result.Err uc, self)
+          else
+            let o1 ← lift (U32.checked_add entry.generation 1#u32)
+            match o1 with
+            | none =>
+              let uc ← loopback.status status.UCode.Internal
+              ok (core.result.Result.Err uc, self)
+            | some next =>
+              let self1 ←
+                loopback.Loopback.impl.set_route self index
+                  { generation := next, admitted := none }
+              let self2 ← loopback.Loopback.impl.discard_queued self1 route
+              ok (core.result.Result.Ok (), self2)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::claim]:
+    Source: 'crates/up-core/src/loopback.rs', lines 342:4-358:5 -/
+def loopback.Loopback.impl.claim
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (setup : frame.RouteSetup) (len : Std.Usize) :
+  Result ((core.result.Result lease.TxReservation status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let i ← frame.RouteSetup.impl.max_payload_len setup
+  let i1 ← lift (UScalar.cast .Usize i)
+  if len > i1
+  then
+    let uc ← loopback.status status.UCode.InvalidArgument
+    ok (core.result.Result.Err uc, self)
+  else
+    let i2 ← lift (UScalar.cast .U32 len)
+    let (r, lt) ← lease.LeaseTable.impl.reserve self.lanes route i2
+    match r with
+    | core.result.Result.Ok reservation =>
+      let i3 ← lease.TxReservation.impl.slot reservation
+      let i4 ← lift (UScalar.cast .Usize i3)
+      let self1 ← loopback.Loopback.impl.wipe { self with lanes := lt } i4
+      ok (r, self1)
+    | core.result.Result.Err _ => ok (r, { self with lanes := lt })
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::sending]:
+    Source: 'crates/up-core/src/loopback.rs', lines 361:4-372:5 -/
+def loopback.Loopback.impl.sending
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) :
+  Result (core.result.Result loopback.Route status.UStatusCode)
+  := do
+  let r ← loopback.Loopback.impl.route self route
+  match r with
+  | core.result.Result.Ok entry =>
+    let rd ← frame.RouteSetup.impl.direction entry.setup
+    let b ← frame.RouteDirection.impl.allows_send rd
+    if b
+    then ok r
+    else
+      let uc ← loopback.status status.UCode.FailedPrecondition
+      ok (core.result.Result.Err uc)
+  | core.result.Result.Err _ => ok r
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::reserve_frame]:
+    Source: 'crates/up-core/src/loopback.rs', lines 376:4-407:5 -/
+def loopback.Loopback.impl.reserve_frame
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  :
+  Result ((core.result.Result lease.TxReservation status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let r ← loopback.Loopback.impl.sending self route
+  match r with
+  | core.result.Result.Ok entry =>
+    let b ← loopback.Route.impl.matches entry metadata
+    if b
+    then
+      let r1 ← frame.FrameMeta.impl.validate_for_send metadata
+      match r1 with
+      | core.result.Result.Ok _ =>
+        let o ← frame.FrameMeta.impl.payload_len metadata
+        let len ←
+          match o with
+          | none => ok 0#usize
+          | some len1 => ok (UScalar.cast .Usize len1)
+        let i ← frame.RouteSetup.impl.max_payload_len entry.setup
+        let i1 ← lift (UScalar.cast .Usize i)
+        if len > i1
+        then
+          let uc ← loopback.status status.UCode.InvalidArgument
+          ok (core.result.Result.Err uc, self)
+        else
+          let (r2, self1) ←
+            loopback.Loopback.impl.claim self route entry.setup len
+          match r2 with
+          | core.result.Result.Ok reservation =>
+            let i2 ← lease.TxReservation.impl.slot reservation
+            let i3 ← lift (UScalar.cast .Usize i2)
+            let self2 ←
+              loopback.Loopback.impl.set_meta self1 i3 (some metadata)
+            ok (r2, self2)
+          | core.result.Result.Err _ => ok (r2, self1)
+      | core.result.Result.Err refusal =>
+        ok (core.result.Result.Err refusal, self)
+    else
+      let uc ← loopback.status status.UCode.InvalidArgument
+      ok (core.result.Result.Err uc, self)
+  | core.result.Result.Err refusal => ok (core.result.Result.Err refusal, self)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::writable]:
+    Source: 'crates/up-core/src/loopback.rs', lines 410:4-422:5 -/
+def loopback.Loopback.impl.writable
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (reservation : lease.TxReservation) :
+  Result ((core.result.Result (Slice Std.U8) status.UStatusCode) ×
+    (core.result.Result (Slice Std.U8) status.UStatusCode → loopback.Loopback
+    SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let r ← lease.LeaseTable.impl.reserved self.lanes reservation
+  match r with
+  | core.result.Result.Ok found =>
+    let (_, i) := found
+    let len ← lift (UScalar.cast .Usize i)
+    let (s, to_slice_mut_back) ← lift (Array.to_slice_mut self.slots)
+    let i1 ← lease.TxReservation.impl.slot reservation
+    let i2 ← lift (UScalar.cast .Usize i1)
+    let (o, get_mut_back) ←
+      core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice
+        (loopback.Slot MTU)) s i2
+    match o with
+    | none =>
+      let uc ← loopback.status status.UCode.Internal
+      let back :=
+        fun r1 =>
+          let s1 := get_mut_back none
+          let a := to_slice_mut_back s1
+          { self with slots := a }
+      ok (core.result.Result.Err uc, back)
+    | some slot =>
+      let (s1, to_slice_mut_back1) ← lift (Array.to_slice_mut slot.bytes)
+      let (o1, get_mut_back1) ←
+        core.slice.Slice.get_mut (core.slice.index.SliceIndexRangeToUsizeSlice
+          Std.U8) s1 { «end» := len }
+      match o1 with
+      | none =>
+        let uc ← loopback.status status.UCode.Internal
+        let back :=
+          fun r1 =>
+            let s2 := get_mut_back1 none
+            let a := to_slice_mut_back1 s2
+            let s3 := get_mut_back (some { bytes := a })
+            let a1 := to_slice_mut_back s3
+            { self with slots := a1 }
+        ok (core.result.Result.Err uc, back)
+      | some bytes =>
+        let back :=
+          fun r1 =>
+            let s2 :=
+              match r1 with
+              | core.result.Result.Ok s3 => s3
+              | _ => bytes
+            let s3 := get_mut_back1 (some s2)
+            let a := to_slice_mut_back1 s3
+            let s4 := get_mut_back (some { bytes := a })
+            let a1 := to_slice_mut_back s4
+            { self with slots := a1 }
+        ok (core.result.Result.Ok bytes, back)
+  | core.result.Result.Err refusal =>
+    let back := fun r1 => self
+    ok (core.result.Result.Err refusal, back)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::give_up]:
+    Source: 'crates/up-core/src/loopback.rs', lines 425:4-434:5 -/
+def loopback.Loopback.impl.give_up
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (reservation : lease.TxReservation) :
+  Result ((core.result.Result Unit transport.CommitRefused) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let i ← lease.TxReservation.impl.slot reservation
+  let slot ← lift (UScalar.cast .Usize i)
+  let (r, lt) ← lease.LeaseTable.impl.abort self.lanes reservation
+  match r with
+  | core.result.Result.Ok _ =>
+    let self1 ← loopback.Loopback.impl.wipe { self with lanes := lt } slot
+    ok (core.result.Result.Ok (), self1)
+  | core.result.Result.Err _ => ok (r, { self with lanes := lt })
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::seal]:
+    Source: 'crates/up-core/src/loopback.rs', lines 438:4-452:5 -/
+def loopback.Loopback.impl.seal
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (slot : Std.Usize) (sizing : frame.PayloadSizing) («matches» : Bool)
+  (written : Option Std.U32) :
+  Result (Bool × (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut self.metas)
+  let (o, get_mut_back) ←
+    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice (Option
+      (frame.FrameMeta TOKEN_CAP TRACE_CAP))) s slot
+  match o with
+  | none =>
+    let s1 := get_mut_back none
+    let a := to_slice_mut_back s1
+    ok (false, { self with metas := a })
+  | some o1 =>
+    match o1 with
+    | none =>
+      let s1 := get_mut_back o
+      let a := to_slice_mut_back s1
+      ok (false, { self with metas := a })
+    | some metadata =>
+      if «matches»
+      then
+        let r ← frame.FrameMeta.impl.validate_for_send metadata
+        match r with
+        | core.result.Result.Ok _ =>
+          let (r1, metadata1) ←
+            frame.FrameMeta.impl.record_written metadata sizing written
+          let b ← core.result.Result.is_ok r1
+          let s1 := get_mut_back (some (some metadata1))
+          let a := to_slice_mut_back s1
+          ok (b, { self with metas := a })
+        | core.result.Result.Err _ =>
+          let s1 := get_mut_back o
+          let a := to_slice_mut_back s1
+          ok (false, { self with metas := a })
+      else
+        let s1 := get_mut_back o
+        let a := to_slice_mut_back s1
+        ok (false, { self with metas := a })
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::matches_slot]:
+    Source: 'crates/up-core/src/loopback.rs', lines 455:4-460:5 -/
+def loopback.Loopback.impl.matches_slot
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (entry : loopback.Route) (slot : Std.Usize) :
+  Result Bool
+  := do
+  let s ← lift (Array.to_slice self.metas)
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (Option
+      (frame.FrameMeta TOKEN_CAP TRACE_CAP))) s slot
+  match o with
+  | none => ok false
+  | some o1 =>
+    match o1 with
+    | none => ok false
+    | some metadata => loopback.Route.impl.matches entry metadata
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::publish]:
+    Source: 'crates/up-core/src/loopback.rs', lines 464:4-499:5 -/
+def loopback.Loopback.impl.publish
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (reservation : lease.TxReservation) (written : Option Std.U32) :
+  Result ((core.result.Result Unit transport.CommitRefused) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let r ← lease.LeaseTable.impl.reserved self.lanes reservation
+  match r with
+  | core.result.Result.Ok found =>
+    let (route, _) := found
+    let i ← lease.TxReservation.impl.slot reservation
+    let slot ← lift (UScalar.cast .Usize i)
+    let r1 ← loopback.Loopback.impl.route self route
+    match r1 with
+    | core.result.Result.Ok entry =>
+      let «matches» ← loopback.Loopback.impl.matches_slot self entry slot
+      let sizing ← frame.RouteSetup.impl.sizing entry.setup
+      let (b, self1) ←
+        loopback.Loopback.impl.seal self slot sizing «matches» written
+      if b
+      then
+        let len ←
+          match written with
+          | none => ok 0#u32
+          | some len1 => ok len1
+        let (r2, lt) ←
+          lease.LeaseTable.impl.commit self1.lanes reservation len
+        match r2 with
+        | core.result.Result.Ok _ =>
+          ok (core.result.Result.Ok (), { self1 with lanes := lt })
+        | core.result.Result.Err _ =>
+          let self2 ←
+            loopback.Loopback.impl.wipe { self1 with lanes := lt } slot
+          ok (r2, self2)
+      else
+        let (_, self2) ← loopback.Loopback.impl.give_up self1 reservation
+        let uc ← loopback.status status.UCode.InvalidArgument
+        let cr ← transport.CommitRefused.impl.not_exposed uc
+        ok (core.result.Result.Err cr, self2)
+    | core.result.Result.Err refusal =>
+      let (_, self1) ← loopback.Loopback.impl.give_up self reservation
+      let cr ← transport.CommitRefused.impl.not_exposed refusal
+      ok (core.result.Result.Err cr, self1)
+  | core.result.Result.Err _ =>
+    let «to» ← lease.LeaseTable.impl.origin self.lanes
+    let cr ← transport.CommitRefused.impl.rejected «to» reservation
+    ok (core.result.Result.Err cr, self)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::take]:
+    Source: 'crates/up-core/src/loopback.rs', lines 502:4-517:5 -/
+def loopback.Loopback.impl.take
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (mark : frame.DrainMark) :
+  Result ((core.result.Result (Option lease.RxLease) status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let r ← loopback.Loopback.impl.route self route
+  match r with
+  | core.result.Result.Ok entry =>
+    let rd ← frame.RouteSetup.impl.direction entry.setup
+    let b ← frame.RouteDirection.impl.allows_receive rd
+    if b
+    then
+      let (o, lt) ← lease.LeaseTable.impl.take_ready self.lanes route mark
+      ok (core.result.Result.Ok o, { self with lanes := lt })
+    else
+      let uc ← loopback.status status.UCode.FailedPrecondition
+      ok (core.result.Result.Err uc, self)
+  | core.result.Result.Err refusal => ok (core.result.Result.Err refusal, self)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::described]:
+    Source: 'crates/up-core/src/loopback.rs', lines 520:4-529:5 -/
+def loopback.Loopback.impl.described
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (loan : lease.RxLease) :
+  Result (core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
+    status.UStatusCode)
+  := do
+  let r ← lease.LeaseTable.impl.ready_len self.lanes loan
+  match r with
+  | core.result.Result.Ok _ =>
+    let s ← lift (Array.to_slice self.metas)
+    let i ← lease.RxLease.impl.slot loan
+    let i1 ← lift (UScalar.cast .Usize i)
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (Option
+        (frame.FrameMeta TOKEN_CAP TRACE_CAP))) s i1
+    match o with
+    | none =>
+      let uc ← loopback.status status.UCode.Internal
+      ok (core.result.Result.Err uc)
+    | some o1 =>
+      match o1 with
+      | none =>
+        let uc ← loopback.status status.UCode.Internal
+        ok (core.result.Result.Err uc)
+      | some metadata => ok (core.result.Result.Ok metadata)
+  | core.result.Result.Err refusal => ok (core.result.Result.Err refusal)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::readable]:
+    Source: 'crates/up-core/src/loopback.rs', lines 532:4-547:5 -/
+def loopback.Loopback.impl.readable
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (loan : lease.RxLease) :
+  Result (core.result.Result (Option (Slice Std.U8)) status.UStatusCode)
+  := do
+  let r ← loopback.Loopback.impl.described self loan
+  match r with
+  | core.result.Result.Ok metadata =>
+    let o ← frame.FrameMeta.impl.payload_len metadata
+    match o with
+    | none => ok (core.result.Result.Ok none)
+    | some len =>
+      let len1 ← lift (UScalar.cast .Usize len)
+      let s ← lift (Array.to_slice self.slots)
+      let i ← lease.RxLease.impl.slot loan
+      let i1 ← lift (UScalar.cast .Usize i)
+      let o1 ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+          (loopback.Slot MTU)) s i1
+      match o1 with
+      | none =>
+        let uc ← loopback.status status.UCode.Internal
+        ok (core.result.Result.Err uc)
+      | some slot =>
+        let s1 ← lift (Array.to_slice slot.bytes)
+        let o2 ←
+          core.slice.Slice.get (core.slice.index.SliceIndexRangeToUsizeSlice
+            Std.U8) s1 { «end» := len1 }
+        match o2 with
+        | none =>
+          let uc ← loopback.status status.UCode.Internal
+          ok (core.result.Result.Err uc)
+        | some _ => ok (core.result.Result.Ok o2)
+  | core.result.Result.Err refusal => ok (core.result.Result.Err refusal)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::give_back]:
+    Source: 'crates/up-core/src/loopback.rs', lines 550:4-559:5 -/
+def loopback.Loopback.impl.give_back
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (loan : lease.RxLease) :
+  Result ((core.result.Result Unit transport.ReturnRefused) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let i ← lease.RxLease.impl.slot loan
+  let slot ← lift (UScalar.cast .Usize i)
+  let (r, lt) ← lease.LeaseTable.impl.release self.lanes loan
+  match r with
+  | core.result.Result.Ok _ =>
+    let self1 ← loopback.Loopback.impl.wipe { self with lanes := lt } slot
+    ok (core.result.Result.Ok (), self1)
+  | core.result.Result.Err _ => ok (r, { self with lanes := lt })
+
+/-- [up_core::transport::copy_into]: loop body 0:
+    Source: 'crates/up-core/src/transport.rs', lines 629:4-634:5 -/
+@[rust_loop_body]
+def transport.copy_into_loop.body
+  (offset : Std.Usize) (bytes : Slice Std.U8) (index : Std.Usize)
+  (dst : Slice Std.U8) :
+  Result (ControlFlow (Std.Usize × (Slice Std.U8)) (Slice Std.U8))
+  := do
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) bytes
+      index
+  match o with
+  | none => ok (done dst)
+  | some _ =>
+    let i ← lift (core.num.Usize.wrapping_add offset index)
+    let (o1, get_mut_back) ←
+      core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice Std.U8)
+        dst i
+    let dst1 ←
+      match o1 with
+      | none => ok (get_mut_back none)
+      | some _ => ok (get_mut_back o)
+    let index1 ← lift (core.num.Usize.wrapping_add index 1#usize)
+    ok (cont (index1, dst1))
+
+/-- [up_core::transport::copy_into]: loop 0:
+    Source: 'crates/up-core/src/transport.rs', lines 629:4-634:5 -/
+@[rust_loop]
+def transport.copy_into_loop
+  (index : Std.Usize) (dst : Slice Std.U8) (offset : Std.Usize)
+  (bytes : Slice Std.U8) :
+  Result (Slice Std.U8)
+  := do
+  loop
+    (fun (index1, dst1) => transport.copy_into_loop.body offset bytes index1
+      dst1)
+    (index, dst)
+
+/-- [up_core::transport::copy_into]:
+    Source: 'crates/up-core/src/transport.rs', lines 619:0-636:1 -/
+def transport.copy_into
+  (dst : Slice Std.U8) (offset : Std.Usize) (bytes : Slice Std.U8) :
+  Result (Bool × (Slice Std.U8))
+  := do
+  let i := Slice.len bytes
+  let o ← lift (Usize.checked_add offset i)
+  match o with
+  | none => ok (false, dst)
+  | some stop =>
+    let i1 := Slice.len dst
+    if stop > i1
+    then ok (false, dst)
+    else
+      let dst1 ← transport.copy_into_loop 0#usize dst offset bytes
+      ok (true, dst1)
+
+/-- [up_core::transport::copy_frame]:
+    Source: 'crates/up-core/src/transport.rs', lines 640:0-674:1 -/
+def transport.copy_frame
+  {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (view : core.result.Result (Option (Slice Std.U8)) status.UStatusCode)
+  (metadata : core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  status.UStatusCode) (metadata_out : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload_out : Slice Std.U8) :
+  Result ((core.result.Result transport.RxCopy status.UStatusCode) ×
+    (frame.FrameMeta TOKEN_CAP TRACE_CAP) × (Slice Std.U8))
+  := do
+  match view with
+  | core.result.Result.Ok payload =>
+    match metadata with
+    | core.result.Result.Ok metadata1 =>
+      let b ← frame.FrameMeta.impl.describes metadata1 payload
+      if b
+      then
+        match payload with
+        | none =>
+          let metadata_out1 ←
+            frame.FrameMeta.impl.write_to metadata1 metadata_out
+          let o ← frame.FrameMeta.impl.payload_len metadata1
+          ok (core.result.Result.Ok (transport.RxCopy.Frame o), metadata_out1,
+            payload_out)
+        | some bytes =>
+          let i := Slice.len bytes
+          let i1 := Slice.len payload_out
+          if i > i1
+          then
+            let uc ←
+              status.UStatusCode.impl.from_code status.UCode.ResourceExhausted
+            ok (core.result.Result.Err uc, metadata_out, payload_out)
+          else
+            let (fits, payload_out1) ←
+              transport.copy_into payload_out 0#usize bytes
+            if fits
+            then
+              let metadata_out1 ←
+                frame.FrameMeta.impl.write_to metadata1 metadata_out
+              let o ← frame.FrameMeta.impl.payload_len metadata1
+              ok (core.result.Result.Ok (transport.RxCopy.Frame o),
+                metadata_out1, payload_out1)
+            else
+              let uc ←
+                status.UStatusCode.impl.from_code
+                  status.UCode.ResourceExhausted
+              ok (core.result.Result.Err uc, metadata_out, payload_out1)
+      else
+        let uc ←
+          status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+        ok (core.result.Result.Err uc, metadata_out, payload_out)
+    | core.result.Result.Err refusal =>
+      ok (core.result.Result.Err refusal, metadata_out, payload_out)
+  | core.result.Result.Err refusal =>
+    ok (core.result.Result.Err refusal, metadata_out, payload_out)
+
+/-- [up_core::transport::{up_core::transport::ReturnRefused}::status]:
+    Source: 'crates/up-core/src/transport.rs', lines 185:4-187:5
+    Visibility: public -/
+def transport.ReturnRefused.impl.status
+  (self : transport.ReturnRefused) : Result status.UStatusCode := do
+  ok self.status
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::receive_copy]:
+    Source: 'crates/up-core/src/loopback.rs', lines 563:4-591:5 -/
+def loopback.Loopback.impl.receive_copy
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (mark : frame.DrainMark)
+  (metadata_out : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload_out : Slice Std.U8) :
+  Result ((core.result.Result transport.RxCopy status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP) × (frame.FrameMeta
+    TOKEN_CAP TRACE_CAP) × (Slice Std.U8))
+  := do
+  let (r, self1) ← loopback.Loopback.impl.take self route mark
+  match r with
+  | core.result.Result.Ok o =>
+    match o with
+    | none =>
+      ok (core.result.Result.Ok transport.RxCopy.Empty, self1, metadata_out,
+        payload_out)
+    | some loan =>
+      let r1 ← loopback.Loopback.impl.readable self1 loan
+      let r2 ← loopback.Loopback.impl.described self1 loan
+      let (copied, metadata_out1, payload_out1) ←
+        transport.copy_frame r1 r2 metadata_out payload_out
+      match copied with
+      | core.result.Result.Ok _ =>
+        let (r3, self2) ← loopback.Loopback.impl.give_back self1 loan
+        match r3 with
+        | core.result.Result.Ok _ =>
+          ok (copied, self2, metadata_out1, payload_out1)
+        | core.result.Result.Err refusal =>
+          let uc ← transport.ReturnRefused.impl.status refusal
+          ok (core.result.Result.Err uc, self2, metadata_out1, payload_out1)
+      | core.result.Result.Err _ =>
+        let (_, lt) ← lease.LeaseTable.impl.unloan self1.lanes loan
+        ok (copied, { self1 with lanes := lt }, metadata_out1, payload_out1)
+  | core.result.Result.Err refusal =>
+    ok (core.result.Result.Err refusal, self1, metadata_out, payload_out)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::reserve_room]:
+    Source: 'crates/up-core/src/loopback.rs', lines 594:4-617:5 -/
+def loopback.Loopback.impl.reserve_room
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (len : Option Std.Usize) :
+  Result ((core.result.Result lease.TxReservation status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let r ← loopback.Loopback.impl.sending self route
+  match r with
+  | core.result.Result.Ok entry =>
+    let capacity ← match len with
+                     | none => ok 0#usize
+                     | some n => ok n
+    let (r1, self1) ←
+      loopback.Loopback.impl.claim self route entry.setup capacity
+    match r1 with
+    | core.result.Result.Ok tx =>
+      let (s, to_slice_mut_back) ←
+        lift (Array.to_slice_mut self1.owned_present)
+      let i ← lease.TxReservation.impl.slot tx
+      let i1 ← lift (UScalar.cast .Usize i)
+      let (o, get_mut_back) ←
+        core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice Bool) s
+          i1
+      match o with
+      | none =>
+        let s1 := get_mut_back none
+        let a := to_slice_mut_back s1
+        ok (r1, { self1 with owned_present := a })
+      | some _ =>
+        let present := core.option.Option.is_some len
+        let s1 := get_mut_back (some present)
+        let a := to_slice_mut_back s1
+        ok (r1, { self1 with owned_present := a })
+    | core.result.Result.Err _ => ok (r1, self1)
+  | core.result.Result.Err refusal => ok (core.result.Result.Err refusal, self)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::check_owned]:
+    Source: 'crates/up-core/src/loopback.rs', lines 621:4-636:5 -/
+def loopback.Loopback.impl.check_owned
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (slot : Std.Usize) (present : Bool) :
+  Result (core.result.Result Unit status.UStatusCode)
+  := do
+  let s ← lift (Array.to_slice self.metas)
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (Option
+      (frame.FrameMeta TOKEN_CAP TRACE_CAP))) s slot
+  match o with
+  | none =>
+    let uc ← loopback.status status.UCode.FailedPrecondition
+    ok (core.result.Result.Err uc)
+  | some o1 =>
+    match o1 with
+    | none =>
+      let s1 ← lift (Array.to_slice self.owned_present)
+      let o2 ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Bool) s1
+          slot
+      match o2 with
+      | none =>
+        let uc ← loopback.status status.UCode.Internal
+        ok (core.result.Result.Err uc)
+      | some expected =>
+        if expected = present
+        then ok (core.result.Result.Ok ())
+        else
+          let uc ← loopback.status status.UCode.InvalidArgument
+          ok (core.result.Result.Err uc)
+    | some _ =>
+      let uc ← loopback.status status.UCode.FailedPrecondition
+      ok (core.result.Result.Err uc)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::accepts]:
+    Source: 'crates/up-core/src/loopback.rs', lines 640:4-660:5 -/
+def loopback.Loopback.impl.accepts
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (capacity : Std.U32)
+  (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload : Option (Slice Std.U8)) :
+  Result (core.result.Result Unit status.UStatusCode)
+  := do
+  let r ← loopback.Loopback.impl.route self route
+  match r with
+  | core.result.Result.Ok entry =>
+    let o ← frame.FrameMeta.impl.payload_len metadata
+    let (entry1, fits) ←
+      match o with
+      | none => ok (entry, true)
+      | some _ =>
+        do
+        let ps ← frame.RouteSetup.impl.sizing entry.setup
+        let fits1 ← frame.PayloadSizing.impl.admits ps (some capacity) o
+        ok (entry, fits1)
+    if fits
+    then
+      let b ← loopback.Route.impl.matches entry1 metadata
+      if b
+      then
+        let b1 ← frame.FrameMeta.impl.describes metadata payload
+        if b1
+        then frame.FrameMeta.impl.validate_for_send metadata
+        else
+          let uc ← loopback.status status.UCode.InvalidArgument
+          ok (core.result.Result.Err uc)
+      else
+        let uc ← loopback.status status.UCode.InvalidArgument
+        ok (core.result.Result.Err uc)
+    else
+      let uc ← loopback.status status.UCode.InvalidArgument
+      ok (core.result.Result.Err uc)
+  | core.result.Result.Err refusal => ok (core.result.Result.Err refusal)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::fill]:
+    Source: 'crates/up-core/src/loopback.rs', lines 663:4-671:5 -/
+def loopback.Loopback.impl.fill
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (reservation : lease.TxReservation) (payload : Option (Slice Std.U8)) :
+  Result (Bool × (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  match payload with
+  | none => ok (true, self)
+  | some bytes =>
+    let (r, writable_back) ← loopback.Loopback.impl.writable self reservation
+    match r with
+    | core.result.Result.Ok slot =>
+      let (b, slot1) ← transport.copy_into slot 0#usize bytes
+      let self1 := writable_back (core.result.Result.Ok slot1)
+      ok (b, self1)
+    | core.result.Result.Err _ =>
+      let self1 := writable_back r
+      ok (false, self1)
+
+/-- [up_core::transport::{up_core::transport::HandoffRefused}::not_exposed]:
+    Source: 'crates/up-core/src/transport.rs', lines 269:4-275:5
+    Visibility: public -/
+def transport.HandoffRefused.impl.not_exposed
+  (status : status.UStatusCode) (reservation : Option lease.TxReservation) :
+  Result transport.HandoffRefused
+  := do
+  let cr ← transport.CommitRefused.impl.not_exposed status
+  ok
+    {
+      status := cr.status,
+      exposure := transport.Exposure.NotExposed,
+      reservation
+    }
+
+/-- [up_core::transport::{up_core::transport::CommitRefused}::status]:
+    Source: 'crates/up-core/src/transport.rs', lines 112:4-114:5
+    Visibility: public -/
+def transport.CommitRefused.impl.status
+  (self : transport.CommitRefused) : Result status.UStatusCode := do
+  ok self.status
+
+/-- [up_core::loopback::kept]:
+    Source: 'crates/up-core/src/loopback.rs', lines 704:0-706:1 -/
+def loopback.kept
+  (status : status.UStatusCode) (reservation : lease.TxReservation) :
+  Result transport.HandoffRefused
+  := do
+  transport.HandoffRefused.impl.not_exposed status (some reservation)
+
+/-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::hand_off]:
+    Source: 'crates/up-core/src/loopback.rs', lines 674:4-700:5 -/
+def loopback.Loopback.impl.hand_off
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (reservation : lease.TxReservation)
+  (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload : Option (Slice Std.U8)) :
+  Result ((core.result.Result Unit transport.HandoffRefused) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let r ← lease.LeaseTable.impl.reserved self.lanes reservation
+  match r with
+  | core.result.Result.Ok found =>
+    let i ← lease.TxReservation.impl.slot reservation
+    let i1 ← lift (UScalar.cast .Usize i)
+    let b := core.option.Option.is_some payload
+    let r1 ← loopback.Loopback.impl.check_owned self i1 b
+    match r1 with
+    | core.result.Result.Ok _ =>
+      let (rh, i2) := found
+      let r2 ← loopback.Loopback.impl.accepts self rh i2 metadata payload
+      match r2 with
+      | core.result.Result.Ok _ =>
+        let (b1, self1) ←
+          loopback.Loopback.impl.fill self reservation payload
+        if b1
+        then
+          let i3 ← lift (UScalar.cast .Usize i)
+          let self2 ←
+            loopback.Loopback.impl.set_meta self1 i3 (some metadata)
+          let o ← frame.FrameMeta.impl.payload_len metadata
+          let (r3, self3) ←
+            loopback.Loopback.impl.publish self2 reservation o
+          match r3 with
+          | core.result.Result.Ok _ => ok (core.result.Result.Ok (), self3)
+          | core.result.Result.Err refusal =>
+            let uc ← transport.CommitRefused.impl.status refusal
+            let hr ← transport.HandoffRefused.impl.not_exposed uc none
+            ok (core.result.Result.Err hr, self3)
+        else
+          let uc ← loopback.status status.UCode.Internal
+          let hr ← loopback.kept uc reservation
+          ok (core.result.Result.Err hr, self1)
+      | core.result.Result.Err refusal =>
+        let hr ← loopback.kept refusal reservation
+        ok (core.result.Result.Err hr, self)
+    | core.result.Result.Err refusal =>
+      let hr ← loopback.kept refusal reservation
+      ok (core.result.Result.Err hr, self)
+  | core.result.Result.Err refusal =>
+    let hr ← loopback.kept refusal reservation
+    ok (core.result.Result.Err hr, self)
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::service]:
+    Source: 'crates/up-core/src/loopback.rs', lines 782:4-788:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.service
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (_work_limit : Std.U32) :
+  Result ((core.result.Result transport.ServiceReport status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  ok (core.result.Result.Ok
+    { completed := 0#u32, faulted := 0#u32, more_work := false }, self)
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::return_loan]:
+    Source: 'crates/up-core/src/loopback.rs', lines 778:4-780:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.return_loan
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (loan : lease.RxLease) :
+  Result ((core.result.Result Unit transport.ReturnRefused) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.give_back self loan
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::lease_meta]:
+    Source: 'crates/up-core/src/loopback.rs', lines 774:4-776:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.lease_meta
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (loan : lease.RxLease) :
+  Result (core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
+    status.UStatusCode)
+  := do
+  loopback.Loopback.impl.described self loan
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::view]:
+    Source: 'crates/up-core/src/loopback.rs', lines 770:4-772:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.view
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (loan : lease.RxLease) :
+  Result (core.result.Result (Option (Slice Std.U8)) status.UStatusCode)
+  := do
+  loopback.Loopback.impl.readable self loan
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::try_receive_loan]:
+    Source: 'crates/up-core/src/loopback.rs', lines 758:4-768:5
+    Visibility: public -/
+def
+  loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.try_receive_loan
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (mark : frame.DrainMark) :
+  Result ((core.result.Result transport.RxPoll status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  let (r, self1) ← loopback.Loopback.impl.take self route mark
+  match r with
+  | core.result.Result.Ok o =>
+    match o with
+    | none => ok (core.result.Result.Ok transport.RxPoll.Empty, self1)
+    | some loan =>
+      ok (core.result.Result.Ok (transport.RxPoll.Frame loan), self1)
+  | core.result.Result.Err refusal =>
+    ok (core.result.Result.Err refusal, self1)
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::loan_drain_mark]:
+    Source: 'crates/up-core/src/loopback.rs', lines 754:4-756:5
+    Visibility: public -/
+def
+  loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.loan_drain_mark
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP) :
+  Result frame.DrainMark
+  := do
+  lease.LeaseTable.impl.drain_mark self.lanes
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::abort_loan]:
+    Source: 'crates/up-core/src/loopback.rs', lines 750:4-752:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.abort_loan
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (reservation : lease.TxReservation) :
+  Result ((core.result.Result Unit transport.CommitRefused) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.give_up self reservation
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::commit_loan]:
+    Source: 'crates/up-core/src/loopback.rs', lines 742:4-748:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.commit_loan
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (reservation : lease.TxReservation) (written : Option Std.U32) :
+  Result ((core.result.Result Unit transport.CommitRefused) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.publish self reservation written
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::slot_mut]:
+    Source: 'crates/up-core/src/loopback.rs', lines 738:4-740:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.slot_mut
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (reservation : lease.TxReservation) :
+  Result ((core.result.Result (Slice Std.U8) status.UStatusCode) ×
+    (core.result.Result (Slice Std.U8) status.UStatusCode → loopback.Loopback
+    SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.writable self reservation
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::reserve_loan]:
+    Source: 'crates/up-core/src/loopback.rs', lines 730:4-736:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.reserve_loan
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  :
+  Result ((core.result.Result lease.TxReservation status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.reserve_frame self route metadata
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::admission]:
+    Source: 'crates/up-core/src/loopback.rs', lines 723:4-728:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.admission
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) :
+  Result (core.result.Result frame.AdmissionPath status.UStatusCode)
+  := do
+  let r ← loopback.Loopback.impl.route self route
+  match r with
+  | core.result.Result.Ok entry =>
+    let ap ← frame.RouteSetup.impl.path entry.setup
+    ok (core.result.Result.Ok ap)
+  | core.result.Result.Err refusal => ok (core.result.Result.Err refusal)
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::close_route]:
+    Source: 'crates/up-core/src/loopback.rs', lines 719:4-721:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.close_route
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) :
+  Result ((core.result.Result Unit status.UStatusCode) × (loopback.Loopback
+    SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.retire_route self route
+
+/-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::prepare_loan_route]:
+    Source: 'crates/up-core/src/loopback.rs', lines 711:4-717:5
+    Visibility: public -/
+def
+  loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.prepare_loan_route
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP) (setup : frame.RouteSetup) :
+  Result ((core.result.Result frame.RouteHandle status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.admit_route self metadata setup
+
+/-- Trait implementation: [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/loopback.rs', lines 708:0-789:1 -/
+@[reducible]
+def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore (SLOTS :
+  Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize)
+  : transport.UZeroCopyTransportCore (loopback.Loopback SLOTS MTU TOKEN_CAP
+  TRACE_CAP) TOKEN_CAP TRACE_CAP := {
+  prepare_loan_route :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.prepare_loan_route
+  close_route :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.close_route
+  admission :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.admission
+  reserve_loan :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.reserve_loan
+  slot_mut :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.slot_mut
+  commit_loan :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.commit_loan
+  abort_loan :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.abort_loan
+  loan_drain_mark :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.loan_drain_mark
+  try_receive_loan :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.try_receive_loan
+  view := loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.view
+  lease_meta :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.lease_meta
+  return_loan :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.return_loan
+  service :=
+    loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.service
+}
+
+/-- [up_core::loopback::{impl up_core::transport::UTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::try_receive_classic]:
+    Source: 'crates/up-core/src/loopback.rs', lines 815:4-823:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUTransportCore.try_receive_classic
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (mark : frame.DrainMark)
+  (metadata_out : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload_out : Slice Std.U8) :
+  Result ((core.result.Result transport.RxCopy status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP) × (frame.FrameMeta
+    TOKEN_CAP TRACE_CAP) × (Slice Std.U8))
+  := do
+  loopback.Loopback.impl.receive_copy self route mark metadata_out payload_out
+
+/-- [up_core::loopback::{impl up_core::transport::UTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::classic_drain_mark]:
+    Source: 'crates/up-core/src/loopback.rs', lines 811:4-813:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUTransportCore.classic_drain_mark
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP) :
+  Result frame.DrainMark
+  := do
+  lease.LeaseTable.impl.drain_mark self.lanes
+
+/-- [up_core::transport::write_at]:
+    Source: 'crates/up-core/src/transport.rs', lines 684:0-703:1
+    Visibility: public -/
+def transport.write_at
+  {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (UZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T TOKEN_CAP
+  TRACE_CAP) (port : T) (reservation : lease.TxReservation)
+  (offset : Std.Usize) (bytes : Slice Std.U8) :
+  Result ((core.result.Result Unit status.UStatusCode) × T)
+  := do
+  let (r, slot_mut_back) ←
+    UZeroCopyTransportCoreInst.slot_mut port reservation
+  match r with
+  | core.result.Result.Ok slot =>
+    let (b, slot1) ← transport.copy_into slot offset bytes
+    if b
+    then
+      let port1 := slot_mut_back (core.result.Result.Ok slot1)
+      ok (core.result.Result.Ok (), port1)
+    else
+      let uc ← status.UStatusCode.impl.from_code status.UCode.OutOfRange
+      let port1 := slot_mut_back (core.result.Result.Ok slot1)
+      ok (core.result.Result.Err uc, port1)
+  | core.result.Result.Err refusal =>
+    let cr ← transport.CommitRefused.impl.not_exposed refusal
+    let uc ← transport.CommitRefused.impl.status cr
+    let port1 := slot_mut_back r
+    ok (core.result.Result.Err uc, port1)
+
+/-- [up_core::transport::publish_copy]:
+    Source: 'crates/up-core/src/transport.rs', lines 714:0-746:1
+    Visibility: public -/
+def transport.publish_copy
+  {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (UZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T TOKEN_CAP
+  TRACE_CAP) (port : T) (route : frame.RouteHandle)
+  (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload : Option (Slice Std.U8)) :
+  Result ((core.result.Result Unit transport.CommitRefused) × T)
+  := do
+  let b ← frame.FrameMeta.impl.describes metadata payload
+  if b
+  then
+    let r ← frame.FrameMeta.impl.validate_for_send metadata
+    match r with
+    | core.result.Result.Ok _ =>
+      let (r1, port1) ←
+        UZeroCopyTransportCoreInst.reserve_loan port route metadata
+      match r1 with
+      | core.result.Result.Ok reservation =>
+        let (port2, written) ←
+          match payload with
+          | none => ok (port1, core.result.Result.Ok ())
+          | some bytes =>
+            do
+            let (written1, port3) ←
+              transport.write_at UZeroCopyTransportCoreInst port1 reservation
+                0#usize bytes
+            ok (port3, written1)
+        match written with
+        | core.result.Result.Ok _ =>
+          let o ← frame.FrameMeta.impl.payload_len metadata
+          UZeroCopyTransportCoreInst.commit_loan port2 reservation o
+        | core.result.Result.Err refusal =>
+          let (r2, port3) ←
+            UZeroCopyTransportCoreInst.abort_loan port2 reservation
+          match r2 with
+          | core.result.Result.Ok _ =>
+            let cr ← transport.CommitRefused.impl.not_exposed refusal
+            ok (core.result.Result.Err cr, port3)
+          | core.result.Result.Err _ => ok (r2, port3)
+      | core.result.Result.Err refusal =>
+        let cr ← transport.CommitRefused.impl.not_exposed refusal
+        ok (core.result.Result.Err cr, port1)
+    | core.result.Result.Err code =>
+      let cr ← transport.CommitRefused.impl.not_exposed code
+      ok (core.result.Result.Err cr, port)
+  else
+    let status ←
+      status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+    let cr ← transport.CommitRefused.impl.not_exposed status
+    ok (core.result.Result.Err cr, port)
+
+/-- [up_core::loopback::{impl up_core::transport::UTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::send]:
+    Source: 'crates/up-core/src/loopback.rs', lines 802:4-809:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUTransportCore.send
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload : Option (Slice Std.U8)) :
+  Result ((core.result.Result Unit transport.CommitRefused) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  transport.publish_copy
+    (loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore SLOTS MTU
+    TOKEN_CAP TRACE_CAP) self route metadata payload
+
+/-- [up_core::loopback::{impl up_core::transport::UTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::prepare_classic_route]:
+    Source: 'crates/up-core/src/loopback.rs', lines 794:4-800:5
+    Visibility: public -/
+def
+  loopback.Loopback.Insts.Up_coreTransportUTransportCore.prepare_classic_route
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP) (setup : frame.RouteSetup) :
+  Result ((core.result.Result frame.RouteHandle status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.admit_route self metadata setup
+
+/-- Trait implementation: [up_core::loopback::{impl up_core::transport::UTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/loopback.rs', lines 791:0-824:1 -/
+@[reducible]
+def loopback.Loopback.Insts.Up_coreTransportUTransportCore (SLOTS : Std.Usize)
+  (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) :
+  transport.UTransportCore (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  TOKEN_CAP TRACE_CAP := {
+  prepare_classic_route :=
+    loopback.Loopback.Insts.Up_coreTransportUTransportCore.prepare_classic_route
+  send := loopback.Loopback.Insts.Up_coreTransportUTransportCore.send
+  classic_drain_mark :=
+    loopback.Loopback.Insts.Up_coreTransportUTransportCore.classic_drain_mark
+  try_receive_classic :=
+    loopback.Loopback.Insts.Up_coreTransportUTransportCore.try_receive_classic
+}
+
+/-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::try_receive_owned]:
+    Source: 'crates/up-core/src/loopback.rs', lines 862:4-870:5
+    Visibility: public -/
+def
+  loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.try_receive_owned
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (mark : frame.DrainMark)
+  (metadata_out : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload_out : Slice Std.U8) :
+  Result ((core.result.Result transport.RxCopy status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP) × (frame.FrameMeta
+    TOKEN_CAP TRACE_CAP) × (Slice Std.U8))
+  := do
+  loopback.Loopback.impl.receive_copy self route mark metadata_out payload_out
+
+/-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::owned_drain_mark]:
+    Source: 'crates/up-core/src/loopback.rs', lines 858:4-860:5
+    Visibility: public -/
+def
+  loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.owned_drain_mark
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP) :
+  Result frame.DrainMark
+  := do
+  lease.LeaseTable.impl.drain_mark self.lanes
+
+/-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::abort_owned]:
+    Source: 'crates/up-core/src/loopback.rs', lines 854:4-856:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.abort_owned
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (reservation : lease.TxReservation) :
+  Result ((core.result.Result Unit transport.CommitRefused) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.give_up self reservation
+
+/-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::handoff]:
+    Source: 'crates/up-core/src/loopback.rs', lines 845:4-852:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.handoff
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (reservation : lease.TxReservation)
+  (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload : Option (Slice Std.U8)) :
+  Result ((core.result.Result Unit transport.HandoffRefused) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.hand_off self reservation metadata payload
+
+/-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::reserve_owned]:
+    Source: 'crates/up-core/src/loopback.rs', lines 837:4-843:5
+    Visibility: public -/
+def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.reserve_owned
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (route : frame.RouteHandle) (len : Option Std.Usize) :
+  Result ((core.result.Result lease.TxReservation status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.reserve_room self route len
+
+/-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::prepare_owned_route]:
+    Source: 'crates/up-core/src/loopback.rs', lines 829:4-835:5
+    Visibility: public -/
+def
+  loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.prepare_owned_route
+  {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
+  (metadata : frame.FrameMeta TOKEN_CAP TRACE_CAP) (setup : frame.RouteSetup) :
+  Result ((core.result.Result frame.RouteHandle status.UStatusCode) ×
+    (loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP))
+  := do
+  loopback.Loopback.impl.admit_route self metadata setup
+
+/-- Trait implementation: [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
+    Source: 'crates/up-core/src/loopback.rs', lines 826:0-871:1 -/
+@[reducible]
+def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore (SLOTS :
+  Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize)
+  : transport.UOwnedTransportCore (loopback.Loopback SLOTS MTU TOKEN_CAP
+  TRACE_CAP) TOKEN_CAP TRACE_CAP := {
+  prepare_owned_route :=
+    loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.prepare_owned_route
+  reserve_owned :=
+    loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.reserve_owned
+  handoff :=
+    loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.handoff
+  abort_owned :=
+    loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.abort_owned
+  owned_drain_mark :=
+    loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.owned_drain_mark
+  try_receive_owned :=
+    loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.try_receive_owned
+}
+
 /-- [up_core::status::{impl core::clone::Clone for up_core::status::UCode}::clone]:
     Source: 'crates/up-core/src/status.rs', lines 34:15-34:20
     Visibility: public -/
@@ -4471,29 +8029,6 @@ def status.UCode.Insts.CoreCloneClone : core.clone.Clone status.UCode := {
 def status.UCode.Insts.CoreMarkerCopy : core.marker.Copy status.UCode := {
   cloneInst := status.UCode.Insts.CoreCloneClone
 }
-
-/-- [up_core::status::{up_core::status::UCode}::to_i32]:
-    Source: 'crates/up-core/src/status.rs', lines 80:4-100:5
-    Visibility: public -/
-def status.UCode.impl.to_i32 (self : status.UCode) : Result Std.I32 := do
-  match self with
-  | status.UCode.Ok => ok 0#i32
-  | status.UCode.Cancelled => ok 1#i32
-  | status.UCode.Unknown => ok 2#i32
-  | status.UCode.InvalidArgument => ok 3#i32
-  | status.UCode.DeadlineExceeded => ok 4#i32
-  | status.UCode.NotFound => ok 5#i32
-  | status.UCode.AlreadyExists => ok 6#i32
-  | status.UCode.PermissionDenied => ok 7#i32
-  | status.UCode.ResourceExhausted => ok 8#i32
-  | status.UCode.FailedPrecondition => ok 9#i32
-  | status.UCode.Aborted => ok 10#i32
-  | status.UCode.OutOfRange => ok 11#i32
-  | status.UCode.Unimplemented => ok 12#i32
-  | status.UCode.Internal => ok 13#i32
-  | status.UCode.Unavailable => ok 14#i32
-  | status.UCode.DataLoss => ok 15#i32
-  | status.UCode.Unauthenticated => ok 16#i32
 
 /-- [up_core::status::{up_core::status::UCode}::from_i32]:
     Source: 'crates/up-core/src/status.rs', lines 114:4-135:5
@@ -4578,9 +8113,11 @@ def status.UCode.Insts.CoreCmpPartialEqUCode.eq
 /-- Trait implementation: [up_core::status::{impl core::cmp::PartialEq<up_core::status::UCode> for up_core::status::UCode}]
     Source: 'crates/up-core/src/status.rs', lines 182:0-186:1 -/
 @[reducible]
-def status.UCode.Insts.CoreCmpPartialEqUCode : core.cmp.PartialEq status.UCode
-  status.UCode := {
+impl_def status.UCode.Insts.CoreCmpPartialEqUCode : core.cmp.PartialEq
+  status.UCode status.UCode := {
   eq := status.UCode.Insts.CoreCmpPartialEqUCode.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    status.UCode.Insts.CoreCmpPartialEqUCode
 }
 
 /-- Trait implementation: [up_core::status::{impl core::cmp::Eq for up_core::status::UCode}]
@@ -4620,14 +8157,6 @@ def status.UStatusCode.impl.from_raw
   (raw : Std.I32) : Result status.UStatusCode := do
   ok { raw }
 
-/-- [up_core::status::{up_core::status::UStatusCode}::from_code]:
-    Source: 'crates/up-core/src/status.rs', lines 221:4-223:5
-    Visibility: public -/
-def status.UStatusCode.impl.from_code
-  (code : status.UCode) : Result status.UStatusCode := do
-  let i ← status.UCode.impl.to_i32 code
-  ok { raw := i }
-
 /-- [up_core::status::{up_core::status::UStatusCode}::raw_code]:
     Source: 'crates/up-core/src/status.rs', lines 227:4-229:5
     Visibility: public -/
@@ -4641,13 +8170,6 @@ def status.UStatusCode.impl.raw_code
 def status.UStatusCode.impl.canonical_code
   (self : status.UStatusCode) : Result (Option status.UCode) := do
   status.UCode.impl.from_i32 self.raw
-
-/-- [up_core::status::{up_core::status::UStatusCode}::is_ok]:
-    Source: 'crates/up-core/src/status.rs', lines 240:4-242:5
-    Visibility: public -/
-def status.UStatusCode.impl.is_ok
-  (self : status.UStatusCode) : Result Bool := do
-  ok (self.raw = 0#i32)
 
 /-- [up_core::status::{impl core::convert::From<up_core::status::UCode> for up_core::status::UStatusCode}::from]:
     Source: 'crates/up-core/src/status.rs', lines 246:4-248:5
@@ -4667,9 +8189,11 @@ def status.UStatusCode.Insts.CoreConvertFromUCode : core.convert.From
 /-- Trait implementation: [up_core::status::{impl core::cmp::PartialEq<up_core::status::UStatusCode> for up_core::status::UStatusCode}]
     Source: 'crates/up-core/src/status.rs', lines 251:0-255:1 -/
 @[reducible]
-def status.UStatusCode.Insts.CoreCmpPartialEqUStatusCode : core.cmp.PartialEq
-  status.UStatusCode status.UStatusCode := {
+impl_def status.UStatusCode.Insts.CoreCmpPartialEqUStatusCode :
+  core.cmp.PartialEq status.UStatusCode status.UStatusCode := {
   eq := status.UStatusCode.Insts.CoreCmpPartialEqUStatusCode.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    status.UStatusCode.Insts.CoreCmpPartialEqUStatusCode
 }
 
 /-- Trait implementation: [up_core::status::{impl core::cmp::Eq for up_core::status::UStatusCode}]
@@ -4723,9 +8247,11 @@ def status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode.eq
 /-- Trait implementation: [up_core::status::{impl core::cmp::PartialEq<up_core::status::RefusalCode> for up_core::status::RefusalCode}]
     Source: 'crates/up-core/src/status.rs', lines 348:0-352:1 -/
 @[reducible]
-def status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode : core.cmp.PartialEq
-  status.RefusalCode status.RefusalCode := {
+impl_def status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode :
+  core.cmp.PartialEq status.RefusalCode status.RefusalCode := {
   eq := status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode
 }
 
 /-- Trait implementation: [up_core::status::{impl core::cmp::Eq for up_core::status::RefusalCode}]
@@ -5026,9 +8552,11 @@ def status.UStatus.Insts.CoreCmpPartialEqUStatus.eq
 /-- Trait implementation: [up_core::status::{impl core::cmp::PartialEq<up_core::status::UStatus<'_0>> for up_core::status::UStatus<'_0>}]
     Source: 'crates/up-core/src/status.rs', lines 511:0-517:1 -/
 @[reducible]
-def status.UStatus.Insts.CoreCmpPartialEqUStatus : core.cmp.PartialEq
+impl_def status.UStatus.Insts.CoreCmpPartialEqUStatus : core.cmp.PartialEq
   status.UStatus status.UStatus := {
   eq := status.UStatus.Insts.CoreCmpPartialEqUStatus.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    status.UStatus.Insts.CoreCmpPartialEqUStatus
 }
 
 /-- Trait implementation: [up_core::status::{impl core::cmp::Eq for up_core::status::UStatus<'_0>}]
@@ -5037,6 +8565,217 @@ def status.UStatus.Insts.CoreCmpPartialEqUStatus : core.cmp.PartialEq
 def status.UStatus.Insts.CoreCmpEq : core.cmp.Eq status.UStatus := {
   partialEqInst := status.UStatus.Insts.CoreCmpPartialEqUStatus
 }
+
+/-- [up_core::transport::{impl core::clone::Clone for up_core::transport::Exposure}::clone]:
+    Source: 'crates/up-core/src/transport.rs', lines 56:15-56:20
+    Visibility: public -/
+def transport.Exposure.Insts.CoreCloneClone.clone
+  (self : transport.Exposure) : Result transport.Exposure := do
+  ok self
+
+/-- Trait implementation: [up_core::transport::{impl core::clone::Clone for up_core::transport::Exposure}]
+    Source: 'crates/up-core/src/transport.rs', lines 56:15-56:20 -/
+@[reducible]
+def transport.Exposure.Insts.CoreCloneClone : core.clone.Clone
+  transport.Exposure := {
+  clone := transport.Exposure.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::transport::{impl core::marker::Copy for up_core::transport::Exposure}]
+    Source: 'crates/up-core/src/transport.rs', lines 56:9-56:13 -/
+@[reducible]
+def transport.Exposure.Insts.CoreMarkerCopy : core.marker.Copy
+  transport.Exposure := {
+  cloneInst := transport.Exposure.Insts.CoreCloneClone
+}
+
+/-- [up_core::transport::{up_core::transport::CommitRefused}::into_reservation]:
+    Source: 'crates/up-core/src/transport.rs', lines 93:4-95:5
+    Visibility: public -/
+def transport.CommitRefused.impl.into_reservation
+  (self : transport.CommitRefused) : Result (Option lease.TxReservation) := do
+  ok self.reservation
+
+/-- [up_core::transport::{up_core::transport::CommitRefused}::exposure]:
+    Source: 'crates/up-core/src/transport.rs', lines 117:4-119:5
+    Visibility: public -/
+def transport.CommitRefused.impl.exposure
+  (self : transport.CommitRefused) : Result transport.Exposure := do
+  ok self.exposure
+
+/-- [up_core::transport::{up_core::transport::ReturnRefused}::consumed]:
+    Source: 'crates/up-core/src/transport.rs', lines 177:4-182:5
+    Visibility: public -/
+def transport.ReturnRefused.impl.consumed
+  (status : status.UStatusCode) : Result transport.ReturnRefused := do
+  let cr ← transport.CommitRefused.impl.not_exposed status
+  ok { status := cr.status, loan := none }
+
+/-- [up_core::transport::{up_core::transport::ReturnRefused}::into_loan]:
+    Source: 'crates/up-core/src/transport.rs', lines 191:4-193:5
+    Visibility: public -/
+def transport.ReturnRefused.impl.into_loan
+  (self : transport.ReturnRefused) : Result (Option lease.RxLease) := do
+  ok self.loan
+
+/-- [up_core::transport::{up_core::transport::HandoffRefused}::new]:
+    Source: 'crates/up-core/src/transport.rs', lines 212:4-230:5
+    Visibility: public -/
+def transport.HandoffRefused.impl.new
+  (code : status.UStatusCode) (exposure : transport.Exposure)
+  (reservation : Option lease.TxReservation) :
+  Result (core.result.Result transport.HandoffRefused (Option
+    lease.TxReservation))
+  := do
+  let b ← status.UStatusCode.impl.is_ok code
+  if b
+  then ok (core.result.Result.Err reservation)
+  else
+    match exposure with
+    | transport.Exposure.NotExposed =>
+      ok (core.result.Result.Ok
+        {
+          status := code,
+          exposure := transport.Exposure.NotExposed,
+          reservation
+        })
+    | transport.Exposure.Uncertain =>
+      let b1 := core.option.Option.is_some reservation
+      if b1
+      then ok (core.result.Result.Err reservation)
+      else
+        ok (core.result.Result.Ok
+          {
+            status := code,
+            exposure := transport.Exposure.Uncertain,
+            reservation
+          })
+
+/-- [up_core::transport::{up_core::transport::HandoffRefused}::status]:
+    Source: 'crates/up-core/src/transport.rs', lines 233:4-235:5
+    Visibility: public -/
+def transport.HandoffRefused.impl.status
+  (self : transport.HandoffRefused) : Result status.UStatusCode := do
+  ok self.status
+
+/-- [up_core::transport::{up_core::transport::HandoffRefused}::exposure]:
+    Source: 'crates/up-core/src/transport.rs', lines 238:4-240:5
+    Visibility: public -/
+def transport.HandoffRefused.impl.exposure
+  (self : transport.HandoffRefused) : Result transport.Exposure := do
+  ok self.exposure
+
+/-- [up_core::transport::{up_core::transport::HandoffRefused}::into_reservation]:
+    Source: 'crates/up-core/src/transport.rs', lines 245:4-247:5
+    Visibility: public -/
+def transport.HandoffRefused.impl.into_reservation
+  (self : transport.HandoffRefused) : Result (Option lease.TxReservation) := do
+  ok self.reservation
+
+/-- [up_core::transport::{impl core::clone::Clone for up_core::transport::RxCopy}::clone]:
+    Source: 'crates/up-core/src/transport.rs', lines 293:15-293:20
+    Visibility: public -/
+def transport.RxCopy.Insts.CoreCloneClone.clone
+  (self : transport.RxCopy) : Result transport.RxCopy := do
+  ok self
+
+/-- Trait implementation: [up_core::transport::{impl core::clone::Clone for up_core::transport::RxCopy}]
+    Source: 'crates/up-core/src/transport.rs', lines 293:15-293:20 -/
+@[reducible]
+def transport.RxCopy.Insts.CoreCloneClone : core.clone.Clone transport.RxCopy
+  := {
+  clone := transport.RxCopy.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::transport::{impl core::marker::Copy for up_core::transport::RxCopy}]
+    Source: 'crates/up-core/src/transport.rs', lines 293:9-293:13 -/
+@[reducible]
+def transport.RxCopy.Insts.CoreMarkerCopy : core.marker.Copy transport.RxCopy
+  := {
+  cloneInst := transport.RxCopy.Insts.CoreCloneClone
+}
+
+/-- [up_core::transport::{impl core::clone::Clone for up_core::transport::ServiceReport}::clone]:
+    Source: 'crates/up-core/src/transport.rs', lines 310:15-310:20
+    Visibility: public -/
+def transport.ServiceReport.Insts.CoreCloneClone.clone
+  (self : transport.ServiceReport) : Result transport.ServiceReport := do
+  ok self
+
+/-- Trait implementation: [up_core::transport::{impl core::clone::Clone for up_core::transport::ServiceReport}]
+    Source: 'crates/up-core/src/transport.rs', lines 310:15-310:20 -/
+@[reducible]
+def transport.ServiceReport.Insts.CoreCloneClone : core.clone.Clone
+  transport.ServiceReport := {
+  clone := transport.ServiceReport.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::transport::{impl core::marker::Copy for up_core::transport::ServiceReport}]
+    Source: 'crates/up-core/src/transport.rs', lines 310:9-310:13 -/
+@[reducible]
+def transport.ServiceReport.Insts.CoreMarkerCopy : core.marker.Copy
+  transport.ServiceReport := {
+  cloneInst := transport.ServiceReport.Insts.CoreCloneClone
+}
+
+/-- [up_core::transport::deliver_loan]:
+    Source: 'crates/up-core/src/transport.rs', lines 796:0-817:1
+    Visibility: public -/
+def transport.deliver_loan
+  {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (UZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T TOKEN_CAP
+  TRACE_CAP) (port : T) (loan : lease.RxLease)
+  (metadata_out : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload_out : Slice Std.U8) :
+  Result ((core.result.Result transport.RxCopy transport.DeliveryError) × T ×
+    (frame.FrameMeta TOKEN_CAP TRACE_CAP) × (Slice Std.U8))
+  := do
+  let r ← UZeroCopyTransportCoreInst.view port loan
+  let r1 ← UZeroCopyTransportCoreInst.lease_meta port loan
+  let (r2, metadata_out1, payload_out1) ←
+    transport.copy_frame r r1 metadata_out payload_out
+  match r2 with
+  | core.result.Result.Ok copied =>
+    let (r3, port1) ← UZeroCopyTransportCoreInst.return_loan port loan
+    match r3 with
+    | core.result.Result.Ok _ =>
+      ok (core.result.Result.Ok copied, port1, metadata_out1, payload_out1)
+    | core.result.Result.Err status =>
+      ok (core.result.Result.Err (transport.DeliveryError.Return status),
+        port1, metadata_out1, payload_out1)
+  | core.result.Result.Err status =>
+    ok (core.result.Result.Err (transport.DeliveryError.Retained status loan),
+      port, metadata_out1, payload_out1)
+
+/-- [up_core::transport::deliver_copy]:
+    Source: 'crates/up-core/src/transport.rs', lines 770:0-786:1
+    Visibility: public -/
+def transport.deliver_copy
+  {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (UZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T TOKEN_CAP
+  TRACE_CAP) (port : T) (route : frame.RouteHandle) (mark : frame.DrainMark)
+  (metadata_out : frame.FrameMeta TOKEN_CAP TRACE_CAP)
+  (payload_out : Slice Std.U8) :
+  Result ((core.result.Result transport.RxCopy transport.DeliveryError) × T ×
+    (frame.FrameMeta TOKEN_CAP TRACE_CAP) × (Slice Std.U8))
+  := do
+  let (r, port1) ←
+    UZeroCopyTransportCoreInst.try_receive_loan port route mark
+  match r with
+  | core.result.Result.Ok rp =>
+    match rp with
+    | transport.RxPoll.Frame loan =>
+      transport.deliver_loan UZeroCopyTransportCoreInst port1 loan metadata_out
+        payload_out
+    | transport.RxPoll.Empty =>
+      ok (core.result.Result.Ok transport.RxCopy.Empty, port1, metadata_out,
+        payload_out)
+    | transport.RxPoll.WorkLimit =>
+      ok (core.result.Result.Ok transport.RxCopy.WorkLimit, port1,
+        metadata_out, payload_out)
+  | core.result.Result.Err refusal =>
+    ok (core.result.Result.Err (transport.DeliveryError.Poll refusal), port1,
+      metadata_out, payload_out)
 
 /-- [up_core::uri::authority::is_utf8_cont]:
     Source: 'crates/up-core/src/uri/authority.rs', lines 9:0-11:1 -/
@@ -5459,9 +9198,11 @@ def uri.AuthorityName.Insts.CoreStrTraitsFromStrUUriError :
 /-- Trait implementation: [up_core::uri::authority::{impl core::cmp::PartialEq<up_core::uri::AuthorityName> for up_core::uri::AuthorityName}]
     Source: 'crates/up-core/src/uri/authority.rs', lines 281:0-296:1 -/
 @[reducible]
-def uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName : core.cmp.PartialEq
-  uri.AuthorityName uri.AuthorityName := {
+impl_def uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName :
+  core.cmp.PartialEq uri.AuthorityName uri.AuthorityName := {
   eq := uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName
 }
 
 /-- Trait implementation: [up_core::uri::authority::{impl core::cmp::Eq for up_core::uri::AuthorityName}]
@@ -5840,9 +9581,11 @@ def uri.UUriError.Insts.CoreCmpPartialEqUUriError.eq
 /-- Trait implementation: [up_core::uri::{impl core::cmp::PartialEq<up_core::uri::UUriError> for up_core::uri::UUriError}]
     Source: 'crates/up-core/src/uri/mod.rs', lines 217:0-221:1 -/
 @[reducible]
-def uri.UUriError.Insts.CoreCmpPartialEqUUriError : core.cmp.PartialEq
+impl_def uri.UUriError.Insts.CoreCmpPartialEqUUriError : core.cmp.PartialEq
   uri.UUriError uri.UUriError := {
   eq := uri.UUriError.Insts.CoreCmpPartialEqUUriError.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    uri.UUriError.Insts.CoreCmpPartialEqUUriError
 }
 
 /-- Trait implementation: [up_core::uri::{impl core::cmp::Eq for up_core::uri::UUriError}]
@@ -5904,9 +9647,11 @@ def uri.EntityId.impl.as_u32 (self : uri.EntityId) : Result Std.U32 := do
 /-- Trait implementation: [up_core::uri::{impl core::cmp::PartialEq<up_core::uri::EntityId> for up_core::uri::EntityId}]
     Source: 'crates/up-core/src/uri/mod.rs', lines 307:0-311:1 -/
 @[reducible]
-def uri.EntityId.Insts.CoreCmpPartialEqEntityId : core.cmp.PartialEq
+impl_def uri.EntityId.Insts.CoreCmpPartialEqEntityId : core.cmp.PartialEq
   uri.EntityId uri.EntityId := {
   eq := uri.EntityId.Insts.CoreCmpPartialEqEntityId.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    uri.EntityId.Insts.CoreCmpPartialEqEntityId
 }
 
 /-- Trait implementation: [up_core::uri::{impl core::cmp::Eq for up_core::uri::EntityId}]
@@ -6055,15 +9800,6 @@ def uri.UUri.impl.to_uri_ref (self : uri.UUri) : Result uri.UUriRef := do
       resource_field := self.resource_field
     }
 
-/-- [up_core::uri::{up_core::uri::UUri}::is_valid]:
-    Source: 'crates/up-core/src/uri/mod.rs', lines 504:4-506:5
-    Visibility: public -/
-def uri.UUri.impl.is_valid (self : uri.UUri) : Result Bool := do
-  let b ← uri.authority.AuthorityName.impl.is_valid self.authority_field
-  if b
-  then uri.EntityId.impl.is_valid self.entity_field
-  else ok false
-
 /-- [up_core::uri::{up_core::uri::UUri}::is_notification_destination]:
     Source: 'crates/up-core/src/uri/mod.rs', lines 609:4-611:5
     Visibility: public -/
@@ -6074,9 +9810,10 @@ def uri.UUri.impl.is_notification_destination
 /-- Trait implementation: [up_core::uri::{impl core::cmp::PartialEq<up_core::uri::UUri> for up_core::uri::UUri}]
     Source: 'crates/up-core/src/uri/mod.rs', lines 615:0-622:1 -/
 @[reducible]
-def uri.UUri.Insts.CoreCmpPartialEqUUri : core.cmp.PartialEq uri.UUri uri.UUri
-  := {
+impl_def uri.UUri.Insts.CoreCmpPartialEqUUri : core.cmp.PartialEq uri.UUri
+  uri.UUri := {
   eq := uri.UUri.Insts.CoreCmpPartialEqUUri.eq
+  ne := core.cmp.PartialEq.ne.trait_default uri.UUri.Insts.CoreCmpPartialEqUUri
 }
 
 /-- Trait implementation: [up_core::uri::{impl core::cmp::Eq for up_core::uri::UUri}]
@@ -7044,9 +10781,11 @@ def uuid.issuer.UuidV7State.Insts.CoreCmpPartialEqUuidV7State.eq
 /-- Trait implementation: [up_core::uuid::issuer::{impl core::cmp::PartialEq<up_core::uuid::issuer::UuidV7State> for up_core::uuid::issuer::UuidV7State}]
     Source: 'crates/up-core/src/uuid/issuer.rs', lines 30:0-36:1 -/
 @[reducible]
-def uuid.issuer.UuidV7State.Insts.CoreCmpPartialEqUuidV7State :
+impl_def uuid.issuer.UuidV7State.Insts.CoreCmpPartialEqUuidV7State :
   core.cmp.PartialEq uuid.issuer.UuidV7State uuid.issuer.UuidV7State := {
   eq := uuid.issuer.UuidV7State.Insts.CoreCmpPartialEqUuidV7State.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    uuid.issuer.UuidV7State.Insts.CoreCmpPartialEqUuidV7State
 }
 
 /-- Trait implementation: [up_core::uuid::issuer::{impl core::cmp::Eq for up_core::uuid::issuer::UuidV7State}]
@@ -7437,9 +11176,11 @@ def uuid.UuidError.Insts.CoreCmpPartialEqUuidError.eq
 /-- Trait implementation: [up_core::uuid::{impl core::cmp::PartialEq<up_core::uuid::UuidError> for up_core::uuid::UuidError}]
     Source: 'crates/up-core/src/uuid/mod.rs', lines 83:0-98:1 -/
 @[reducible]
-def uuid.UuidError.Insts.CoreCmpPartialEqUuidError : core.cmp.PartialEq
+impl_def uuid.UuidError.Insts.CoreCmpPartialEqUuidError : core.cmp.PartialEq
   uuid.UuidError uuid.UuidError := {
   eq := uuid.UuidError.Insts.CoreCmpPartialEqUuidError.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    uuid.UuidError.Insts.CoreCmpPartialEqUuidError
 }
 
 /-- Trait implementation: [up_core::uuid::{impl core::cmp::Eq for up_core::uuid::UuidError}]
@@ -7724,9 +11465,11 @@ def uuid.UUID.impl.to_hyphenated
 /-- Trait implementation: [up_core::uuid::{impl core::cmp::PartialEq<up_core::uuid::UUID> for up_core::uuid::UUID}]
     Source: 'crates/up-core/src/uuid/mod.rs', lines 364:0-368:1 -/
 @[reducible]
-def uuid.UUID.Insts.CoreCmpPartialEqUUID : core.cmp.PartialEq uuid.UUID
+impl_def uuid.UUID.Insts.CoreCmpPartialEqUUID : core.cmp.PartialEq uuid.UUID
   uuid.UUID := {
   eq := uuid.UUID.Insts.CoreCmpPartialEqUUID.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    uuid.UUID.Insts.CoreCmpPartialEqUUID
 }
 
 /-- Trait implementation: [up_core::uuid::{impl core::cmp::Eq for up_core::uuid::UUID}]
@@ -7790,5 +11533,125 @@ def uuid.UUID.Insts.CoreStrTraitsFromStrUuidError : core.str.traits.FromStr
   uuid.UUID uuid.UuidError := {
   from_str := uuid.UUID.Insts.CoreStrTraitsFromStrUuidError.from_str
 }
+
+/-- [up_core::wire::encode_checked]:
+    Source: 'crates/up-core/src/wire.rs', lines 130:0-149:1
+    Visibility: public -/
+def wire.encode_checked
+  {W : Type _} {Clause0_Message : Type _} (USerializedWireInst :
+  wire.USerializedWire W Clause0_Message) (codec : W)
+  (message : Clause0_Message) (out : Slice Std.U8) :
+  Result ((core.result.Result Std.Usize status.UStatusCode) × (Slice Std.U8))
+  := do
+  let (r, out1) ← USerializedWireInst.encode codec message out
+  match r with
+  | core.result.Result.Ok used =>
+    let i := Slice.len out1
+    if used <= i
+    then ok (r, out1)
+    else
+      let out2 ← core.slice.Slice.fill core.clone.CloneU8 out1 0#u8
+      let uc ← status.UStatusCode.impl.from_code status.UCode.Internal
+      ok (core.result.Result.Err uc, out2)
+  | core.result.Result.Err refusal =>
+    let out2 ← core.slice.Slice.fill core.clone.CloneU8 out1 0#u8
+    let cr ← transport.CommitRefused.impl.not_exposed refusal
+    let uc ← transport.CommitRefused.impl.status cr
+    ok (core.result.Result.Err uc, out2)
+
+/-- [up_core::wire::write_checked]:
+    Source: 'crates/up-core/src/wire.rs', lines 161:0-180:1
+    Visibility: public -/
+def wire.write_checked
+  {W : Type _} {Clause0_Native : Type _} (UNativeWireInst : wire.UNativeWire W
+  Clause0_Native) (codec : W) (value : Clause0_Native) (out : Slice Std.U8) :
+  Result ((core.result.Result Std.Usize status.UStatusCode) × (Slice Std.U8))
+  := do
+  let (r, out1) ← UNativeWireInst.write_into codec value out
+  match r with
+  | core.result.Result.Ok used =>
+    let i := Slice.len out1
+    if used <= i
+    then ok (r, out1)
+    else
+      let out2 ← core.slice.Slice.fill core.clone.CloneU8 out1 0#u8
+      let uc ← status.UStatusCode.impl.from_code status.UCode.Internal
+      ok (core.result.Result.Err uc, out2)
+  | core.result.Result.Err refusal =>
+    let out2 ← core.slice.Slice.fill core.clone.CloneU8 out1 0#u8
+    let cr ← transport.CommitRefused.impl.not_exposed refusal
+    let uc ← transport.CommitRefused.impl.status cr
+    ok (core.result.Result.Err uc, out2)
+
+/-- [up_core::wire::inspect_checked]:
+    Source: 'crates/up-core/src/wire.rs', lines 194:0-209:1
+    Visibility: public -/
+def wire.inspect_checked
+  {W : Type _} {Clause0_Native : Type _} (UNativeWireInst : wire.UNativeWire W
+  Clause0_Native) (coremarkerCopyInst : core.marker.Copy Clause0_Native)
+  (codec : W) (layout_id : Std.U32) (bytes : Slice Std.U8) :
+  Result (core.result.Result Clause0_Native status.UStatusCode)
+  := do
+  let i ← UNativeWireInst.layout_id codec
+  if layout_id != i
+  then
+    let uc ← status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+    ok (core.result.Result.Err uc)
+  else
+    let r ← UNativeWireInst.inspect codec bytes
+    match r with
+    | core.result.Result.Ok _ => ok r
+    | core.result.Result.Err refusal =>
+      let cr ← transport.CommitRefused.impl.not_exposed refusal
+      let uc ← transport.CommitRefused.impl.status cr
+      ok (core.result.Result.Err uc)
+
+/-- [up_core::wire::validate_layout]:
+    Source: 'crates/up-core/src/wire.rs', lines 245:0-266:1
+    Visibility: public -/
+def wire.validate_layout
+  {T : Type _} (UpNativeLayoutInst : wire.UpNativeLayout T)
+  (region_len : Std.Usize) (alignment : Std.Usize) :
+  Result (core.result.Result Unit wire.LayoutError)
+  := do
+  let i ← UpNativeLayoutInst.INITIALIZED
+  let i1 ← UpNativeLayoutInst.SIZE
+  if i > i1
+  then ok (core.result.Result.Err wire.LayoutError.IncoherentDeclaration)
+  else
+    let i2 ← UpNativeLayoutInst.ALIGN
+    let o ← lift (Usize.checked_sub i2 1#usize)
+    match o with
+    | none =>
+      ok (core.result.Result.Err wire.LayoutError.IncoherentDeclaration)
+    | some mask =>
+      let i3 ← lift (i2 &&& mask)
+      if i3 != 0#usize
+      then ok (core.result.Result.Err wire.LayoutError.IncoherentDeclaration)
+      else
+        if region_len < i1
+        then ok (core.result.Result.Err wire.LayoutError.ShortRegion)
+        else
+          if alignment = 0#usize
+          then
+            ok (core.result.Result.Err wire.LayoutError.IncompatibleAlignment)
+          else
+            let i4 ← lift (alignment &&& mask)
+            if i4 != 0#usize
+            then
+              ok (core.result.Result.Err
+                wire.LayoutError.IncompatibleAlignment)
+            else ok (core.result.Result.Ok ())
+
+/-- [up_core::wire::layout_admits]:
+    Source: 'crates/up-core/src/wire.rs', lines 270:0-272:1
+    Visibility: public -/
+def wire.layout_admits
+  {T : Type _} (UpNativeLayoutInst : wire.UpNativeLayout T)
+  (region_len : Std.Usize) (alignment : Std.Usize) :
+  Result Bool
+  := do
+  let r ← wire.validate_layout UpNativeLayoutInst region_len alignment
+  core.result.Result.is_ok r
 
 end UpCoreStatusHex

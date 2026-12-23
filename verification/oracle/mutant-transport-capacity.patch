@@ -1,0 +1,5 @@
+--- a/src/lease.rs
++++ b/src/lease.rs
+@@ -465 +465 @@
+-            Some(cell) if reservation.capacity == cell.capacity => Some(cell),
++            Some(cell) => Some(cell),

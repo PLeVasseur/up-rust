@@ -1,0 +1,8 @@
+--- a/src/frame.rs
++++ b/src/frame.rs
+@@ -193,4 +193 @@
+-        match self.attributes().validate(self.payload_len().is_some()) {
+-            Ok(()) => Ok(()),
+-            Err(_) => Err(UStatusCode::from_code(UCode::InvalidArgument)),
+-        }
++        Ok(())

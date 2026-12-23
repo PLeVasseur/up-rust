@@ -1,0 +1,786 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Slot custody: the tokens that every transport issues, and a proved table
+//! that tracks them.
+//!
+//! A sender holds a [`TxReservation`] and a receiver an [`RxLease`]. Neither is
+//! `Copy` or `Clone`, and every transition consumes its token.
+//!
+//! [`LeaseTable<N>`](LeaseTable) is one way to track them. A transport with
+//! other slot states (a DMA ring, a shared-memory pool) keeps its own records
+//! and issues tokens with [`TxReservation::issue`] and [`RxLease::issue`].
+//!
+//! * Each table has a unique [`TransportOrigin`]. A foreign refusal returns
+//!   the intact token for use at that origin. A spent local name is final.
+//! * The high 32 bits of the generation count low-word rollovers. Giving
+//!   back a slot always frees it, even across a full 64-bit cycle. The
+//!   counter is diagnostic, never an authority by itself. Only the table
+//!   can mark its private move-only tokens as local. Reuse consumes the
+//!   previous local token before issuing another. Even identical numeric
+//!   names reconstructed with `issue` cannot alias a grant of this table.
+//!   External backends must independently enforce custody and freshness.
+//!   Never rely on possession of a token for memory safety.
+//! * Receivers take the oldest ready slot of their route below a [`DrainMark`],
+//!   so a drain never delivers a frame that was committed after it began.
+//!
+//! ```
+//! use up_core::{LeaseState, LeaseTable, RouteHandle, TransportOrigin};
+//!
+//! # fn main() -> Result<(), Box<dyn core::error::Error>> {
+//! let origin = TransportOrigin(1);
+//! let route = RouteHandle::new(origin, 7, 0);
+//! let mut table = LeaseTable::<2>::new(origin);
+//! let tx = table.reserve(route, 16)?;
+//! table.commit(tx, 10)?;
+//! let mark = table.drain_mark();
+//! if let Some(rx) = table.take_ready(route, mark) {
+//!     assert_eq!(table.ready_len(&rx), Ok(10));
+//!     assert_eq!(table.state(0), Some(LeaseState::Loaned));
+//!     table.release(rx)?;
+//! }
+//! assert_eq!(table.free_slots(), 2);
+//! # Ok(())
+//! # }
+//! ```
+
+use crate::frame::{DrainMark, RouteHandle, TransportOrigin};
+use crate::status::{UCode, UStatusCode};
+use crate::transport::{CommitRefused, ReturnRefused};
+
+/// The custody state of one slot of a [`LeaseTable`].
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug))]
+pub enum LeaseState {
+    /// Available for a new reservation.
+    Free,
+    /// Held by a sender's [`TxReservation`].
+    Reserved,
+    /// Committed and waiting for a receiver.
+    Ready,
+    /// Held by a receiver's [`RxLease`].
+    Loaned,
+}
+
+impl PartialEq for LeaseState {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (LeaseState::Free, LeaseState::Free) => true,
+            (LeaseState::Reserved, LeaseState::Reserved) => true,
+            (LeaseState::Ready, LeaseState::Ready) => true,
+            (LeaseState::Loaned, LeaseState::Loaned) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for LeaseState {}
+
+/// A sender's claim on one slot. It is consumed by one `commit` or `abort`:
+///
+/// ```compile_fail,E0277
+/// fn cloneable<T: Clone>() {}
+/// cloneable::<up_core::TxReservation>();
+/// ```
+///
+/// ```compile_fail,E0382
+/// use up_core::{TransportOrigin, TxReservation};
+///
+/// let held = TxReservation::issue(TransportOrigin(1), 0, 0, 16);
+/// let moved = held;
+/// assert_eq!(held.slot(), moved.slot());
+/// ```
+#[must_use = "commit or abort the reservation"]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct TxReservation {
+    local: bool,
+    origin: TransportOrigin,
+    slot: u32,
+    generation: u64,
+    capacity: u32,
+}
+
+impl TxReservation {
+    /// Issue a reservation of `capacity` bytes.
+    ///
+    /// External tokens cannot authorize [`LeaseTable`] operations, even
+    /// with fields identical to those of a currently held token.
+    ///
+    /// # Backend-Only Construction Contract
+    ///
+    /// This constructor is intended **only** for transport backend
+    /// implementations (for example, a DMA ring or shared-memory pool that
+    /// implements [`UOwnedTransportCore`](crate::UOwnedTransportCore) or
+    /// [`UZeroCopyTransportCore`](crate::UZeroCopyTransportCore) without
+    /// embedding [`LeaseTable`]) and conformance tests exercising refusal of
+    /// forged or stale tokens.
+    ///
+    /// Application callers must obtain reservations only from a transport's
+    /// reserve methods and must never synthesize or duplicate a reservation
+    /// from [`origin`](Self::origin), [`slot`](Self::slot),
+    /// [`generation`](Self::generation) or [`capacity`](Self::capacity).
+    /// Because a token is a checked name rather than an unforgeable
+    /// capability, every transport backend must re-verify all four fields
+    /// against its own authoritative slot record on every operation, and
+    /// `unsafe` code must never rely on possession of a `TxReservation`.
+    #[must_use = "hand the reservation to the sender"]
+    pub const fn issue(
+        origin: TransportOrigin,
+        slot: u32,
+        generation: u64,
+        capacity: u32,
+    ) -> TxReservation {
+        TxReservation {
+            local: false,
+            origin,
+            slot,
+            generation,
+            capacity,
+        }
+    }
+
+    /// The transport instance that issued the reservation.
+    #[must_use = "the issuing instance"]
+    pub const fn origin(&self) -> TransportOrigin {
+        self.origin
+    }
+
+    /// The slot index.
+    #[must_use]
+    pub const fn slot(&self) -> u32 {
+        self.slot
+    }
+
+    /// The generation the slot had when it was reserved.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The reserved payload length in bytes.
+    #[must_use]
+    pub const fn capacity(&self) -> u32 {
+        self.capacity
+    }
+}
+
+/// A receiver's loan of one committed slot. It is consumed when the loan is
+/// returned:
+///
+/// ```compile_fail,E0277
+/// fn cloneable<T: Clone>() {}
+/// cloneable::<up_core::RxLease>();
+/// ```
+///
+/// ```compile_fail,E0382
+/// use up_core::{RxLease, TransportOrigin};
+///
+/// let held = RxLease::issue(TransportOrigin(1), 0, 0);
+/// let moved = held;
+/// assert_eq!(held.slot(), moved.slot());
+/// ```
+#[must_use = "return the loan"]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct RxLease {
+    local: bool,
+    origin: TransportOrigin,
+    slot: u32,
+    generation: u64,
+}
+
+impl RxLease {
+    /// Issue a loan of one committed slot.
+    ///
+    /// External tokens cannot authorize [`LeaseTable`] operations, even
+    /// with fields identical to those of a currently held token.
+    ///
+    /// # Backend-Only Construction Contract
+    ///
+    /// This constructor is intended **only** for transport backend
+    /// implementations (for example, a DMA ring or shared-memory pool that
+    /// implements [`UZeroCopyTransportCore`](crate::UZeroCopyTransportCore)
+    /// without embedding [`LeaseTable`]) and conformance tests exercising
+    /// refusal of forged or stale loans.
+    ///
+    /// Application callers must obtain loans only from a transport's receive
+    /// methods and must never synthesize or duplicate a loan from
+    /// [`origin`](Self::origin), [`slot`](Self::slot) or
+    /// [`generation`](Self::generation). Because a token is a checked name
+    /// rather than an unforgeable capability, every transport backend must
+    /// re-verify all three fields against its own authoritative slot record on
+    /// every operation, and `unsafe` code must never rely on possession of an
+    /// `RxLease`.
+    #[must_use = "hand the loan to the receiver"]
+    pub const fn issue(origin: TransportOrigin, slot: u32, generation: u64) -> RxLease {
+        RxLease {
+            local: false,
+            origin,
+            slot,
+            generation,
+        }
+    }
+
+    /// The transport instance that issued the loan.
+    #[must_use = "the issuing instance"]
+    pub const fn origin(&self) -> TransportOrigin {
+        self.origin
+    }
+
+    /// The slot index.
+    #[must_use]
+    pub const fn slot(&self) -> u32 {
+        self.slot
+    }
+
+    /// The generation the slot had when it was reserved.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// The bookkeeping of one slot.
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug))]
+struct Cell {
+    state: LeaseState,
+    generation: u64,
+    route: RouteHandle,
+    capacity: u32,
+    len: u32,
+    sequence: u64,
+}
+
+/// The route of a slot that nobody holds. No operation reads it.
+const NO_ROUTE: RouteHandle = RouteHandle::new(TransportOrigin(0), 0, 0);
+
+/// A slot that has never been used.
+const FRESH: Cell = Cell {
+    state: LeaseState::Free,
+    generation: 0,
+    route: NO_ROUTE,
+    capacity: 0,
+    len: 0,
+    sequence: 0,
+};
+
+/// Custody of `N` slots. It is neither `Copy` nor `Clone`, because a copy would
+/// fork custody:
+///
+/// ```compile_fail,E0599
+/// let table = up_core::LeaseTable::<4>::new(up_core::TransportOrigin(1));
+/// let fork = table.clone();
+/// ```
+#[must_use]
+#[cfg_attr(not(charon), derive(Debug))]
+pub struct LeaseTable<const N: usize> {
+    origin: TransportOrigin,
+    cells: [Cell; N],
+    next_sequence: u64,
+}
+
+fn refused() -> UStatusCode {
+    UStatusCode::from_code(UCode::FailedPrecondition)
+}
+
+/// Advance the full tenure tag. No slot is retired on either rollover.
+fn recycled(cell: Cell) -> Cell {
+    Cell {
+        state: LeaseState::Free,
+        generation: cell.generation.wrapping_add(1),
+        route: NO_ROUTE,
+        capacity: 0,
+        len: 0,
+        sequence: 0,
+    }
+}
+
+/// The largest sequence: no eligible slot has it.
+const NONE_READY: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
+/// The sequence of `cell` when it is ready on `route` below `mark`, else
+/// [`NONE_READY`].
+fn ready_sequence(cell: &Cell, route: RouteHandle, mark: u64) -> u64 {
+    if cell.state != LeaseState::Ready || cell.route != route || cell.sequence >= mark {
+        return NONE_READY;
+    }
+    cell.sequence
+}
+
+impl<const N: usize> LeaseTable<N> {
+    /// A table of `N` free slots, all at generation zero, whose tokens carry
+    /// `origin`. Give each table its own origin.
+    #[must_use = "a new table"]
+    pub const fn new(origin: TransportOrigin) -> LeaseTable<N> {
+        LeaseTable {
+            origin,
+            cells: [FRESH; N],
+            next_sequence: 0,
+        }
+    }
+
+    /// The state of slot `slot`, or `None` past the last slot.
+    #[must_use]
+    pub fn state(&self, slot: usize) -> Option<LeaseState> {
+        match self.cells.get(slot) {
+            Some(cell) => Some(cell.state),
+            None => None,
+        }
+    }
+
+    /// The origin of the tokens this table issues.
+    #[must_use = "the origin"]
+    pub const fn origin(&self) -> TransportOrigin {
+        self.origin
+    }
+
+    /// The mark for a drain that starts now. It leaves out every later commit.
+    #[must_use = "pass the mark to the drain"]
+    pub const fn drain_mark(&self) -> DrainMark {
+        DrainMark(self.next_sequence)
+    }
+
+    /// The number of free slots.
+    #[must_use]
+    pub fn free_slots(&self) -> usize {
+        let mut count: usize = 0;
+        let mut index: usize = 0;
+        while index < N {
+            if let Some(cell) = self.cells.get(index) {
+                if cell.state == LeaseState::Free {
+                    count = match count.checked_add(1) {
+                        Some(next) => next,
+                        None => return count,
+                    };
+                }
+            }
+            index = match index.checked_add(1) {
+                Some(next) => next,
+                None => return count,
+            };
+        }
+        count
+    }
+
+    /// The first free slot, if any.
+    fn first_free(&self) -> Option<usize> {
+        let mut index: usize = 0;
+        while index < N {
+            match self.cells.get(index) {
+                Some(cell) => {
+                    if cell.state == LeaseState::Free {
+                        return Some(index);
+                    }
+                }
+                None => return None,
+            }
+            index = match index.checked_add(1) {
+                Some(next) => next,
+                None => return None,
+            };
+        }
+        None
+    }
+
+    /// Claim the first free slot for `route` with a payload capacity of
+    /// `capacity` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::ResourceExhausted`] when no slot is free (the table is
+    /// unchanged), or [`UCode::OutOfRange`] when there are more than `2^32`
+    /// slots.
+    #[must_use = "commit or abort the reservation"]
+    pub fn reserve(
+        &mut self,
+        route: RouteHandle,
+        capacity: u32,
+    ) -> Result<TxReservation, UStatusCode> {
+        let index = match self.first_free() {
+            Some(index) => index,
+            None => return Err(UStatusCode::from_code(UCode::ResourceExhausted)),
+        };
+        if index > 0xFFFF_FFFF {
+            return Err(UStatusCode::from_code(UCode::OutOfRange));
+        }
+        let cell = match self.cells.get(index) {
+            Some(cell) => *cell,
+            None => return Err(UStatusCode::from_code(UCode::ResourceExhausted)),
+        };
+        let slot = index as u32;
+        self.store(
+            slot,
+            Cell {
+                state: LeaseState::Reserved,
+                generation: cell.generation,
+                route,
+                capacity,
+                len: 0,
+                sequence: 0,
+            },
+        );
+        Ok(TxReservation {
+            local: true,
+            origin: self.origin,
+            slot,
+            generation: cell.generation,
+            capacity,
+        })
+    }
+
+    /// The slot of a live token: issued by this table, in range, in state
+    /// `expected` and at the token's generation.
+    fn live(
+        &self,
+        local: bool,
+        origin: TransportOrigin,
+        slot: u32,
+        generation: u64,
+        expected: LeaseState,
+    ) -> Option<Cell> {
+        if !local || origin != self.origin {
+            return None;
+        }
+        match self.cells.get(slot as usize) {
+            Some(cell) => {
+                if cell.state == expected && cell.generation == generation {
+                    Some(*cell)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    }
+
+    /// A writer must match the original grant, including its exact capacity.
+    /// RX leases have no capacity and continue to use the identity lookup.
+    fn live_tx(&self, reservation: &TxReservation) -> Option<Cell> {
+        match self.live(
+            reservation.local,
+            reservation.origin,
+            reservation.slot,
+            reservation.generation,
+            LeaseState::Reserved,
+        ) {
+            Some(cell) if reservation.capacity == cell.capacity => Some(cell),
+            _ => None,
+        }
+    }
+
+    /// Store `cell` at `slot` (no effect past the last slot).
+    fn store(&mut self, slot: u32, cell: Cell) {
+        if let Some(target) = self.cells.get_mut(slot as usize) {
+            *target = cell;
+        }
+    }
+
+    /// The route and capacity of a live reservation.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] for a stale, foreign or capacity-mismatched reservation.
+    #[must_use = "handle a stale reservation"]
+    pub fn reserved(&self, reservation: &TxReservation) -> Result<(RouteHandle, u32), UStatusCode> {
+        match self.live_tx(reservation) {
+            Some(cell) => Ok((cell.route, cell.capacity)),
+            None => Err(refused()),
+        }
+    }
+
+    /// Commit a reservation with a payload of `len` bytes. The reservation is
+    /// consumed locally. A foreign refusal returns it to the caller.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] for a stale, foreign or capacity-mismatched reservation (the
+    /// table is unchanged). [`UCode::InvalidArgument`] when `len` exceeds the
+    /// reserved capacity and [`UCode::ResourceExhausted`] when the commit
+    /// sequence is spent; both return the slot to `Free`.
+    #[must_use = "handle a refused commit"]
+    pub fn commit(&mut self, reservation: TxReservation, len: u32) -> Result<(), CommitRefused> {
+        let cell = match self.live_tx(&reservation) {
+            Some(cell) => cell,
+            None => return Err(CommitRefused::rejected(self.origin, reservation)),
+        };
+        if len > cell.capacity {
+            self.store(reservation.slot, recycled(cell));
+            return Err(CommitRefused::not_exposed(UStatusCode::from_code(
+                UCode::InvalidArgument,
+            )));
+        }
+        let next = match self.next_sequence.checked_add(1) {
+            Some(next) => next,
+            None => {
+                self.store(reservation.slot, recycled(cell));
+                return Err(CommitRefused::not_exposed(UStatusCode::from_code(
+                    UCode::ResourceExhausted,
+                )));
+            }
+        };
+        self.store(
+            reservation.slot,
+            Cell {
+                state: LeaseState::Ready,
+                generation: cell.generation,
+                route: cell.route,
+                capacity: cell.capacity,
+                len,
+                sequence: self.next_sequence,
+            },
+        );
+        self.next_sequence = next;
+        Ok(())
+    }
+
+    /// Abort a reservation: its slot returns to `Free` at the next generation.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] for a stale, foreign or capacity-mismatched reservation (the
+    /// table is unchanged).
+    #[must_use = "handle a stale reservation"]
+    pub fn abort(&mut self, reservation: TxReservation) -> Result<(), CommitRefused> {
+        match self.live_tx(&reservation) {
+            Some(cell) => {
+                self.store(reservation.slot, recycled(cell));
+                Ok(())
+            }
+            None => Err(CommitRefused::rejected(self.origin, reservation)),
+        }
+    }
+
+    /// The smallest sequence of a slot ready on `route` below `mark`, or
+    /// [`NONE_READY`].
+    fn oldest_sequence(&self, route: RouteHandle, mark: u64) -> u64 {
+        let mut best: u64 = NONE_READY;
+        let mut index: usize = 0;
+        while index < N {
+            if let Some(cell) = self.cells.get(index) {
+                let sequence = ready_sequence(cell, route, mark);
+                if sequence < best {
+                    best = sequence;
+                }
+            }
+            // `index < N <= usize::MAX`, so the increment never wraps.
+            index = index.wrapping_add(1);
+        }
+        best
+    }
+
+    /// The first slot ready on `route` below `mark` with sequence
+    /// `sequence`.
+    fn ready_at(&self, route: RouteHandle, mark: u64, sequence: u64) -> Option<usize> {
+        let mut index: usize = 0;
+        while index < N {
+            match self.cells.get(index) {
+                Some(cell) => {
+                    if ready_sequence(cell, route, mark) == sequence {
+                        return Some(index);
+                    }
+                }
+                None => return None,
+            }
+            index = match index.checked_add(1) {
+                Some(next) => next,
+                None => return None,
+            };
+        }
+        None
+    }
+
+    /// The oldest slot ready on `route` below sequence `mark`.
+    fn oldest_ready(&self, route: RouteHandle, mark: u64) -> Option<usize> {
+        let sequence = self.oldest_sequence(route, mark);
+        if sequence == NONE_READY {
+            return None;
+        }
+        self.ready_at(route, mark, sequence)
+    }
+
+    /// Loan the oldest slot of `route` that was committed before `mark` was
+    /// taken, or `None` when there is none. The table is then unchanged.
+    #[must_use = "release the loan"]
+    pub fn take_ready(&mut self, route: RouteHandle, mark: DrainMark) -> Option<RxLease> {
+        let index = match self.oldest_ready(route, mark.0) {
+            Some(index) => index,
+            None => return None,
+        };
+        if index > 0xFFFF_FFFF {
+            return None;
+        }
+        let cell = match self.cells.get(index) {
+            Some(cell) => *cell,
+            None => return None,
+        };
+        let slot = index as u32;
+        self.store(
+            slot,
+            Cell {
+                state: LeaseState::Loaned,
+                generation: cell.generation,
+                route: cell.route,
+                capacity: cell.capacity,
+                len: cell.len,
+                sequence: cell.sequence,
+            },
+        );
+        Some(RxLease {
+            local: true,
+            origin: self.origin,
+            slot,
+            generation: cell.generation,
+        })
+    }
+
+    /// The committed payload length of a live loan.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] for a stale or foreign loan.
+    #[must_use = "handle a stale loan"]
+    pub fn ready_len(&self, loan: &RxLease) -> Result<u32, UStatusCode> {
+        match self.live(
+            loan.local,
+            loan.origin,
+            loan.slot,
+            loan.generation,
+            LeaseState::Loaned,
+        ) {
+            Some(cell) => Ok(cell.len),
+            None => Err(refused()),
+        }
+    }
+
+    /// Hand a loan back unread. The slot is `Ready` again at its original
+    /// sequence, so the frame keeps its place in the queue.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] for a stale or foreign loan (the table
+    /// is unchanged).
+    #[must_use = "handle a stale loan"]
+    pub fn unloan(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
+        match self.live(
+            loan.local,
+            loan.origin,
+            loan.slot,
+            loan.generation,
+            LeaseState::Loaned,
+        ) {
+            Some(cell) => {
+                self.store(
+                    loan.slot,
+                    Cell {
+                        state: LeaseState::Ready,
+                        generation: cell.generation,
+                        route: cell.route,
+                        capacity: cell.capacity,
+                        len: cell.len,
+                        sequence: cell.sequence,
+                    },
+                );
+                Ok(())
+            }
+            None => Err(ReturnRefused::rejected(self.origin, loan)),
+        }
+    }
+
+    /// Release a loan: its slot returns to `Free` at the next generation.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] for a stale or foreign loan (the table
+    /// is unchanged).
+    #[must_use = "handle a stale loan"]
+    pub fn release(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
+        match self.live(
+            loan.local,
+            loan.origin,
+            loan.slot,
+            loan.generation,
+            LeaseState::Loaned,
+        ) {
+            Some(cell) => {
+                self.store(loan.slot, recycled(cell));
+                Ok(())
+            }
+            None => Err(ReturnRefused::rejected(self.origin, loan)),
+        }
+    }
+    /// Drop the frame in `slot` if it is ready on `route`, and free the slot.
+    /// Returns whether it did. A transport uses this to empty a route that it
+    /// closes; slots that somebody holds are left alone.
+    pub fn discard(&mut self, slot: u32, route: RouteHandle) -> bool {
+        let cell = match self.cells.get(slot as usize) {
+            Some(cell) => *cell,
+            None => return false,
+        };
+        let queued = cell.state == LeaseState::Ready && cell.route == route;
+        if queued {
+            self.store(slot, recycled(cell));
+        }
+        queued
+    }
+}
+
+/// `Hash` for [`LeaseState`], which has a written-out `PartialEq`.
+#[cfg(not(charon))]
+impl core::hash::Hash for LeaseState {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::mem::discriminant(self).hash(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollover_preserves_credit_and_rejects_stale_names() -> Result<(), UStatusCode> {
+        let origin = TransportOrigin(1);
+        let route = RouteHandle::new(origin, 0, 0);
+        for boundary in [u64::from(u32::MAX), u64::MAX] {
+            let mut table = LeaseTable::<1>::new(origin);
+            table.cells.first_mut().ok_or_else(refused)?.generation = boundary;
+            let old = table.reserve(route, 4)?;
+            assert_eq!(old.generation(), boundary);
+            table.abort(old).map_err(|e| e.status())?;
+            assert_eq!(table.free_slots(), 1);
+            let tx = table.reserve(route, 4)?;
+            let next = boundary.wrapping_add(1);
+            assert_eq!(tx.generation(), next);
+            // Only this private test can fabricate a table-issued token.
+            let local = |generation, capacity| TxReservation {
+                local: true,
+                origin,
+                slot: 0,
+                generation,
+                capacity,
+            };
+            for stale in [
+                local(boundary, 4),
+                local(next, 3),
+                TxReservation::issue(origin, 0, next, 4),
+            ] {
+                assert!(table.commit(stale, 4).is_err());
+                assert_eq!(table.reserved(&tx)?, (route, 4));
+            }
+            table.commit(tx, 4).map_err(|e| e.status())?;
+            let rx = table
+                .take_ready(route, table.drain_mark())
+                .ok_or_else(refused)?;
+            assert!(table
+                .release(RxLease {
+                    local: true,
+                    origin,
+                    slot: 0,
+                    generation: boundary
+                })
+                .is_err());
+            assert!(table.release(RxLease::issue(origin, 0, next)).is_err());
+            table.release(rx).map_err(|e| e.status())?;
+            assert_eq!(table.free_slots(), 1);
+        }
+        Ok(())
+    }
+}

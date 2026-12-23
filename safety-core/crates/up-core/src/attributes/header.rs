@@ -98,7 +98,7 @@ pub(super) fn same_uuid(left: Option<UUID>, right: Option<UUID>) -> bool {
     }
 }
 
-pub(super) fn same_uuri(left: Option<&UUri>, right: Option<&UUri>) -> bool {
+pub(crate) fn same_uuri(left: Option<&UUri>, right: Option<&UUri>) -> bool {
     match (left, right) {
         (Some(a), Some(b)) => *a == *b,
         (None, None) => true,

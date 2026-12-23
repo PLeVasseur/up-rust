@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! QEMU smoke for up-core C4 to C7: the crate's tests/hex.rs, tests/status.rs, tests/uuid.rs,
-//! tests/uri.rs and tests/attributes.rs assertions, ported to a no_std check callback
-//! (`check(name, ok)`). Executed only under emulation (QEMU_EMULATED_ONLY).
+//! QEMU smoke for up-core C4 to C8: the crate's tests/hex.rs, tests/status.rs, tests/uuid.rs,
+//! tests/uri.rs, tests/attributes.rs and tests/transport.rs assertions, ported to a no_std check callback
+//! (`check(name, ok)`). Emulator results are classified QEMU_EMULATED_ONLY.
 use up_core::hex::{
     decode_byte, decode_into, decode_nibble, decode_u16, decode_u32, encode_byte_lower,
     encode_byte_upper, encode_lower_into, encode_nibble_lower, encode_nibble_upper,
@@ -15,6 +15,11 @@ use up_core::{UAttributes, UAttributesError, UAttributesRef, UMessage, UMessageT
 use up_core::uri::{MAX_AUTHORITY_LEN, MAX_URI_TEXT_LEN};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
+use up_core::{deliver_copy, deliver_loan, DeliveryError, HandoffRefused, encode_checked, layout_admits, publish_copy, write_at, write_checked};
+use up_core::{AdmissionPath, CommitRefused, DrainMark, Exposure, FrameMeta, LeaseState, LeaseTable, Loopback};
+use up_core::{PayloadSizing, RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, TransportOrigin};
+use up_core::{TxReservation, UNativeWire, USerializedWire, UpNativeLayout, WireFormatId};
+use up_core::{UOwnedTransportCore, UTransportCore, UZeroCopyTransportCore};
 
 const NAMES: [&str; 17] = [
     "OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND",
@@ -380,11 +385,12 @@ fn bracketed(prefix: &[u8], inside: &[u8]) -> bool {
     let mut text = [0u8; 48];
     let bytes = b"[".iter().chain(prefix).chain(inside).chain(b"]");
     let mut len = 0;
-    for (slot, byte) in text.iter_mut().zip(bytes) {
+    for (index, byte) in bytes.enumerate() {
+        let Some(slot) = text.get_mut(index) else { return false };
         *slot = *byte;
-        len += 1;
+        len = index + 1;
     }
-    AuthorityName::from_valid_bytes(&text[..len]).is_ok()
+    text.get(..len).is_some_and(|name| AuthorityName::from_valid_bytes(name).is_ok())
 }
 
 fn uri_smoke(check: &mut dyn FnMut(&'static str, bool)) {
@@ -690,4 +696,214 @@ fn attributes_smoke(check: &mut dyn FnMut(&'static str, bool)) {
             check("gherkin uuid", header.is_ok() == (version == 7 && variant == 2));
         }
     }
+    transport_smoke(check);
+}
+
+type Frame = FrameMeta<0, 0>;
+type Bus = Loopback<2, 8, 0, 0>;
+
+fn frame(topic: &UUri, len: Option<usize>, format: u16) -> Result<Frame, UStatusCode> {
+    let header = UAttributesRef {
+        kind: Some(UMessageType::Publish),
+        id: Some(UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001)),
+        source: Some(topic),
+        encoding: len.map(|_| EncodingId(1)),
+        ..UAttributesRef::empty()
+    };
+    FrameMeta::for_len(&header, len, WireFormatId(format))
+}
+
+/// Reports eight written bytes whatever the output holds.
+struct Boastful;
+impl USerializedWire for Boastful {
+    type Message = u8;
+    fn wire_format(&self) -> WireFormatId {
+        WireFormatId(1)
+    }
+    fn encode(&self, _: &u8, _: &mut [u8]) -> Result<usize, UStatusCode> {
+        Ok(8)
+    }
+    fn decode(&self, bytes: &[u8]) -> Result<u8, UStatusCode> {
+        bytes.first().copied().ok_or(UCode::InvalidArgument.into())
+    }
+}
+impl UNativeWire for Boastful {
+    type Native = u8;
+    fn layout_id(&self) -> u32 {
+        1
+    }
+    fn inspect(&self, bytes: &[u8]) -> Result<u8, UStatusCode> {
+        self.decode(bytes)
+    }
+    fn write_into(&self, value: &u8, out: &mut [u8]) -> Result<usize, UStatusCode> {
+        self.encode(value, out)
+    }
+}
+impl UpNativeLayout for Boastful {
+    const LAYOUT_ID: u32 = 1;
+    const SIZE: usize = 16;
+    const ALIGN: usize = 8;
+    const LITTLE_ENDIAN: bool = true;
+    const GENERATION: u32 = 1;
+    const INITIALIZED: usize = 12;
+}
+
+fn transport_smoke(check: &mut dyn FnMut(&'static str, bool)) {
+    if transport_steps(check).is_err() {
+        check("transport steps", false);
+    }
+}
+
+fn transport_steps(check: &mut dyn FnMut(&'static str, bool)) -> Result<(), UStatusCode> {
+    use UZeroCopyTransportCore as Core;
+    let topic = UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10AB, 1), 1, 0x8001);
+    let (one, two) = (TransportOrigin(1), TransportOrigin(2));
+    let not_exposed = |code: UCode| CommitRefused::new(code.into(), Exposure::NotExposed);
+    check("reject OK", CommitRefused::new(UCode::Ok.into(), Exposure::Uncertain).is_none());
+    let unknown = UStatusCode::from_raw(-42);
+    check("unknown code", HandoffRefused::new(unknown, Exposure::Uncertain, None)
+        .is_ok_and(|e| e.status() == unknown && e.into_reservation().is_none()));
+    let issue = || TxReservation::issue(one, 1, 3, 48);
+    check("uncertain custody", HandoffRefused::new(unknown, Exposure::Uncertain, Some(issue())) == Err(Some(issue())));
+    // a_frame_keeps_its_length_and_presence, a_written_length_is_checked_against_the_reservation
+    let (four, absent, empty) = (frame(&topic, Some(4), 1)?, frame(&topic, None, 1)?, frame(&topic, Some(0), 1)?);
+    check("frame length", four.payload_len() == Some(4) && four.describes(Some(b"abcd")) && !four.describes(None));
+    check("frame presence", absent.payload_len().is_none() && empty.payload_len() == Some(0) && absent != empty);
+    let bare = absent.attributes().as_attributes_ref();
+    check("frame encoding", Frame::for_len(&bare, Some(4), WireFormatId(1)).err() == Some(UCode::InvalidArgument.into()));
+    for reserved in 0..4 {
+        for written in 0..5 {
+            check("bounded", PayloadSizing::Bounded.admits(Some(reserved), Some(written)) == (written <= reserved));
+            check("fixed", PayloadSizing::Fixed.admits(Some(reserved), Some(written)) == (written == reserved));
+        }
+        check("absent", !PayloadSizing::Bounded.admits(Some(reserved), None) && !PayloadSizing::Fixed.admits(None, Some(reserved)));
+    }
+    // a_route_setup_keeps_every_field
+    let path = AdmissionPath::DirectTrustedSealed;
+    for align in 0..4200u32 {
+        let made = RouteSetup::new(path, RouteDirection::Bidirectional, align, 8);
+        check("alignment", made.is_ok() == (align.is_power_of_two() && align <= 4096));
+    }
+    let both = RouteSetup::new(path, RouteDirection::Bidirectional, 8, 8)?;
+    // a_lease_table_follows_each_slot, foreign_and_stale_tokens_change_nothing
+    let route = RouteHandle::new(one, 0, 0);
+    let (mut table, mut other) = (LeaseTable::<2>::new(one), LeaseTable::<2>::new(two));
+    let (mine, theirs) = (table.reserve(route, 4)?, other.reserve(route, 4)?);
+    check("same numbers", mine.slot() == theirs.slot() && mine.generation() == theirs.generation());
+    let error = table.commit(theirs, 1).err().ok_or(UCode::Internal)?;
+    check("foreign token", error.status() == UCode::FailedPrecondition.into() && error.into_reservation().is_some_and(|t| other.abort(t).is_ok()));
+    check("own token", table.reserved(&mine) == Ok((route, 4)) && table.commit(mine, 2) == Ok(()));
+    let mark = table.drain_mark();
+    let late = table.reserve(route, 4)?;
+    check("commit", table.commit(late, 3) == Ok(()));
+    match table.take_ready(route, mark) {
+        Some(rx) => {
+            check("oldest", rx.slot() == 0 && table.ready_len(&rx) == Ok(2) && table.state(0) == Some(LeaseState::Loaned));
+            check("drain bound", table.take_ready(route, mark).is_none());
+            check("release", table.release(rx) == Ok(()));
+        }
+        None => check("oldest", false),
+    }
+    check("stale", table.release(RxLease::issue(one, 0, 0)).map_err(|e| e.status()) == Err(UCode::FailedPrecondition.into()));
+    check("discard", table.discard(1, route) && table.free_slots() == 2);
+    // No byte of an earlier frame is visible, and presence survives (external_transport.rs)
+    let mut bus = Bus::new(one);
+    let route = Core::prepare_loan_route(&mut bus, &four, both)?;
+    let invalid = UAttributesRef { id: Some(UUID::from_words(0x16000, 0x8000_0000_0000_00ab)), ..four.attributes().as_attributes_ref() };
+    let bad = Frame::describe(&invalid, Some(b"abcd"), WireFormatId(1))?;
+    let mark = Core::loan_drain_mark(&bus);
+    let credit = bus.free_slots();
+    check("invalid guard", bad.validate_for_send() == Err(UCode::InvalidArgument.into()));
+    check("invalid classic", UTransportCore::send(&mut bus, route, &bad, Some(b"abcd")).err() == not_exposed(UCode::InvalidArgument));
+    check("invalid generic", publish_copy(&mut bus, route, &bad, Some(b"abcd")).err() == not_exposed(UCode::InvalidArgument));
+    check("invalid direct", Core::reserve_loan(&mut bus, route, &bad) == Err(UCode::InvalidArgument.into()));
+    check("no effects", bus.free_slots() == credit && Core::loan_drain_mark(&bus) == mark);
+    let tx = UOwnedTransportCore::reserve_owned(&mut bus,route,Some(4))?;
+    let held = bus.free_slots();
+    let refusal = UOwnedTransportCore::handoff(&mut bus,tx,&bad,Some(b"abcd")).err().ok_or(UCode::Internal)?;
+    check("invalid owned", refusal.status() == UCode::InvalidArgument.into() && refusal.exposure() == Exposure::NotExposed && held == bus.free_slots() && mark == Core::loan_drain_mark(&bus));
+    let tx = refusal.into_reservation().ok_or(UCode::Internal)?;
+    check("owned retry", UOwnedTransportCore::handoff(&mut bus,tx,&four,Some(b"abcd")).is_ok());
+    check("classic success", UTransportCore::send(&mut bus,route,&four,Some(b"efgh")).is_ok());
+    for expected in [b"abcd",b"efgh"] {
+        let RxPoll::Frame(rx) = Core::try_receive_loan(&mut bus,route,DrainMark(u64::MAX))? else {return Err(UCode::Internal.into())};
+        check("after refusal", bus.view(&rx)? == Some(&expected[..]) && bus.lease_meta(&rx)? == &four);
+        bus.return_loan(rx).map_err(|e| e.status())?;
+    }
+    check("credit restored", bus.free_slots() == credit);
+    for round in 0..4u8 {
+        let tx = Core::reserve_loan(&mut bus, route, &four)?;
+        check("zeroed", bus.slot_mut(&tx).is_ok_and(|slot| *slot == [0; 4]));
+        if round % 2 == 0 {
+            check("write", write_at(&mut bus, &tx, 0, &[0xA5; 4]) == Ok(()));
+        }
+        check("write bound", write_at(&mut bus, &tx, 1, &[1; 4]) == Err(UCode::OutOfRange.into()));
+        if round == 2 {
+            check("abort", Core::abort_loan(&mut bus, tx) == Ok(()));
+            continue;
+        }
+        check("commit", Core::commit_loan(&mut bus, tx, Some(4)) == Ok(()));
+        match Core::try_receive_loan(&mut bus, route, DrainMark(u64::MAX))? {
+            RxPoll::Frame(rx) => {
+                let expected = if round == 0 { [0xA5; 4] } else { [0; 4] };
+                check("view", bus.view(&rx) == Ok(Some(&expected[..])) && bus.lease_meta(&rx) == Ok(&four));
+                check("return", bus.return_loan(rx) == Ok(()));
+            }
+            _ => check("view", false),
+        }
+    }
+    let (mut meta, mut out) = (frame(&topic, Some(4), 1)?, [0xEE; 8]);
+    for (sent, payload) in [(&absent, None), (&empty, Some(&[][..])), (&four, Some(&b"abcd"[..]))] {
+        check("publish", publish_copy(&mut bus, route, sent, payload) == Ok(()));
+        let copied = deliver_copy(&mut bus, route, DrainMark(u64::MAX), &mut meta, &mut out);
+        check("deliver", copied == Ok(RxCopy::Frame { payload_len: sent.payload_len() }) && meta == *sent);
+    }
+    check("delivered bytes", out == *b"abcd\xEE\xEE\xEE\xEE");
+    check("retry publish", publish_copy(&mut bus, route, &four, Some(b"abcd")).is_ok());
+    let mut sentinel = [0xEE; 2];
+    let mut before = frame(&topic, None, 1)?;
+    let Err(DeliveryError::Retained(reason, rx)) =
+        deliver_copy(&mut bus, route, DrainMark(u64::MAX), &mut before, &mut sentinel)
+        else { return Err(UCode::Internal.into()) };
+    check("short output", reason == UCode::ResourceExhausted.into() && sentinel == [0xEE; 2] && before == absent);
+    let mut room = [0; 4];
+    check("loan retry", deliver_loan(&mut bus, rx, &mut before, &mut room)
+        == Ok(RxCopy::Frame { payload_len: Some(4) }) && before == four && room == *b"abcd");
+    // One code for each refusal
+    let nine = frame(&topic, Some(9), 1)?;
+    check("too long", Core::reserve_loan(&mut bus, route, &nine) == Err(UCode::InvalidArgument.into()));
+    let unknown = RouteHandle::new(two, 0, 0);
+    check("unknown", Core::reserve_loan(&mut bus, unknown, &nine) == Err(UCode::NotFound.into()));
+    let tx = Core::reserve_loan(&mut bus, route, &four)?;
+    check("longer", Core::commit_loan(&mut bus, tx, Some(5)).err() == not_exposed(UCode::InvalidArgument));
+    let (a, b) = (Core::reserve_loan(&mut bus, route, &four)?, Core::reserve_loan(&mut bus, route, &four)?);
+    check("full", Core::reserve_loan(&mut bus, route, &four) == Err(UCode::ResourceExhausted.into()));
+    check("close", bus.close_route(route) == Ok(()) && bus.close_route(route) == Ok(()));
+    check("closed", Core::commit_loan(&mut bus, a, Some(4)).err() == not_exposed(UCode::NotFound));
+    check("closed abort", Core::abort_loan(&mut bus, b) == Ok(()) && bus.free_slots() == 2);
+    let receive = RouteSetup::new(path, RouteDirection::ReceiveOnly, 8, 8)?;
+    let route = Core::prepare_loan_route(&mut bus, &four, receive)?;
+    check("direction", Core::reserve_loan(&mut bus, route, &four) == Err(UCode::FailedPrecondition.into()));
+    // a_refused_handoff_returns_the_reservation, classic_receive_keeps_a_frame_that_does_not_fit
+    let route = UOwnedTransportCore::prepare_owned_route(&mut bus, &four, both)?;
+    let tx: TxReservation = UOwnedTransportCore::reserve_owned(&mut bus, route, Some(4))?;
+    match UOwnedTransportCore::handoff(&mut bus, tx, &four, Some(b"abc")) {
+        Err(refusal) => match refusal.into_reservation() {
+            Some(tx) => check("handoff", UOwnedTransportCore::handoff(&mut bus, tx, &four, Some(b"wxyz")) == Ok(())),
+            None => check("handoff keeps", false),
+        },
+        Ok(()) => check("handoff refused", false),
+    }
+    let mark = UTransportCore::classic_drain_mark(&bus);
+    let small = UTransportCore::try_receive_classic(&mut bus, route, mark, &mut meta, &mut [0; 3]);
+    check("keeps the frame", small == Err(UCode::ResourceExhausted.into()));
+    let copied = UTransportCore::try_receive_classic(&mut bus, route, mark, &mut meta, &mut out);
+    check("classic receive", copied == Ok(RxCopy::Frame { payload_len: Some(4) }) && out.starts_with(b"wxyz"));
+    let empty_queue = UTransportCore::try_receive_classic(&mut bus, route, mark, &mut meta, &mut out);
+    check("classic empty", empty_queue == Ok(RxCopy::Empty));
+    // wire_helpers_refuse_what_a_codec_overstates, a_layout_is_admitted_only_when_it_fits
+    check("encode", encode_checked(&Boastful, &1, &mut [0; 7]) == Err(UCode::Internal.into()));
+    check("write native", write_checked(&Boastful, &1, &mut [0; 8]) == Ok(8));
+    check("layout", layout_admits::<Boastful>(16, 8) && !layout_admits::<Boastful>(15, 8) && !layout_admits::<Boastful>(16, 4));
+    Ok(())
 }

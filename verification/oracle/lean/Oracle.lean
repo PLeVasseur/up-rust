@@ -6,6 +6,7 @@ import UPProtocol.Spec.Basics.UUID
 import UPProtocol.Spec.Basics.UUri
 import UPProtocol.Spec.Basics.UAttributes
 import UPProtocol.Spec.Basics.Registry
+import UPProtocol.Spec.Transport.ZeroCopy
 
 /-! Direct evaluation of the pinned `up-spec-lean4` specification (`695061f`). Neither Aeneas nor any Rust model is
 imported. Only the domain `UStatus` structure, `UStatus.ucode?` and `ofUCode` are used from
@@ -17,7 +18,10 @@ use `Basics/UUri.lean` only: `UUri.{parse?, canonical?, parts, fromFields?, well
 hostChar, ipv4Tail, h16, groups, ipv6, rawAccepts, checkedMatch, anyAuthority, anyId, anyVersion,
 all}`, the predicates `reply`, `method`, `topic`, `concrete`, and `Hex.read?`/`Hex.short`. Messages
 (`a*` ops, section `OracleAttributes`) use `Basics/UAttributes.lean` and `Registry.encodingClass`, and
-none of their wire functions. -/
+none of their wire functions. Transport rows (`t*` ops, section `OracleTransport`) run the slot pool of
+`Transport/ZeroCopy.lean` (`initial`, `grant`, `edit`, `submit`, `giveBack`, `read`, `close`,
+`reconcile`) with the queue of `Transport/Delivery.lean`, and `alignmentOk`, `exactSize` and
+`Message.bodyValid`. -/
 open UPProtocol UPProtocol.Basics
 
 namespace Oracle
@@ -785,6 +789,9 @@ def ownedAt (t p : Nat) (a : UAttributes) : String :=
   if a.token.any fun s => t < s.utf8ByteSize then "T"
   else if a.traceparent.any fun s => p < s.utf8ByteSize then "P" else "O"
 
+def ownershipBlock (tag : String) : String :=
+  ",".intercalate (tag :: List.replicate 26 (if tag == "O" then "1" else "na"))
+
 def headerFields (a : UAttributes) : String :=
   let uri (o : Option UUri) := (o.map fieldsOf).getD "-"
   let i (o : Option UUID) := optional (fun u => u.text) o
@@ -825,8 +832,8 @@ def runAttributes (op : String) (a : List String) : String × String :=
     let t := traceText (n 0)
     let known := traceValueWithPolicy knownPrefixPolicy t
     let strict := traceValueWithPolicy nonEmptyExtensionPolicy t
-    (s!"{flag known}{flag strict}{flag (traceValueOptional knownPrefixPolicy t)}" ++
-        s!"{flag (traceValueOptional nonEmptyExtensionPolicy t)},1",
+    (s!"{flag known},{flag strict},{flag (traceValueOptional knownPrefixPolicy t)}," ++
+        s!"{flag (traceValueOptional nonEmptyExtensionPolicy t)},1,1,1,{flag known},{flag strict}",
       if t.isEmpty then "empty" else if !known then "refused" else if !strict then "bare-extension"
       else if t.length > 55 then "extension" else "plain")
   | "ao" =>
@@ -834,7 +841,7 @@ def runAttributes (op : String) (a : List String) : String × String :=
       if n 2 / off % 2 == 0 then some (String.ofList (List.replicate len 'x')) else none
     let h : UAttributes := { kind := .unspecified, token := text 1 (n 0), traceparent := text 2 (n 1) }
     let out := [ownedAt 0 0 h, ownedAt 1 55 h, ownedAt 64 128 h, ownedAt 2048 300 h]
-    (String.join out, if out.contains "T" && out.contains "P" then "both" else if out.contains "T" then "token"
+    (",".intercalate (out.map ownershipBlock), if out.contains "T" && out.contains "P" then "both" else if out.contains "T" then "token"
       else if out.contains "P" then "trace" else "fits")
   | "av" =>
     let h := change (change (template (n 0 % 5)) (n 1) (n 2)) (n 3) (n 4)
@@ -845,9 +852,10 @@ def runAttributes (op : String) (a : List String) : String × String :=
     let why (q : TraceExtensionPolicy) := if m.attributes.isSome then reason q h present else "MissingAttributes"
     let (early, inside, failure) := (refusalOf (n 7) (n 4), n 6 != 2, refusalOf (n 8) (n 2))
     let r := reason policy h present
-    (s!"{r},{flag (valid h present)},{flag (canSend m)}," ++
+    (s!"{r},{reason knownPrefixPolicy h present},{flag (validWith policy h present)},{flag (valid h present)}," ++
+        s!"{why policy},{why knownPrefixPolicy},{flag (canSendWith policy m)},{flag (canSend m)}," ++
         s!"{decision (why policy) m (sendWith policy m early inside failure)}," ++
-        s!"{decision (why knownPrefixPolicy) m (send m early inside failure)},{ownedAt 64 128 h},1",
+        s!"{decision (why knownPrefixPolicy) m (send m early inside failure)},{ownershipBlock (ownedAt 64 128 h)}",
       s!"{n 0 % 5}-{r}")
   | "ac" =>
     let (from', to) := (addressOf (n 1), addressOf (n 2))
@@ -880,10 +888,366 @@ def runAttributes (op : String) (a : List String) : String × String :=
       { change (template (n 0 % 5)) (n k) (n (k + 1)) with
         encoding := if n 5 / 2 ^ (k / 3) % 2 == 1 then some (Fin.ofNat _ (n (k + 1) % 2)) else none }
     let same := decide (side 1 = side 3)
-    (s!"{flag same},1", if same then "eq" else "ne")
+    (s!"{flag same},{flag same},{flag same},{flag same},1,1", if same then "eq" else "ne")
   | _ => ("invalid-op", "invalid-op")
 
 end OracleAttributes
+
+namespace OracleTransport
+open UPProtocol.Transport UPProtocol.Transport.ZeroCopy
+
+def transportOps : List String := ["tf", "ts", "th", "tx", "tr", "td", "tz", "te", "tg"]
+def flag (b : Bool) : String := if b then "1" else "0"
+/-- `0` is an absent payload, and `n + 1` one of `n` bytes. -/
+def optional (n : Nat) : Option Nat := if n == 0 then none else some (n - 1)
+def codeText (c : UCode) : String := toString c.toNat
+
+/-- The header of every frame in a script: a valid Publish. -/
+def publication : Message :=
+  { id := ⟨0x0190000000007abc, 0x8000000000000001⟩, kind := .publish, source := ⟨"", 0x10AB, 1, 1, 0x8001⟩ }
+
+/-- One zero-copy route of `slots` slots of eight bytes, pulled by one receiver. -/
+def handle? (slots : Nat) (fixed : Bool) : Option Handle :=
+  admitRoute { number := 0, source := publication.source, storage := .zeroCopy, maxBytes := 8, slots,
+               depth := 4, fixed } { storage := .zeroCopy }
+
+def shownPayload : Option Bytes → String × String
+  | none => ("absent", "absent")
+  | some [] => ("empty", "empty")
+  | some bs => (Oracle.hexOf bs, "bytes")
+
+structure State where
+  pool : Pool
+  /-- Granted keys with the requested length, oldest first. -/
+  writers : List (Key × Option Nat) := []
+  loans : List Ticket := []
+  spent : Option Key := none
+
+/-- A grant whose slot is zeroed, as the binding hands it out. On a bounded route the unused suffix
+stays with the binding. -/
+def reserve (h : Handle) (p : Pool) (len : Option Nat) (header : Message := publication) :
+    Except UCode (Key × Pool) := do
+  let requested := len.getD 0
+  let (k, p) ← grant h p requested { header with encoding := len.map fun _ => 1 }
+  let zeroed := do
+    let p ← edit h p k (.write (List.replicate requested 0))
+    let p ← if h.route.fixed then some p else edit h p k (.shortenTo requested)
+    edit h p k .initializeTail
+  match zeroed with
+  | some p => return (k, p)
+  | none => throw .internal
+
+/-- Record the written length and submit. A refused length gives the slot back, because a commit
+consumes its reservation. -/
+def commit (h : Handle) (p : Pool) (k : Key) (written : Option Nat) : UCode × Pool :=
+  match lookup h p k with
+  | some (.writer w) =>
+    let (c, _) := record w written
+    if p.port.closed || c == .ok then
+      submit h ((edit h p k (.length written)).getD p) k h.route.number .normal
+    else (c, (giveBack h p k).getD p)
+  | _ => (.failedPrecondition, p)
+
+def giveBackLoan (h : Handle) (p : Pool) (t : Ticket) : Option Pool := do
+  let port ← drop h p.port t
+  let port ← cleanup port t
+  return reconcile p port
+
+def keyText (k : Key) : String := s!"{k.index}.{k.generation - 1}"
+
+/-- One step: its outcome and label, or `none` when it does not apply. -/
+def step (h : Handle) (s : State) (op arg : Nat) : Option (State × String × String) :=
+  let writer (i : Nat) := s.writers[i % s.writers.length]?
+  let loan := s.loans[arg % s.loans.length]?
+  match op with
+  | 0 =>
+    let len := optional (arg % 11)
+    match reserve h s.pool len with
+    | .ok (k, p) => some ({ s with pool := p, writers := s.writers ++ [(k, len)] }, keyText k, "reserve-0")
+    | .error c => some (s, codeText c, s!"reserve-{codeText c}")
+  | 1 => (writer arg).map fun (k, len) =>
+    let n := len.getD 0
+    let bs := (List.range n).map fun i => UInt8.ofNat (arg + 1 + i)
+    let p := do edit h (← edit h s.pool k (.write bs)) k .initializeTail
+    ({ s with pool := p.getD s.pool }, if p.isSome then toString n else "refused", "write")
+  | 2 => (writer (arg % 4)).map fun (k, len) =>
+    let written := match arg / 4, len with
+      | 4, some (n + 1) => some n
+      | 5, some n => some (n + 1)
+      | 6, some _ => none
+      | 7, _ => some 0
+      | _, len => len
+    let (c, p) := commit h s.pool k written
+    ({ s with pool := p, writers := s.writers.erase (k, len), spent := some k }, codeText c,
+      s!"commit-{codeText c}")
+  | 3 => (writer arg).map fun (k, len) =>
+    let p := giveBack h s.pool k
+    let c := if p.isSome then "0" else codeText .failedPrecondition
+    ({ s with pool := p.getD s.pool, writers := s.writers.erase (k, len), spent := some k }, c, s!"abort-{c}")
+  | 4 => match takeNext h s.pool.port 0 false with
+    | .ok (some t, port) =>
+      some ({ s with pool := { s.pool with port }, loans := s.loans ++ [t] }, keyText t.key, "receive-frame")
+    | .ok (none, _) => some (s, "empty", "receive-empty")
+    | .error c => some (s, codeText c, s!"receive-{codeText c}")
+  | 5 => loan.map fun t => match read h s.pool t with
+    | some m => let (text, label) := shownPayload m.payload; (s, text, s!"view-{label}")
+    | none => (s, "refused", "view-refused")
+  | 6 => loan.map fun t =>
+    let p := giveBackLoan h s.pool t
+    let c := if p.isSome then "0" else codeText .failedPrecondition
+    ({ s with pool := p.getD s.pool, loans := s.loans.erase t }, c, s!"return-{c}")
+  | _ =>
+    if arg == 31 then
+      let p := close s.pool
+      some ({ s with pool := p.getD s.pool }, if p.isSome then "0" else "refused", "close")
+    else
+      -- The last spent key again, and then a live one's numbers from another route.
+      let tryKey (k : Key) := if (giveBack h s.pool k).isSome then "0" else codeText .failedPrecondition
+      let again := (s.spent.map tryKey).getD "-"
+      ((s.writers.head?.map Prod.fst).or s.spent).map fun k =>
+        (s, again ++ tryKey { k with route := k.route + 1 }, "stale")
+
+/-- Receive, read and return everything that is still queued. -/
+def drainAll (h : Handle) : Nat → Pool → List String → Pool × List String
+  | 0, p, acc => (p, acc)
+  | n + 1, p, acc => match takeNext h p.port 0 false with
+    | .ok (some t, port) =>
+      let p := { p with port }
+      let text := match read h p t with | some m => (shownPayload m.payload).1 | none => "refused"
+      drainAll h n ((giveBackLoan h p t).getD p) (acc ++ [text])
+    | .ok (none, _) => (p, acc)
+    | .error c => (p, acc ++ [codeText c])
+
+def runScript (h : Handle) (words : List Nat) : String × String :=
+  match initial h with
+  | none => ("no-pool", "no-pool")
+  | some pool =>
+    let bytes := words.flatMap fun w => (List.range 8).map fun i => w / 256 ^ (7 - i) % 256
+    let (s, out, branch) := bytes.foldl (init := (({ pool } : State), ([] : List String), "none"))
+      fun (s, out, branch) b => match step h s (b % 8) (b / 8) with
+        | some (s, text, label) => (s, out ++ [text], label)
+        | none => (s, out, branch)
+    let (p, rest) := drainAll h 8 s.pool []
+    let all := out ++ [s!"free{freeCount h s.pool}"] ++ rest ++ [s!"free{freeCount h p}"]
+    (";".intercalate all, branch)
+
+/-- `Message.bodyValid` for an encoding and a payload of `len` bytes, at most a few. -/
+def bodyOk (encoding len : Option Nat) : Bool :=
+  ({ publication with encoding, payload := len.map fun n => List.replicate n 0 } : Message).bodyValid
+
+-- basics/uattributes_uuid_validation.feature SHA-256 6c274bc222a204ffda8085b47744dab7779a67436b0af890cda86b66916c73a9
+def headerIds : List String := [
+    "00000000-0001-0000-8000-0000000000ab",
+    "00000000-0001-1000-8000-0000000000ab",
+    "00000000-0001-2000-8000-0000000000ab",
+    "00000000-0001-3000-8000-0000000000ab",
+    "00000000-0001-4000-8000-0000000000ab",
+    "00000000-0001-5000-8000-0000000000ab",
+    "00000000-0001-6000-8000-0000000000ab",
+    "00000000-0001-8000-8000-0000000000ab",
+    "00000000-0001-9000-8000-0000000000ab",
+    "00000000-0001-a000-8000-0000000000ab",
+    "00000000-0001-b000-8000-0000000000ab",
+    "00000000-0001-c000-8000-0000000000ab",
+    "00000000-0001-d000-8000-0000000000ab",
+    "00000000-0001-e000-8000-0000000000ab",
+    "00000000-0001-f000-8000-0000000000ab",
+    "00000000-0001-7000-0000-0000000000ab",
+    "00000000-0001-7000-4000-0000000000ab",
+    "00000000-0001-7000-c000-0000000000ab",
+    "00000000-0001-7000-8000-0000000000ab"]
+
+/-- Use the one-slot grant, edit, submit and receive operations. For length-only
+owned reservation the slot initially has the corrected header as a placeholder.
+No attributes are exposed by that reservation. Credit for the held grant stays
+charged while the rejected header is corrected. -/
+def transmit (idx path presence : Nat) : String × String := _root_.Id.run do
+  let some id := UUID.parse? (headerIds.getD idx "") | return ("bad-uuid", "error")
+  let some controlId := UUID.parse? (headerIds.getD 18 "") | return ("bad-control", "error")
+  let some h := handle? 1 false | return ("no-route", "error")
+  let some base := initial h | return ("no-pool", "error")
+  let payload : Option Bytes := if presence == 0 then none else if presence == 1 then some [] else some [65]
+  let len := payload.map List.length
+  let a : UAttributes := { kind := .publish, source := some ⟨"", 0x10AB, 1, 1, 0x8001⟩, id := some id,
+                            encoding := payload.map fun _ => 1 }
+  let why := OracleAttributes.reason knownPrefixPolicy a payload.isSome
+  let accepted := valid a payload.isSome
+  let decision := send ⟨some a, payload⟩ none true none
+  let corrected := { a with id := some controlId }
+  let retry := send ⟨some corrected, payload⟩ none true none
+  if (decision.code == .ok) != accepted || retry.code != .ok then return ("inconsistent", "error")
+  let raw := { publication with id := ⟨UInt64.ofNat id.msb.val, UInt64.ofNat id.lsb.val⟩,
+                                encoding := payload.map fun _ => 1, payload }
+  if raw.valid != accepted then return ("inconsistent", "error")
+  let chosen := if accepted then id else controlId
+  let msg := { publication with id := ⟨UInt64.ofNat chosen.msb.val, UInt64.ofNat chosen.lsb.val⟩,
+                                encoding := payload.map fun _ => 1 }
+  let .ok (key, held) := grant h base (len.getD 0) msg | return ("no-grant", "error")
+  let prepared := do
+    let p ← edit h held key (.write (payload.getD []))
+    let p ← edit h p key (.shortenTo (len.getD 0))
+    edit h p key .initializeTail
+  let some staged := prepared | return ("write-error", "error")
+  let (code, published) := commit h staged key len
+  if code != .ok then return ("commit-error", "error")
+  let (returned, got) := drainAll h 1 published []
+  if got != [(shownPayload payload).1] then return ("delivery-error", "error")
+  let owned := path == 3
+  let before := if owned then held else base
+  let after := if accepted then published else before
+  let exposure := if accepted || path == 2 then "na" else "N"
+  let retryDelivered := if accepted then "na" else flag (got.length == 1)
+  let branch := if id.version != 7 then "version" else if !id.isV7 then "variant" else "valid"
+  let out := s!"1,{id.version},{id.variant},{flag id.isV7},{flag (bodyOk (len.map fun _ => 1) len)},{why}," ++
+    s!"{codeText decision.code},{exposure},{flag (owned && !accepted)},{freeCount h before},{freeCount h after}," ++
+    s!"{flag (!accepted)},{(after.port.queue 0).length},{retryDelivered},{freeCount h returned}"
+  return (out, s!"{path}-{presence}-{branch}")
+
+/-- A public name carries the caller's capacity claim, never the private grant. -/
+inductive WriterOffer where
+  | issued (capacity : Nat)
+  | granted
+
+def checkedWriter (path : Nat) (offer : WriterOffer) : String × String := _root_.Id.run do
+  let some h := handle? 1 false | return ("no-route","error")
+  let some initialPool := initial h | return ("no-pool","error")
+  let len := if path == 6 then none else if path == 7 then some 0 else some 8
+  -- Owned setup has no visible header. Use the eventual handoff header as its placeholder.
+  let header := if path == 3 then { publication with id := ⟨0x0190000000007abc, 0x8000000000000002⟩ }
+    else publication
+  let .ok (k, granted) := reserve h initialPool len header | return ("no-grant","error")
+  let bytes : Bytes := if path < 6 then [111,114,105,103,105,110,97,108] else []
+  let some written := edit h granted k (.write bytes) | return ("no-write","error")
+  let some p := (if path == 4 then close written else some written) | return ("no-close","error")
+  let some (.writer w) := lookup h p k | return ("no-writer","error")
+  let (hasGrant, cap) := match offer with
+    | .issued claim => (false, claim)
+    | .granted => (true, w.requested)
+  -- Positive controls consume the real grant. Closed submission gives it back.
+  if hasGrant && 1 ≤ path && path ≤ 4 then
+    let (code, q) := if path == 2 then
+        match giveBack h p k with
+        | some q => (UCode.ok, q)
+        | none => (.failedPrecondition, p)
+      else if path == 3 then
+        match edit h p k (.write [114,101,112,108,97,99,101,100]) with
+        | some filled => commit h filled k (some 8)
+        | none => (.internal, p)
+      else commit h p k (some 4)
+    let (after, got) := drainAll h 1 q []
+    return (s!"{codeText code},{freeCount h q},{got.headD "-"},{freeCount h after}",s!"{path}-{cap}")
+  let metadataBound := path != 3 && path != 6 && path != 7
+  let handoff := path == 3 || path ≥ 5
+  let supplied := path != 7
+  let code : UCode := if !hasGrant || cap != w.requested || (handoff && metadataBound) then .failedPrecondition
+    else if handoff && len.isSome != supplied then .invalidArgument else .ok
+  -- The accepted control is a read-only slot lookup. Every other case refuses
+  -- before publication, and a refused handoff must return the offered ticket.
+  let unexposed := p.port.tickets.isEmpty
+  let kept := !handoff || (code != .ok && (lookup h p k).isSome)
+  let unchanged := freeCount h p == 0 && w.sample.message.bytes == bytes &&
+    w.requested == len.getD 0 && p.port.tickets == written.port.tickets
+  let (recovered,after) := if path == 5 then
+      let (c,q) := commit h p k (some 8)
+      let (r,got) := drainAll h 1 q []
+      (c == .ok && got == [Oracle.hexOf bytes] && w.sample.message.id == publication.id,r)
+    else
+      let returned := giveBack h p k
+      (returned.isSome,returned.getD p)
+  let out := s!"{codeText code},{flag unexposed},{flag kept},{flag unchanged},{flag recovered},{freeCount h after}"
+  return (out,s!"{path}-{cap}")
+
+/-- The signed status is open. Only a canonical success is excluded. -/
+def refusalCase (raw : Int32) (uncertain live : Bool) : String × String :=
+  let code := if 0 ≤ raw.toInt then UCode.ofNat? raw.toInt.toNat else none
+  let success := decide (code = some .ok)
+  let commit := if success then "-" else s!"{raw.toInt}:1"
+  let handoff := if success || (uncertain && live) then "-:1" else s!"{raw.toInt}:1:1"
+  (s!"{commit},{handoff}", flag success ++ flag uncertain ++ flag live)
+
+/-- Keep the ticket in the port until a sufficiently large output is available. -/
+def deliveryCase (room : Nat) : String × String := _root_.Id.run do
+  let some h := handle? 1 false | return ("no-route","error")
+  let some base := initial h | return ("no-pool","error")
+  let .ok (k, granted) := reserve h base (some 4) | return ("no-grant","error")
+  let some written := edit h granted k (.write [97,98,99,100]) | return ("no-write","error")
+  let (.ok, ready) := commit h written k (some 4) | return ("no-commit","error")
+  let .ok (some t, port) := takeNext h ready.port 0 false | return ("no-frame","error")
+  let held := { ready with port }
+  let some m := read h held t | return ("no-view","error")
+  let short := decide (room < m.bytes.length)
+  let code := if short then codeText .resourceExhausted else "0"
+  let intact := !short || (freeCount h held == 0 && (read h held t).isSome)
+  let some after := giveBackLoan h held t | return ("no-return","error")
+  let delivered := m.id == publication.id && m.bytes.length == 4
+  return (s!"{code},{flag intact},{flag delivered},{Oracle.hexOf m.bytes},{freeCount h after}",
+    if short then "retry" else "fits")
+
+def fixedCase (written : Nat) : String × String :=
+  let route : Route := { number := 0, source := publication.source, storage := .zeroCopy,
+                         maxBytes := 64, fixed := true }
+  let slot : Slot := { requested := 48, extent := route.maxBytes, length := some written
+                       sample := { message := { publication with payload := some (List.replicate 64 0) } } }
+  let result := if exactSize route slot then "0,0" else codeText .invalidArgument ++ ",1"
+  (s!"{slot.requested},{result}", toString written)
+
+/-- Vary source, sink presence and sink identity independently on a valid,
+absent-body Publish. A refused submission must leave its vacancy available. -/
+def endpointCase (n : Nat) : String × String := _root_.Id.run do
+  let first := authorityOnly "first"
+  let bound := if n ≥ 3 then some first else none
+  let src := if n == 1 then { publication.source with resource := 0x8002 } else publication.source
+  let dst := if n == 2 || n == 3 then some first else if n == 5 then some (authorityOnly "second") else none
+  let message := { publication with source := src, sink := dst }
+  let some h := admitRoute { number := 0, source := publication.source, sink := bound, storage := .zeroCopy, maxBytes := 8, slots := 1, depth := 4 } { storage := .zeroCopy }
+    | return ("no-route","error")
+  let some p := initial h | return ("no-pool","error")
+  let .ok (k,g) := grant h p 0 message | return ("no-grant","error")
+  let some z := edit h g k (.write []) | return ("no-write","error")
+  let some z := edit h z k (.shortenTo 0) | return ("no-shorten","error")
+  let some z := edit h z k .initializeTail | return ("no-tail","error")
+  let (status,after) := commit h z k none
+  let delivered := !after.port.tickets.isEmpty
+  let (drained,_) := drainAll h 1 after []
+  let intact := h.route.accepts message == delivered && (delivered || freeCount h after == 1)
+  let row := s!"{codeText status},{freeCount h after},{flag delivered},{flag intact},{freeCount h drained}"
+  return (",".intercalate [row,row,row],toString n)
+
+def runTransport (op : String) (args : List String) : String × String :=
+  let n (i : Nat) := (args.getD i "0").toNat!
+  match op with
+  | "tf" =>
+    let align := alignmentOk (n 0) && n 0 ≤ 4096
+    let (reserved, written) := (optional (n 1), optional (n 2))
+    let route : Route := { number := 0, source := publication.source, storage := .zeroCopy,
+                           maxBytes := reserved.getD 0, fixed := n 3 == 1 }
+    let slot : Slot := { requested := route.maxBytes, extent := route.maxBytes, length := written
+                         sample := { message := { publication with
+                           payload := some (List.replicate route.maxBytes 0) } } }
+    let admits := reserved.isSome == written.isSome && exactSize route slot
+    let body := bodyOk (optional (n 4)) reserved
+    let described := if body then (match reserved with | none => "absent" | some len => toString len)
+      else codeText .invalidArgument ++ "!"
+    let finalLen := if admits then written else reserved
+    let finalText := (finalLen.map toString).getD "absent"
+    let recorded := if body then s!"{flag admits},{finalText}" else "na,na"
+    (s!"{flag align},{flag admits},{described},{recorded}", flag align ++ flag admits ++ flag body)
+  | "tr" => refusalCase (Int32.ofInt (args.getD 0 "0").toInt!) (n 1 == 1) (n 2 == 1)
+  | "td" => deliveryCase (n 0)
+  | "te" => endpointCase (n 0)
+  | "tz" => fixedCase (n 0)
+  | "tx" =>
+    let path := n 0
+    let offer := if (path == 0 && n 1 == 8) || path ≥ 5 then WriterOffer.granted else .issued (n 1)
+    checkedWriter path offer
+  | "tg" => checkedWriter (n 0) .granted
+  | "th" => transmit (n 0) (n 1) (n 2)
+  | "ts" => match handle? (n 0) (n 1 == 1) with
+    | some h => runScript h ((args.drop 3).map (·.toNat!))
+    | none => ("no-route", "no-route")
+  | _ => ("invalid-op", "invalid-op")
+
+end OracleTransport
 
 /-- Coverage label, computed exactly as `uvh_branch` in `runner.rs`. -/
 def uvhBranch (op : String) (args : List String) (out : String) : String :=
@@ -920,6 +1284,9 @@ partial def uvhLoop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
     out.putStrLn s!"{f[0]!}\t{f[1]!}\tout={r}\tbranch={b}"
   else if OracleAttributes.attributeOps.contains f[1]! then
     let (r, b) := OracleAttributes.runAttributes f[1]! (f.drop 2)
+    out.putStrLn s!"{f[0]!}\t{f[1]!}\tout={r}\tbranch={b}"
+  else if OracleTransport.transportOps.contains f[1]! then
+    let (r, b) := OracleTransport.runTransport f[1]! (f.drop 2)
     out.putStrLn s!"{f[0]!}\t{f[1]!}\tout={r}\tbranch={b}"
   else
     let r := Oracle.run (" ".intercalate (f.drop 1))

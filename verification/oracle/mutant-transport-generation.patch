@@ -1,0 +1,5 @@
+--- a/src/lease.rs
++++ b/src/lease.rs
+@@ -445 +445 @@
+-                if cell.state == expected && cell.generation == generation {
++                if cell.state == expected && cell.generation >= generation {

@@ -10,6 +10,7 @@ import UpCoreAttributes.Validate
 import UpCoreAttributes.Owned
 import UpCoreAttributes.Send
 import UpCoreAttributes.Eq
+import UpCoreTransport.Refine
 
 /-! # `up-core` release root
 
@@ -22,4 +23,6 @@ and ordering.
 
 `UpCoreStatusHexAllProofs`, `UpCoreUuid.Headline`, `UpCoreUri.Headline` and the
 `UpCoreAttributes.*` modules provide the registered proof roots. `UpCoreAttributes.Witness`
-applies the attribute headlines to concrete arguments. -/
+applies the attribute headlines to concrete arguments. `UpCoreTransport.Refine`
+relates the lease and admitted reservation operations to the pinned transport model.
+The transport witness module imports this root separately. -/

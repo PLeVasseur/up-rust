@@ -1,0 +1,7 @@
+--- a/src/loopback.rs
++++ b/src/loopback.rs
+@@ -367,4 +366,0 @@
+-        match metadata.validate_for_send() {
+-            Ok(()) => {}
+-            Err(refusal) => return Err(refusal),
+-        }

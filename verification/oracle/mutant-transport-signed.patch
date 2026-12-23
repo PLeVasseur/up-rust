@@ -1,0 +1,7 @@
+--- a/src/transport.rs
++++ b/src/transport.rs
+@@ -99,3 +99,3 @@
+     pub const fn new(code: UStatusCode, exposure: Exposure) -> Option<Self> {
+-        if code.is_ok() {
++        if code.raw_code() <= 0 {
+             None

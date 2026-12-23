@@ -1,0 +1,7 @@
+--- a/src/loopback.rs
++++ b/src/loopback.rs
+@@ -668,3 +668,3 @@
+             Ok(()) => {}
+-            Err(refusal) => return Err(kept(refusal, reservation)),
++            Err(refusal) => return Err(HandoffRefused::not_exposed(refusal, None)),
+         }

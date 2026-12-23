@@ -2,7 +2,8 @@
 //! G10 driver linked against the byte-identical `up_core` rlib built in scratch.
 //! URI rows (`r*` ops) derive every address and text from integer arguments exactly as
 //! `Oracle.lean` does; the `uri` section below mirrors `Oracle.Uri`. Message rows (`a*` ops) do the
-//! same for headers and traceparents, and mirror `OracleAttributes`.
+//! same for headers and traceparents, and mirror `OracleAttributes`. Transport rows (`t*` ops) run a
+//! script of slot operations on the loopback, and mirror `OracleTransport`.
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
@@ -13,6 +14,9 @@ use up_core::{UAttributesError, UAttributesRef, UAttributesValidationError, UMes
 use up_core::{HexError, RefusalCode, UCode, UStatus, UStatusCode};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
+use up_core::{deliver_copy, AdmissionPath, FrameMeta, Loopback, PayloadSizing, RouteDirection, RouteSetup};
+use up_core::{RxCopy, RxLease, RxPoll, TransportOrigin, TxReservation, UStatusCode as Code, WireFormatId};
+use up_core::{UTransportCore, UZeroCopyTransportCore as Core};
 
 fn bytes(s: &str) -> Vec<u8> {
     if s == "-" || s == "_" {
@@ -1111,42 +1115,38 @@ fn refusal_of(n: u64, cause: u64) -> Option<SendRefusal> {
     Some(SendRefusal { code, cause })
 }
 
-/// `O` if the owned header holds the borrowed one exactly, else the field that does not fit.
-fn owned<const T: usize, const P: usize>(view: &UAttributesRef<'_>) -> &'static str {
-    match UAttributes::<T, P>::from_ref(view) {
-        Err(UAttributesError::TokenTooLong) => "T",
-        Err(UAttributesError::TraceParentTooLong) => "P",
-        Err(_) => "?",
-        Ok(o) => {
-            let fields = o.kind() == view.kind
-                && o.id() == view.id
-                && o.source() == view.source
-                && o.sink() == view.sink
-                && o.priority() == view.priority
-                && o.ttl() == view.ttl
-                && o.permission_level() == view.permission_level
-                && o.token() == view.token
-                && o.request_id() == view.request_id
-                && o.commstatus() == view.commstatus
-                && o.traceparent() == view.traceparent
-                && o.encoding() == view.encoding;
-            let checks = [false, true].iter().all(|&p| {
-                o.validate(p) == view.validate(p)
-                    && o.is_valid(p) == view.is_valid(p)
-                    && [TraceRules::KnownPrefix, TraceRules::NonEmptyExtension].iter().all(|&r| {
-                        o.validate_with(r, p) == view.validate_with(r, p) && o.is_valid_with(r, p) == view.is_valid_with(r, p)
-                    })
-            });
-            let fresh_equal = UAttributes::<T, P>::from_ref(view)
-                .map(|fresh| fresh == o)
-                .unwrap_or(false);
-            if fields && checks && o.as_attributes_ref() == *view && fresh_equal {
-                "O"
-            } else {
-                "!"
-            }
+/// An ownership result and 25 independent comparisons. Refusals keep their column positions.
+fn owned<const T: usize, const P: usize>(view: &UAttributesRef<'_>) -> String {
+    let o = match UAttributes::<T, P>::from_ref(view) {
+        Err(UAttributesError::TokenTooLong) => return format!("T{}", ",na".repeat(26)),
+        Err(UAttributesError::TraceParentTooLong) => return format!("P{}", ",na".repeat(26)),
+        Err(e) => panic!("unexpected materialization error {e:?}"),
+        Ok(o) => o,
+    };
+    let mut out = vec!["O"];
+    out.extend([o.kind() == view.kind,
+        o.id() == view.id,
+        o.source() == view.source,
+        o.sink() == view.sink,
+        o.priority() == view.priority,
+        o.ttl() == view.ttl,
+        o.permission_level() == view.permission_level,
+        o.token() == view.token,
+        o.request_id() == view.request_id,
+        o.commstatus() == view.commstatus,
+        o.traceparent() == view.traceparent,
+        o.encoding() == view.encoding,
+        o.as_attributes_ref() == *view].map(flag));
+    out.push(flag(UAttributes::<T,P>::from_ref(view).is_ok_and(|fresh| fresh == o)));
+    for p in [false,true] {
+        out.push(flag(o.validate(p) == view.validate(p)));
+        out.push(flag(o.is_valid(p) == view.is_valid(p)));
+        for r in [TraceRules::KnownPrefix, TraceRules::NonEmptyExtension] {
+            out.push(flag(o.validate_with(r,p) == view.validate_with(r,p)));
+            out.push(flag(o.is_valid_with(r,p) == view.is_valid_with(r,p)));
         }
     }
+    out.join(",")
 }
 
 fn header_fields(h: &UAttributesRef<'_>) -> String {
@@ -1214,16 +1214,9 @@ fn run_attributes(op: &str, a: &[&str]) -> (String, String) {
             let t = trace_text(n(0));
             let (known, strict) = (TraceRules::KnownPrefix, TraceRules::NonEmptyExtension);
             let kept = TraceParent::<140>::from_bytes(&t).unwrap();
-            let same = kept.as_bytes() == t && kept.len() == t.len() && kept.is_empty() == t.is_empty();
-            let same = same && kept.is_valid(known) == known.accepts(&t) && kept.is_valid(strict) == strict.accepts(&t);
-            let out = format!(
-                "{}{}{}{},{}",
-                flag(known.accepts(&t)),
-                flag(strict.accepts(&t)),
-                flag(known.accepts_optional(&t)),
-                flag(strict.accepts_optional(&t)),
-                flag(same)
-            );
+            let out = [known.accepts(&t),strict.accepts(&t),known.accepts_optional(&t),strict.accepts_optional(&t),
+                kept.as_bytes() == t, kept.len() == t.len(), kept.is_empty() == t.is_empty(),
+                kept.is_valid(known), kept.is_valid(strict)].map(flag).join(",");
             let branch = if t.is_empty() {
                 "empty"
             } else if !known.accepts(&t) {
@@ -1241,8 +1234,8 @@ fn run_attributes(op: &str, a: &[&str]) -> (String, String) {
             let text = |present: bool, len: u64| present.then(|| (0..len).map(|i| i as u8).collect::<Vec<u8>>());
             let (token, trace) = (text(n(2) % 2 == 0, n(0)), text(n(2) / 2 % 2 == 0, n(1)));
             let view = UAttributesRef { token: token.as_deref(), traceparent: trace.as_deref(), ..UAttributesRef::empty() };
-            let out = [owned::<0, 0>(&view), owned::<1, 55>(&view), owned::<64, 128>(&view), owned::<2048, 300>(&view)].concat();
-            let branch = out.clone();
+            let out = [owned::<0, 0>(&view), owned::<1, 55>(&view), owned::<64, 128>(&view), owned::<2048, 300>(&view)].join(",");
+            let branch = out.split(',').step_by(27).collect::<String>();
             (out, if branch.contains('T') && branch.contains('P') { "both" } else if branch.contains('T') { "token" } else if branch.contains('P') { "trace" } else { "fits" }.into())
         }
         "av" => {
@@ -1256,19 +1249,15 @@ fn run_attributes(op: &str, a: &[&str]) -> (String, String) {
             let checked = view.validate_with(rules, present);
             let message = UMessage { attributes: (n(5) & 4 == 0).then(|| view.clone()), payload: present.then_some(&[1, 2, 3][..]) };
             let outcomes = SendOutcomes { earlier: refusal_of(n(7), n(4)), is_in_domain: n(6) != 2, failure: refusal_of(n(8), n(2)) };
-            let agree = view.is_valid_with(rules, present) == checked.is_ok()
-                && view.is_valid(present) == view.validate(present).is_ok()
-                && message.can_send() == message.validate().is_ok()
-                && message.can_send_with(rules) == message.validate_with(rules).is_ok();
             let out = format!(
-                "{},{},{},{},{},{},{}",
-                reason(checked),
-                flag(view.is_valid(present)),
-                flag(message.can_send()),
+                "{},{},{},{},{},{},{},{},{},{},{}",
+                reason(checked),reason(view.validate(present)),
+                flag(view.is_valid_with(rules,present)),flag(view.is_valid(present)),
+                reason(message.validate_with(rules)), reason(message.validate()),
+                flag(message.can_send_with(rules)),flag(message.can_send()),
                 decision(SendDecision::decide_with(rules, &message, outcomes), &message),
                 decision(SendDecision::decide(&message, outcomes), &message),
-                owned::<64, 128>(&view),
-                flag(agree)
+                owned::<64, 128>(&view)
             );
             (out, format!("{}-{}", n(0) % 5, reason(checked)))
         }
@@ -1320,8 +1309,609 @@ fn run_attributes(op: &str, a: &[&str]) -> (String, String) {
             let own = |v: &UAttributesRef<'_>| UAttributes::<80, 140>::from_ref(v).unwrap();
             let (m, o) = (UMessage { attributes: Some(x.clone()), payload: Some(b"p") }, UMessage { attributes: Some(y.clone()), payload: Some(b"p") });
             let same = x == y;
-            let agree = (own(&x) == own(&y)) == same && (m == o) == same && (y == x) == same && x == x.clone() && m == m.clone();
-            (format!("{},{}", flag(same), flag(agree)), (if same { "eq" } else { "ne" }).into())
+            let out = [same, own(&x)==own(&y),m==o,y==x,x==x.clone(),m==m.clone()].map(flag).join(",");
+            (out, (if same { "eq" } else { "ne" }).into())
+        }
+        _ => ("invalid-op".into(), "invalid-op".into()),
+    }
+}
+
+// --- Transport rows --------------------------------------------------------
+
+const TRANSPORT_OPS: [&str; 9] = ["tf", "ts", "th", "tx", "tr", "td", "tz", "te", "tg"];
+/// The largest payload of the script's route.
+const MTU: usize = 8;
+
+type Frame = FrameMeta<0, 0>;
+
+/// `0` is an absent payload, and `n + 1` one of `n` bytes.
+fn optional(n: u64) -> Option<usize> {
+    n.checked_sub(1).map(|len| len as usize)
+}
+
+fn script_frame(topic: &UUri, len: Option<usize>) -> Result<Frame, Code> {
+    let header = UAttributesRef {
+        kind: Some(UMessageType::Publish),
+        id: Some(UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001)),
+        source: Some(topic),
+        encoding: len.map(|_| EncodingId(1)),
+        ..UAttributesRef::empty()
+    };
+    FrameMeta::for_len(&header, len, WireFormatId(1))
+}
+
+fn shown_payload(payload: Option<&[u8]>) -> (String, &'static str) {
+    match payload {
+        None => ("absent".into(), "absent"),
+        Some([]) => ("empty".into(), "empty"),
+        Some(bytes) => (hex_of(bytes), "bytes"),
+    }
+}
+
+/// A script over one route. Each step prints its outcome; the branch is that of the last step.
+fn script<const SLOTS: usize>(fixed: bool, ending: u64, steps: &[u64]) -> (String, String) {
+    let topic = UUri::parse(b"/10AB/1/1/8001").unwrap();
+    let mut bus = Loopback::<SLOTS, MTU, 0, 0>::new(TransportOrigin(1));
+    let sizing = if fixed { PayloadSizing::Fixed } else { PayloadSizing::Bounded };
+    let setup = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 8, MTU as u32);
+    let first = script_frame(&topic, None).unwrap();
+    let route = Core::prepare_loan_route(&mut bus, &first, setup.unwrap().with_sizing(sizing)).unwrap();
+    let mut writers: Vec<(TxReservation, Option<usize>)> = Vec::new();
+    let mut loans: Vec<RxLease> = Vec::new();
+    let mut spent: Option<(u32, u64, u32)> = None;
+    let (mut out, mut branch) = (Vec::new(), String::from("none"));
+    let code = |c: Code| c.raw_code().to_string();
+    for byte in steps.iter().flat_map(|word| word.to_be_bytes()) {
+        let (op, arg) = (byte & 7, usize::from(byte >> 3));
+        let (text, label) = match op {
+            0 => {
+                let len = optional(arg as u64 % 11);
+                match Core::reserve_loan(&mut bus, route, &script_frame(&topic, len).unwrap()) {
+                    Ok(tx) => {
+                        let text = format!("{}.{}", tx.slot(), tx.generation());
+                        writers.push((tx, len));
+                        (text, "reserve-0".to_string())
+                    }
+                    Err(e) => (code(e), format!("reserve-{}", code(e))),
+                }
+            }
+            1 if !writers.is_empty() => {
+                let text = match bus.slot_mut(&writers[arg % writers.len()].0) {
+                    Ok(slot) => {
+                        for (i, to) in slot.iter_mut().enumerate() {
+                            *to = (arg + 1 + i) as u8;
+                        }
+                        slot.len().to_string()
+                    }
+                    Err(e) => format!("!{}", code(e)),
+                };
+                (text, "write".into())
+            }
+            2 if !writers.is_empty() => {
+                let (tx, len) = writers.remove(arg % 4 % writers.len());
+                spent = Some((tx.slot(), tx.generation(), tx.capacity()));
+                let written = match (arg / 4, len) {
+                    (4, Some(n)) if n > 0 => Some(n - 1),
+                    (5, Some(n)) => Some(n + 1),
+                    (6, Some(_)) => None,
+                    (7, _) => Some(0),
+                    (_, len) => len,
+                };
+                let c = match Core::commit_loan(&mut bus, tx, written.map(|n| n as u32)) {
+                    Ok(()) => "0".into(),
+                    Err(e) => code(e.status()),
+                };
+                (c.clone(), format!("commit-{c}"))
+            }
+            3 if !writers.is_empty() => {
+                let (tx, _) = writers.remove(arg % writers.len());
+                spent = Some((tx.slot(), tx.generation(), tx.capacity()));
+                let c = Core::abort_loan(&mut bus, tx).map_or_else(|e| code(e.status()), |()| "0".into());
+                (c.clone(), format!("abort-{c}"))
+            }
+            4 => {
+                let mark = Core::loan_drain_mark(&bus);
+                match Core::try_receive_loan(&mut bus, route, mark) {
+                    Ok(RxPoll::Frame(rx)) => {
+                        let text = format!("{}.{}", rx.slot(), rx.generation());
+                        loans.push(rx);
+                        (text, "receive-frame".into())
+                    }
+                    Ok(RxPoll::Empty) => ("empty".into(), "receive-empty".into()),
+                    Ok(RxPoll::WorkLimit) => ("limit".into(), "receive-limit".into()),
+                    Err(e) => (code(e), format!("receive-{}", code(e))),
+                }
+            }
+            5 if !loans.is_empty() => {
+                let rx = &loans[arg % loans.len()];
+                match (bus.view(rx), bus.lease_meta(rx)) {
+                    (Ok(payload), Ok(meta)) => {
+                        let agrees = meta.payload_len() == payload.map(|bytes| bytes.len() as u32);
+                        let (text, label) = shown_payload(payload);
+                        (if agrees { text } else { text + "/metadata-differs" }, format!("view-{label}"))
+                    }
+                    _ => ("refused".into(), "view-refused".into()),
+                }
+            }
+            6 if !loans.is_empty() => {
+                let rx = loans.remove(arg % loans.len());
+                let c = bus.return_loan(rx).map_or_else(|e| code(e.status()), |()| "0".into());
+                (c.clone(), format!("return-{c}"))
+            }
+            7 if arg == 31 => (bus.close_route(route).map_or_else(code, |()| "0".into()), "close".into()),
+            7 => {
+                // The last spent token again, and then a live one's numbers from another transport.
+                let live = writers.first().map(|(tx, _)| (tx.slot(), tx.generation(), tx.capacity()));
+                let Some(numbers) = live.or(spent) else { continue };
+                let mut give_up = |origin, (slot, generation, capacity)| {
+                    let token = TxReservation::issue(TransportOrigin(origin), slot, generation, capacity);
+                    Core::abort_loan(&mut bus, token).map_or_else(|e| code(e.status()), |()| "0".into())
+                };
+                let again = spent.map_or("-".into(), |numbers| give_up(1, numbers));
+                (again + &give_up(2, numbers), "stale".into())
+            }
+            _ => continue,
+        };
+        out.push(text);
+        branch = label;
+    }
+    out.push(format!("free{}", bus.free_slots()));
+    // Drain what is left through one of the three receiving interfaces.
+    let mark = Core::loan_drain_mark(&bus);
+    let mut meta = first;
+    loop {
+        let mut buffer = [0xEE; MTU];
+        let copied = match ending {
+            0 => deliver_copy(&mut bus, route, mark, &mut meta, &mut buffer).map_err(|error| match error {
+                up_core::DeliveryError::Poll(e) => e,
+                up_core::DeliveryError::Return(e) => e.status(),
+                up_core::DeliveryError::Retained(e, loan) => {
+                    bus.return_loan(loan).unwrap();
+                    e
+                }
+            }),
+            1 => UTransportCore::try_receive_classic(&mut bus, route, mark, &mut meta, &mut buffer),
+            _ => match Core::try_receive_loan(&mut bus, route, mark) {
+                Ok(RxPoll::Frame(rx)) => {
+                    let payload = bus.view(&rx).unwrap();
+                    let payload_len = payload.map(|bytes| bytes.len() as u32);
+                    buffer[..payload.map_or(0, <[u8]>::len)].copy_from_slice(payload.unwrap_or(&[]));
+                    bus.return_loan(rx).unwrap();
+                    Ok(RxCopy::Frame { payload_len })
+                }
+                Ok(_) => Ok(RxCopy::Empty),
+                Err(e) => Err(e),
+            },
+        };
+        match copied {
+            Ok(RxCopy::Frame { payload_len }) => {
+                out.push(shown_payload(payload_len.map(|len| &buffer[..len as usize])).0);
+            }
+            Ok(_) => break,
+            Err(e) => {
+                out.push(code(e));
+                break;
+            }
+        }
+    }
+    out.push(format!("free{}", bus.free_slots()));
+    (out.join(";"), branch)
+}
+
+// basics/uattributes_uuid_validation.feature SHA-256 6c274bc222a204ffda8085b47744dab7779a67436b0af890cda86b66916c73a9
+const HEADER_IDS: [&str; 19] = [
+    "00000000-0001-0000-8000-0000000000ab",
+    "00000000-0001-1000-8000-0000000000ab",
+    "00000000-0001-2000-8000-0000000000ab",
+    "00000000-0001-3000-8000-0000000000ab",
+    "00000000-0001-4000-8000-0000000000ab",
+    "00000000-0001-5000-8000-0000000000ab",
+    "00000000-0001-6000-8000-0000000000ab",
+    "00000000-0001-8000-8000-0000000000ab",
+    "00000000-0001-9000-8000-0000000000ab",
+    "00000000-0001-a000-8000-0000000000ab",
+    "00000000-0001-b000-8000-0000000000ab",
+    "00000000-0001-c000-8000-0000000000ab",
+    "00000000-0001-d000-8000-0000000000ab",
+    "00000000-0001-e000-8000-0000000000ab",
+    "00000000-0001-f000-8000-0000000000ab",
+    "00000000-0001-7000-0000-0000000000ab",
+    "00000000-0001-7000-4000-0000000000ab",
+    "00000000-0001-7000-c000-0000000000ab",
+    "00000000-0001-7000-8000-0000000000ab",
+];
+
+fn transmit(i: usize, path: u64, presence: u64) -> (String, String) {
+    use up_core::{Exposure, UOwnedTransportCore as Owned};
+    // Earlier-slice parser mutations can invalidate these fixtures. Observe
+    // that outcome in the same way as the specification runner.
+    let Ok(id) = UUID::parse_hyphenated(HEADER_IDS[i].as_bytes()) else {
+        return ("bad-uuid".into(), "error".into());
+    };
+    let Ok(control) = UUID::parse_uprotocol(HEADER_IDS[18].as_bytes()) else {
+        return ("bad-control".into(), "error".into());
+    };
+    let payload = match presence {
+        0 => None,
+        1 => Some(&b""[..]),
+        _ => Some(&b"A"[..]),
+    };
+    let len = payload.map(<[u8]>::len);
+    let topic = UUri::parse(b"/10AB/1/1/8001").unwrap();
+    let mut header = UAttributesRef::publish(
+        control,
+        TopicAddress::new(&topic).unwrap(),
+    )
+    .unwrap();
+    header.encoding = len.map(|_| EncodingId(1));
+    let good = Frame::describe(&header, payload, WireFormatId(1)).unwrap();
+    header.id = Some(id);
+    let first = reason(header.validate(payload.is_some()));
+    let made = Frame::for_len(&header, len, WireFormatId(1));
+    let structural = made.is_ok();
+    let meta = made.unwrap();
+    let mut bus = Loopback::<1, 8, 0, 0>::new(TransportOrigin(1));
+    let setup = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        8,
+        8,
+    )
+    .unwrap();
+    let route = Core::prepare_loan_route(&mut bus, &good, setup).unwrap();
+    let mut ticket =
+        (path == 3).then(|| Owned::reserve_owned(&mut bus, route, len).unwrap());
+    let before = bus.free_slots();
+    let mark = Core::loan_drain_mark(&bus);
+    let exp = |e| match e {
+        Exposure::NotExposed => "N",
+        Exposure::Uncertain => "U",
+    };
+    let result = match path {
+        0 => UTransportCore::send(&mut bus, route, &meta, payload)
+            .map_err(|r| (r.status(), exp(r.exposure()))),
+        1 => up_core::publish_copy(&mut bus, route, &meta, payload)
+            .map_err(|r| (r.status(), exp(r.exposure()))),
+        2 => match Core::reserve_loan(&mut bus, route, &meta) {
+            Err(e) => Err((e, "na")),
+            Ok(tx) => {
+                if let Some(p) = payload {
+                    up_core::write_at(&mut bus, &tx, 0, p).unwrap();
+                }
+                Core::commit_loan(&mut bus, tx, meta.payload_len())
+                    .map_err(|r| (r.status(), exp(r.exposure())))
+            }
+        },
+        3 => Owned::handoff(&mut bus, ticket.take().unwrap(), &meta, payload).map_err(|r| {
+            let error = (r.status(), exp(r.exposure()));
+            ticket = r.into_reservation();
+            error
+        }),
+        _ => unreachable!(),
+    };
+    let (status, exposure) = result.map_or_else(|(e, x)| (e.raw_code(), x), |()| (0, "na"));
+    let kept = ticket.is_some();
+    let credit = bus.free_slots();
+    let same = mark == Core::loan_drain_mark(&bus);
+    let drain = |bus: &mut Loopback<1, 8, 0, 0>, expected: &Frame| {
+        let mark = Core::loan_drain_mark(bus);
+        let mut count = 0;
+        let mut exact = true;
+        for _ in 0..=1 {
+            match Core::try_receive_loan(bus, route, mark).unwrap() {
+                RxPoll::Frame(rx) => {
+                    exact &= bus.lease_meta(&rx) == Ok(expected);
+                    exact &= bus.view(&rx) == Ok(payload);
+                    bus.return_loan(rx).unwrap();
+                    count += 1;
+                }
+                RxPoll::Empty => break,
+                RxPoll::WorkLimit => panic!("unexpected work limit"),
+            }
+        }
+        let _ = bus.service(1).unwrap();
+        (count, exact)
+    };
+    // Occupancy counts every queued frame. The separate end-to-end matrix checks
+    // the contents of initial deliveries. A retry succeeds only on an exact match.
+    let (queued, _) = drain(&mut bus, &meta);
+    let retry = if status == 0 {
+        "na"
+    } else {
+        let sent = if path == 3 {
+            ticket.is_some_and(|tx| Owned::handoff(&mut bus, tx, &good, payload).is_ok())
+        } else {
+            UTransportCore::send(&mut bus, route, &good, payload).is_ok()
+        };
+        flag(sent && drain(&mut bus, &good) == (1, true))
+    };
+    let kind = if id.version() != 7 {
+        "version"
+    } else if id.variant() != 2 {
+        "variant"
+    } else {
+        "valid"
+    };
+    (
+        format!(
+            "1,{},{},{},{},{first},{status},{exposure},{},{before},{credit},{},{queued},{retry},{}",
+            id.version(),
+            id.variant(),
+            flag(id.is_uprotocol()),
+            flag(structural),
+            flag(kept),
+            flag(same),
+            bus.free_slots()
+        ),
+        format!("{path}-{presence}-{kind}"),
+    )
+}
+
+enum WriterOffer {
+    Issued(u32),
+    Grant,
+}
+
+/// Paths 1–4 pair a public reconstruction (tx) with the actual grant (tg).
+/// Even exact public fields cannot confer custody. The independent local
+/// capacity-only control is in src/lease.rs:753–766. Path 0 includes a live
+/// read. Paths 5–7 use the grant to test header and presence changes.
+fn checked_writer(path: u64, offer: WriterOffer) -> (String, String) {
+    use up_core::{Exposure, UOwnedTransportCore};
+    let topic = UUri::parse(b"/10AB/1/1/8001").unwrap();
+    let reserved = match path { 6 => None, 7 => Some(0), _ => Some(8) };
+    let original = script_frame(&topic, reserved).unwrap();
+    let mut bus = Loopback::<1, 8, 0, 0>::new(TransportOrigin(1));
+    let setup = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 8, 8).unwrap();
+    let route = bus.prepare_loan_route(&original, setup).unwrap();
+    let tx = match path {
+        3 | 6 | 7 => bus.reserve_owned(route, reserved),
+        _ => bus.reserve_loan(route, &original),
+    }.unwrap();
+    let bytes: &[u8] = if path < 6 { b"original" } else { b"" };
+    bus.slot_mut(&tx).unwrap().copy_from_slice(bytes);
+    if path == 4 { bus.close_route(route).unwrap(); }
+    let mark = bus.loan_drain_mark();
+    let consuming_grant = matches!(offer, WriterOffer::Grant) && (1..=4).contains(&path);
+    let mut retry = Some(tx);
+    let token = match offer {
+        WriterOffer::Issued(cap) => {
+            let name = retry.as_ref().unwrap();
+            TxReservation::issue(name.origin(), name.slot(), name.generation(), cap)
+        }
+        WriterOffer::Grant => retry.take().unwrap(),
+    };
+    let cap = token.capacity();
+    let mut unexposed = true;
+    let mut kept = true;
+    let result = match path {
+        0 => {
+            let result = bus.slot_mut(&token).map(|_| ());
+            if retry.is_none() { retry = Some(token); }
+            result
+        }
+        1 | 4 => bus.commit_loan(token, Some(4)).map_err(|e| {
+            unexposed = e.exposure() == Exposure::NotExposed;
+            e.status()
+        }),
+        2 => bus.abort_loan(token).map_err(|e| e.status()),
+        _ => {
+            let payload = match path {
+                6 => Some(&b""[..]),
+                7 => None,
+                _ => Some(&b"replaced"[..]),
+            };
+            let mut header = UAttributesRef::publish(
+                UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0002),
+                TopicAddress::new(&topic).unwrap(),
+            ).unwrap();
+            header.encoding = payload.map(|_| EncodingId(1));
+            let other = Frame::describe(&header, payload, WireFormatId(1)).unwrap();
+            let result = bus.handoff(token, &other, payload);
+            kept = false;
+            result.map_err(|e| {
+                unexposed = e.exposure() == Exposure::NotExposed;
+                let status = e.status();
+                let reservation = e.into_reservation();
+                kept = reservation.as_ref().is_some_and(|r| (r.origin(),r.slot(),r.generation(),r.capacity()) == (TransportOrigin(1),0,0,cap));
+                if path != 3 { retry = reservation; }
+                status
+            })
+        }
+    };
+    let code = result.map_or_else(|e| e.raw_code(), |()| 0);
+    if consuming_grant {
+        let free = bus.free_slots();
+        let got = match bus.try_receive_loan(route, bus.loan_drain_mark()) {
+            Err(status) => status.raw_code().to_string(),
+            Ok(RxPoll::Empty) => "-".to_string(),
+            Ok(RxPoll::Frame(rx)) => {
+                let payload = shown_payload(bus.view(&rx).unwrap()).0;
+                bus.return_loan(rx).unwrap();
+                payload
+            }
+            Ok(RxPoll::WorkLimit) => "limit".to_string(),
+        };
+        return (format!("{code},{free},{got},{}", bus.free_slots()), format!("{path}-{cap}"));
+    }
+    let unchanged = mark == bus.loan_drain_mark() && bus.free_slots() == 0
+        && retry.as_ref().is_some_and(|t| bus.slot_mut(t).is_ok_and(|s| s == bytes));
+    let recovered = retry.is_some_and(|t| match path {
+        3 | 6 | 7 => bus.abort_owned(t).is_ok(),
+        5 => {
+            if bus.commit_loan(t, Some(8)).is_err() { return false; }
+            let Ok(RxPoll::Frame(rx)) = bus.try_receive_loan(route, bus.loan_drain_mark()) else { return false };
+            bus.lease_meta(&rx) == Ok(&original) && bus.view(&rx) == Ok(Some(bytes))
+                && bus.return_loan(rx).is_ok()
+        }
+        _ => bus.abort_loan(t).is_ok(),
+    });
+    (format!("{code},{},{},{},{},{}", flag(unexposed), flag(kept), flag(unchanged),
+        flag(recovered), bus.free_slots()), format!("{path}-{cap}"))
+}
+
+// A refusal must preserve the exact signed code, exposure and offered custody.
+fn refusal_case(raw: i32, uncertain: bool, live: bool) -> (String, String) {
+    use up_core::{CommitRefused, Exposure, HandoffRefused};
+    let status = Code::from_raw(raw);
+    let x = if uncertain { Exposure::Uncertain } else { Exposure::NotExposed };
+    let issue = || live.then(|| TxReservation::issue(TransportOrigin(11), 2, 7, 48));
+    let commit = CommitRefused::new(status, x)
+        .map_or("-".to_owned(), |e| format!("{}:{}", e.status().raw_code(), flag(e.exposure() == x)));
+    let handoff = match HandoffRefused::new(status, x, issue()) {
+        Ok(e) => format!("{}:{}:{}", e.status().raw_code(), flag(e.exposure() == x), flag(e.into_reservation() == issue())),
+        Err(ticket) => format!("-:{}", flag(ticket == issue())),
+    };
+    (format!("{commit},{handoff}"), format!("{}{}{}", flag(raw == 0), flag(uncertain), flag(live)))
+}
+
+fn delivery_case(room: usize) -> (String, String) {
+    use up_core::{deliver_loan, DeliveryError};
+    let topic = UUri::parse(b"/10AB/1/1/8001").unwrap();
+    let mut bus = Loopback::<1, 8, 0, 0>::new(TransportOrigin(1));
+    let setup = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 8, 8).unwrap();
+    let meta = script_frame(&topic, Some(4)).unwrap();
+    let route = bus.prepare_loan_route(&meta, setup).unwrap();
+    up_core::publish_copy(&mut bus, route, &meta, Some(b"abcd")).unwrap();
+    let mark = bus.loan_drain_mark();
+    let mut received = script_frame(&topic, None).unwrap();
+    let mut out = [0xEE; 8];
+    let copied = deliver_copy(&mut bus, route, mark, &mut received, &mut out[..room]);
+    let (status, preserved, result) = match copied {
+        Err(DeliveryError::Retained(e, loan)) => {
+            let intact = bus.free_slots() == 0 && received == script_frame(&topic, None).unwrap()
+                && out == [0xEE; 8] && bus.view(&loan) == Ok(Some(&b"abcd"[..]))
+                && bus.lease_meta(&loan) == Ok(&meta);
+            (e.raw_code(), intact, deliver_loan(&mut bus, loan, &mut received, &mut out))
+        }
+        other => (0, true, other),
+    };
+    let delivered = result == Ok(RxCopy::Frame { payload_len: Some(4) })
+        && received == meta && out[4..] == [0xEE; 4];
+    (format!("{status},{},{},{},{}", flag(preserved), flag(delivered), hex_of(&out[..4]), bus.free_slots()),
+        if room < 4 { "retry" } else { "fits" }.into())
+}
+
+fn fixed_case(written: u32) -> (String, String) {
+    let topic = UUri::parse(b"/10AB/1/1/8001").unwrap();
+    let mut bus = Loopback::<1, 64, 0, 0>::new(TransportOrigin(1));
+    let setup = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 8, 64).unwrap();
+    let meta = script_frame(&topic, Some(48)).unwrap();
+    let route = bus.prepare_loan_route(&meta, setup.with_sizing(PayloadSizing::Fixed)).unwrap();
+    let tx = bus.reserve_loan(route, &meta).unwrap();
+    let grant = tx.capacity();
+    let status = bus.commit_loan(tx, Some(written)).map_or_else(|e| e.status().raw_code(), |()| 0);
+    (format!("{grant},{status},{}", bus.free_slots()), written.to_string())
+}
+
+// Exercise all three public paths on the same prepared endpoints. Each run
+// starts with one credit. A refused owned writer must still be abortable.
+fn endpoint_case(case: usize) -> (String, String) {
+    use up_core::UOwnedTransportCore;
+    let topic = UUri::parse(b"/10AB/1/1/8001").unwrap();
+    let other = UUri::parse(b"/10AB/1/1/8002").unwrap();
+    let first = UUri::parse(b"//first/FFFF/FFFF/FF/FFFF").unwrap();
+    let second = UUri::parse(b"//second/FFFF/FFFF/FF/FFFF").unwrap();
+    let bound = (case >= 3).then_some(&first);
+    let source = if case == 1 { &other } else { &topic };
+    let sink = match case { 2 | 3 => Some(&first), 5 => Some(&second), _ => None };
+    let frame = |source: &UUri, sink: Option<&UUri>| {
+        let a = UAttributesRef {
+            kind: Some(UMessageType::Publish),
+            id: Some(UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001)),
+            source: Some(source), sink, ..UAttributesRef::empty()
+        };
+        a.validate(false).unwrap();
+        Frame::for_len(&a, None, WireFormatId(1)).unwrap()
+    };
+    let prepared = frame(&topic, bound);
+    let offered = frame(source, sink);
+    let setup = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 8, 8).unwrap();
+    let mut result = Vec::new();
+    for path in 0..3 {
+        let mut bus = Loopback::<1, 8, 0, 0>::new(TransportOrigin(1));
+        let route = bus.prepare_loan_route(&prepared, setup).unwrap();
+        let mut recovered = true;
+        let status = match path {
+            0 => bus.send(route, &offered, None).map_err(|e| e.status()),
+            1 => bus.reserve_loan(route, &offered).and_then(|tx| bus.commit_loan(tx, None).map_err(|e| e.status())),
+            _ => {
+                let tx = bus.reserve_owned(route, None).unwrap();
+                bus.handoff(tx, &offered, None).map_err(|e| {
+                    let code = e.status();
+                    recovered = e.into_reservation().is_some_and(|t| bus.abort_owned(t).is_ok());
+                    code
+                })
+            }
+        };
+        let credits = bus.free_slots();
+        let delivered = match bus.try_receive_loan(route, bus.loan_drain_mark()).unwrap() {
+            RxPoll::Frame(rx) => {
+                assert_eq!(bus.lease_meta(&rx).unwrap(), &offered);
+                bus.return_loan(rx).unwrap();
+                true
+            }
+            RxPoll::Empty => false,
+            RxPoll::WorkLimit => panic!("unexpected work limit"),
+        };
+        result.push(format!("{},{credits},{},{},{}", status.map_or_else(|e| e.raw_code(), |()| 0),
+            flag(delivered), flag(recovered), bus.free_slots()));
+    }
+    (result.join(","), case.to_string())
+}
+
+fn run_transport(op: &str, a: &[&str]) -> (String, String) {
+    let n = |i: usize| a[i].parse::<u64>().unwrap();
+    match op {
+        "tf" => {
+            let topic = UUri::parse(b"/10AB/1/1/8001").unwrap();
+            let align = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::SendOnly, n(0) as u32, 8);
+            let (reserved, written) = (optional(n(1)), optional(n(2)));
+            let sizing = if n(3) == 1 { PayloadSizing::Fixed } else { PayloadSizing::Bounded };
+            let narrow = |len: Option<usize>| len.map(|len| len as u32);
+            let admits = sizing.admits(narrow(reserved), narrow(written));
+            let header = UAttributesRef {
+                source: Some(&topic),
+                encoding: (n(4) > 0).then(|| EncodingId((n(4) - 1) as u16)),
+                ..UAttributesRef::empty()
+            };
+            let made = Frame::for_len(&header, reserved, WireFormatId(1));
+            let described = match &made {
+                Ok(frame) => frame.payload_len().map_or("absent".into(), |len| len.to_string()),
+                Err(e) => e.raw_code().to_string() + "!",
+            };
+            let branch = format!("{}{}{}",flag(align.is_ok()),flag(admits),flag(made.is_ok()));
+            let recorded = match made {
+                Ok(mut frame) => {
+                    let success = frame.record_written(sizing,narrow(written)).is_ok();
+                    format!("{},{}",flag(success),frame.payload_len().map_or("absent".into(),|n| n.to_string()))
+                }
+                Err(_) => "na,na".to_string(),
+            };
+            (format!("{},{},{described},{recorded}",flag(align.is_ok()),flag(admits)), branch)
+        }
+        "tr" => refusal_case(a[0].parse().unwrap(), n(1) == 1, n(2) == 1),
+        "td" => delivery_case(n(0) as usize),
+        "te" => endpoint_case(n(0) as usize),
+        "tz" => fixed_case(n(0) as u32),
+        "tx" => {
+            let (path, cap) = (n(0), n(1) as u32);
+            let offer = if (path == 0 && cap == 8) || path >= 5 {
+                WriterOffer::Grant
+            } else {
+                WriterOffer::Issued(cap)
+            };
+            checked_writer(path, offer)
+        }
+        "tg" => checked_writer(n(0), WriterOffer::Grant),
+        "th" => transmit(n(0) as usize,n(1),n(2)),
+        "ts" => {
+            let steps: Vec<u64> = (3..a.len()).map(n).collect();
+            match n(0) {
+                1 => script::<1>(n(1) == 1, n(2), &steps),
+                2 => script::<2>(n(1) == 1, n(2), &steps),
+                _ => script::<3>(n(1) == 1, n(2), &steps),
+            }
         }
         _ => ("invalid-op".into(), "invalid-op".into()),
     }
@@ -1339,6 +1929,11 @@ fn main() {
         }
         if ATTRIBUTE_OPS.contains(&f[1]) {
             let (out, branch) = run_attributes(f[1], &f[2..]);
+            println!("{}\t{}\tout={}\tbranch={}", f[0], f[1], out, branch);
+            continue;
+        }
+        if TRANSPORT_OPS.contains(&f[1]) {
+            let (out, branch) = run_transport(f[1], &f[2..]);
             println!("{}\t{}\tout={}\tbranch={}", f[0], f[1], out, branch);
             continue;
         }

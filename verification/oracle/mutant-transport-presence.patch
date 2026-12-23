@@ -1,0 +1,5 @@
+--- a/src/loopback.rs
++++ b/src/loopback.rs
+@@ -515 +515 @@
+-                None => return Ok(None),
++                None => 0,
