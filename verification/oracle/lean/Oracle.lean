@@ -3,13 +3,17 @@ import UPProtocol.Spec.Basics.Status
 import UPProtocol.Spec.Basics.Hex
 import UPProtocol.Spec.Basics.Proto
 import UPProtocol.Spec.Basics.UUID
+import UPProtocol.Spec.Basics.UUri
 
 /-! Direct evaluation of the pinned `up-spec-lean4` specification (`695061f`). Neither Aeneas nor any Rust model is
 imported. Only the domain `UStatus` structure, `UStatus.ucode?` and `ofUCode` are used from
 `Basics/Proto.lean`; no wire function is evaluated. UUIDs use `Basics/UUID.lean` only:
 `UUID.{timestamp, version, variant, isV7, key, expired, text, parse?}`, `V7.{pack, next?}`, `issue?`
 and `commit`. The spec has `Option` refusals only; the oracle names the refusal the Rust API reports
-first and checks that every named refusal is a spec refusal. -/
+first and checks that every named refusal is a spec refusal. URIs (`r*` ops, section `OracleUri`)
+use `Basics/UUri.lean` only: `UUri.{parse?, canonical?, parts, fromFields?, wellFormed, hostOnly,
+hostChar, ipv4Tail, h16, groups, ipv6, rawAccepts, checkedMatch, anyAuthority, anyId, anyVersion,
+all}`, the predicates `reply`, `method`, `topic`, `concrete`, and `Hex.read?`/`Hex.short`. -/
 open UPProtocol UPProtocol.Basics
 
 namespace Oracle
@@ -215,9 +219,16 @@ def runUuid (op : String) (args : List String) : String :=
   | "uw" =>
     let (m, l) := shape (g 0) (g 1) (g 2)
     let id := uuidOf m l
+    let textRt := decide (UUID.parse? id.text = some id)
+    let raw := String.ofList (Hex.digits true 32 id.key)
+    let bs := bytes raw
+    let word := fun (xs : List UInt8) => xs.foldl (fun acc b => acc * 256 + b.toNat) 0
+    let bytesRt := decide (uuidOf (word (bs.take 8)) (word (bs.drop 8)) = id)
+    -- A UUID is an immutable value in the specification.
+    let cloneEq := true
     s!"{id.timestamp},{id.version},{id.variant},{flag id.isV7},{id.key},{id.text}," ++
-      s!"{String.ofList (Hex.digits true 32 id.key)},{id.msb.val},{id.lsb.val}," ++
-      s!"{flag (UUID.parse? id.text == some id)}"
+      s!"{raw},{id.msb.val},{id.lsb.val}," ++
+      s!"{flag textRt},{flag bytesRt},{flag cloneEq}"
   | "ub" =>
     let id := uuidOf (g 0) (g 1)
     s!"{id.msb.val},{id.lsb.val},{id.key}"
@@ -357,6 +368,277 @@ def run (line : String) : String :=
 
 end Oracle
 
+/-! ## URI (C6). Every address and text is derived from integer arguments exactly as in
+`runner.rs`; values come from `UPProtocol.Spec.Basics.UUri`. The refusal names are the reason the
+Rust API reports first (the spec has `Option` refusals only); each is checked against the spec. -/
+namespace OracleUri
+open Oracle
+
+def uriOps : List String := ["rc", "ra", "rp", "rb", "rm", "rq", "rr", "rt", "re", "rx", "rf"]
+
+def auths : List String :=
+  ["", "*", "vcu.my_vin", "vehicle-1", "192.168.1.1", "[2001:db8::7]", "[::1]", "[v1.x:y]",
+   "[V1F.ab]", "VCU", "a b", "a/b", "é.x", "", "", "", "[1:2:3:4:5:6:7:8]",
+   "[1:2:3:4:5:6:7:8:9]", "[::ffff:192.168.1.1]", "[1::2::3]", "[v.x]", "[]", "*x", "1.2.3.256",
+   "a~-._", "[2001:db8::]", "x", "[fe80::1%25en0]", "[1:2:3:4:5:6:192.168.1.1]",
+   "[1:2:3:4:5:6:7:192.168.1.1]", "[V7.!$&'()*+,;=:]", "my_vin:1516", "2001:db8::7", "::",
+   "1:2:3:4:5:6:7:8", "v1.a", "V1A.host:80!$&'()*+,;=", "0.0.0.0", "255.255.255.255", "01.2.3.4",
+   "abcd", "12345", "::ffff:1.2.3.4", "1:2:3:4:5:6:7::8", ":::"]
+
+def schemes : List String := ["", "up:", "UP:", "uP:", "xy:", "up", "up::", "u:"]
+
+def alpha : List UInt8 :=
+  [47, 58, 46, 42, 45, 95, 126, 91, 93, 118, 86, 120, 88, 97, 65, 102, 70, 48, 57, 103, 71, 63, 35,
+   64, 37, 32, 0xff, 0xc3, 0x00]
+
+def authBytes (sel : Nat) (rnd : String) : List UInt8 :=
+  if sel == 13 then [0xff] else if sel == 14 then List.replicate 128 97
+  else if sel == 15 then List.replicate 129 97
+  else if sel == 61 then 118 :: 49 :: 46 :: List.replicate 123 97
+  else if sel == 62 then 118 :: 49 :: 46 :: List.replicate 124 97
+  else if sel == 63 then 118 :: 49 :: 46 :: List.replicate 125 97
+  else if sel < 45 then utf8 (auths.getD sel "") else bytes rnd
+
+def text? (bs : List UInt8) : Option String := String.fromUTF8? (ByteArray.mk bs.toArray)
+
+/-- Minimal uppercase / lowercase hexadecimal, as Rust `{:X}` / `{:x}`. -/
+def hexUpper (n : Nat) : List Char := (Nat.toDigits 16 n).map Char.toUpper
+def pad (w : Nat) (d : List Char) : List Char := List.replicate (w - d.length) '0' ++ d
+
+def segment (n w fmt : Nat) : List UInt8 :=
+  let cs := match fmt with
+    | 1 => Nat.toDigits 16 n
+    | 2 => pad w (hexUpper n)
+    | 3 => pad (w + 1) (hexUpper n)
+    | _ => hexUpper n
+  cs.map fun c => UInt8.ofNat c.toNat
+
+def upperAscii (b : UInt8) : UInt8 := if 97 ≤ b ∧ b ≤ 122 then b - 32 else b
+
+/-- The URI text of an `rp` row (as `uri_text` in `runner.rs`). -/
+def uriText (a : List String) : List UInt8 :=
+  let n (i : Nat) := (a.getD i "0").toNat!
+  let host := authBytes (n 1) (a.getD 2 "-")
+  let pre := utf8 (schemes.getD (n 0 % 8) "")
+  let lay : List UInt8 := match n 3 % 4 with
+    | 0 => if host.isEmpty then [47] else [47, 47] ++ host ++ [47]
+    | 1 => [47, 47] ++ host ++ [47]
+    | 2 => [47] ++ host ++ [47]
+    | _ => [47]
+  let fmt := n 8 % 5
+  let t := pre ++ lay ++ segment (n 4) 4 fmt ++ [47] ++ segment (n 5) 4 fmt ++ [47] ++
+    segment (n 6) 2 fmt ++ [47] ++ (if fmt == 4 then [] else segment (n 7) 4 fmt)
+  let pos := n 10 % (t.length + 1)
+  let byte := alpha.getD (n 11 % 29) 0
+  match n 9 % 16 with
+  | 1 => if pos < t.length then t.set pos byte else t
+  | 2 => if pos < t.length then t.eraseIdx pos else t
+  | 3 => t.take pos ++ [byte] ++ t.drop pos
+  | 4 => t.take pos
+  | 5 => t ++ [47]
+  | 6 => t ++ [byte]
+  | 7 => t.map upperAscii
+  | _ => t
+
+/-- Authority validity in checked use (`wellFormed` without the instance clause). -/
+def hostValid (s : String) : Bool := s.isEmpty || UUri.hostOnly s
+
+/-- The refusal the Rust API reports first for a non-well-formed address. -/
+def refusal (u : UUri) : String :=
+  if !hostValid u.authorityName then "InvalidAuthority" else "ZeroInstanceId"
+
+def flag13 (u : UUri) : String :=
+  String.intercalate "" [flag u.wellFormed, flag u.authorityName.isEmpty,
+    flag (u.authorityName == UUri.anyAuthority), flag (u.typeId == UUri.anyId),
+    flag (u.instanceId == UUri.anyId), flag (u.major == UUri.anyVersion),
+    flag (u.resourceId == UUri.anyId), flag (decide ¬u.concrete), flag (decide u.concrete),
+    flag (decide u.method), flag (decide u.reply), flag (decide u.topic), flag (decide u.reply)]
+
+def fieldsOf (u : UUri) : String :=
+  s!"{hexOf (utf8 u.authorityName)},{u.typeId.val},{u.instanceId.val},{u.major.val},{u.resourceId.val}"
+
+/-- `Display`: the `UUri.parts` layout (equal to `canonical?` for a well-formed address). -/
+def display (u : UUri) : String := String.ofList (List.intercalate ['/'] u.parts)
+
+/-- The refusal `UUri::parse` reports first, from the slash layout, `Hex.read?` and `UUri.hostOnly`. -/
+def parseRefusal (bs : List UInt8) : String :=
+  let n := bs.length
+  let sl := (List.range n).filter fun k => bs.getD k 0 == 47
+  let seg (a b : Nat) : List UInt8 := (bs.drop a).take (b - a)
+  let scheme (s : List UInt8) : Bool :=
+    s.isEmpty || (s.length == 3 && (s.getD 0 0 == 117 || s.getD 0 0 == 85) &&
+      (s.getD 1 0 == 112 || s.getD 1 0 == 80) && s.getD 2 0 == 58)
+  let fld (a b w : Nat) : Option Nat := if a < b then Hex.read? w (chars (seg a b)) else none
+  let fields (a1 b1 a2 b2 a3 b3 a4 : Nat) : String :=
+    match fld a1 b1 4, fld a2 b2 4, fld a3 b3 2, fld a4 n 4 with
+    | some _, some i, some _, some _ => if i == 0 then "ZeroInstanceId" else "ok"
+    | _, _, _, _ => "InvalidSyntax"
+  match sl with
+  | [s0, s1, s2, s3] =>
+    if !scheme (seg 0 s0) then "InvalidSyntax" else fields (s0 + 1) s1 (s1 + 1) s2 (s2 + 1) s3 (s3 + 1)
+  | [s0, s1, s2, s3, s4, s5] =>
+    if !scheme (seg 0 s0) || s0 + 1 != s1 then "InvalidSyntax"
+    else if s1 + 1 ≥ s2 then "InvalidAuthority"
+    else if s2 - (s1 + 1) > 128 then "AuthorityTooLong"
+    else if !((text? (seg (s1 + 1) s2)).any UUri.hostOnly) then "InvalidAuthority"
+    else fields (s2 + 1) s3 (s3 + 1) s4 (s4 + 1) s5 (s5 + 1)
+  | _ => "InvalidSyntax"
+
+/-- `AuthorityName::from_utf8_bytes` then `UUri::try_from_fields`, with the Rust refusal. -/
+def build (host : List UInt8) (t i v r : Nat) : Except String UUri :=
+  match text? host with
+  | none => .error "InvalidUtf8"
+  | some s =>
+    if host.length > 128 then .error "AuthorityTooLong"
+    else match UUri.fromFields? s t i v r with
+      | none => .error "FieldOutOfRange"
+      | some u => .ok u
+
+def pair (a : List String) : Option (UUri × UUri) :=
+  let n (i : Nat) := (a.getD i "0").toNat!
+  let bit (k : Nat) : Bool := (n 4 / 2 ^ k) % 2 == 1
+  let base := authBytes (n 0) (a.getD 1 "-")
+  let (t, i, v, r, d) := (n 5, n 6, n 7, n 8, n 9)
+  let p := build (if bit 0 then [42] else base) (if bit 1 then 0xFFFF else t)
+    (if bit 2 then 0xFFFF else i) (if bit 3 then 0xFF else v) (if bit 4 then 0xFFFF else r)
+  let c := build (if bit 5 then base else authBytes (n 2) (a.getD 3 "-"))
+    (if bit 6 then t else (t + d) % 65536) (if bit 7 then i else (i + d) % 65536)
+    (if bit 8 then v else (v + d) % 256) (if bit 9 then r else (r + d) % 65536)
+  match p, c with
+  | .ok p, .ok c => some (p, c)
+  | _, _ => none
+
+def textBufBytes (a : List String) : List UInt8 :=
+  let n (i : Nat) := (a.getD i "0").toNat!
+  let len := n 0
+  match n 1 % 4 with
+  | 1 => if len == 0 then [] else (List.replicate len (97 : UInt8)).set (n 2 % len) 0xff
+  | 2 => ((List.replicate len [(0xc3 : UInt8), 0xa9]).flatten).take len
+  | 3 => List.replicate len 47
+  | _ => List.replicate len 97
+
+/-- `(out, branch)` of one URI row. -/
+def runUri (op : String) (a : List String) : String × String :=
+  let n (i : Nat) := (a.getD i "0").toNat!
+  let w (s : String) : String × String := (s, s)
+  match op with
+  | "rc" => w (flag (UUri.hostChar (Char.ofNat (n 0)) || n 0 == 42))
+  | "ra" | "rf" =>
+    let b := authBytes (n 0) (a.getD 1 "-")
+    -- The Rust probes add the brackets and any synthetic prefix/suffix
+    -- before applying the authority capacity check.
+    let fits (pre post : Nat) := decide (2 + pre + b.length + post ≤ 128)
+    let s? := text? b
+    let hostOnly := s?.any UUri.hostOnly
+    let v4 := fits 12 0 && s?.any UUri.ipv4Tail
+    let h16 := fits 0 14 && s?.any UUri.h16
+    -- `[0:<text>]` holds exactly eight groups, or fewer beside one `::`.
+    let g := fits 2 0 && s?.any (fun s => UUri.ipv6 ("0:" ++ s))
+    let v6 := fits 0 0 && s?.any UUri.ipv6
+    -- `ipvFuture` is private in the spec; for a text starting with `v`/`V` it is exactly the
+    -- bracketed host grammar, because such a text is never an IPv6 literal.
+    let fut := fits 0 0 && s?.any (fun s => (s.startsWith "v" || s.startsWith "V") && UUri.hostOnly ("[" ++ s ++ "]"))
+    let utf8ok := s?.isSome
+    let fromR := match s? with
+      | none => "InvalidUtf8"
+      | some s => if b.length > 128 then "AuthorityTooLong" else s!"ok:{flag (hostValid s)}:{hexOf b}:{hexOf (utf8 s)}"
+    let validR := match s? with
+      | none => "InvalidUtf8"
+      | some s => if b.length > 128 then "AuthorityTooLong"
+        else if !s.isEmpty && !UUri.hostOnly s then "InvalidAuthority" else "ok"
+    let out := s!"{fromR},{validR},{flag (validR == "ok" && !b.isEmpty)},{flag v4},{flag h16}," ++
+      s!"{flag g},{flag v6},{flag fut},{flag utf8ok},1"
+    let branch :=
+      if !utf8ok then "InvalidUtf8" else if b.length > 128 then "AuthorityTooLong"
+      else if b.isEmpty then "empty" else if v6 then "ipv6" else if fut then "ipvfuture"
+      else if hostOnly && b.head? == some 91 then "literal" else if hostOnly then "name" else "invalid"
+    (out, branch)
+  | "rp" =>
+    let bs := uriText a
+    let parsed := (text? bs).bind UUri.parse?
+    match parsed with
+    | some u =>
+      let txt := match u.canonical? with
+        | some c => hexOf (utf8 c)
+        | none => "not-canonical"
+      (s!"ok,{fieldsOf u},{txt}", if parseRefusal bs == "ok" then "ok" else "inconsistent-ok")
+    | none =>
+      let r := parseRefusal bs
+      ("none", if r == "ok" then "inconsistent-none" else r)
+  | "rb" =>
+    match build (authBytes (n 0) (a.getD 1 "-")) (n 2) (n 3) (n 4) (n 5) with
+    | .error e => w e
+    | .ok u =>
+      let (txt, branch) := match u.canonical? with
+        | some c => (hexOf (utf8 c), "ok")
+        | none => ("none", refusal u)
+      let reason := if u.wellFormed then "ok" else refusal u
+      (s!"{txt},{flag13 u},{u.instanceId.val * 65536 + u.typeId.val},{hexOf (utf8 (display u))}," ++
+        s!"{reason},{reason},{reason}", branch)
+  | "rm" =>
+    match pair a with
+    | none => w "badinput"
+    | some (p, c) =>
+      let checked := match p.checkedMatch c with
+        | some true => "T"
+        | some false => "F"
+        | none => if !p.wellFormed then refusal p else refusal c
+      (s!"{flag (p.rawAccepts c)},{checked},{flag (decide (p = c))}," ++
+        s!"{flag (decide (p.authorityName = c.authorityName))}", checked)
+  | "rq" =>
+    match pair a with
+    | none => w "badinput"
+    | some (p, c) =>
+      (s!"{flag (decide (p = c))},{flag (decide (p.authorityName = c.authorityName))}",
+        if decide (p = c) then "eq" else "ne")
+  | "rr" =>
+    let b := authBytes (n 0) (a.getD 1 "-")
+    match text? b with
+    | none => w "InvalidUtf8"
+    | some s =>
+      if b.length > 128 then w "AuthorityTooLong" else
+      match UUri.fromFields? s (n 2 % 65536) (n 3 % 65536) (n 4 % 256) (n 5 % 65536) with
+      | none => w "FieldOutOfRange"
+      | some u =>
+        -- Storage preserves all raw fields, including invalid host names.
+        let owned : UUri := { u with authorityName := s }
+        let ownedBytes := utf8 owned.authorityName
+        let sameBytes := flag (ownedBytes == b)
+        let sameValue := flag (decide (owned = u))
+        let sameEntity := flag (decide (owned.typeId = u.typeId ∧ owned.instanceId = u.instanceId))
+        (s!"ok,{flag u.wellFormed},{flag owned.wellFormed},{sameBytes},{sameBytes},{sameValue},1,{sameEntity}," ++
+          s!"{u.typeId.val},{u.instanceId.val},{u.major.val},{u.resourceId.val},{hexOf b}," ++
+          s!"{owned.typeId.val},{owned.instanceId.val},{owned.major.val},{owned.resourceId.val},{hexOf ownedBytes}",
+          if u.wellFormed then "ok-valid" else "ok-invalid")
+  | "rt" =>
+    let b := textBufBytes a
+    match text? b with
+    | none => w "InvalidUtf8"
+    | some _ =>
+      if b.length > 160 then w "TextTooLong"
+      else (s!"ok,{b.length},{flag b.isEmpty},{hexOf b}", "ok")
+  | "re" =>
+    match UUri.fromFields? "" (n 0) (n 1) 1 1 with
+    | none => w "FieldOutOfRange"
+    | some u =>
+      (s!"ok,{u.typeId.val},{u.instanceId.val},{u.instanceId.val * 65536 + u.typeId.val}," ++
+        s!"{flag (u.instanceId != 0)},{flag (u.typeId == UUri.anyId)},{flag (u.instanceId == UUri.anyId)}",
+        if u.instanceId != 0 then "ok-valid" else "ok-zero")
+  | "rx" =>
+    let packed := n 0 % 2 ^ 32
+    match UUri.fromFields? "" (packed % 65536) (packed / 65536) (n 1 % 256) (n 2 % 65536) with
+    | none => w "unreachable"
+    | some u =>
+      let any := UUri.all
+      let checked := match any.checkedMatch u with
+        | some b => flag b
+        | none => if !any.wellFormed then refusal any else refusal u
+      (s!"{fieldsOf u},{flag13 u},{flag (any.rawAccepts u)},{checked},{flag13 any}",
+        if u.wellFormed then "valid" else "zero")
+  | _ => w "invalid-op"
+
+end OracleUri
+
 /-- Coverage label, computed exactly as `uvh_branch` in `runner.rs`. -/
 def uvhBranch (op : String) (args : List String) (out : String) : String :=
   let f := out.splitOn ","
@@ -387,8 +669,12 @@ partial def uvhLoop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
   let line ← inp.getLine
   if line.isEmpty then return
   let f : List String := (line.replace "\n" "").splitOn "\t"
-  let r := Oracle.run (" ".intercalate (f.drop 1))
-  out.putStrLn s!"{f[0]!}\t{f[1]!}\tout={if r.isEmpty then "-" else r}\tbranch={uvhBranch f[1]! (f.drop 2) r}"
+  if OracleUri.uriOps.contains f[1]! then
+    let (r, b) := OracleUri.runUri f[1]! (f.drop 2)
+    out.putStrLn s!"{f[0]!}\t{f[1]!}\tout={r}\tbranch={b}"
+  else
+    let r := Oracle.run (" ".intercalate (f.drop 1))
+    out.putStrLn s!"{f[0]!}\t{f[1]!}\tout={if r.isEmpty then "-" else r}\tbranch={uvhBranch f[1]! (f.drop 2) r}"
   uvhLoop inp out
 
 def main : IO Unit := do uvhLoop (← IO.getStdin) (← IO.getStdout)

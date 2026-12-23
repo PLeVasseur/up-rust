@@ -12,7 +12,7 @@ toolchain build, ECU silicon or safety case exists yet.
 | Path | Contents |
 |---|---|
 | `safety-core/` | Cargo workspace, Rust Edition 2021, MSRV 1.88, `#![no_std]`, `#![forbid(unsafe_code)]`, no external dependencies, its own `Cargo.lock`. Wire-format-agnostic. |
-| `shell/` | (added by later slices) Cargo workspace, Rust Edition 2024, its own `Cargo.lock`. Depends on `safety-core` crates directly through Cargo. |
+| `qm/` | (added by later slices) `qm/` is the non-safety-critical Rust Edition 2024 `std` workspace with its own `Cargo.lock` and no formal extraction. QM denotes ISO 26262 Quality Management scope and makes no certification claim. Depends on `safety-core` crates directly through Cargo. |
 | `proofs/` | Lean 4 refinement proofs of the Charon/Aeneas extraction of `safety-core` against the pinned `up-spec-lean4` specification. |
 | `verification/` | Slice manifests and adapters for the shared `up-verify-harness` toolbox. |
 

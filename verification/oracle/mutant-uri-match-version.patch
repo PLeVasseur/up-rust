@@ -1,0 +1,5 @@
+--- a/src/uri/filter.rs
++++ b/src/uri/filter.rs
+@@ -30 +30 @@
+-            && (self.has_wildcard_version() || self.major_field == candidate.major_field)
++            && (self.has_wildcard_version() || self.major_field <= candidate.major_field)

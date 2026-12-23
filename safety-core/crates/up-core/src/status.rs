@@ -256,6 +256,60 @@ impl PartialEq for UStatusCode {
 
 impl Eq for UStatusCode {}
 
+#[cfg(not(charon))]
+fn format_unknown_status(raw: i32, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    let mut bytes = [0u8; 19];
+    for (dst, src) in bytes.iter_mut().zip(b"status ".iter()) {
+        *dst = *src;
+    }
+    let start = 7usize;
+    let mut len = start;
+    let negative = raw < 0;
+    let mut magnitude = if negative {
+        (0i64.wrapping_sub(raw as i64)) as u64
+    } else {
+        raw as u64
+    };
+    if magnitude == 0 {
+        *bytes.get_mut(start).ok_or(core::fmt::Error)? = b'0';
+        len = start.wrapping_add(1);
+    } else {
+        while magnitude != 0 {
+            let digit = (magnitude % 10) as u8;
+            *bytes.get_mut(len).ok_or(core::fmt::Error)? = b'0'.wrapping_add(digit);
+            len = len.wrapping_add(1);
+            magnitude /= 10;
+        }
+    }
+    if negative {
+        *bytes.get_mut(len).ok_or(core::fmt::Error)? = b'-';
+        len = len.wrapping_add(1);
+    }
+    if let Some(text) = bytes.get_mut(start..len) {
+        text.reverse();
+    } else {
+        return Err(core::fmt::Error);
+    }
+    match core::str::from_utf8(bytes.get(..len).ok_or(core::fmt::Error)?) {
+        Ok(text) => f.pad(text),
+        Err(_) => Err(core::fmt::Error),
+    }
+}
+
+#[cfg(not(charon))]
+impl core::fmt::Display for UStatusCode {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.canonical_code() {
+            Some(code) => f.pad(code.as_str()),
+            None => format_unknown_status(self.raw, f),
+        }
+    }
+}
+
+#[cfg(not(charon))]
+impl core::error::Error for UStatusCode {}
+
 /// A code that is never success (`RefusalCode`). Only [`RefusalCode::from_code`]
 /// constructs one.
 ///
@@ -443,6 +497,17 @@ impl<'a> UStatus<'a> {
     }
 }
 
+#[cfg(not(charon))]
+impl core::fmt::Display for UStatus<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.status_code.fmt(f)
+    }
+}
+
+#[cfg(not(charon))]
+impl core::error::Error for UStatus<'_> {}
+
 impl PartialEq for UStatus<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.status_code == other.status_code
@@ -462,26 +527,39 @@ fn message_eq(left: Option<&str>, right: Option<&str>) -> bool {
     }
 }
 
-/// Element-wise equality of two detail sequences.
+/// Compare ordered details without consuming stack space per item.
 fn details_eq(left: &[&[u8]], right: &[&[u8]]) -> bool {
-    left.len() == right.len() && details_eq_from(left, right, 0)
-}
-
-/// Element-wise equality from `index` on, for sequences of equal length.
-/// The self-call is in tail position. Aeneas does not accept loops over
-/// nested borrows, so this is the extracted form.
-fn details_eq_from(left: &[&[u8]], right: &[&[u8]], index: usize) -> bool {
-    let Some(&item) = left.get(index) else {
-        return true;
-    };
-    let Some(&other) = right.get(index) else {
-        return false;
-    };
-    if !bytes_eq(item, other) {
+    if left.len() != right.len() {
         return false;
     }
-    // Cannot wrap: `index < left.len()`.
-    details_eq_from(left, right, index.wrapping_add(1))
+    compare_pairs(&left, &right, left.len())
+}
+
+// Static dispatch keeps nested borrows out of the loop's scalar state in
+// Aeneas. The indexed comparison is total even for inconsistent lengths.
+trait DetailEq {
+    fn detail_pair_eq(&self, other: &Self, index: usize) -> bool;
+}
+
+impl DetailEq for &[&[u8]] {
+    fn detail_pair_eq(&self, other: &Self, index: usize) -> bool {
+        match (self.get(index), other.get(index)) {
+            (Some(&a), Some(&b)) => bytes_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+fn compare_pairs<T: DetailEq>(left: &T, right: &T, len: usize) -> bool {
+    let mut index = 0usize;
+    while index < len {
+        if !left.detail_pair_eq(right, index) {
+            return false;
+        }
+        // index < len, so this increment cannot wrap.
+        index = index.wrapping_add(1);
+    }
+    true
 }
 
 /// Byte-wise equality of two byte slices.

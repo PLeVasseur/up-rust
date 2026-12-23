@@ -26,4 +26,8 @@ name = "UpCoreUuid"
 globs = ["UpCoreUuid.+"]
 
 [[lean_lib]]
+name = "UpCoreUri"
+globs = ["UpCoreUri.+"]
+
+[[lean_lib]]
 name = "UpCoreAllProofs"

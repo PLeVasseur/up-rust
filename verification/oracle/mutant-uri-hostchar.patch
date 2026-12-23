@@ -1,0 +1,5 @@
+--- a/src/uri/host.rs
++++ b/src/uri/host.rs
+@@ -39 +39 @@
+-    is_ascii_lower(byte) || is_ascii_digit(byte) || matches!(byte, b'-' | b'.' | b'_' | b'~')
++    is_ascii_lower(byte) || is_ascii_digit(byte) || matches!(byte, b'-' | b'.' | b'_')

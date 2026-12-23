@@ -538,70 +538,107 @@ theorem drop_eq_iff {α} {l1 l2 : List α} {i : Nat} (h1 : i < l1.length) (h2 : 
   rw [List.drop_eq_getElem_cons h1, List.drop_eq_getElem_cons h2]
   exact List.cons.injEq _ _ _ _ ▸ Iff.rfl
 
-theorem details_eq_from_spec (a b : Slice (Slice U8)) (hlen : a.length = b.length) :
+/-- The production instance checks two indexed payloads. A missing payload on
+either side is a mismatch, even if both slices are exhausted. -/
+theorem detail_pair_eq_spec (a b : Slice (Slice U8)) (i : Usize) :
+    Shared0SliceShared1SliceU8.Insts.Up_coreStatusDetailEq.detail_pair_eq a b i ⦃ r =>
+      r = match a.val[i.val]?, b.val[i.val]? with
+          | some x, some y => decide (x = y)
+          | _, _ => false ⦄ := by
+  unfold Shared0SliceShared1SliceU8.Insts.Up_coreStatusDetailEq.detail_pair_eq
+  simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+    core.slice.index.Usize.get, bind_ok, Slice.getElem?_Usize_eq]
+  cases a.val[i.val]? <;> cases b.val[i.val]? <;> simp only [WP.spec_ok]
+  all_goals first | rfl | exact bytes_eq_spec _ _
+
+private abbrev detailEq := Shared0SliceShared1SliceU8.Insts.Up_coreStatusDetailEq
+
+theorem compare_pairs_loop_unfold (a b : Slice (Slice U8)) (i : Usize) :
+    status.compare_pairs_loop detailEq a b (Slice.len a) i =
+      (do let r ← status.compare_pairs_loop.body detailEq a b (Slice.len a) i
+          match r with
+          | ControlFlow.cont j => status.compare_pairs_loop detailEq a b (Slice.len a) j
+          | ControlFlow.done x => ok x) := by
+  rw [status.compare_pairs_loop, loop.eq_1]
+  congr 1
+  funext r
+  cases r <;> rfl
+
+/-- At index i only the remaining suffixes need comparison. Each successful
+step consumes one pair, so the measure is the number of remaining pairs. -/
+theorem compare_pairs_loop_spec (a b : Slice (Slice U8)) (hlen : a.length = b.length) :
     ∀ (t : Nat) (i : Usize), a.length - i.val = t → i.val ≤ a.length →
-      status.details_eq_from a b i ⦃ r => r = decide (a.val.drop i.val = b.val.drop i.val) ⦄ := by
+      status.compare_pairs_loop detailEq a b (Slice.len a) i
+        ⦃ r => r = decide (a.val.drop i.val = b.val.drop i.val) ⦄ := by
   intro t
   induction t using Nat.strong_induction_on with
   | _ t ih =>
   intro i ht hi
-  rw [status.details_eq_from]
-  simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
-    core.slice.index.Usize.get, bind_ok, Slice.getElem?_Usize_eq]
-  by_cases hin : i.val < a.length
-  · have hla : i.val < a.val.length := by simpa [Slice.length] using hin
+  rw [compare_pairs_loop_unfold]
+  unfold status.compare_pairs_loop.body
+  by_cases hin : i < Slice.len a
+  · rw [ite_eq_left hin]
+    have hla : i.val < a.val.length := by
+      change i.val < (Slice.len a).val at hin
+      simpa [Slice.len, Slice.length] using hin
     have hlb : i.val < b.val.length := by simp [Slice.length] at hlen; omega
-    rw [List.getElem?_eq_getElem hla, List.getElem?_eq_getElem hlb]
-    simp only
-    step as ⟨e, he⟩
-    split
-    · rename_i heq
-      subst he
-      simp only [decide_eq_true_eq] at heq
-      simp only [lift, bind_ok]
+    have hlt : i.val < a.length := by simpa [Slice.length] using hla
+    obtain ⟨e, he, hp⟩ := ok_of_spec (detail_pair_eq_spec a b i)
+    rw [List.getElem?_eq_getElem hla, List.getElem?_eq_getElem hlb] at hp
+    have hstep : detailEq.detail_pair_eq a b i = ok (decide (a.val[i.val] = b.val[i.val])) := by
+      rw [← show e = decide (a.val[i.val] = b.val[i.val]) from hp]
+      exact he
+    rw [hstep]
+    by_cases heq : a.val[i.val] = b.val[i.val]
+    · simp only [bind_ok, decide_eq_true_eq, ite_eq_left heq, lift]
       have hj : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
         apply usize_wadd
         have h1 := slice_len_le_max a
         rw [show (1#usize).val = 1 from rfl]
         omega
-      apply WP.spec_mono (ih (a.length - (core.num.Usize.wrapping_add i 1#usize).val) (by omega) _
-        rfl (by omega))
+      apply WP.spec_mono (ih (a.length - (core.num.Usize.wrapping_add i 1#usize).val)
+        (by omega) _ rfl (by omega))
       intro r hr
       rw [hr, hj, decide_eq_decide, drop_eq_iff hla hlb]
       simp [heq]
-    · rename_i hne
-      subst he
-      simp only [decide_eq_true_eq] at hne
-      simp only [WP.spec_ok]
+    · simp only [bind_ok, decide_eq_true_eq, ite_eq_right heq, WP.spec_ok]
       symm
       rw [decide_eq_false_iff_not, drop_eq_iff hla hlb]
-      simp [hne]
-  · have hge : a.val.length ≤ i.val := by simp [Slice.length] at hin; omega
-    have hgb : b.val.length ≤ i.val := by simp [Slice.length] at hlen hin; omega
-    rw [List.getElem?_eq_none hge]
+      simp [heq]
+  · rw [ite_eq_right hin]
+    change ¬ i.val < (Slice.len a).val at hin
+    have hge : a.val.length ≤ i.val := by simpa [Slice.len, Slice.length] using Nat.le_of_not_gt hin
+    have hgb : b.val.length ≤ i.val := by simp [Slice.length] at hlen; omega
     simp [List.drop_of_length_le hge, List.drop_of_length_le hgb]
+
+theorem compare_pairs_spec (a b : Slice (Slice U8)) (hlen : a.length = b.length) :
+    status.compare_pairs detailEq a b (Slice.len a) ⦃ r => r = decide (a.val = b.val) ⦄ := by
+  unfold status.compare_pairs
+  apply WP.spec_mono (compare_pairs_loop_spec a b hlen _ 0#usize rfl (by simp))
+  intro r hr
+  simpa using hr
 
 @[step]
 theorem details_eq_spec (a b : Slice (Slice U8)) :
     status.details_eq a b ⦃ r => r = decide (a.val = b.val) ⦄ := by
   unfold status.details_eq
-  simp only [Slice.len]
+  dsimp only
   split
-  · rename_i h
-    have hlen : a.length = b.length := by
-      have := congrArg (·.val) h
-      simpa [Slice.length] using this
-    apply WP.spec_mono (details_eq_from_spec a b hlen _ 0#usize rfl (by simp))
-    intro r hr
-    simpa using hr
   · rename_i h
     simp only [WP.spec_ok]
     symm
     simp only [decide_eq_false_iff_not]
     intro heq
+    simp only [bne_iff_ne, ne_eq] at h
     apply h
     apply UScalar.eq_of_val_eq
-    simp [heq]
+    simp [Slice.len, heq]
+  · rename_i h
+    have hlen : a.length = b.length := by
+      simp only [bne_iff_ne, ne_eq, Decidable.not_not] at h
+      have := congrArg (·.val) h
+      simpa [Slice.len, Slice.length] using this
+    exact compare_pairs_spec a b hlen
 
 /-- `str::as_bytes` returns the UTF-8 bytes that Aeneas uses to represent `str`. -/
 @[step]

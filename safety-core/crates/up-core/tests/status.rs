@@ -97,3 +97,38 @@ fn status_equality_compares_every_component() {
     );
     assert_eq!(base.details(), same);
 }
+
+#[test]
+fn status_equality_distinguishes_presence_and_inner_lengths() {
+    let code = UStatusCode::from_raw(-17);
+    assert_ne!(
+        UStatus::from_raw(-17, None),
+        UStatus::from_raw(-17, Some(""))
+    );
+    assert_ne!(
+        UStatus::with_details(code, None, &[b"", b"x"]),
+        UStatus::with_details(code, None, &[b"", b"xy"])
+    );
+}
+
+#[test]
+fn status_equality_handles_long_independent_detail_arrays() {
+    let code = UStatusCode::from_raw(7);
+    for count in [0usize, 1, 17, 65_537] {
+        // Separate heaps keep the large outer slices off the test thread's stack.
+        let mut left: Vec<&[u8]> = vec![b"".as_slice(); count];
+        let mut right = left.clone();
+        let a = Vec::from(*b"last");
+        let b = a.clone();
+        if let (Some(x), Some(y)) = (left.last_mut(), right.last_mut()) {
+            *x = &a;
+            *y = &b;
+        }
+        let status = UStatus::with_details(code, None, &left);
+        assert_eq!(status, UStatus::with_details(code, None, &right));
+        if let Some(last) = right.last_mut() {
+            *last = b"lasX";
+            assert_ne!(status, UStatus::with_details(code, None, &right));
+        }
+    }
+}

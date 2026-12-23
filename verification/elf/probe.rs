@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! check-target-elf probe for up-core C4 (status, hex) and C5 (uuid, issuer).
-//! Opaque inputs keep every public operation in the linked image.
+//! check-target-elf probe for up-core C4 (status, hex), C5 (uuid, issuer) and C6 (uri).
+//! Both public text accessors are reached from opaque linked-image inputs. The stack audit
+//! must account for the linked `core::str::from_utf8` leaf.
 
 use core::hint::black_box;
 use core::str::FromStr;
 use up_core::hex;
 use up_core::{RefusalCode, UCode, UStatus, UStatusCode};
+use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
 
 #[no_mangle]
@@ -124,12 +126,147 @@ pub fn audit_issuer(now: u64, counter: u16, entropy: u64, revision: u64) -> u64 
     acc
 }
 
+fn uri_flags(u: &UUri) -> u32 {
+    let flags = [
+        u.is_valid(),
+        u.has_unnamed_authority(),
+        u.has_wildcard_authority(),
+        u.has_wildcard_entity_type(),
+        u.has_wildcard_entity_instance(),
+        u.has_wildcard_version(),
+        u.has_wildcard_resource_id(),
+        u.is_wildcard(),
+        u.is_concrete(),
+        u.is_rpc_method(),
+        u.is_rpc_response(),
+        u.is_event(),
+        u.is_notification_destination(),
+    ];
+    let mut acc = 0u32;
+    for (bit, flag) in flags.iter().enumerate() {
+        acc ^= u32::from(*flag) << bit;
+    }
+    acc ^ u.uentity_id() ^ u32::from(u.uentity_type_id()) ^ u32::from(u.uentity_instance_id())
+        ^ u32::from(u.uentity_major_version()) ^ u32::from(u.resource_id())
+}
+
+#[inline(never)]
+fn reason(checked: Result<(), UUriError>) -> u32 {
+    checked.map_or_else(|e| u32::from(e.code()), |()| 0)
+}
+
+// Keep separate, named call paths so a linked-image audit can distinguish
+// the two public conversions even if the production methods are inlined.
+#[no_mangle]
+#[inline(never)]
+pub fn uvh_authority_as_str(a: &AuthorityName) -> u32 {
+    let text = black_box(black_box(a).as_str());
+    let bytes = black_box(text.as_bytes());
+    black_box((text.len() as u32).rotate_left(8) ^ bytes.first().copied().map_or(0, u32::from))
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn uvh_uri_text_as_str(t: &UriTextBuf) -> u32 {
+    let text = black_box(black_box(t).as_str());
+    let bytes = black_box(text.as_bytes());
+    black_box((text.len() as u32).rotate_left(16) ^ bytes.last().copied().map_or(0, u32::from))
+}
+
+#[no_mangle]
+pub fn audit_uri(text: &[u8], pattern: &[u8]) -> u32 {
+    let any = black_box(UUri::any());
+    let mut acc = uri_flags(&any);
+    let p = UUri::parse(black_box(pattern)).unwrap_or(any.clone());
+    match UUri::parse(black_box(text)) {
+        Ok(u) => {
+            acc ^= uri_flags(&u);
+            acc ^= u32::from(p.matches(&u)) ^ u32::from(any.matches(&u)) << 1;
+            acc ^= p.checked_match(&u).map_or_else(|e| u32::from(e.code()), u32::from);
+            acc ^= u32::from(p == u) ^ u32::from(p.authority() == u.authority());
+            acc ^= u32::from(u == black_box(&u).clone()) ^ u32::from(u.entity_id() == p.entity_id());
+            match u.to_uri_text() {
+                Ok(t) => {
+                    acc ^= uvh_uri_text_as_str(&t);
+                    acc ^= t.len() as u32 ^ u32::from(t.is_empty()) ^ black_box(t.as_bytes()).len() as u32;
+                }
+                Err(e) => acc ^= u32::from(e.code()),
+            }
+            acc ^= u.authority_bytes().len() as u32;
+            let r = u.to_uri_ref();
+            acc ^= r.authority_bytes().len() as u32 ^ r.entity_id().as_u32();
+            acc ^= u32::from(r.uentity_type_id()) ^ u32::from(r.uentity_instance_id());
+            acc ^= u32::from(r.uentity_major_version()) ^ u32::from(r.resource_id());
+            acc ^= u32::from(r.is_valid()) ^ reason(r.validate()) ^ reason(u.validate());
+            acc ^= UUri::from(UUriRef::from(&u)).uentity_id() ^ r.to_owned_uuri().uentity_id();
+            acc ^= u32::from(black_box(r).clone().is_valid());
+        }
+        Err(e) => acc ^= u32::from(e.code()) ^ u32::from(e == black_box(e).clone()),
+    }
+    acc
+}
+
+#[no_mangle]
+pub fn audit_authority(host: &[u8], type_id: u64, instance_id: u64, major: u64, resource: u64) -> u32 {
+    let mut acc = 0u32;
+    let named = match AuthorityName::from_utf8_bytes(host) {
+        Ok(a) => a,
+        Err(e) => {
+            acc ^= u32::from(e.code());
+            AuthorityName::wildcard()
+        }
+    };
+    let checked = AuthorityName::from_valid_bytes(host).unwrap_or(AuthorityName::empty());
+    acc ^= named.len() as u32 ^ u32::from(named.is_empty()) ^ u32::from(named.is_wildcard()) ^ u32::from(named.is_valid());
+    acc ^= named.as_bytes().len() as u32 ^ u32::from(named == black_box(&checked).clone());
+    acc ^= uvh_authority_as_str(&named);
+    let entity = EntityId::try_from_u64_parts(black_box(type_id), black_box(instance_id)).unwrap_or(EntityId::any());
+    let direct_entity = EntityId::from_parts(black_box(type_id as u16), black_box(instance_id as u16));
+    let packed = EntityId::from_packed(black_box(entity.as_u32()));
+    acc ^= u32::from(entity.type_id())
+        ^ u32::from(entity.instance_id())
+        ^ u32::from(entity.is_valid())
+        ^ u32::from(direct_entity == entity);
+    acc ^= u32::from(entity.has_wildcard_type()) ^ u32::from(entity.has_wildcard_instance()) ^ u32::from(entity == packed.clone());
+    match UUri::try_from_fields(named.clone(), type_id, instance_id, black_box(major), black_box(resource)) {
+        Ok(u) => acc ^= uri_flags(&u) ^ u32::from(u.authority().len() as u8),
+        Err(e) => acc ^= u32::from(e.code()),
+    }
+    let built = UUri::from_packed_fields(checked, packed, major as u8, resource as u16);
+    match UUri::new(named, packed, major as u8, resource as u16) {
+        Ok(u) => acc ^= u32::from(u == built),
+        Err(e) => acc ^= u32::from(e.code()),
+    }
+    acc ^= built.to_uri_text().map_or(13, |t| t.len() as u32);
+    match UUriRef::try_from_parts(host, entity, major as u8, resource as u16) {
+        Ok(r) => acc ^= u32::from(r.is_valid()) ^ r.to_owned_uuri().uentity_id(),
+        Err(e) => acc ^= u32::from(e.code()) ^ u32::from(e == UUriError::AuthorityTooLong),
+    }
+    match UriTextBuf::from_bytes(black_box(host)) {
+        Ok(t) => {
+            acc ^= uvh_uri_text_as_str(&t);
+            acc ^= t.len() as u32 ^ u32::from(black_box(&t).clone().is_empty());
+        }
+        Err(e) => acc ^= u32::from(e.code()),
+    }
+    acc
+}
+
+#[no_mangle]
+pub fn audit_uri_str(text: &str, host: &str) -> u32 {
+    let address = black_box(text).parse::<UUri>().map_or_else(|e| u32::from(e.code()), |u| u.uentity_id());
+    let name = black_box(host).parse::<AuthorityName>().map_or_else(|e| u32::from(e.code()), |a| a.len() as u32);
+    address ^ name << 16
+}
+
 /// Entry driven by the harness runtime; black_box keeps every probe live.
 pub fn uvh_audit_entry() {
     let mut out = [0u8; 16];
-    let d: &[&[u8]] = &[b"a"];
+    let d: &[&[u8]] = &[b"a", b"", b"end"];
+    let changed: &[&[u8]] = &[b"a", b"", b"enX"];
     black_box(audit_code(black_box(7)));
     black_box(audit_status(black_box(5), black_box("m"), black_box(d), black_box(d)));
+    black_box(audit_status(black_box(5), black_box("m"), black_box(d), black_box(changed)));
     black_box(audit_hex_scalar(black_box(0x3c), black_box(&[b'4', b'f'])));
     black_box(audit_hex_field(black_box(b"beef"), black_box(0x1234)));
     black_box(audit_hex_slices(black_box(b"\x01\x02"), black_box(b"0a0b"), black_box(&mut out)));
@@ -138,4 +275,9 @@ pub fn uvh_audit_entry() {
     black_box(audit_uuid(black_box(text), black_box(&words), black_box(Some(100)), black_box(1101)));
     black_box(audit_uuid_str(black_box("0189c7a6-8a3c-7123-b456-789abcdef012")));
     black_box(audit_issuer(black_box(1000), black_box(5), black_box(42), black_box(1)));
+    black_box(audit_uri(black_box(b"up://vcu.my_vin/AA/1/1/8001"), black_box(b"//*/FFFF/FFFF/FF/8001")));
+    black_box(audit_uri(black_box(b"//VCU/AA/1/1/8001"), black_box(b"")));
+    black_box(audit_authority(black_box(&[0xff]), black_box(1), black_box(0), black_box(1), black_box(0)));
+    black_box(audit_uri_str(black_box("up:/AA/1/1/0"), black_box("vcu.my_vin")));
+    black_box(audit_authority(black_box(b"[2001:db8::7]"), black_box(0xAA), black_box(1), black_box(2), black_box(0x8001)));
 }

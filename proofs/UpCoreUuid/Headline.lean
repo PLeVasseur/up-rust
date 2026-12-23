@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreUuid.Anchors
 
-/-! Each Rust function of `up_core::uuid` returns successfully in Aeneas (no panic, overflow or
-divergence) and satisfies its full postcondition, including every exact refusal.
+/-! The registered UUID headlines cover the extracted operations listed in the coverage inventory.
+Each statement specifies its own success and refusal conditions. Rust tests also exercise the
+formatting and error traits outside the extracted model.
 
 Every statement is anchored to a definition from the pinned `UPProtocol.Spec.Basics.UUID` module
 (`UUID.parse?`, `UUID.text`, `UUID.key`, `UUID.msb`, `UUID.lsb`, `UUID.timestamp`,

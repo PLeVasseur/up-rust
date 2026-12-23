@@ -211,7 +211,9 @@ fn fields_bytes_and_text() {
 fn equality_and_ordering() {
     let a = UUID::from_words(1, u64::MAX);
     let b = UUID::from_words(2, 0);
-    assert!(a < b && b > a && a != b);
+    assert!(a < b);
+    assert!(b > a);
+    assert_ne!(a, b);
     assert!(a.cmp(&b) == Ordering::Less);
     assert!(b.cmp(&a) == Ordering::Greater);
     assert!(a.cmp(&a) == Ordering::Equal);

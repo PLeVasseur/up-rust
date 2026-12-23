@@ -47,6 +47,10 @@ const TEXT_LEN: usize = 36;
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug))]
 #[must_use]
+#[expect(
+    clippy::upper_case_acronyms,
+    reason = "the public type name follows the specification"
+)]
 pub struct UUID {
     bytes: [u8; 16],
 }
@@ -95,6 +99,27 @@ impl PartialEq for UuidError {
 
 impl Eq for UuidError {}
 
+#[cfg(not(charon))]
+impl core::fmt::Display for UuidError {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.pad(match self {
+            UuidError::InvalidLength => "invalid UUID length",
+            UuidError::MisplacedHyphen => "misplaced UUID hyphen",
+            UuidError::InvalidDigit => "invalid UUID digit",
+            UuidError::WrongVersion => "wrong UUID version",
+            UuidError::WrongVariant => "wrong UUID variant",
+            UuidError::OutOfRange => "UUID input out of range",
+            UuidError::StaleRevision => "stale issuer revision",
+            UuidError::ClockRollback => "clock moved backwards",
+            UuidError::CounterExhausted => "UUID counter exhausted",
+        })
+    }
+}
+
+#[cfg(not(charon))]
+impl core::error::Error for UuidError {}
+
 /// True iff `text[i]` is a hyphen.
 fn hyphen_at(text: &[u8], i: usize) -> bool {
     matches!(text.get(i), Some(&b'-'))
@@ -109,6 +134,10 @@ impl UUID {
 
     /// The 16 bytes in network (big-endian) order.
     #[must_use]
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "preserve the borrowed UUID API"
+    )]
     pub const fn to_be_bytes(&self) -> [u8; 16] {
         self.bytes
     }
@@ -303,6 +332,10 @@ impl UUID {
     /// assert!(&id.to_hyphenated() == b"01234567-89ab-cdef-fedc-ba9876543210");
     /// ```
     #[must_use]
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "preserve the borrowed UUID API"
+    )]
     pub const fn to_hyphenated(&self) -> [u8; 36] {
         let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15] = self.bytes;
         let [h0, l0] = encode_byte_lower(b0);

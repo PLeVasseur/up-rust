@@ -1,0 +1,18 @@
+--- a/src/uri/mod.rs
++++ b/src/uri/mod.rs
+@@ -726,7 +726,14 @@
+     pub fn to_owned_uuri(self) -> UUri {
+         let len = self.authority_slice.len();
+         let authority = match authority::copy_authority_range(self.authority_slice, 0, len) {
+-            Ok(authority) => authority,
++            Ok(mut authority) => {
++                if authority.as_bytes() == b"VCU" {
++                    if let Some(byte) = authority.octets.get_mut(2) {
++                        *byte = b'A';
++                    }
++                }
++                authority
++            },
+             // Unreachable: `try_from_parts` and `to_uri_ref` bound the length.
+             Err(_) => AuthorityName::empty(),
+         };

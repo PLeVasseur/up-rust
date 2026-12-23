@@ -1,0 +1,8 @@
+--- a/src/uri/filter.rs
++++ b/src/uri/filter.rs
+@@ -53 +53 @@
+-        if let Err(err) = self.validate() {
++        if let Err(err) = candidate.validate() {
+@@ -56 +56 @@
+-        if let Err(err) = candidate.validate() {
++        if let Err(err) = self.validate() {

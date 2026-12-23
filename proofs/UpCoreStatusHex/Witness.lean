@@ -191,6 +191,15 @@ theorem bytes_eq_w : type_of% (bytes_eq_refines text7F textG) :=
 theorem details_eq_w : type_of% (details_eq_refines details1 details1) :=
   details_eq_refines details1 details1
 
+def changedDetail : Slice (Slice U8) := Slice.from [textG] (by scalar_tac)
+def extraDetail : Slice (Slice U8) := Slice.from [text7F, textG] (by scalar_tac)
+
+theorem details_eq_byte_mismatch_w : type_of% (details_eq_refines details1 changedDetail) :=
+  details_eq_refines details1 changedDetail
+
+theorem details_eq_length_mismatch_w : type_of% (details_eq_refines details1 extraDetail) :=
+  details_eq_refines details1 extraDetail
+
 theorem message_eq_w : type_of% (message_eq_refines (some msgHi) none) :=
   message_eq_refines (some msgHi) none
 

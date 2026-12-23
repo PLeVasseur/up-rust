@@ -1,11 +1,9 @@
 --- a/src/status.rs
 +++ b/src/status.rs
-@@ -472,7 +472,7 @@
- /// nested borrows, so this is the extracted form.
- fn details_eq_from(left: &[&[u8]], right: &[&[u8]], index: usize) -> bool {
-     let Some(&item) = left.get(index) else {
--        return true;
-+        return false;
-     };
-     let Some(&other) = right.get(index) else {
-         return false;
+@@ -553,5 +553,5 @@
+ fn compare_pairs<T: DetailEq>(left: &T, right: &T, len: usize) -> bool {
+     let mut index = 0usize;
+-    while index < len {
++    while index < len.saturating_sub(1) {
+         if !left.detail_pair_eq(right, index) {
+             return false;

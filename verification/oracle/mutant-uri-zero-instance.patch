@@ -1,0 +1,5 @@
+--- a/src/uri/mod.rs
++++ b/src/uri/mod.rs
+@@ -303 +303 @@
+-        self.instance_id() != 0
++        self.instance_id() != 0xFFFF

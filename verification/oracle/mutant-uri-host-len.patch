@@ -1,0 +1,5 @@
+--- a/src/uri/parse.rs
++++ b/src/uri/parse.rs
+@@ -141 +141 @@
+-        if host_len > MAX_AUTHORITY_LEN {
++        if host_len >= MAX_AUTHORITY_LEN {

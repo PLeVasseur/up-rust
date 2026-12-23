@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreStatusHex.Anchors
 
-/-! Each Rust function returns successfully in Aeneas (no panic, overflow or divergence) and
-satisfies its full postcondition, including every refusal.
+/-! These headlines state the postconditions for extracted status and hexadecimal operations.
+Formatting and Error traits are exercised in the Rust contract tests.
 
 Every statement is anchored to a definition from a pinned `UPProtocol.Spec.Basics.*` module
 (`Hex.digit`, `Hex.digits`, `Hex.value`, `Hex.read?`, `Hex.short`, `Hex.width`, `RefusalCode`,

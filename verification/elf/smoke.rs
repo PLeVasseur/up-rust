@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! QEMU smoke for up-core C4 and C5: the crate's tests/hex.rs, tests/status.rs and tests/uuid.rs
-//! assertions, ported to a no_std check callback (`check(name, ok)`). Executed only under
-//! emulation (QEMU_EMULATED_ONLY).
+//! QEMU smoke for up-core C4, C5 and C6: the crate's tests/hex.rs, tests/status.rs, tests/uuid.rs
+//! and tests/uri.rs assertions, ported to a no_std check callback (`check(name, ok)`). Executed
+//! only under emulation (QEMU_EMULATED_ONLY).
 use up_core::hex::{
     decode_byte, decode_into, decode_nibble, decode_u16, decode_u32, encode_byte_lower,
     encode_byte_upper, encode_lower_into, encode_nibble_lower, encode_nibble_upper,
     encode_u16_short_upper,
 };
 use up_core::{HexError, RefusalCode, UCode, UStatus, UStatusCode};
+use up_core::uri::{MAX_AUTHORITY_LEN, MAX_URI_TEXT_LEN};
+use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
 
 const NAMES: [&str; 17] = [
@@ -125,6 +127,7 @@ pub fn uvh_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     check("ne code", base != UStatus::with_details(UStatusCode::from_raw(98), Some("m"), first));
     check("details", base.details() == same);
     uuid_smoke(check);
+    uri_smoke(check);
 }
 
 /// `uuid_string_serialization.feature` scenario 2 rows: well-formed text, not a uProtocol UUID.
@@ -289,4 +292,258 @@ fn uuid_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     } else {
         check("state new", false);
     }
+}
+
+/// tests/uri.rs `gherkin_uuri_pattern_matching_31_rows`: (candidate, pattern, expected).
+const URI_MATCH: [(&[u8], &[u8], bool); 31] = [
+    (b"/AA/1/1/A1FB", b"/AA/1/1/A1FB", true),
+    (b"/AA/1/1/A1FB", b"//*/AA/1/1/A1FB", true),
+    (b"/AA/1/1/A1FB", b"/FFFF/1/1/A1FB", true),
+    (b"/AA/1/1/A1FB", b"//*/FFFF/1/1/A1FB", true),
+    (b"/AA/1/1/A1FB", b"/FFFF/FFFF/1/A1FB", true),
+    (b"/AA/1/1/A1FB", b"//*/FFFF/FFFF/1/A1FB", true),
+    (b"/AA/1/1/A1FB", b"/AA/1/FF/A1FB", true),
+    (b"/AA/1/1/A1FB", b"//*/AA/1/FF/A1FB", true),
+    (b"/AA/1/1/A1FB", b"/AA/1/1/FFFF", true),
+    (b"/AA/1/1/A1FB", b"//*/AA/1/1/FFFF", true),
+    (b"/AA/1/1/A1FB", b"/FFFF/FFFF/FF/FFFF", true),
+    (b"/AA/1/1/A1FB", b"//*/FFFF/FFFF/FF/FFFF", true),
+    (b"/1/1/1/A1FB", b"/1/1/1/A1FB", true),
+    (b"/1/1/1/A1FB", b"//*/1/1/1/A1FB", true),
+    (b"/1/1/1/A1FB", b"/FFFF/FFFF/1/A1FB", true),
+    (b"/1/1/1/A1FB", b"//*/FFFF/FFFF/1/A1FB", true),
+    (b"/1/1/1/A1FB", b"/FFFF/FFFF/FF/FFFF", true),
+    (b"/1/1/1/A1FB", b"//*/FFFF/FFFF/FF/FFFF", true),
+    (b"//vcu.my_vin/AA/1/1/A1FB", b"//vcu.my_vin/AA/1/1/A1FB", true),
+    (b"//vcu.my_vin/AA/1/1/A1FB", b"//*/AA/1/1/A1FB", true),
+    (b"/AA/1/1/A1FB", b"//mcu1/AA/1/1/A1FB", false),
+    (b"//vcu.my_vin/AA/1/1/A1FB", b"//mcu1/AA/1/1/A1FB", false),
+    (b"//vcu/B1A5/1/1/A1FB", b"//vc/FFFF/FFFF/FF/FFFF", false),
+    (b"/B1A5/1/1/A1FB", b"//*/25B1/1/FF/FFFF", false),
+    (b"/B1A5/1/1/A1FB", b"//*/FFFF/FFFF/2/FFFF", false),
+    (b"/B1A5/1/1/A1FB", b"//*/FFFF/FFFF/FF/ABCD", false),
+    (b"/B1A5/1/1/A1FB", b"/25B1/1/1/A1FB", false),
+    (b"/B1A5/1/1/A1FB", b"/B1A5/2/1/A1FB", false),
+    (b"/B1A5/1/1/A1FB", b"/B1A5/40/1/A1FB", false),
+    (b"/B1A5/1/1/A1FB", b"/B1A5/1/4/A1FB", false),
+    (b"/B1A5/1/1/A1FB", b"/B1A5/1/1/90FB", false),
+];
+
+/// `gherkin_uuri_uri_serialization_valid_13_rows`: (authority, type, instance, major, resource, text).
+const URI_VALID: [(&[u8], u16, u16, u8, u16, &[u8]); 13] = [
+    (b"", 0x0001, 0x0001, 0x01, 0xA1FB, b"up:/1/1/1/A1FB"),
+    (b"192.168.5.10", 0x0001, 0x0001, 0x01, 0xA1FB, b"up://192.168.5.10/1/1/1/A1FB"),
+    (b"[2001::7]", 0x0001, 0x0001, 0x01, 0xA1FB, b"up://[2001::7]/1/1/1/A1FB"),
+    (b"my_vin", 0x0001, 0x1000, 0x02, 0x001A, b"up://my_vin/1/1000/2/1A"),
+    (b"*", 0x0101, 0x0001, 0xA0, 0xA1FB, b"up://*/101/1/A0/A1FB"),
+    (b"mcu1", 0xFFFF, 0x0001, 0x01, 0xA1FB, b"up://mcu1/FFFF/1/1/A1FB"),
+    (b"vcu.my_vin", 0x0101, 0x01A4, 0x01, 0x8000, b"up://vcu.my_vin/101/1A4/1/8000"),
+    (b"vcu.my_vin", 0x0101, 0xFFFF, 0x01, 0xA1FB, b"up://vcu.my_vin/101/FFFF/1/A1FB"),
+    (b"vcu.my_vin", 0xFFFF, 0xFFFF, 0x01, 0xA1FB, b"up://vcu.my_vin/FFFF/FFFF/1/A1FB"),
+    (b"vcu.my_vin", 0x0101, 0x0001, 0x00, 0xA1FB, b"up://vcu.my_vin/101/1/0/A1FB"),
+    (b"vcu.my_vin", 0x0101, 0x0001, 0xFF, 0xA1FB, b"up://vcu.my_vin/101/1/FF/A1FB"),
+    (b"vcu.my_vin", 0x0101, 0x0001, 0x01, 0x0000, b"up://vcu.my_vin/101/1/1/0"),
+    (b"vcu.my_vin", 0x0101, 0x0001, 0x01, 0xFFFF, b"up://vcu.my_vin/101/1/1/FFFF"),
+];
+
+/// `gherkin_uuri_uri_serialization_invalid_32_rows`.
+const URI_INVALID: [&[u8]; 32] = [
+    b"", b"  ", b"$$", b"up:", b"up:/", b"/", b"//", b"//vcu.my_vin", b"//vcu.my_vin//2A/1/A1FB",
+    b"//vcu.my-vin/ABCD//1/A1FB", b"//vcu.my_vin/101/2A//A1FB", b"up://vcu.my_vin/101/2A/1/",
+    b"//vcu.my-vin/10ABCD/1/A1FB", b"//vcu.my_vin/101/1/1/A/unexpected", b"xy://vcu.my_vin/101/1/1/A",
+    b"//vcu.my_vin/101/1/1/A?foo=bar", b"//vcu.my_vin/101/1/1/A#foo", b"//VCU.my-vin/101/1/1/A",
+    b"//vcu.my-vin:1516/101/1/1/A", b"//user:pwd@vcu.my-vin/101/1/1/A", b"//[2001:db87aa::8]/101/1/1/A",
+    b"//MY_VIN/101/1/1/A", b"//reg_based:1516/101/1/1/A", b"up://vcu.my-vin/1G1/1/1/A1FB",
+    b"/12345/2A/1/A1FB", b"up://vcu.my-vin/101/G/1/A1FB", b"/101/0/1/A1FB", b"/101/12345/1/A1FB",
+    b"up:/101/1/G/A1FB", b"//vcu.my-vin/101/1/123/A1FB", b"/101/1/1/G1FB", b"up://vcu.my-vin/101/1/1/12345",
+];
+
+/// Exact refusals: (text, reason) for `UUri::parse`.
+const URI_REFUSAL: [(&[u8], UUriError); 8] = [
+    (b"/1/1/001/0", UUriError::InvalidSyntax),
+    (b"/1/1/100/1", UUriError::InvalidSyntax),
+    (b"/101/0/1/A1FB", UUriError::ZeroInstanceId),
+    (b"//VCU/101/1/1/A", UUriError::InvalidAuthority),
+    (b"///101/1/1/A", UUriError::InvalidAuthority),
+    (b"xy://vcu/101/1/1/A", UUriError::InvalidSyntax),
+    (b"//vcu/101/1/1/A/", UUriError::InvalidSyntax),
+    (b"//vcu/101/0/1/A", UUriError::ZeroInstanceId),
+];
+
+/// Whether `[<prefix><inside>]` is a valid authority.
+fn bracketed(prefix: &[u8], inside: &[u8]) -> bool {
+    let mut text = [0u8; 48];
+    let bytes = b"[".iter().chain(prefix).chain(inside).chain(b"]");
+    let mut len = 0;
+    for (slot, byte) in text.iter_mut().zip(bytes) {
+        *slot = *byte;
+        len += 1;
+    }
+    AuthorityName::from_valid_bytes(&text[..len]).is_ok()
+}
+
+fn uri_smoke(check: &mut dyn FnMut(&'static str, bool)) {
+    let any = UUri::any();
+    for (text, pattern, expected) in URI_MATCH {
+        match (UUri::parse(text), UUri::parse(pattern)) {
+            (Ok(c), Ok(p)) => {
+                check("uri match", p.matches(&c) == expected);
+                check("uri checked_match", p.checked_match(&c) == Ok(expected));
+                check("uri any matches", any.matches(&c) && any.checked_match(&c) == Ok(true));
+            }
+            _ => check("uri match parse", false),
+        }
+    }
+    for (host, t, i, v, r, text) in URI_VALID {
+        let built = AuthorityName::from_valid_bytes(host)
+            .and_then(|a| UUri::try_from_fields(a, u64::from(t), u64::from(i), u64::from(v), u64::from(r)));
+        match built {
+            Ok(u) => {
+                let rendered = u.to_uri_text();
+                check("uri render", rendered.is_ok_and(|t| t.as_bytes() == text && t.as_str().as_bytes() == text));
+                check("uri render round trip", UUri::parse(text).as_ref() == Ok(&u));
+                check("uri fields", u.uentity_type_id() == t && u.uentity_instance_id() == i);
+                check("uri major resource", u.uentity_major_version() == v && u.resource_id() == r);
+                check("uri valid", u.is_valid() && u.validate() == Ok(()) && u.authority().as_bytes() == host);
+            }
+            Err(_) => check("uri build", false),
+        }
+        let checked = AuthorityName::from_valid_bytes(host)
+            .and_then(|a| UUri::new(a, EntityId::from_parts(t, i), v, r));
+        check("uri new", checked == UUri::parse(text) && checked.is_ok());
+        let from_str = core::str::from_utf8(text).is_ok_and(|text| text.parse() == checked);
+        check("uri from_str", from_str);
+    }
+    for text in URI_INVALID {
+        check("uri invalid", UUri::parse(text).is_err());
+    }
+    for (text, reason) in URI_REFUSAL {
+        check("uri exact refusal", UUri::parse(text).err() == Some(reason));
+    }
+    // authority_boundary_and_negative_capacity_rejection
+    let mut text = [b'a'; 143];
+    for (slot, byte) in text.iter_mut().zip(b"up://") {
+        *slot = *byte;
+    }
+    for (slot, byte) in text.iter_mut().skip(133).zip(b"/1/1/1/1A0") {
+        *slot = *byte;
+    }
+    match UUri::parse(&text) {
+        Ok(u) => {
+            check("uri 128 authority", u.authority().len() == MAX_AUTHORITY_LEN);
+            check("uri 128 render", u.to_uri_text().is_ok_and(|t| t.as_bytes() == text));
+        }
+        Err(_) => check("uri 128 parse", false),
+    }
+    let mut long = [b'a'; 144];
+    for (slot, byte) in long.iter_mut().zip(b"up://") {
+        *slot = *byte;
+    }
+    for (slot, byte) in long.iter_mut().skip(134).zip(b"/1/1/1/1A0") {
+        *slot = *byte;
+    }
+    check("uri 129 refused", UUri::parse(&long) == Err(UUriError::AuthorityTooLong));
+    let a129 = [b'a'; 129];
+    check("authority 129", AuthorityName::from_utf8_bytes(&a129) == Err(UUriError::AuthorityTooLong));
+    check("authority 129 valid", AuthorityName::from_valid_bytes(&a129) == Err(UUriError::AuthorityTooLong));
+    check(
+        "uuriref 129",
+        UUriRef::try_from_parts(&a129, EntityId::from_parts(1, 1), 1, 1).err() == Some(UUriError::AuthorityTooLong),
+    );
+    check("textbuf 160", UriTextBuf::from_bytes(&[b'a'; MAX_URI_TEXT_LEN]).is_ok());
+    check("textbuf 161", UriTextBuf::from_bytes(&[b'a'; 161]).err() == Some(UUriError::TextTooLong));
+    let bad = [0xC0u8, 0xAF];
+    check("authority utf8", AuthorityName::from_utf8_bytes(&bad) == Err(UUriError::InvalidUtf8));
+    check("textbuf utf8", UriTextBuf::from_bytes(&bad).err() == Some(UUriError::InvalidUtf8));
+    check(
+        "uuriref utf8",
+        UUriRef::try_from_parts(&bad, EntityId::from_parts(1, 1), 1, 1).err() == Some(UUriError::InvalidUtf8),
+    );
+    match UUri::parse(b"UP://a_b/0001/0001/01/000a") {
+        Ok(u) => {
+            let r = u.to_uri_ref();
+            check("uuriref bytes", r.authority_bytes() == b"a_b" && r.is_valid() && r.validate() == Ok(()));
+            check("uuriref owned", r.to_owned_uuri() == u && UUri::from(UUriRef::from(&u)) == u);
+            check("authority text", u.authority().as_str() == "a_b" && u.authority_bytes() == b"a_b");
+            check("underscore render", u.to_uri_text().is_ok_and(|t| t.as_str() == "up://a_b/1/1/1/A"));
+        }
+        Err(_) => check("underscore parse", false),
+    }
+    // ip_literals_ipv4_ipv6_ipvfuture
+    for (host, ipv4) in [(&b"0.0.0.0"[..], true), (b"255.255.255.255", true), (b"192.168.5.10", true),
+        (b"01.2.3.4", false), (b"256.0.0.1", false), (b"1.2.3", false), (b"1.2.3.4.5", false), (b"1.2.3.", false)] {
+        check("ipv4", bracketed(b"::", host) == ipv4);
+    }
+    for (host, ipv6) in [(&b"::"[..], true), (b"::1", true), (b"2001::7", true), (b"2001:db8::192.0.2.1", true),
+        (b"1:2:3:4:5:6:192.0.2.1", true), (b"1:2:3:4:5:6:7:8", true), (b"1:2:3:4:5:6:7::8", false),
+        (b"1:2:3:4:5:6:7:8:9", false), (b":::", false), (b"1::2::3", false), (b"192.0.2.1::1", false),
+        (b"2001:db87aa::8", false)] {
+        check("ipv6", bracketed(b"", host) == ipv6);
+    }
+    for (host, future) in [(&b"v1.a"[..], true), (b"V1A.host:80!$&'()*+,;=", true), (b"v.a", false),
+        (b"v1.", false), (b"x1.a", false), (b"v1.a/b", false)] {
+        check("ipvfuture", bracketed(b"", host) == future);
+    }
+    check("ipvfuture uri", UUri::parse(b"up://[v1.a_B:1]/1/1/1/1").is_ok());
+    check("ipv4-mapped uri", UUri::parse(b"up://[::ffff:192.168.0.1]/1/1/1/1").is_ok());
+    check("ipv6 too many", UUri::parse(b"up://[1:2:3:4:5:6:7::8]/1/1/1/1").is_err());
+    for byte in 0..=u8::MAX {
+        let host = byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-._~".contains(&byte);
+        check("host char", AuthorityName::from_valid_bytes(&[byte]).is_ok() == (host || byte == b'*'));
+    }
+    // predicates_roles_wildcards_and_regression_m05_m08_m09
+    check("any valid", any.is_valid() && any.is_wildcard() && !any.is_concrete());
+    check("any wildcards", any.has_wildcard_authority() && any.has_wildcard_entity_type()
+        && any.has_wildcard_entity_instance() && any.has_wildcard_version() && any.has_wildcard_resource_id());
+    check("any roles", !any.is_rpc_method() && !any.is_rpc_response() && !any.is_event()
+        && !any.is_notification_destination());
+    let zero = UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(1, 0), 1, 0);
+    check("zero instance invalid", !zero.is_valid());
+    match UUri::parse(b"/1/1/1/0") {
+        Ok(reply) => {
+            check("reply", reply.is_concrete() && reply.is_rpc_response() && reply.is_notification_destination());
+            check("reply not method", !reply.is_rpc_method() && !reply.is_event());
+            check("checked zero", reply.checked_match(&zero) == Err(UUriError::ZeroInstanceId));
+        }
+        Err(_) => check("reply parse", false),
+    }
+    for (text, method, event) in [(&b"/1/1/1/7FFF"[..], true, false), (b"/1/1/1/8000", false, true),
+        (b"/1/1/1/FFFE", false, true)] {
+        match UUri::parse(text) {
+            Ok(u) => check("roles", u.is_rpc_method() == method && u.is_event() == event && !u.is_rpc_response()),
+            Err(_) => check("roles parse", false),
+        }
+    }
+    // equality_unnamed_authority_and_matches_against_checked_match
+    match (UUri::parse(b"//vcu.my_vin/AA/1/1/A1FB"), UUri::parse(b"UP://vcu.my_vin/00aa/0001/01/a1fb"),
+        UUri::parse(b"//vcu.my_vin2/AA/1/1/A1FB")) {
+        (Ok(a), Ok(b), Ok(c)) => {
+            check("eq spellings", a == b && a != c && a.authority() == b.authority());
+            check("entity", a.entity_id() == EntityId::from_parts(0xAA, 1) && !a.has_unnamed_authority());
+            for p in [&any, &a, &c, &zero] {
+                for q in [&any, &a, &c, &zero] {
+                    let expected = if p.is_valid() && q.is_valid() { Ok(p.matches(q)) } else { Err(UUriError::ZeroInstanceId) };
+                    check("checked vs raw", p.checked_match(q) == expected);
+                }
+            }
+        }
+        _ => check("eq parse", false),
+    }
+    check("zero matches itself", zero.matches(&zero) && any.matches(&zero));
+    // refusal_precedence_of_rendering_and_checked_match
+    let upper = AuthorityName::from_utf8_bytes(b"Vehicle").unwrap_or(AuthorityName::wildcard());
+    let bad_authority = UUri::from_packed_fields(upper.clone(), EntityId::from_parts(1, 1), 1, 1);
+    let both = UUri::from_packed_fields(upper, EntityId::from_parts(1, 0), 1, 1);
+    check("render invalid authority", bad_authority.to_uri_text().err() == Some(UUriError::InvalidAuthority));
+    check("render zero", zero.to_uri_text().err() == Some(UUriError::ZeroInstanceId));
+    check("render both", both.to_uri_text().err() == Some(UUriError::InvalidAuthority));
+    for (address, refusal) in [(&bad_authority, UUriError::InvalidAuthority), (&zero, UUriError::ZeroInstanceId),
+        (&both, UUriError::InvalidAuthority)] {
+        check("validate", address.validate() == Err(refusal) && address.to_uri_ref().validate() == Err(refusal));
+        let rebuilt = UUri::new(address.authority().clone(), address.entity_id(), 1, address.resource_id());
+        check("new refuses", rebuilt == Err(refusal));
+    }
+    check("checked pattern first", bad_authority.checked_match(&zero) == Err(UUriError::InvalidAuthority));
+    check("checked candidate", zero.checked_match(&bad_authority) == Err(UUriError::ZeroInstanceId));
+    check("checked authority first", any.checked_match(&both) == Err(UUriError::InvalidAuthority));
 }

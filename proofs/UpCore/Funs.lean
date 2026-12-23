@@ -94,7 +94,7 @@ def hex.HexError.Insts.CoreCmpEq : core.cmp.Eq hex.HexError := {
 }
 
 /-- [up_core::hex::digit]:
-    Source: 'crates/up-core/src/hex.rs', lines 58:0-69:1 -/
+    Source: 'crates/up-core/src/hex.rs', lines 74:0-85:1 -/
 def hex.digit (lower : Bool) (nibble : Std.U8) : Result Std.U8 := do
   if nibble < 10#u8
   then ok (nibble ||| 48#u8)
@@ -106,7 +106,7 @@ def hex.digit (lower : Bool) (nibble : Std.U8) : Result Std.U8 := do
          ok (core.num.U8.wrapping_add nibble i)
 
 /-- [up_core::hex::encode_nibble_lower]:
-    Source: 'crates/up-core/src/hex.rs', lines 86:0-92:1
+    Source: 'crates/up-core/src/hex.rs', lines 102:0-108:1
     Visibility: public -/
 def hex.encode_nibble_lower
   (nibble : Std.U8) : Result (core.result.Result Std.U8 hex.HexError) := do
@@ -116,7 +116,7 @@ def hex.encode_nibble_lower
        ok (core.result.Result.Ok i)
 
 /-- [up_core::hex::encode_nibble_upper]:
-    Source: 'crates/up-core/src/hex.rs', lines 109:0-115:1
+    Source: 'crates/up-core/src/hex.rs', lines 125:0-131:1
     Visibility: public -/
 def hex.encode_nibble_upper
   (nibble : Std.U8) : Result (core.result.Result Std.U8 hex.HexError) := do
@@ -126,7 +126,7 @@ def hex.encode_nibble_upper
        ok (core.result.Result.Ok i)
 
 /-- [up_core::hex::encode_byte_lower]:
-    Source: 'crates/up-core/src/hex.rs', lines 125:0-127:1
+    Source: 'crates/up-core/src/hex.rs', lines 141:0-143:1
     Visibility: public -/
 def hex.encode_byte_lower (byte : Std.U8) : Result (Array Std.U8 2#usize) := do
   let i ← byte >>> 4#i32
@@ -136,7 +136,7 @@ def hex.encode_byte_lower (byte : Std.U8) : Result (Array Std.U8 2#usize) := do
   ok (Array.make 2#usize [ i1, i3 ])
 
 /-- [up_core::hex::encode_byte_upper]:
-    Source: 'crates/up-core/src/hex.rs', lines 137:0-139:1
+    Source: 'crates/up-core/src/hex.rs', lines 153:0-155:1
     Visibility: public -/
 def hex.encode_byte_upper (byte : Std.U8) : Result (Array Std.U8 2#usize) := do
   let i ← byte >>> 4#i32
@@ -146,7 +146,7 @@ def hex.encode_byte_upper (byte : Std.U8) : Result (Array Std.U8 2#usize) := do
   ok (Array.make 2#usize [ i1, i3 ])
 
 /-- [up_core::hex::decode_nibble]:
-    Source: 'crates/up-core/src/hex.rs', lines 158:0-166:1
+    Source: 'crates/up-core/src/hex.rs', lines 174:0-182:1
     Visibility: public -/
 def hex.decode_nibble
   (byte : Std.U8) : Result (core.result.Result Std.U8 hex.HexError) := do
@@ -214,7 +214,7 @@ def hex.decode_nibble
       else ok (core.result.Result.Err hex.HexError.InvalidDigit)
 
 /-- [up_core::hex::decode_byte]:
-    Source: 'crates/up-core/src/hex.rs', lines 183:0-189:1
+    Source: 'crates/up-core/src/hex.rs', lines 199:0-205:1
     Visibility: public -/
 def hex.decode_byte
   (pair : Array Std.U8 2#usize) :
@@ -237,7 +237,7 @@ def hex.decode_byte
     ok (core.result.Result.Err hex.HexError.InvalidDigit)
 
 /-- [up_core::hex::encode_lower_into]: loop body 0:
-    Source: 'crates/up-core/src/hex.rs', lines 220:4-231:5
+    Source: 'crates/up-core/src/hex.rs', lines 236:4-247:5
     Visibility: public -/
 @[rust_loop_body]
 def hex.encode_lower_into_loop.body
@@ -273,7 +273,7 @@ def hex.encode_lower_into_loop.body
     ok (cont (index1, out2))
 
 /-- [up_core::hex::encode_lower_into]: loop 0:
-    Source: 'crates/up-core/src/hex.rs', lines 220:4-231:5
+    Source: 'crates/up-core/src/hex.rs', lines 236:4-247:5
     Visibility: public -/
 @[rust_loop]
 def hex.encode_lower_into_loop
@@ -285,7 +285,7 @@ def hex.encode_lower_into_loop
     (index, out)
 
 /-- [up_core::hex::encode_lower_into]:
-    Source: 'crates/up-core/src/hex.rs', lines 215:0-234:1
+    Source: 'crates/up-core/src/hex.rs', lines 231:0-250:1
     Visibility: public -/
 def hex.encode_lower_into
   (bytes : Slice Std.U8) (out : Slice Std.U8) :
@@ -304,7 +304,7 @@ def hex.encode_lower_into
     ok (core.result.Result.Ok i5, out1)
 
 /-- [up_core::hex::pair_at]:
-    Source: 'crates/up-core/src/hex.rs', lines 306:0-319:1 -/
+    Source: 'crates/up-core/src/hex.rs', lines 322:0-335:1 -/
 def hex.pair_at (text : Slice Std.U8) (pair : Std.Usize) : Result Std.U8 := do
   let offset ← lift (core.num.Usize.wrapping_add pair pair)
   let o ←
@@ -332,7 +332,7 @@ def hex.pair_at (text : Slice Std.U8) (pair : Std.Usize) : Result Std.U8 := do
       | core.result.Result.Err _ => ok 0#u8
 
 /-- [up_core::hex::decode_pairs]: loop body 0:
-    Source: 'crates/up-core/src/hex.rs', lines 294:4-301:5 -/
+    Source: 'crates/up-core/src/hex.rs', lines 310:4-317:5 -/
 @[rust_loop_body]
 def hex.decode_pairs_loop.body
   (text : Slice Std.U8) (count : Std.Usize) (out : Slice Std.U8)
@@ -354,7 +354,7 @@ def hex.decode_pairs_loop.body
   else ok (done out)
 
 /-- [up_core::hex::decode_pairs]: loop 0:
-    Source: 'crates/up-core/src/hex.rs', lines 294:4-301:5 -/
+    Source: 'crates/up-core/src/hex.rs', lines 310:4-317:5 -/
 @[rust_loop]
 def hex.decode_pairs_loop
   (text : Slice Std.U8) (out : Slice Std.U8) (count : Std.Usize)
@@ -366,7 +366,7 @@ def hex.decode_pairs_loop
     (out, pair)
 
 /-- [up_core::hex::decode_pairs]:
-    Source: 'crates/up-core/src/hex.rs', lines 292:0-302:1 -/
+    Source: 'crates/up-core/src/hex.rs', lines 308:0-318:1 -/
 @[reducible]
 def hex.decode_pairs
   (text : Slice Std.U8) (out : Slice Std.U8) (count : Std.Usize) :
@@ -375,7 +375,7 @@ def hex.decode_pairs
   hex.decode_pairs_loop text out count 0#usize
 
 /-- [up_core::hex::check_digits]: loop body 0:
-    Source: 'crates/up-core/src/hex.rs', lines 280:4-288:1 -/
+    Source: 'crates/up-core/src/hex.rs', lines 296:4-304:1 -/
 @[rust_loop_body]
 def hex.check_digits_loop.body
   (text : Slice Std.U8) (index : Std.Usize) :
@@ -395,7 +395,7 @@ def hex.check_digits_loop.body
     | core.result.Result.Err error => ok (done (core.result.Result.Err error))
 
 /-- [up_core::hex::check_digits]: loop 0:
-    Source: 'crates/up-core/src/hex.rs', lines 280:4-288:1 -/
+    Source: 'crates/up-core/src/hex.rs', lines 296:4-304:1 -/
 @[rust_loop]
 def hex.check_digits_loop
   (index : Std.Usize) (text : Slice Std.U8) :
@@ -406,14 +406,14 @@ def hex.check_digits_loop
     index
 
 /-- [up_core::hex::check_digits]:
-    Source: 'crates/up-core/src/hex.rs', lines 278:0-288:1 -/
+    Source: 'crates/up-core/src/hex.rs', lines 294:0-304:1 -/
 @[reducible]
 def hex.check_digits
   (text : Slice Std.U8) : Result (core.result.Result Unit hex.HexError) := do
   hex.check_digits_loop 0#usize text
 
 /-- [up_core::hex::decode_into]:
-    Source: 'crates/up-core/src/hex.rs', lines 262:0-275:1
+    Source: 'crates/up-core/src/hex.rs', lines 278:0-291:1
     Visibility: public -/
 def hex.decode_into
   (text : Slice Std.U8) (out : Slice Std.U8) :
@@ -438,7 +438,7 @@ def hex.decode_into
       | core.result.Result.Err error => ok (core.result.Result.Err error, out)
 
 /-- [up_core::hex::decode_bounded]: loop body 0:
-    Source: 'crates/up-core/src/hex.rs', lines 329:4-340:1 -/
+    Source: 'crates/up-core/src/hex.rs', lines 345:4-356:1 -/
 @[rust_loop_body]
 def hex.decode_bounded_loop.body
   (text : Slice Std.U8) (index : Std.Usize) (number : Std.U64) :
@@ -462,7 +462,7 @@ def hex.decode_bounded_loop.body
     | core.result.Result.Err error => ok (done (core.result.Result.Err error))
 
 /-- [up_core::hex::decode_bounded]: loop 0:
-    Source: 'crates/up-core/src/hex.rs', lines 329:4-340:1 -/
+    Source: 'crates/up-core/src/hex.rs', lines 345:4-356:1 -/
 @[rust_loop]
 def hex.decode_bounded_loop
   (index : Std.Usize) (text : Slice Std.U8) (number : Std.U64) :
@@ -473,7 +473,7 @@ def hex.decode_bounded_loop
     (index, number)
 
 /-- [up_core::hex::decode_bounded]:
-    Source: 'crates/up-core/src/hex.rs', lines 323:0-340:1 -/
+    Source: 'crates/up-core/src/hex.rs', lines 339:0-356:1 -/
 def hex.decode_bounded
   (text : Slice Std.U8) (max_digits : Std.Usize) :
   Result (core.result.Result Std.U64 hex.HexError)
@@ -488,7 +488,7 @@ def hex.decode_bounded
     else hex.decode_bounded_loop 0#usize text 0#u64
 
 /-- [up_core::hex::decode_u16]:
-    Source: 'crates/up-core/src/hex.rs', lines 361:0-366:1
+    Source: 'crates/up-core/src/hex.rs', lines 377:0-382:1
     Visibility: public -/
 def hex.decode_u16
   (text : Slice Std.U8) :
@@ -502,7 +502,7 @@ def hex.decode_u16
   | core.result.Result.Err error => ok (core.result.Result.Err error)
 
 /-- [up_core::hex::decode_u32]:
-    Source: 'crates/up-core/src/hex.rs', lines 385:0-390:1
+    Source: 'crates/up-core/src/hex.rs', lines 401:0-406:1
     Visibility: public -/
 def hex.decode_u32
   (text : Slice Std.U8) :
@@ -516,7 +516,7 @@ def hex.decode_u32
   | core.result.Result.Err error => ok (core.result.Result.Err error)
 
 /-- [up_core::hex::encode_u16_short_upper]:
-    Source: 'crates/up-core/src/hex.rs', lines 405:0-419:1
+    Source: 'crates/up-core/src/hex.rs', lines 421:0-435:1
     Visibility: public -/
 def hex.encode_u16_short_upper
   (value : Std.U16) : Result ((Array Std.U8 4#usize) × Std.Usize) := do
@@ -780,14 +780,14 @@ def status.UStatusCode.Insts.CoreCmpEq : core.cmp.Eq status.UStatusCode := {
 }
 
 /-- [up_core::status::{impl core::clone::Clone for up_core::status::RefusalCode}::clone]:
-    Source: 'crates/up-core/src/status.rs', lines 270:15-270:20
+    Source: 'crates/up-core/src/status.rs', lines 324:15-324:20
     Visibility: public -/
 def status.RefusalCode.Insts.CoreCloneClone.clone
   (self : status.RefusalCode) : Result status.RefusalCode := do
   ok self
 
 /-- Trait implementation: [up_core::status::{impl core::clone::Clone for up_core::status::RefusalCode}]
-    Source: 'crates/up-core/src/status.rs', lines 270:15-270:20 -/
+    Source: 'crates/up-core/src/status.rs', lines 324:15-324:20 -/
 @[reducible]
 def status.RefusalCode.Insts.CoreCloneClone : core.clone.Clone
   status.RefusalCode := {
@@ -795,7 +795,7 @@ def status.RefusalCode.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::status::{impl core::marker::Copy for up_core::status::RefusalCode}]
-    Source: 'crates/up-core/src/status.rs', lines 270:9-270:13 -/
+    Source: 'crates/up-core/src/status.rs', lines 324:9-324:13 -/
 @[reducible]
 def status.RefusalCode.Insts.CoreMarkerCopy : core.marker.Copy
   status.RefusalCode := {
@@ -803,7 +803,7 @@ def status.RefusalCode.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::status::{up_core::status::RefusalCode}::from_code]:
-    Source: 'crates/up-core/src/status.rs', lines 279:4-285:5
+    Source: 'crates/up-core/src/status.rs', lines 333:4-339:5
     Visibility: public -/
 def status.RefusalCode.impl.from_code
   (code : status.UCode) : Result (Option status.RefusalCode) := do
@@ -813,14 +813,14 @@ def status.RefusalCode.impl.from_code
   else ok (some { refused_code := code })
 
 /-- [up_core::status::{up_core::status::RefusalCode}::code]:
-    Source: 'crates/up-core/src/status.rs', lines 289:4-291:5
+    Source: 'crates/up-core/src/status.rs', lines 343:4-345:5
     Visibility: public -/
 def status.RefusalCode.impl.code
   (self : status.RefusalCode) : Result status.UCode := do
   ok self.refused_code
 
 /-- [up_core::status::{impl core::cmp::PartialEq<up_core::status::RefusalCode> for up_core::status::RefusalCode}::eq]:
-    Source: 'crates/up-core/src/status.rs', lines 295:4-297:5
+    Source: 'crates/up-core/src/status.rs', lines 349:4-351:5
     Visibility: public -/
 def status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode.eq
   (self : status.RefusalCode) (other : status.RefusalCode) : Result Bool := do
@@ -828,7 +828,7 @@ def status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode.eq
     other.refused_code
 
 /-- Trait implementation: [up_core::status::{impl core::cmp::PartialEq<up_core::status::RefusalCode> for up_core::status::RefusalCode}]
-    Source: 'crates/up-core/src/status.rs', lines 294:0-298:1 -/
+    Source: 'crates/up-core/src/status.rs', lines 348:0-352:1 -/
 @[reducible]
 def status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode : core.cmp.PartialEq
   status.RefusalCode status.RefusalCode := {
@@ -836,35 +836,35 @@ def status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [up_core::status::{impl core::cmp::Eq for up_core::status::RefusalCode}]
-    Source: 'crates/up-core/src/status.rs', lines 300:0-300:26 -/
+    Source: 'crates/up-core/src/status.rs', lines 354:0-354:26 -/
 @[reducible]
 def status.RefusalCode.Insts.CoreCmpEq : core.cmp.Eq status.RefusalCode := {
   partialEqInst := status.RefusalCode.Insts.CoreCmpPartialEqRefusalCode
 }
 
 /-- [up_core::status::{impl core::clone::Clone for up_core::status::UStatus<'a>}::clone]:
-    Source: 'crates/up-core/src/status.rs', lines 326:15-326:20
+    Source: 'crates/up-core/src/status.rs', lines 380:15-380:20
     Visibility: public -/
 def status.UStatus.Insts.CoreCloneClone.clone
   (self : status.UStatus) : Result status.UStatus := do
   ok self
 
 /-- Trait implementation: [up_core::status::{impl core::clone::Clone for up_core::status::UStatus<'a>}]
-    Source: 'crates/up-core/src/status.rs', lines 326:15-326:20 -/
+    Source: 'crates/up-core/src/status.rs', lines 380:15-380:20 -/
 @[reducible]
 def status.UStatus.Insts.CoreCloneClone : core.clone.Clone status.UStatus := {
   clone := status.UStatus.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [up_core::status::{impl core::marker::Copy for up_core::status::UStatus<'a>}]
-    Source: 'crates/up-core/src/status.rs', lines 326:9-326:13 -/
+    Source: 'crates/up-core/src/status.rs', lines 380:9-380:13 -/
 @[reducible]
 def status.UStatus.Insts.CoreMarkerCopy : core.marker.Copy status.UStatus := {
   cloneInst := status.UStatus.Insts.CoreCloneClone
 }
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::from_code]:
-    Source: 'crates/up-core/src/status.rs', lines 343:4-349:5
+    Source: 'crates/up-core/src/status.rs', lines 397:4-403:5
     Visibility: public -/
 def status.UStatus.impl.from_code
   (code : status.UCode) : Result status.UStatus := do
@@ -873,13 +873,13 @@ def status.UStatus.impl.from_code
   ok { status_code := uc, developer_message := none, detail_payloads := s }
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::success]:
-    Source: 'crates/up-core/src/status.rs', lines 337:4-339:5
+    Source: 'crates/up-core/src/status.rs', lines 391:4-393:5
     Visibility: public -/
 def status.UStatus.impl.success : Result status.UStatus := do
   status.UStatus.impl.from_code status.UCode.Ok
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::with_message]:
-    Source: 'crates/up-core/src/status.rs', lines 353:4-359:5
+    Source: 'crates/up-core/src/status.rs', lines 407:4-413:5
     Visibility: public -/
 def status.UStatus.impl.with_message
   (code : status.UCode) (message : Str) : Result status.UStatus := do
@@ -893,7 +893,7 @@ def status.UStatus.impl.with_message
     }
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::from_raw]:
-    Source: 'crates/up-core/src/status.rs', lines 363:4-369:5
+    Source: 'crates/up-core/src/status.rs', lines 417:4-423:5
     Visibility: public -/
 def status.UStatus.impl.from_raw
   (raw : Std.I32) (message : Option Str) : Result status.UStatus := do
@@ -902,7 +902,7 @@ def status.UStatus.impl.from_raw
   ok { status_code := uc, developer_message := message, detail_payloads := s }
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::with_details]:
-    Source: 'crates/up-core/src/status.rs', lines 373:4-383:5
+    Source: 'crates/up-core/src/status.rs', lines 427:4-437:5
     Visibility: public -/
 def status.UStatus.impl.with_details
   (code : status.UStatusCode) (message : Option Str)
@@ -917,47 +917,47 @@ def status.UStatus.impl.with_details
     }
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::code]:
-    Source: 'crates/up-core/src/status.rs', lines 387:4-389:5
+    Source: 'crates/up-core/src/status.rs', lines 441:4-443:5
     Visibility: public -/
 def status.UStatus.impl.code
   (self : status.UStatus) : Result status.UStatusCode := do
   ok self.status_code
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::raw_code]:
-    Source: 'crates/up-core/src/status.rs', lines 393:4-395:5
+    Source: 'crates/up-core/src/status.rs', lines 447:4-449:5
     Visibility: public -/
 def status.UStatus.impl.raw_code (self : status.UStatus) : Result Std.I32 := do
   status.UStatusCode.impl.raw_code self.status_code
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::canonical_code]:
-    Source: 'crates/up-core/src/status.rs', lines 399:4-401:5
+    Source: 'crates/up-core/src/status.rs', lines 453:4-455:5
     Visibility: public -/
 def status.UStatus.impl.canonical_code
   (self : status.UStatus) : Result (Option status.UCode) := do
   status.UStatusCode.impl.canonical_code self.status_code
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::is_ok]:
-    Source: 'crates/up-core/src/status.rs', lines 405:4-407:5
+    Source: 'crates/up-core/src/status.rs', lines 459:4-461:5
     Visibility: public -/
 def status.UStatus.impl.is_ok (self : status.UStatus) : Result Bool := do
   status.UStatusCode.impl.is_ok self.status_code
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::message]:
-    Source: 'crates/up-core/src/status.rs', lines 411:4-413:5
+    Source: 'crates/up-core/src/status.rs', lines 465:4-467:5
     Visibility: public -/
 def status.UStatus.impl.message
   (self : status.UStatus) : Result (Option Str) := do
   ok self.developer_message
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::details]:
-    Source: 'crates/up-core/src/status.rs', lines 417:4-419:5
+    Source: 'crates/up-core/src/status.rs', lines 471:4-473:5
     Visibility: public -/
 def status.UStatus.impl.details
   (self : status.UStatus) : Result (Slice (Slice Std.U8)) := do
   ok self.detail_payloads
 
 /-- [up_core::status::{up_core::status::UStatus<'a>}::into_result]:
-    Source: 'crates/up-core/src/status.rs', lines 437:4-443:5
+    Source: 'crates/up-core/src/status.rs', lines 491:4-497:5
     Visibility: public -/
 def status.UStatus.impl.into_result
   (self : status.UStatus) :
@@ -968,8 +968,49 @@ def status.UStatus.impl.into_result
   then ok (core.result.Result.Ok ())
   else ok (core.result.Result.Err self)
 
+/-- [up_core::status::compare_pairs]: loop body 0:
+    Source: 'crates/up-core/src/status.rs', lines 555:4-563:1 -/
+@[rust_loop_body]
+def status.compare_pairs_loop.body
+  {T : Type _} (DetailEqInst : status.DetailEq T) (left : T) (right : T)
+  (len : Std.Usize) (index : Std.Usize) :
+  Result (ControlFlow Std.Usize Bool)
+  := do
+  if index < len
+  then
+    let b ← DetailEqInst.detail_pair_eq left right index
+    if b
+    then
+      let index1 ← lift (core.num.Usize.wrapping_add index 1#usize)
+      ok (cont index1)
+    else ok (done false)
+  else ok (done true)
+
+/-- [up_core::status::compare_pairs]: loop 0:
+    Source: 'crates/up-core/src/status.rs', lines 555:4-563:1 -/
+@[rust_loop]
+def status.compare_pairs_loop
+  {T : Type _} (DetailEqInst : status.DetailEq T) (left : T) (right : T)
+  (len : Std.Usize) (index : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun index1 => status.compare_pairs_loop.body DetailEqInst left right len
+      index1)
+    index
+
+/-- [up_core::status::compare_pairs]:
+    Source: 'crates/up-core/src/status.rs', lines 553:0-563:1 -/
+@[reducible]
+def status.compare_pairs
+  {T : Type _} (DetailEqInst : status.DetailEq T) (left : T) (right : T)
+  (len : Std.Usize) :
+  Result Bool
+  := do
+  status.compare_pairs_loop DetailEqInst left right len 0#usize
+
 /-- [up_core::status::bytes_eq]: loop body 0:
-    Source: 'crates/up-core/src/status.rs', lines 493:4-504:1 -/
+    Source: 'crates/up-core/src/status.rs', lines 571:4-582:1 -/
 @[rust_loop_body]
 def status.bytes_eq_loop.body
   (left : Slice Std.U8) (right : Slice Std.U8) (index : Std.Usize) :
@@ -994,7 +1035,7 @@ def status.bytes_eq_loop.body
         ok (cont index1)
 
 /-- [up_core::status::bytes_eq]: loop 0:
-    Source: 'crates/up-core/src/status.rs', lines 493:4-504:1 -/
+    Source: 'crates/up-core/src/status.rs', lines 571:4-582:1 -/
 @[rust_loop]
 def status.bytes_eq_loop
   (index : Std.Usize) (left : Slice Std.U8) (right : Slice Std.U8) :
@@ -1005,7 +1046,7 @@ def status.bytes_eq_loop
     index
 
 /-- [up_core::status::bytes_eq]:
-    Source: 'crates/up-core/src/status.rs', lines 488:0-504:1 -/
+    Source: 'crates/up-core/src/status.rs', lines 566:0-582:1 -/
 def status.bytes_eq
   (left : Slice Std.U8) (right : Slice Std.U8) : Result Bool := do
   let i := Slice.len left
@@ -1014,47 +1055,51 @@ def status.bytes_eq
   then ok false
   else status.bytes_eq_loop 0#usize left right
 
-/-- [up_core::status::details_eq_from]:
-    Source: 'crates/up-core/src/status.rs', lines 473:0-485:1 -/
-def status.details_eq_from
-  (left : Slice (Slice Std.U8)) (right : Slice (Slice Std.U8))
+/-- [up_core::status::{impl up_core::status::DetailEq for &'_0 [&'_1 [u8]]}::detail_pair_eq]:
+    Source: 'crates/up-core/src/status.rs', lines 545:4-550:5 -/
+def Shared0SliceShared1SliceU8.Insts.Up_coreStatusDetailEq.detail_pair_eq
+  (self : Slice (Slice Std.U8)) (other : Slice (Slice Std.U8))
   (index : Std.Usize) :
   Result Bool
   := do
   let o ←
     core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (Slice Std.U8))
-      left index
+      self index
+  let o1 ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (Slice Std.U8))
+      other index
   match o with
-  | none => ok true
-  | some item =>
-    let o1 ←
-      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (Slice
-        Std.U8)) right index
-    match o1 with
-    | none => ok false
-    | some other =>
-      let b ← status.bytes_eq item other
-      if b
-      then
-        let i ← lift (core.num.Usize.wrapping_add index 1#usize)
-        status.details_eq_from left right i
-      else ok false
-partial_fixpoint
+  | none => ok false
+  | some a => match o1 with
+              | none => ok false
+              | some b => status.bytes_eq a b
+
+/-- Trait implementation: [up_core::status::{impl up_core::status::DetailEq for &'_0 [&'_1 [u8]]}]
+    Source: 'crates/up-core/src/status.rs', lines 544:0-551:1 -/
+@[reducible]
+def Shared0SliceShared1SliceU8.Insts.Up_coreStatusDetailEq : status.DetailEq
+  (Slice (Slice Std.U8)) := {
+  detail_pair_eq :=
+    Shared0SliceShared1SliceU8.Insts.Up_coreStatusDetailEq.detail_pair_eq
+}
 
 /-- [up_core::status::details_eq]:
-    Source: 'crates/up-core/src/status.rs', lines 466:0-468:1 -/
+    Source: 'crates/up-core/src/status.rs', lines 531:0-536:1 -/
 def status.details_eq
   (left : Slice (Slice Std.U8)) (right : Slice (Slice Std.U8)) :
   Result Bool
   := do
   let i := Slice.len left
   let i1 := Slice.len right
-  if i = i1
-  then status.details_eq_from left right 0#usize
-  else ok false
+  if i != i1
+  then ok false
+  else
+    let i2 := Slice.len left
+    status.compare_pairs Shared0SliceShared1SliceU8.Insts.Up_coreStatusDetailEq
+      left right i2
 
 /-- [up_core::status::message_eq]:
-    Source: 'crates/up-core/src/status.rs', lines 457:0-463:1 -/
+    Source: 'crates/up-core/src/status.rs', lines 522:0-528:1 -/
 def status.message_eq
   (left : Option Str) (right : Option Str) : Result Bool := do
   match left with
@@ -1070,7 +1115,7 @@ def status.message_eq
       status.bytes_eq s s1
 
 /-- [up_core::status::{impl core::cmp::PartialEq<up_core::status::UStatus<'_0>> for up_core::status::UStatus<'_0>}::eq]:
-    Source: 'crates/up-core/src/status.rs', lines 447:4-451:5
+    Source: 'crates/up-core/src/status.rs', lines 512:4-516:5
     Visibility: public -/
 def status.UStatus.Insts.CoreCmpPartialEqUStatus.eq
   (self : status.UStatus) (other : status.UStatus) : Result Bool := do
@@ -1086,7 +1131,7 @@ def status.UStatus.Insts.CoreCmpPartialEqUStatus.eq
   else ok false
 
 /-- Trait implementation: [up_core::status::{impl core::cmp::PartialEq<up_core::status::UStatus<'_0>> for up_core::status::UStatus<'_0>}]
-    Source: 'crates/up-core/src/status.rs', lines 446:0-452:1 -/
+    Source: 'crates/up-core/src/status.rs', lines 511:0-517:1 -/
 @[reducible]
 def status.UStatus.Insts.CoreCmpPartialEqUStatus : core.cmp.PartialEq
   status.UStatus status.UStatus := {
@@ -1094,11 +1139,3061 @@ def status.UStatus.Insts.CoreCmpPartialEqUStatus : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [up_core::status::{impl core::cmp::Eq for up_core::status::UStatus<'_0>}]
-    Source: 'crates/up-core/src/status.rs', lines 454:0-454:26 -/
+    Source: 'crates/up-core/src/status.rs', lines 519:0-519:26 -/
 @[reducible]
 def status.UStatus.Insts.CoreCmpEq : core.cmp.Eq status.UStatus := {
   partialEqInst := status.UStatus.Insts.CoreCmpPartialEqUStatus
 }
+
+/-- [up_core::uri::authority::is_utf8_cont]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 9:0-11:1 -/
+def uri.authority.is_utf8_cont (byte : Std.U8) : Result Bool := do
+  let i ← lift (byte &&& 192#u8)
+  ok (i = 128#u8)
+
+/-- [up_core::uri::authority::is_valid_utf8_range]: loop body 0:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 18:4-95:1 -/
+@[rust_loop_body]
+def uri.authority.is_valid_utf8_range_loop.body
+  (bytes : Slice Std.U8) (stop : Std.Usize) (idx : Std.Usize) :
+  Result (ControlFlow Std.Usize Bool)
+  := do
+  if idx < stop
+  then
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) bytes
+        idx
+    match o with
+    | none => ok (done false)
+    | some x =>
+      let i ← lift (x &&& 128#u8)
+      if i = 0#u8
+      then
+        let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+        ok (cont idx1)
+      else
+        let i1 ← lift (x &&& 224#u8)
+        if i1 = 192#u8
+        then
+          let i2 ← lift (core.num.Usize.wrapping_sub stop idx)
+          if i2 < 2#usize
+          then ok (done false)
+          else
+            let i3 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+            let o1 ←
+              core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                Std.U8) bytes i3
+            match o1 with
+            | none => ok (done false)
+            | some x1 =>
+              let b ← uri.authority.is_utf8_cont x1
+              if b
+              then
+                let i4 ← lift (x &&& 31#u8)
+                let i5 ← lift (UScalar.cast .U32 i4)
+                let i6 ← lift (core.num.U32.wrapping_shl i5 6#u32)
+                let i7 ← lift (x1 &&& 63#u8)
+                let i8 ← lift (UScalar.cast .U32 i7)
+                let code_point ← lift (i6 ||| i8)
+                if code_point < 128#u32
+                then ok (done false)
+                else
+                  let idx1 ← lift (core.num.Usize.wrapping_add idx 2#usize)
+                  ok (cont idx1)
+              else ok (done false)
+        else
+          let i2 ← lift (x &&& 240#u8)
+          if i2 = 224#u8
+          then
+            let i3 ← lift (core.num.Usize.wrapping_sub stop idx)
+            if i3 < 3#usize
+            then ok (done false)
+            else
+              let i4 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+              let o1 ←
+                core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                  Std.U8) bytes i4
+              match o1 with
+              | none => ok (done false)
+              | some x1 =>
+                let i5 ← lift (core.num.Usize.wrapping_add idx 2#usize)
+                let o2 ←
+                  core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                    Std.U8) bytes i5
+                match o2 with
+                | none => ok (done false)
+                | some x2 =>
+                  let b ← uri.authority.is_utf8_cont x1
+                  if b
+                  then
+                    let b1 ← uri.authority.is_utf8_cont x2
+                    if b1
+                    then
+                      let i6 ← lift (x &&& 15#u8)
+                      let i7 ← lift (UScalar.cast .U32 i6)
+                      let i8 ← lift (core.num.U32.wrapping_shl i7 12#u32)
+                      let i9 ← lift (x1 &&& 63#u8)
+                      let i10 ← lift (UScalar.cast .U32 i9)
+                      let i11 ← lift (core.num.U32.wrapping_shl i10 6#u32)
+                      let i12 ← lift (i8 ||| i11)
+                      let i13 ← lift (x2 &&& 63#u8)
+                      let i14 ← lift (UScalar.cast .U32 i13)
+                      let code_point ← lift (i12 ||| i14)
+                      if code_point < 2048#u32
+                      then ok (done false)
+                      else
+                        let b2 ←
+                          if 55296#u32 <= code_point
+                          then
+                            if code_point <= 57343#u32
+                            then ok true
+                            else ok false
+                          else ok false
+                        if b2
+                        then ok (done false)
+                        else
+                          let idx1 ←
+                            lift (core.num.Usize.wrapping_add idx 3#usize)
+                          ok (cont idx1)
+                    else ok (done false)
+                  else ok (done false)
+          else
+            let i3 ← lift (x &&& 248#u8)
+            if i3 = 240#u8
+            then
+              let i4 ← lift (core.num.Usize.wrapping_sub stop idx)
+              if i4 < 4#usize
+              then ok (done false)
+              else
+                let i5 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+                let o1 ←
+                  core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                    Std.U8) bytes i5
+                match o1 with
+                | none => ok (done false)
+                | some x1 =>
+                  let i6 ← lift (core.num.Usize.wrapping_add idx 2#usize)
+                  let o2 ←
+                    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                      Std.U8) bytes i6
+                  match o2 with
+                  | none => ok (done false)
+                  | some x2 =>
+                    let i7 ← lift (core.num.Usize.wrapping_add idx 3#usize)
+                    let o3 ←
+                      core.slice.Slice.get
+                        (core.slice.index.SliceIndexUsizeSlice Std.U8) bytes i7
+                    match o3 with
+                    | none => ok (done false)
+                    | some x3 =>
+                      let b ← uri.authority.is_utf8_cont x1
+                      if b
+                      then
+                        let b1 ← uri.authority.is_utf8_cont x2
+                        if b1
+                        then
+                          let b2 ← uri.authority.is_utf8_cont x3
+                          if b2
+                          then
+                            let i8 ← lift (x &&& 7#u8)
+                            let i9 ← lift (UScalar.cast .U32 i8)
+                            let i10 ←
+                              lift (core.num.U32.wrapping_shl i9 18#u32)
+                            let i11 ← lift (x1 &&& 63#u8)
+                            let i12 ← lift (UScalar.cast .U32 i11)
+                            let i13 ←
+                              lift (core.num.U32.wrapping_shl i12 12#u32)
+                            let i14 ← lift (i10 ||| i13)
+                            let i15 ← lift (x2 &&& 63#u8)
+                            let i16 ← lift (UScalar.cast .U32 i15)
+                            let i17 ←
+                              lift (core.num.U32.wrapping_shl i16 6#u32)
+                            let i18 ← lift (i14 ||| i17)
+                            let i19 ← lift (x3 &&& 63#u8)
+                            let i20 ← lift (UScalar.cast .U32 i19)
+                            let code_point ← lift (i18 ||| i20)
+                            let b3 ←
+                              if 65536#u32 <= code_point
+                              then
+                                if code_point <= 1114111#u32
+                                then ok true
+                                else ok false
+                              else ok false
+                            if b3
+                            then
+                              let idx1 ←
+                                lift (core.num.Usize.wrapping_add idx 4#usize)
+                              ok (cont idx1)
+                            else ok (done false)
+                          else ok (done false)
+                        else ok (done false)
+                      else ok (done false)
+            else ok (done false)
+  else ok (done true)
+
+/-- [up_core::uri::authority::is_valid_utf8_range]: loop 0:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 18:4-95:1 -/
+@[rust_loop]
+def uri.authority.is_valid_utf8_range_loop
+  (bytes : Slice Std.U8) (stop : Std.Usize) (idx : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun idx1 => uri.authority.is_valid_utf8_range_loop.body bytes stop idx1)
+    idx
+
+/-- [up_core::uri::authority::is_valid_utf8_range]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 13:0-95:1 -/
+def uri.authority.is_valid_utf8_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  if start > stop
+  then ok false
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok false
+    else uri.authority.is_valid_utf8_range_loop bytes stop start
+
+/-- [up_core::uri::authority::is_valid_utf8]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 97:0-99:1 -/
+def uri.authority.is_valid_utf8 (bytes : Slice Std.U8) : Result Bool := do
+  let i := Slice.len bytes
+  uri.authority.is_valid_utf8_range bytes 0#usize i
+
+/-- [up_core::uri::write_byte]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 163:0-170:1 -/
+def uri.write_byte
+  {N : Std.Usize} (buf : Array Std.U8 N) (index : Std.Usize) (value : Std.U8) :
+  Result (Bool × (Array Std.U8 N))
+  := do
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut buf)
+  let (o, get_mut_back) ←
+    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice Std.U8) s
+      index
+  match o with
+  | none =>
+    let s1 := get_mut_back none
+    let buf1 := to_slice_mut_back s1
+    ok (false, buf1)
+  | some _ =>
+    let s1 := get_mut_back (some value)
+    let buf1 := to_slice_mut_back s1
+    ok (true, buf1)
+
+/-- [up_core::uri::byte_or]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 147:0-152:1 -/
+def uri.byte_or
+  (bytes : Slice Std.U8) (index : Std.Usize) (fallback : Std.U8) :
+  Result Std.U8
+  := do
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) bytes
+      index
+  match o with
+  | none => ok fallback
+  | some value => ok value
+
+/-- [up_core::uri::MAX_AUTHORITY_LEN]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 41:0-41:41
+    Visibility: public -/
+@[global_simps, irreducible] def uri.MAX_AUTHORITY_LEN : Std.Usize := 128#usize
+
+/-- [up_core::uri::authority::copy_authority_range]: loop body 0:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 116:4-123:5 -/
+@[rust_loop_body]
+def uri.authority.copy_authority_range_loop.body
+  (bytes : Slice Std.U8) (start : Std.Usize) (span_len : Std.Usize)
+  (buf : Array Std.U8 128#usize) (idx : Std.Usize) (copied : Bool) :
+  Result (ControlFlow ((Array Std.U8 128#usize) × Std.Usize × Bool) ((Array
+    Std.U8 128#usize) × Bool))
+  := do
+  if idx < span_len
+  then
+    if copied
+    then
+      let i ← lift (core.num.Usize.wrapping_add start idx)
+      let cur ← uri.byte_or bytes i 0#u8
+      let (wrote, buf1) ← uri.write_byte buf idx cur
+      let copied1 ← if wrote
+                      then ok copied
+                      else ok false
+      let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+      ok (cont (buf1, idx1, copied1))
+    else ok (done (buf, copied))
+  else ok (done (buf, copied))
+
+/-- [up_core::uri::authority::copy_authority_range]: loop 0:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 116:4-123:5 -/
+@[rust_loop]
+def uri.authority.copy_authority_range_loop
+  (bytes : Slice Std.U8) (start : Std.Usize) (span_len : Std.Usize)
+  (buf : Array Std.U8 128#usize) (idx : Std.Usize) (copied : Bool) :
+  Result ((Array Std.U8 128#usize) × Bool)
+  := do
+  loop
+    (fun (buf1, idx1, copied1) => uri.authority.copy_authority_range_loop.body
+      bytes start span_len buf1 idx1 copied1)
+    (buf, idx, copied)
+
+/-- [up_core::uri::authority::copy_authority_range]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 101:0-131:1 -/
+def uri.authority.copy_authority_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result (core.result.Result uri.AuthorityName uri.UUriError)
+  := do
+  if start > stop
+  then ok (core.result.Result.Err uri.UUriError.InvalidSyntax)
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok (core.result.Result.Err uri.UUriError.InvalidSyntax)
+    else
+      let span_len ← lift (core.num.Usize.wrapping_sub stop start)
+      if span_len > uri.MAX_AUTHORITY_LEN
+      then ok (core.result.Result.Err uri.UUriError.AuthorityTooLong)
+      else
+        let buf := Array.repeat 128#usize 0#u8
+        let (buf1, copied) ←
+          uri.authority.copy_authority_range_loop bytes start span_len buf
+            0#usize true
+        if copied
+        then
+          let i1 ← lift (UScalar.cast .U8 span_len)
+          ok (core.result.Result.Ok { octets := buf1, byte_len := i1 })
+        else ok (core.result.Result.Err uri.UUriError.AuthorityTooLong)
+
+/-- [up_core::uri::authority::{up_core::uri::AuthorityName}::empty]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 136:4-141:5
+    Visibility: public -/
+def uri.authority.AuthorityName.impl.empty : Result uri.AuthorityName := do
+  let a := Array.repeat 128#usize 0#u8
+  ok { octets := a, byte_len := 0#u8 }
+
+/-- [up_core::uri::WILDCARD_AUTHORITY_BYTE]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 48:0-48:45
+    Visibility: public -/
+@[global_simps, irreducible] def uri.WILDCARD_AUTHORITY_BYTE : Std.U8 := 42#u8
+
+/-- [up_core::uri::authority::{up_core::uri::AuthorityName}::wildcard]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 145:4-152:5
+    Visibility: public -/
+def uri.authority.AuthorityName.impl.wildcard : Result uri.AuthorityName := do
+  let buf := Array.repeat 128#usize 0#u8
+  let buf1 ← Array.update buf 0#usize uri.WILDCARD_AUTHORITY_BYTE
+  ok { octets := buf1, byte_len := 1#u8 }
+
+/-- [up_core::uri::authority::{up_core::uri::AuthorityName}::from_utf8_bytes]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 162:4-170:5
+    Visibility: public -/
+def uri.authority.AuthorityName.impl.from_utf8_bytes
+  (bytes : Slice Std.U8) :
+  Result (core.result.Result uri.AuthorityName uri.UUriError)
+  := do
+  let b ← uri.authority.is_valid_utf8 bytes
+  if b
+  then
+    let i := Slice.len bytes
+    if i > uri.MAX_AUTHORITY_LEN
+    then ok (core.result.Result.Err uri.UUriError.AuthorityTooLong)
+    else
+      let i1 := Slice.len bytes
+      uri.authority.copy_authority_range bytes 0#usize i1
+  else ok (core.result.Result.Err uri.UUriError.InvalidUtf8)
+
+/-- [up_core::uri::host::is_ascii_lower]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 12:0-14:1 -/
+def uri.host.is_ascii_lower (byte : Std.U8) : Result Bool := do
+  let i ← lift (core.num.U8.wrapping_sub byte 97#u8)
+  ok (i < 26#u8)
+
+/-- [up_core::uri::host::is_ascii_digit]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 8:0-10:1 -/
+def uri.host.is_ascii_digit (byte : Std.U8) : Result Bool := do
+  let i ← lift (core.num.U8.wrapping_sub byte 48#u8)
+  ok (i < 10#u8)
+
+/-- [up_core::uri::host::is_host_char]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 38:0-40:1 -/
+def uri.host.is_host_char (byte : Std.U8) : Result Bool := do
+  let b ← uri.host.is_ascii_lower byte
+  if b
+  then ok true
+  else
+    let b1 ← uri.host.is_ascii_digit byte
+    if b1
+    then ok true
+    else
+      match byte with
+      | 45#uscalar => ok true
+      | 46#uscalar => ok true
+      | 95#uscalar => ok true
+      | 126#uscalar => ok true
+      | _ => ok false
+
+/-- [up_core::uri::host::all_host_chars]: loop body 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 288:4-294:5 -/
+@[rust_loop_body]
+def uri.host.all_host_chars_loop.body
+  (bytes : Slice Std.U8) (stop : Std.Usize) (idx : Std.Usize) (valid : Bool) :
+  Result (ControlFlow (Std.Usize × Bool) Bool)
+  := do
+  if idx < stop
+  then
+    if valid
+    then
+      let cur ← uri.byte_or bytes idx 0#u8
+      let b ← uri.host.is_host_char cur
+      let valid1 ← if b
+                     then ok valid
+                     else ok false
+      let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+      ok (cont (idx1, valid1))
+    else ok (done valid)
+  else ok (done valid)
+
+/-- [up_core::uri::host::all_host_chars]: loop 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 288:4-294:5 -/
+@[rust_loop]
+def uri.host.all_host_chars_loop
+  (bytes : Slice Std.U8) (stop : Std.Usize) (idx : Std.Usize) (valid : Bool) :
+  Result Bool
+  := do
+  loop
+    (fun (idx1, valid1) => uri.host.all_host_chars_loop.body bytes stop idx1
+      valid1)
+    (idx, valid)
+
+/-- [up_core::uri::host::all_host_chars]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 285:0-296:1 -/
+@[reducible]
+def uri.host.all_host_chars
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  uri.host.all_host_chars_loop bytes stop start true
+
+/-- [up_core::uri::host::is_ascii_upper]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 16:0-18:1 -/
+def uri.host.is_ascii_upper (byte : Std.U8) : Result Bool := do
+  let i ← lift (core.num.U8.wrapping_sub byte 65#u8)
+  ok (i < 26#u8)
+
+/-- [up_core::uri::host::is_ipv_future_tail_char]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 42:0-49:1 -/
+def uri.host.is_ipv_future_tail_char (byte : Std.U8) : Result Bool := do
+  let b ← uri.host.is_host_char byte
+  if b
+  then ok true
+  else
+    let b1 ← uri.host.is_ascii_upper byte
+    if b1
+    then ok true
+    else
+      match byte with
+      | 33#uscalar => ok true
+      | 36#uscalar => ok true
+      | 38#uscalar => ok true
+      | 39#uscalar => ok true
+      | 40#uscalar => ok true
+      | 41#uscalar => ok true
+      | 42#uscalar => ok true
+      | 43#uscalar => ok true
+      | 44#uscalar => ok true
+      | 59#uscalar => ok true
+      | 61#uscalar => ok true
+      | 58#uscalar => ok true
+      | _ => ok false
+
+/-- [up_core::uri::host::all_ipv_future_tail]: loop body 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 245:4-251:5 -/
+@[rust_loop_body]
+def uri.host.all_ipv_future_tail_loop.body
+  (bytes : Slice Std.U8) (stop : Std.Usize) (idx : Std.Usize) (valid : Bool) :
+  Result (ControlFlow (Std.Usize × Bool) Bool)
+  := do
+  if idx < stop
+  then
+    if valid
+    then
+      let cur ← uri.byte_or bytes idx 0#u8
+      let b ← uri.host.is_ipv_future_tail_char cur
+      let valid1 ← if b
+                     then ok valid
+                     else ok false
+      let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+      ok (cont (idx1, valid1))
+    else ok (done valid)
+  else ok (done valid)
+
+/-- [up_core::uri::host::all_ipv_future_tail]: loop 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 245:4-251:5 -/
+@[rust_loop]
+def uri.host.all_ipv_future_tail_loop
+  (bytes : Slice Std.U8) (stop : Std.Usize) (idx : Std.Usize) (valid : Bool) :
+  Result Bool
+  := do
+  loop
+    (fun (idx1, valid1) => uri.host.all_ipv_future_tail_loop.body bytes stop
+      idx1 valid1)
+    (idx, valid)
+
+/-- [up_core::uri::host::all_ipv_future_tail]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 242:0-253:1 -/
+@[reducible]
+def uri.host.all_ipv_future_tail
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  uri.host.all_ipv_future_tail_loop bytes stop start true
+
+/-- [up_core::uri::host::is_hex_digit]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 21:0-23:1 -/
+def uri.host.is_hex_digit (byte : Std.U8) : Result Bool := do
+  let r ← hex.decode_nibble byte
+  core.result.Result.is_ok r
+
+/-- [up_core::uri::host::scan_hex_stop]: loop body 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 231:4-238:5 -/
+@[rust_loop_body]
+def uri.host.scan_hex_stop_loop.body
+  (bytes : Slice Std.U8) (stop : Std.Usize) (idx : Std.Usize) (scanning : Bool)
+  :
+  Result (ControlFlow (Std.Usize × Bool) Std.Usize)
+  := do
+  if idx < stop
+  then
+    if scanning
+    then
+      let cur ← uri.byte_or bytes idx 0#u8
+      let b ← uri.host.is_hex_digit cur
+      if b
+      then
+        let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+        ok (cont (idx1, scanning))
+      else ok (cont (idx, false))
+    else ok (done idx)
+  else ok (done idx)
+
+/-- [up_core::uri::host::scan_hex_stop]: loop 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 231:4-238:5 -/
+@[rust_loop]
+def uri.host.scan_hex_stop_loop
+  (bytes : Slice Std.U8) (stop : Std.Usize) (idx : Std.Usize) (scanning : Bool)
+  :
+  Result Std.Usize
+  := do
+  loop
+    (fun (idx1, scanning1) => uri.host.scan_hex_stop_loop.body bytes stop idx1
+      scanning1)
+    (idx, scanning)
+
+/-- [up_core::uri::host::scan_hex_stop]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 228:0-240:1 -/
+@[reducible]
+def uri.host.scan_hex_stop
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Std.Usize
+  := do
+  uri.host.scan_hex_stop_loop bytes stop start true
+
+/-- [up_core::uri::host::is_valid_ipv_future_range]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 255:0-283:1 -/
+def uri.host.is_valid_ipv_future_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  if start >= stop
+  then ok false
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok false
+    else
+      let o ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+          bytes start
+      match o with
+      | none => ok false
+      | some x =>
+        if x != 118#u8
+        then
+          if x != 86#u8
+          then ok false
+          else
+            let ver_start ← lift (core.num.Usize.wrapping_add start 1#usize)
+            let dot_pos ← uri.host.scan_hex_stop bytes ver_start stop
+            if dot_pos = ver_start
+            then ok false
+            else
+              if dot_pos >= stop
+              then ok false
+              else
+                let o1 ←
+                  core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                    Std.U8) bytes dot_pos
+                match o1 with
+                | none => ok false
+                | some x1 =>
+                  if x1 != 46#u8
+                  then ok false
+                  else
+                    let tail_start ←
+                      lift (core.num.Usize.wrapping_add dot_pos 1#usize)
+                    if tail_start >= stop
+                    then ok false
+                    else uri.host.all_ipv_future_tail bytes tail_start stop
+        else
+          let ver_start ← lift (core.num.Usize.wrapping_add start 1#usize)
+          let dot_pos ← uri.host.scan_hex_stop bytes ver_start stop
+          if dot_pos = ver_start
+          then ok false
+          else
+            if dot_pos >= stop
+            then ok false
+            else
+              let o1 ←
+                core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                  Std.U8) bytes dot_pos
+              match o1 with
+              | none => ok false
+              | some x1 =>
+                if x1 != 46#u8
+                then ok false
+                else
+                  let tail_start ←
+                    lift (core.num.Usize.wrapping_add dot_pos 1#usize)
+                  if tail_start >= stop
+                  then ok false
+                  else uri.host.all_ipv_future_tail bytes tail_start stop
+
+/-- [up_core::uri::host::find_double_colon]: loop body 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 187:4-202:1 -/
+@[rust_loop_body]
+def uri.host.find_double_colon_loop.body
+  (bytes : Slice Std.U8) (limit : Std.Usize) (idx : Std.Usize) :
+  Result (ControlFlow Std.Usize (Option Std.Usize))
+  := do
+  if idx < limit
+  then
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) bytes
+        idx
+    match o with
+    | none => ok (done none)
+    | some x =>
+      let i ← lift (core.num.Usize.wrapping_add idx 1#usize)
+      let o1 ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+          bytes i
+      match o1 with
+      | none => ok (done none)
+      | some x1 =>
+        if x = 58#u8
+        then
+          if x1 = 58#u8
+          then ok (done (some idx))
+          else
+            let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+            ok (cont idx1)
+        else
+          let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+          ok (cont idx1)
+  else ok (done none)
+
+/-- [up_core::uri::host::find_double_colon]: loop 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 187:4-202:1 -/
+@[rust_loop]
+def uri.host.find_double_colon_loop
+  (bytes : Slice Std.U8) (limit : Std.Usize) (idx : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  loop
+    (fun idx1 => uri.host.find_double_colon_loop.body bytes limit idx1)
+    idx
+
+/-- [up_core::uri::host::find_double_colon]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 181:0-202:1 -/
+def uri.host.find_double_colon
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  if start > stop
+  then ok none
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok none
+    else
+      let i1 ← lift (core.num.Usize.wrapping_sub stop start)
+      if i1 < 2#usize
+      then ok none
+      else
+        let limit ← lift (core.num.Usize.wrapping_sub stop 1#usize)
+        uri.host.find_double_colon_loop bytes limit start
+
+/-- [up_core::uri::host::all_hex_digits]: loop body 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 122:4-128:5 -/
+@[rust_loop_body]
+def uri.host.all_hex_digits_loop.body
+  (bytes : Slice Std.U8) (stop : Std.Usize) (idx : Std.Usize) (valid : Bool) :
+  Result (ControlFlow (Std.Usize × Bool) Bool)
+  := do
+  if idx < stop
+  then
+    if valid
+    then
+      let cur ← uri.byte_or bytes idx 0#u8
+      let b ← uri.host.is_hex_digit cur
+      let valid1 ← if b
+                     then ok valid
+                     else ok false
+      let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+      ok (cont (idx1, valid1))
+    else ok (done valid)
+  else ok (done valid)
+
+/-- [up_core::uri::host::all_hex_digits]: loop 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 122:4-128:5 -/
+@[rust_loop]
+def uri.host.all_hex_digits_loop
+  (bytes : Slice Std.U8) (stop : Std.Usize) (idx : Std.Usize) (valid : Bool) :
+  Result Bool
+  := do
+  loop
+    (fun (idx1, valid1) => uri.host.all_hex_digits_loop.body bytes stop idx1
+      valid1)
+    (idx, valid)
+
+/-- [up_core::uri::host::all_hex_digits]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 119:0-130:1 -/
+@[reducible]
+def uri.host.all_hex_digits
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  uri.host.all_hex_digits_loop bytes stop start true
+
+/-- [up_core::uri::host::is_valid_h16_range]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 132:0-141:1 -/
+def uri.host.is_valid_h16_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  if start >= stop
+  then ok false
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok false
+    else
+      let span_len ← lift (core.num.Usize.wrapping_sub stop start)
+      if span_len > 4#usize
+      then ok false
+      else uri.host.all_hex_digits bytes start stop
+
+/-- [up_core::uri::host::is_valid_ipv4_octet_range]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 51:0-93:1 -/
+def uri.host.is_valid_ipv4_octet_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  if start >= stop
+  then ok false
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok false
+    else
+      let span_len ← lift (core.num.Usize.wrapping_sub stop start)
+      if span_len > 3#usize
+      then ok false
+      else
+        let o ←
+          core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+            bytes start
+        match o with
+        | none => ok false
+        | some x =>
+          let b ← uri.host.is_ascii_digit x
+          if b
+          then
+            if span_len = 1#usize
+            then ok true
+            else
+              if x = 48#u8
+              then ok false
+              else
+                let i1 ← lift (core.num.Usize.wrapping_add start 1#usize)
+                let o1 ←
+                  core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                    Std.U8) bytes i1
+                match o1 with
+                | none => ok false
+                | some x1 =>
+                  let b1 ← uri.host.is_ascii_digit x1
+                  if b1
+                  then
+                    if span_len = 2#usize
+                    then ok true
+                    else
+                      let i2 ←
+                        lift (core.num.Usize.wrapping_add start 2#usize)
+                      let o2 ←
+                        core.slice.Slice.get
+                          (core.slice.index.SliceIndexUsizeSlice Std.U8) bytes
+                          i2
+                      match o2 with
+                      | none => ok false
+                      | some x2 =>
+                        let b2 ← uri.host.is_ascii_digit x2
+                        if b2
+                        then
+                          let i3 ← lift (core.num.U8.wrapping_sub x 48#u8)
+                          let i4 ← lift (UScalar.cast .U16 i3)
+                          let v0 ←
+                            lift (core.num.U16.wrapping_mul i4 100#u16)
+                          let i5 ← lift (core.num.U8.wrapping_sub x1 48#u8)
+                          let i6 ← lift (UScalar.cast .U16 i5)
+                          let v1 ← lift (core.num.U16.wrapping_mul i6 10#u16)
+                          let i7 ← lift (core.num.U8.wrapping_sub x2 48#u8)
+                          let v2 ← lift (UScalar.cast .U16 i7)
+                          let i8 ← lift (core.num.U16.wrapping_add v0 v1)
+                          let i9 ← lift (core.num.U16.wrapping_add i8 v2)
+                          ok (i9 < 256#u16)
+                        else ok false
+                  else ok false
+          else ok false
+
+/-- [up_core::uri::host::is_valid_ipv4_range]: loop body 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 102:4-117:1 -/
+@[rust_loop_body]
+def uri.host.is_valid_ipv4_range_loop.body
+  (bytes : Slice Std.U8) (stop : Std.Usize) (seg_start : Std.Usize)
+  (dots : Std.Usize) (idx : Std.Usize) :
+  Result (ControlFlow (Std.Usize × Std.Usize × Std.Usize) Bool)
+  := do
+  if idx < stop
+  then
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) bytes
+        idx
+    match o with
+    | none => ok (done false)
+    | some x =>
+      if x = 46#u8
+      then
+        if dots >= 3#usize
+        then ok (done false)
+        else
+          let b ← uri.host.is_valid_ipv4_octet_range bytes seg_start idx
+          if b
+          then
+            let dots1 ← lift (core.num.Usize.wrapping_add dots 1#usize)
+            let seg_start1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+            let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+            ok (cont (seg_start1, dots1, idx1))
+          else ok (done false)
+      else
+        let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+        ok (cont (seg_start, dots, idx1))
+  else
+    if dots = 3#usize
+    then
+      let b ← uri.host.is_valid_ipv4_octet_range bytes seg_start stop
+      ok (done b)
+    else ok (done false)
+
+/-- [up_core::uri::host::is_valid_ipv4_range]: loop 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 102:4-117:1 -/
+@[rust_loop]
+def uri.host.is_valid_ipv4_range_loop
+  (bytes : Slice Std.U8) (stop : Std.Usize) (seg_start : Std.Usize)
+  (dots : Std.Usize) (idx : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun (seg_start1, dots1, idx1) => uri.host.is_valid_ipv4_range_loop.body
+      bytes stop seg_start1 dots1 idx1)
+    (seg_start, dots, idx)
+
+/-- [up_core::uri::host::is_valid_ipv4_range]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 95:0-117:1 -/
+def uri.host.is_valid_ipv4_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  if start > stop
+  then ok false
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok false
+    else uri.host.is_valid_ipv4_range_loop bytes stop start 0#usize start
+
+/-- [up_core::uri::host::count_ipv6_groups_range]: loop body 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 158:4-179:1 -/
+@[rust_loop_body]
+def uri.host.count_ipv6_groups_range_loop.body
+  (bytes : Slice Std.U8) (stop : Std.Usize) (allow_v4 : Bool)
+  (seg_start : Std.Usize) (count : Std.Usize) (idx : Std.Usize) :
+  Result (ControlFlow (Std.Usize × Std.Usize × Std.Usize) (Option Std.Usize))
+  := do
+  if idx < stop
+  then
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) bytes
+        idx
+    match o with
+    | none => ok (done none)
+    | some x =>
+      if x = 58#u8
+      then
+        let b ← uri.host.is_valid_h16_range bytes seg_start idx
+        if b
+        then
+          let count1 ← lift (core.num.Usize.wrapping_add count 1#usize)
+          let seg_start1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+          let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+          ok (cont (seg_start1, count1, idx1))
+        else ok (done none)
+      else
+        let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+        ok (cont (seg_start, count, idx1))
+  else
+    let b ← uri.host.is_valid_h16_range bytes seg_start stop
+    if b
+    then
+      let i ← lift (core.num.Usize.wrapping_add count 1#usize)
+      ok (done (some i))
+    else
+      if allow_v4
+      then
+        let b1 ← uri.host.is_valid_ipv4_range bytes seg_start stop
+        if b1
+        then
+          let i ← lift (core.num.Usize.wrapping_add count 2#usize)
+          ok (done (some i))
+        else ok (done none)
+      else ok (done none)
+
+/-- [up_core::uri::host::count_ipv6_groups_range]: loop 0:
+    Source: 'crates/up-core/src/uri/host.rs', lines 158:4-179:1 -/
+@[rust_loop]
+def uri.host.count_ipv6_groups_range_loop
+  (bytes : Slice Std.U8) (stop : Std.Usize) (allow_v4 : Bool)
+  (seg_start : Std.Usize) (count : Std.Usize) (idx : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  loop
+    (fun (seg_start1, count1, idx1) =>
+      uri.host.count_ipv6_groups_range_loop.body bytes stop allow_v4 seg_start1
+      count1 idx1)
+    (seg_start, count, idx)
+
+/-- [up_core::uri::host::count_ipv6_groups_range]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 143:0-179:1 -/
+def uri.host.count_ipv6_groups_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize)
+  (allow_v4 : Bool) :
+  Result (Option Std.Usize)
+  := do
+  if start > stop
+  then ok none
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok none
+    else
+      if start = stop
+      then ok (some 0#usize)
+      else
+        uri.host.count_ipv6_groups_range_loop bytes stop allow_v4 start 0#usize
+          start
+
+/-- [up_core::uri::host::is_valid_ipv6_range]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 204:0-226:1 -/
+def uri.host.is_valid_ipv6_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  if start > stop
+  then ok false
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok false
+    else
+      let o ← uri.host.find_double_colon bytes start stop
+      match o with
+      | none =>
+        let o1 ← uri.host.count_ipv6_groups_range bytes start stop true
+        match o1 with
+        | none => ok false
+        | some i1 => match i1.val with
+                     | 8 => ok true
+                     | _ => ok false
+      | some pos =>
+        let right_start ← lift (core.num.Usize.wrapping_add pos 2#usize)
+        let o1 ← uri.host.find_double_colon bytes right_start stop
+        match o1 with
+        | none =>
+          let o2 ← uri.host.count_ipv6_groups_range bytes start pos false
+          match o2 with
+          | none => ok false
+          | some v =>
+            let o3 ←
+              uri.host.count_ipv6_groups_range bytes right_start stop true
+            match o3 with
+            | none => ok false
+            | some v1 =>
+              if v < 8#usize
+              then
+                let i1 ← lift (core.num.Usize.wrapping_sub 8#usize v)
+                ok (v1 < i1)
+              else ok false
+        | some _ => ok false
+
+/-- [up_core::uri::host::is_valid_host_range]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 298:0-324:1 -/
+def uri.host.is_valid_host_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  if start >= stop
+  then ok false
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok false
+    else
+      let span_len ← lift (core.num.Usize.wrapping_sub stop start)
+      let o ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+          bytes start
+      match o with
+      | none => ok false
+      | some x =>
+        let i1 ← lift (core.num.Usize.wrapping_sub stop 1#usize)
+        let o1 ←
+          core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+            bytes i1
+        match o1 with
+        | none => ok false
+        | some x1 =>
+          if x = 91#u8
+          then
+            if x1 = 93#u8
+            then
+              let inner_start ←
+                lift (core.num.Usize.wrapping_add start 1#usize)
+              let inner_stop ←
+                lift (core.num.Usize.wrapping_sub stop 1#usize)
+              if inner_start > inner_stop
+              then ok false
+              else
+                let b ←
+                  uri.host.is_valid_ipv6_range bytes inner_start inner_stop
+                if b
+                then ok true
+                else
+                  uri.host.is_valid_ipv_future_range bytes inner_start
+                    inner_stop
+            else
+              if span_len = 1#usize
+              then
+                if x = uri.WILDCARD_AUTHORITY_BYTE
+                then ok true
+                else uri.host.all_host_chars bytes start stop
+              else uri.host.all_host_chars bytes start stop
+          else
+            if span_len = 1#usize
+            then
+              if x = uri.WILDCARD_AUTHORITY_BYTE
+              then ok true
+              else uri.host.all_host_chars bytes start stop
+            else uri.host.all_host_chars bytes start stop
+
+/-- [up_core::uri::host::is_valid_host]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 326:0-328:1 -/
+def uri.host.is_valid_host (bytes : Slice Std.U8) : Result Bool := do
+  let i := Slice.len bytes
+  uri.host.is_valid_host_range bytes 0#usize i
+
+/-- [up_core::uri::authority::{up_core::uri::AuthorityName}::from_valid_bytes]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 188:4-199:5
+    Visibility: public -/
+def uri.authority.AuthorityName.impl.from_valid_bytes
+  (bytes : Slice Std.U8) :
+  Result (core.result.Result uri.AuthorityName uri.UUriError)
+  := do
+  let b ← uri.authority.is_valid_utf8 bytes
+  if b
+  then
+    let i := Slice.len bytes
+    if i > uri.MAX_AUTHORITY_LEN
+    then ok (core.result.Result.Err uri.UUriError.AuthorityTooLong)
+    else
+      let b1 ← core.slice.Slice.is_empty bytes
+      if b1
+      then
+        let i1 := Slice.len bytes
+        uri.authority.copy_authority_range bytes 0#usize i1
+      else
+        let b2 ← uri.host.is_valid_host bytes
+        if b2
+        then
+          let i1 := Slice.len bytes
+          uri.authority.copy_authority_range bytes 0#usize i1
+        else ok (core.result.Result.Err uri.UUriError.InvalidAuthority)
+  else ok (core.result.Result.Err uri.UUriError.InvalidUtf8)
+
+/-- [up_core::uri::authority::{up_core::uri::AuthorityName}::len]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 203:4-205:5
+    Visibility: public -/
+def uri.authority.AuthorityName.impl.len
+  (self : uri.AuthorityName) : Result Std.Usize := do
+  ok (UScalar.cast .Usize self.byte_len)
+
+/-- [up_core::uri::authority::{up_core::uri::AuthorityName}::is_empty]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 209:4-211:5
+    Visibility: public -/
+def uri.authority.AuthorityName.impl.is_empty
+  (self : uri.AuthorityName) : Result Bool := do
+  ok (self.byte_len = 0#u8)
+
+/-- [up_core::uri::array_byte_or]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 155:0-160:1 -/
+def uri.array_byte_or
+  {N : Std.Usize} (buf : Array Std.U8 N) (index : Std.Usize)
+  (fallback : Std.U8) :
+  Result Std.U8
+  := do
+  let s ← lift (Array.to_slice buf)
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) s index
+  match o with
+  | none => ok fallback
+  | some value => ok value
+
+/-- [up_core::uri::authority::{up_core::uri::AuthorityName}::is_wildcard]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 215:4-217:5
+    Visibility: public -/
+def uri.authority.AuthorityName.impl.is_wildcard
+  (self : uri.AuthorityName) : Result Bool := do
+  if self.byte_len = 1#u8
+  then
+    let i ← uri.array_byte_or self.octets 0#usize 0#u8
+    ok (i = uri.WILDCARD_AUTHORITY_BYTE)
+  else ok false
+
+/-- [up_core::uri::authority::{up_core::uri::AuthorityName}::as_bytes]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 228:4-234:5
+    Visibility: public -/
+def uri.authority.AuthorityName.impl.as_bytes
+  (self : uri.AuthorityName) : Result (Slice Std.U8) := do
+  let s ← lift (Array.to_slice self.octets)
+  let i ← lift (UScalar.cast .Usize self.byte_len)
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8)
+      s { «end» := i }
+  match o with
+  | none => ok (Array.to_slice (Std.Array.empty Std.U8))
+  | some bytes => ok bytes
+
+/-- [up_core::uri::authority::{up_core::uri::AuthorityName}::as_str]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 250:4-256:5
+    Visibility: public -/
+def uri.authority.AuthorityName.impl.as_str
+  (self : uri.AuthorityName) : Result Str := do
+  let s ← uri.authority.AuthorityName.impl.as_bytes self
+  let r ← core.str.converts.from_utf8 s
+  match r with
+  | core.result.Result.Ok text => ok text
+  | core.result.Result.Err _ => ok (toStr "")
+
+/-- [up_core::uri::authority::{up_core::uri::AuthorityName}::is_valid]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 261:4-267:5
+    Visibility: public -/
+def uri.authority.AuthorityName.impl.is_valid
+  (self : uri.AuthorityName) : Result Bool := do
+  let declared_len ← lift (UScalar.cast .Usize self.byte_len)
+  if declared_len > uri.MAX_AUTHORITY_LEN
+  then ok false
+  else
+    if declared_len = 0#usize
+    then ok true
+    else
+      let s ← lift (Array.to_slice self.octets)
+      uri.host.is_valid_host_range s 0#usize declared_len
+
+/-- [up_core::uri::authority::{impl core::str::traits::FromStr<up_core::uri::UUriError> for up_core::uri::AuthorityName}::from_str]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 274:4-276:5
+    Visibility: public -/
+def uri.AuthorityName.Insts.CoreStrTraitsFromStrUUriError.from_str
+  (text : Str) :
+  Result (core.result.Result uri.AuthorityName uri.UUriError)
+  := do
+  let s ← core.str.Str.impl.as_bytes text
+  uri.authority.AuthorityName.impl.from_valid_bytes s
+
+/-- Trait implementation: [up_core::uri::authority::{impl core::str::traits::FromStr<up_core::uri::UUriError> for up_core::uri::AuthorityName}]
+    Source: 'crates/up-core/src/uri/authority.rs', lines 270:0-277:1 -/
+@[reducible]
+def uri.AuthorityName.Insts.CoreStrTraitsFromStrUUriError :
+  core.str.traits.FromStr uri.AuthorityName uri.UUriError := {
+  from_str := uri.AuthorityName.Insts.CoreStrTraitsFromStrUUriError.from_str
+}
+
+/-- [up_core::uri::authority::{impl core::cmp::PartialEq<up_core::uri::AuthorityName> for up_core::uri::AuthorityName}::eq]: loop body 0:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 288:8-295:5
+    Visibility: public -/
+@[rust_loop_body]
+def uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName.eq_loop.body
+  (a : Array Std.U8 128#usize) (a1 : Array Std.U8 128#usize) (len : Std.Usize)
+  (idx : Std.Usize) :
+  Result (ControlFlow Std.Usize Bool)
+  := do
+  if idx < len
+  then
+    let i ← uri.array_byte_or a idx 0#u8
+    let i1 ← uri.array_byte_or a1 idx 0#u8
+    if i != i1
+    then ok (done false)
+    else
+      let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+      ok (cont idx1)
+  else ok (done true)
+
+/-- [up_core::uri::authority::{impl core::cmp::PartialEq<up_core::uri::AuthorityName> for up_core::uri::AuthorityName}::eq]: loop 0:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 288:8-295:5
+    Visibility: public -/
+@[rust_loop]
+def uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName.eq_loop
+  (a : Array Std.U8 128#usize) (a1 : Array Std.U8 128#usize) (len : Std.Usize)
+  (idx : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun idx1 =>
+      uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName.eq_loop.body a a1
+      len idx1)
+    idx
+
+/-- [up_core::uri::authority::{impl core::cmp::PartialEq<up_core::uri::AuthorityName> for up_core::uri::AuthorityName}::eq]:
+    Source: 'crates/up-core/src/uri/authority.rs', lines 282:4-295:5
+    Visibility: public -/
+def uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName.eq
+  (self : uri.AuthorityName) (other : uri.AuthorityName) : Result Bool := do
+  if self.byte_len != other.byte_len
+  then ok false
+  else
+    let len ← lift (UScalar.cast .Usize self.byte_len)
+    uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName.eq_loop self.octets
+      other.octets len 0#usize
+
+/-- Trait implementation: [up_core::uri::authority::{impl core::cmp::PartialEq<up_core::uri::AuthorityName> for up_core::uri::AuthorityName}]
+    Source: 'crates/up-core/src/uri/authority.rs', lines 281:0-296:1 -/
+@[reducible]
+def uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName : core.cmp.PartialEq
+  uri.AuthorityName uri.AuthorityName := {
+  eq := uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName.eq
+}
+
+/-- Trait implementation: [up_core::uri::authority::{impl core::cmp::Eq for up_core::uri::AuthorityName}]
+    Source: 'crates/up-core/src/uri/authority.rs', lines 298:0-298:28 -/
+@[reducible]
+def uri.AuthorityName.Insts.CoreCmpEq : core.cmp.Eq uri.AuthorityName := {
+  partialEqInst := uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName
+}
+
+/-- [up_core::uri::WILDCARD_RESOURCE_ID]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 60:0-60:45
+    Visibility: public -/
+@[global_simps, irreducible]
+def uri.WILDCARD_RESOURCE_ID : Std.U16 := 65535#u16
+
+/-- [up_core::uri::{up_core::uri::UUri}::has_wildcard_resource_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 567:4-569:5
+    Visibility: public -/
+def uri.UUri.impl.has_wildcard_resource_id
+  (self : uri.UUri) : Result Bool := do
+  ok (self.resource_field = uri.WILDCARD_RESOURCE_ID)
+
+/-- [up_core::uri::WILDCARD_VERSION_MAJOR]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 57:0-57:44
+    Visibility: public -/
+@[global_simps, irreducible] def uri.WILDCARD_VERSION_MAJOR : Std.U8 := 255#u8
+
+/-- [up_core::uri::{up_core::uri::UUri}::has_wildcard_version]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 561:4-563:5
+    Visibility: public -/
+def uri.UUri.impl.has_wildcard_version (self : uri.UUri) : Result Bool := do
+  ok (self.major_field = uri.WILDCARD_VERSION_MAJOR)
+
+/-- [up_core::uri::{up_core::uri::EntityId}::instance_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 284:4-286:5
+    Visibility: public -/
+def uri.EntityId.impl.instance_id (self : uri.EntityId) : Result Std.U16 := do
+  let i ← lift (core.num.U32.wrapping_shr self.packed 16#u32)
+  ok (UScalar.cast .U16 i)
+
+/-- [up_core::uri::WILDCARD_ENTITY_INSTANCE_ID]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 54:0-54:52
+    Visibility: public -/
+@[global_simps, irreducible]
+def uri.WILDCARD_ENTITY_INSTANCE_ID : Std.U16 := 65535#u16
+
+/-- [up_core::uri::{up_core::uri::EntityId}::has_wildcard_instance]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 296:4-298:5
+    Visibility: public -/
+def uri.EntityId.impl.has_wildcard_instance
+  (self : uri.EntityId) : Result Bool := do
+  let i ← uri.EntityId.impl.instance_id self
+  ok (i = uri.WILDCARD_ENTITY_INSTANCE_ID)
+
+/-- [up_core::uri::{up_core::uri::UUri}::has_wildcard_entity_instance]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 555:4-557:5
+    Visibility: public -/
+def uri.UUri.impl.has_wildcard_entity_instance
+  (self : uri.UUri) : Result Bool := do
+  uri.EntityId.impl.has_wildcard_instance self.entity_field
+
+/-- [up_core::uri::{up_core::uri::EntityId}::type_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 278:4-280:5
+    Visibility: public -/
+def uri.EntityId.impl.type_id (self : uri.EntityId) : Result Std.U16 := do
+  let i ← lift (self.packed &&& 65535#u32)
+  ok (UScalar.cast .U16 i)
+
+/-- [up_core::uri::WILDCARD_ENTITY_TYPE_ID]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 51:0-51:48
+    Visibility: public -/
+@[global_simps, irreducible]
+def uri.WILDCARD_ENTITY_TYPE_ID : Std.U16 := 65535#u16
+
+/-- [up_core::uri::{up_core::uri::EntityId}::has_wildcard_type]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 290:4-292:5
+    Visibility: public -/
+def uri.EntityId.impl.has_wildcard_type
+  (self : uri.EntityId) : Result Bool := do
+  let i ← uri.EntityId.impl.type_id self
+  ok (i = uri.WILDCARD_ENTITY_TYPE_ID)
+
+/-- [up_core::uri::{up_core::uri::UUri}::has_wildcard_entity_type]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 549:4-551:5
+    Visibility: public -/
+def uri.UUri.impl.has_wildcard_entity_type
+  (self : uri.UUri) : Result Bool := do
+  uri.EntityId.impl.has_wildcard_type self.entity_field
+
+/-- [up_core::uri::{up_core::uri::UUri}::has_wildcard_authority]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 543:4-545:5
+    Visibility: public -/
+def uri.UUri.impl.has_wildcard_authority (self : uri.UUri) : Result Bool := do
+  uri.authority.AuthorityName.impl.is_wildcard self.authority_field
+
+/-- [up_core::uri::{up_core::uri::UUri}::uentity_instance_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 463:4-465:5
+    Visibility: public -/
+def uri.UUri.impl.uentity_instance_id (self : uri.UUri) : Result Std.U16 := do
+  uri.EntityId.impl.instance_id self.entity_field
+
+/-- [up_core::uri::{up_core::uri::UUri}::uentity_type_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 457:4-459:5
+    Visibility: public -/
+def uri.UUri.impl.uentity_type_id (self : uri.UUri) : Result Std.U16 := do
+  uri.EntityId.impl.type_id self.entity_field
+
+/-- [up_core::uri::filter::{up_core::uri::UUri}::matches]:
+    Source: 'crates/up-core/src/uri/filter.rs', lines 24:4-32:5
+    Visibility: public -/
+def uri.filter.UUri.impl.matches
+  (self : uri.UUri) (candidate : uri.UUri) : Result Bool := do
+  let b ← uri.UUri.impl.has_wildcard_authority self
+  if b
+  then
+    let b1 ← uri.UUri.impl.has_wildcard_entity_type self
+    if b1
+    then
+      let b2 ← uri.UUri.impl.has_wildcard_entity_instance self
+      if b2
+      then
+        let b3 ← uri.UUri.impl.has_wildcard_version self
+        if b3
+        then
+          let b4 ← uri.UUri.impl.has_wildcard_resource_id self
+          if b4
+          then ok true
+          else ok (self.resource_field = candidate.resource_field)
+        else
+          if self.major_field = candidate.major_field
+          then
+            let b4 ← uri.UUri.impl.has_wildcard_resource_id self
+            if b4
+            then ok true
+            else ok (self.resource_field = candidate.resource_field)
+          else ok false
+      else
+        let i ← uri.UUri.impl.uentity_instance_id self
+        let i1 ← uri.UUri.impl.uentity_instance_id candidate
+        if i = i1
+        then
+          let b3 ← uri.UUri.impl.has_wildcard_version self
+          if b3
+          then
+            let b4 ← uri.UUri.impl.has_wildcard_resource_id self
+            if b4
+            then ok true
+            else ok (self.resource_field = candidate.resource_field)
+          else
+            if self.major_field = candidate.major_field
+            then
+              let b4 ← uri.UUri.impl.has_wildcard_resource_id self
+              if b4
+              then ok true
+              else ok (self.resource_field = candidate.resource_field)
+            else ok false
+        else ok false
+    else
+      let i ← uri.UUri.impl.uentity_type_id self
+      let i1 ← uri.UUri.impl.uentity_type_id candidate
+      if i = i1
+      then
+        let b2 ← uri.UUri.impl.has_wildcard_entity_instance self
+        if b2
+        then
+          let b3 ← uri.UUri.impl.has_wildcard_version self
+          if b3
+          then
+            let b4 ← uri.UUri.impl.has_wildcard_resource_id self
+            if b4
+            then ok true
+            else ok (self.resource_field = candidate.resource_field)
+          else
+            if self.major_field = candidate.major_field
+            then
+              let b4 ← uri.UUri.impl.has_wildcard_resource_id self
+              if b4
+              then ok true
+              else ok (self.resource_field = candidate.resource_field)
+            else ok false
+        else
+          let i2 ← uri.UUri.impl.uentity_instance_id self
+          let i3 ← uri.UUri.impl.uentity_instance_id candidate
+          if i2 = i3
+          then
+            let b3 ← uri.UUri.impl.has_wildcard_version self
+            if b3
+            then
+              let b4 ← uri.UUri.impl.has_wildcard_resource_id self
+              if b4
+              then ok true
+              else ok (self.resource_field = candidate.resource_field)
+            else
+              if self.major_field = candidate.major_field
+              then
+                let b4 ← uri.UUri.impl.has_wildcard_resource_id self
+                if b4
+                then ok true
+                else ok (self.resource_field = candidate.resource_field)
+              else ok false
+          else ok false
+      else ok false
+  else
+    let b1 ←
+      uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName.eq
+        self.authority_field candidate.authority_field
+    if b1
+    then
+      let b2 ← uri.UUri.impl.has_wildcard_entity_type self
+      if b2
+      then
+        let b3 ← uri.UUri.impl.has_wildcard_entity_instance self
+        if b3
+        then
+          let b4 ← uri.UUri.impl.has_wildcard_version self
+          if b4
+          then
+            let b5 ← uri.UUri.impl.has_wildcard_resource_id self
+            if b5
+            then ok true
+            else ok (self.resource_field = candidate.resource_field)
+          else
+            if self.major_field = candidate.major_field
+            then
+              let b5 ← uri.UUri.impl.has_wildcard_resource_id self
+              if b5
+              then ok true
+              else ok (self.resource_field = candidate.resource_field)
+            else ok false
+        else
+          let i ← uri.UUri.impl.uentity_instance_id self
+          let i1 ← uri.UUri.impl.uentity_instance_id candidate
+          if i = i1
+          then
+            let b4 ← uri.UUri.impl.has_wildcard_version self
+            if b4
+            then
+              let b5 ← uri.UUri.impl.has_wildcard_resource_id self
+              if b5
+              then ok true
+              else ok (self.resource_field = candidate.resource_field)
+            else
+              if self.major_field = candidate.major_field
+              then
+                let b5 ← uri.UUri.impl.has_wildcard_resource_id self
+                if b5
+                then ok true
+                else ok (self.resource_field = candidate.resource_field)
+              else ok false
+          else ok false
+      else
+        let i ← uri.UUri.impl.uentity_type_id self
+        let i1 ← uri.UUri.impl.uentity_type_id candidate
+        if i = i1
+        then
+          let b3 ← uri.UUri.impl.has_wildcard_entity_instance self
+          if b3
+          then
+            let b4 ← uri.UUri.impl.has_wildcard_version self
+            if b4
+            then
+              let b5 ← uri.UUri.impl.has_wildcard_resource_id self
+              if b5
+              then ok true
+              else ok (self.resource_field = candidate.resource_field)
+            else
+              if self.major_field = candidate.major_field
+              then
+                let b5 ← uri.UUri.impl.has_wildcard_resource_id self
+                if b5
+                then ok true
+                else ok (self.resource_field = candidate.resource_field)
+              else ok false
+          else
+            let i2 ← uri.UUri.impl.uentity_instance_id self
+            let i3 ← uri.UUri.impl.uentity_instance_id candidate
+            if i2 = i3
+            then
+              let b4 ← uri.UUri.impl.has_wildcard_version self
+              if b4
+              then
+                let b5 ← uri.UUri.impl.has_wildcard_resource_id self
+                if b5
+                then ok true
+                else ok (self.resource_field = candidate.resource_field)
+              else
+                if self.major_field = candidate.major_field
+                then
+                  let b5 ← uri.UUri.impl.has_wildcard_resource_id self
+                  if b5
+                  then ok true
+                  else ok (self.resource_field = candidate.resource_field)
+                else ok false
+            else ok false
+        else ok false
+    else ok false
+
+/-- [up_core::uri::{up_core::uri::EntityId}::is_valid]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 302:4-304:5
+    Visibility: public -/
+def uri.EntityId.impl.is_valid (self : uri.EntityId) : Result Bool := do
+  let i ← uri.EntityId.impl.instance_id self
+  ok (i != 0#u16)
+
+/-- [up_core::uri::{up_core::uri::UUri}::validate]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 522:4-533:5
+    Visibility: public -/
+def uri.UUri.impl.validate
+  (self : uri.UUri) : Result (core.result.Result Unit uri.UUriError) := do
+  let i ← lift (UScalar.cast .Usize self.authority_field.byte_len)
+  if i > uri.MAX_AUTHORITY_LEN
+  then ok (core.result.Result.Err uri.UUriError.AuthorityTooLong)
+  else
+    let b ← uri.authority.AuthorityName.impl.is_valid self.authority_field
+    if b
+    then
+      let b1 ← uri.EntityId.impl.is_valid self.entity_field
+      if b1
+      then ok (core.result.Result.Ok ())
+      else ok (core.result.Result.Err uri.UUriError.ZeroInstanceId)
+    else ok (core.result.Result.Err uri.UUriError.InvalidAuthority)
+
+/-- [up_core::uri::filter::{up_core::uri::UUri}::checked_match]:
+    Source: 'crates/up-core/src/uri/filter.rs', lines 52:4-60:5
+    Visibility: public -/
+def uri.filter.UUri.impl.checked_match
+  (self : uri.UUri) (candidate : uri.UUri) :
+  Result (core.result.Result Bool uri.UUriError)
+  := do
+  let r ← uri.UUri.impl.validate self
+  match r with
+  | core.result.Result.Ok _ =>
+    let r1 ← uri.UUri.impl.validate candidate
+    match r1 with
+    | core.result.Result.Ok _ =>
+      let b ← uri.filter.UUri.impl.matches self candidate
+      ok (core.result.Result.Ok b)
+    | core.result.Result.Err err => ok (core.result.Result.Err err)
+  | core.result.Result.Err err => ok (core.result.Result.Err err)
+
+/-- [up_core::uri::host::hex_nibble_value]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 27:0-29:1 -/
+def uri.host.hex_nibble_value (byte : Std.U8) : Result Std.U8 := do
+  let r ← hex.decode_nibble byte
+  ok (core.result.Result.unwrap_or r 0#u8)
+
+/-- [up_core::uri::host::upper_hex_byte]:
+    Source: 'crates/up-core/src/uri/host.rs', lines 34:0-36:1 -/
+def uri.host.upper_hex_byte (nibble : Std.U8) : Result Std.U8 := do
+  let i ← lift (nibble &&& 15#u8)
+  let r ← hex.encode_nibble_upper i
+  ok (core.result.Result.unwrap_or r 48#u8)
+
+/-- [up_core::uri::MAX_URI_TEXT_LEN]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 45:0-45:40
+    Visibility: public -/
+@[global_simps, irreducible] def uri.MAX_URI_TEXT_LEN : Std.Usize := 160#usize
+
+/-- [up_core::uri::{impl core::clone::Clone for up_core::uri::UUriError}::clone]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 65:9-65:14
+    Visibility: public -/
+def uri.UUriError.Insts.CoreCloneClone.clone
+  (self : uri.UUriError) : Result uri.UUriError := do
+  ok self
+
+/-- Trait implementation: [up_core::uri::{impl core::clone::Clone for up_core::uri::UUriError}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 65:9-65:14 -/
+@[reducible]
+def uri.UUriError.Insts.CoreCloneClone : core.clone.Clone uri.UUriError := {
+  clone := uri.UUriError.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::uri::{impl core::marker::Copy for up_core::uri::UUriError}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 65:16-65:20 -/
+@[reducible]
+def uri.UUriError.Insts.CoreMarkerCopy : core.marker.Copy uri.UUriError := {
+  cloneInst := uri.UUriError.Insts.CoreCloneClone
+}
+
+/-- [up_core::uri::{impl core::clone::Clone for up_core::uri::AuthorityName}::clone]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 97:9-97:14
+    Visibility: public -/
+def uri.AuthorityName.Insts.CoreCloneClone.clone
+  (self : uri.AuthorityName) : Result uri.AuthorityName := do
+  let a ← core.array.CloneArray.clone core.clone.CloneU8 self.octets
+  let i ← lift (core.clone.impls.CloneU8.clone self.byte_len)
+  ok { octets := a, byte_len := i }
+
+/-- Trait implementation: [up_core::uri::{impl core::clone::Clone for up_core::uri::AuthorityName}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 97:9-97:14 -/
+@[reducible]
+def uri.AuthorityName.Insts.CoreCloneClone : core.clone.Clone uri.AuthorityName
+  := {
+  clone := uri.AuthorityName.Insts.CoreCloneClone.clone
+}
+
+/-- [up_core::uri::{impl core::clone::Clone for up_core::uri::EntityId}::clone]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 106:9-106:14
+    Visibility: public -/
+def uri.EntityId.Insts.CoreCloneClone.clone
+  (self : uri.EntityId) : Result uri.EntityId := do
+  ok self
+
+/-- Trait implementation: [up_core::uri::{impl core::clone::Clone for up_core::uri::EntityId}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 106:9-106:14 -/
+@[reducible]
+def uri.EntityId.Insts.CoreCloneClone : core.clone.Clone uri.EntityId := {
+  clone := uri.EntityId.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::uri::{impl core::marker::Copy for up_core::uri::EntityId}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 106:16-106:20 -/
+@[reducible]
+def uri.EntityId.Insts.CoreMarkerCopy : core.marker.Copy uri.EntityId := {
+  cloneInst := uri.EntityId.Insts.CoreCloneClone
+}
+
+/-- [up_core::uri::{impl core::clone::Clone for up_core::uri::UUri}::clone]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 123:9-123:14
+    Visibility: public -/
+def uri.UUri.Insts.CoreCloneClone.clone
+  (self : uri.UUri) : Result uri.UUri := do
+  let an ← uri.AuthorityName.Insts.CoreCloneClone.clone self.authority_field
+  let ei ← uri.EntityId.Insts.CoreCloneClone.clone self.entity_field
+  let i ← lift (core.clone.impls.CloneU8.clone self.major_field)
+  let i1 ← lift (core.clone.impls.CloneU16.clone self.resource_field)
+  ok
+    {
+      authority_field := an,
+      entity_field := ei,
+      major_field := i,
+      resource_field := i1
+    }
+
+/-- Trait implementation: [up_core::uri::{impl core::clone::Clone for up_core::uri::UUri}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 123:9-123:14 -/
+@[reducible]
+def uri.UUri.Insts.CoreCloneClone : core.clone.Clone uri.UUri := {
+  clone := uri.UUri.Insts.CoreCloneClone.clone
+}
+
+/-- [up_core::uri::{impl core::clone::Clone for up_core::uri::UUriRef<'a>}::clone]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 137:9-137:14
+    Visibility: public -/
+def uri.UUriRef.Insts.CoreCloneClone.clone
+  (self : uri.UUriRef) : Result uri.UUriRef := do
+  ok self
+
+/-- Trait implementation: [up_core::uri::{impl core::clone::Clone for up_core::uri::UUriRef<'a>}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 137:9-137:14 -/
+@[reducible]
+def uri.UUriRef.Insts.CoreCloneClone : core.clone.Clone uri.UUriRef := {
+  clone := uri.UUriRef.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [up_core::uri::{impl core::marker::Copy for up_core::uri::UUriRef<'a>}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 137:16-137:20 -/
+@[reducible]
+def uri.UUriRef.Insts.CoreMarkerCopy : core.marker.Copy uri.UUriRef := {
+  cloneInst := uri.UUriRef.Insts.CoreCloneClone
+}
+
+/-- [up_core::uri::write_usize]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 173:0-184:1 -/
+def uri.write_usize
+  {N : Std.Usize} (buf : Array Std.Usize N) (index : Std.Usize)
+  (value : Std.Usize) :
+  Result (Bool × (Array Std.Usize N))
+  := do
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut buf)
+  let (o, get_mut_back) ←
+    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice Std.Usize)
+      s index
+  match o with
+  | none =>
+    let s1 := get_mut_back none
+    let buf1 := to_slice_mut_back s1
+    ok (false, buf1)
+  | some _ =>
+    let s1 := get_mut_back (some value)
+    let buf1 := to_slice_mut_back s1
+    ok (true, buf1)
+
+/-- [up_core::uri::read_usize_or]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 187:0-192:1 -/
+def uri.read_usize_or
+  {N : Std.Usize} (buf : Array Std.Usize N) (index : Std.Usize) :
+  Result Std.Usize
+  := do
+  let s ← lift (Array.to_slice buf)
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.Usize) s
+      index
+  match o with
+  | none => ok 0#usize
+  | some value => ok value
+
+/-- [up_core::uri::{up_core::uri::UUriError}::code]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 204:4-214:5
+    Visibility: public -/
+def uri.UUriError.impl.code (self : uri.UUriError) : Result Std.U8 := do
+  match self with
+  | uri.UUriError.InvalidUtf8 => ok 1#u8
+  | uri.UUriError.AuthorityTooLong => ok 2#u8
+  | uri.UUriError.InvalidAuthority => ok 3#u8
+  | uri.UUriError.FieldOutOfRange => ok 4#u8
+  | uri.UUriError.ZeroInstanceId => ok 5#u8
+  | uri.UUriError.InvalidSyntax => ok 6#u8
+  | uri.UUriError.TextTooLong => ok 7#u8
+
+/-- [up_core::uri::{impl core::cmp::PartialEq<up_core::uri::UUriError> for up_core::uri::UUriError}::eq]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 218:4-220:5
+    Visibility: public -/
+def uri.UUriError.Insts.CoreCmpPartialEqUUriError.eq
+  (self : uri.UUriError) (other : uri.UUriError) : Result Bool := do
+  let i ← uri.UUriError.impl.code self
+  let i1 ← uri.UUriError.impl.code other
+  ok (i = i1)
+
+/-- Trait implementation: [up_core::uri::{impl core::cmp::PartialEq<up_core::uri::UUriError> for up_core::uri::UUriError}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 217:0-221:1 -/
+@[reducible]
+def uri.UUriError.Insts.CoreCmpPartialEqUUriError : core.cmp.PartialEq
+  uri.UUriError uri.UUriError := {
+  eq := uri.UUriError.Insts.CoreCmpPartialEqUUriError.eq
+}
+
+/-- Trait implementation: [up_core::uri::{impl core::cmp::Eq for up_core::uri::UUriError}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 223:0-223:24 -/
+@[reducible]
+def uri.UUriError.Insts.CoreCmpEq : core.cmp.Eq uri.UUriError := {
+  partialEqInst := uri.UUriError.Insts.CoreCmpPartialEqUUriError
+}
+
+/-- [up_core::uri::{up_core::uri::EntityId}::any]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 228:4-232:5
+    Visibility: public -/
+def uri.EntityId.impl.any : Result uri.EntityId := do
+  ok { packed := 4294967295#u32 }
+
+/-- [up_core::uri::{up_core::uri::EntityId}::from_packed]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 236:4-238:5
+    Visibility: public -/
+def uri.EntityId.impl.from_packed
+  (packed : Std.U32) : Result uri.EntityId := do
+  ok { packed }
+
+/-- [up_core::uri::{up_core::uri::EntityId}::from_parts]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 250:4-253:5
+    Visibility: public -/
+def uri.EntityId.impl.from_parts
+  (type_id : Std.U16) (instance_id : Std.U16) : Result uri.EntityId := do
+  let i ← lift (UScalar.cast .U32 instance_id)
+  let i1 ← lift (core.num.U32.wrapping_shl i 16#u32)
+  let i2 ← lift (UScalar.cast .U32 type_id)
+  let packed ← lift (i1 ||| i2)
+  ok { packed }
+
+/-- [up_core::uri::{up_core::uri::EntityId}::try_from_u64_parts]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 261:4-268:5
+    Visibility: public -/
+def uri.EntityId.impl.try_from_u64_parts
+  (type_id : Std.U64) (instance_id : Std.U64) :
+  Result (core.result.Result uri.EntityId uri.UUriError)
+  := do
+  if type_id < 65536#u64
+  then
+    if instance_id < 65536#u64
+    then
+      let i ← lift (UScalar.cast .U32 instance_id)
+      let i1 ← lift (core.num.U32.wrapping_shl i 16#u32)
+      let i2 ← lift (UScalar.cast .U32 type_id)
+      let packed ← lift (i1 ||| i2)
+      ok (core.result.Result.Ok { packed })
+    else ok (core.result.Result.Err uri.UUriError.FieldOutOfRange)
+  else ok (core.result.Result.Err uri.UUriError.FieldOutOfRange)
+
+/-- [up_core::uri::{up_core::uri::EntityId}::as_u32]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 272:4-274:5
+    Visibility: public -/
+def uri.EntityId.impl.as_u32 (self : uri.EntityId) : Result Std.U32 := do
+  ok self.packed
+
+/-- [up_core::uri::{impl core::cmp::PartialEq<up_core::uri::EntityId> for up_core::uri::EntityId}::eq]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 308:4-310:5
+    Visibility: public -/
+def uri.EntityId.Insts.CoreCmpPartialEqEntityId.eq
+  (self : uri.EntityId) (other : uri.EntityId) : Result Bool := do
+  ok (self.packed = other.packed)
+
+/-- Trait implementation: [up_core::uri::{impl core::cmp::PartialEq<up_core::uri::EntityId> for up_core::uri::EntityId}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 307:0-311:1 -/
+@[reducible]
+def uri.EntityId.Insts.CoreCmpPartialEqEntityId : core.cmp.PartialEq
+  uri.EntityId uri.EntityId := {
+  eq := uri.EntityId.Insts.CoreCmpPartialEqEntityId.eq
+}
+
+/-- Trait implementation: [up_core::uri::{impl core::cmp::Eq for up_core::uri::EntityId}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 313:0-313:23 -/
+@[reducible]
+def uri.EntityId.Insts.CoreCmpEq : core.cmp.Eq uri.EntityId := {
+  partialEqInst := uri.EntityId.Insts.CoreCmpPartialEqEntityId
+}
+
+/-- [up_core::uri::{up_core::uri::UUri}::any]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 318:4-325:5
+    Visibility: public -/
+def uri.UUri.impl.any : Result uri.UUri := do
+  let an ← uri.authority.AuthorityName.impl.wildcard
+  let ei ← uri.EntityId.impl.any
+  ok
+    {
+      authority_field := an,
+      entity_field := ei,
+      major_field := uri.WILDCARD_VERSION_MAJOR,
+      resource_field := uri.WILDCARD_RESOURCE_ID
+    }
+
+/-- [up_core::uri::{up_core::uri::UUri}::from_packed_fields]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 365:4-377:5
+    Visibility: public -/
+def uri.UUri.impl.from_packed_fields
+  (authority : uri.AuthorityName) (entity_id : uri.EntityId)
+  (major_version : Std.U8) (resource_id : Std.U16) :
+  Result uri.UUri
+  := do
+  ok
+    {
+      authority_field := authority,
+      entity_field := entity_id,
+      major_field := major_version,
+      resource_field := resource_id
+    }
+
+/-- [up_core::uri::{up_core::uri::UUri}::new]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 348:4-359:5
+    Visibility: public -/
+def uri.UUri.impl.new
+  (authority : uri.AuthorityName) (entity_id : uri.EntityId)
+  (major_version : Std.U8) (resource_id : Std.U16) :
+  Result (core.result.Result uri.UUri uri.UUriError)
+  := do
+  let address ←
+    uri.UUri.impl.from_packed_fields authority entity_id major_version
+      resource_id
+  let r ← uri.UUri.impl.validate address
+  match r with
+  | core.result.Result.Ok _ => ok (core.result.Result.Ok address)
+  | core.result.Result.Err err => ok (core.result.Result.Err err)
+
+/-- [up_core::uri::{up_core::uri::UUri}::try_from_fields]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 401:4-429:5
+    Visibility: public -/
+def uri.UUri.impl.try_from_fields
+  (authority : uri.AuthorityName) (type_id : Std.U64) (instance_id : Std.U64)
+  (major_version : Std.U64) (resource_id : Std.U64) :
+  Result (core.result.Result uri.UUri uri.UUriError)
+  := do
+  let i ← lift (UScalar.cast .Usize authority.byte_len)
+  if i > uri.MAX_AUTHORITY_LEN
+  then ok (core.result.Result.Err uri.UUriError.AuthorityTooLong)
+  else
+    let s ← lift (Array.to_slice authority.octets)
+    let i1 ← lift (UScalar.cast .Usize authority.byte_len)
+    let b ← uri.authority.is_valid_utf8_range s 0#usize i1
+    if b
+    then
+      if type_id < 65536#u64
+      then
+        if instance_id < 65536#u64
+        then
+          if major_version < 256#u64
+          then
+            if resource_id < 65536#u64
+            then
+              let i2 ← lift (UScalar.cast .U16 type_id)
+              let i3 ← lift (UScalar.cast .U16 instance_id)
+              let entity_id ← uri.EntityId.impl.from_parts i2 i3
+              let i4 ← lift (UScalar.cast .U8 major_version)
+              let i5 ← lift (UScalar.cast .U16 resource_id)
+              ok (core.result.Result.Ok
+                {
+                  authority_field := authority,
+                  entity_field := entity_id,
+                  major_field := i4,
+                  resource_field := i5
+                })
+            else ok (core.result.Result.Err uri.UUriError.FieldOutOfRange)
+          else ok (core.result.Result.Err uri.UUriError.FieldOutOfRange)
+        else ok (core.result.Result.Err uri.UUriError.FieldOutOfRange)
+      else ok (core.result.Result.Err uri.UUriError.FieldOutOfRange)
+    else ok (core.result.Result.Err uri.UUriError.InvalidUtf8)
+
+/-- [up_core::uri::{up_core::uri::UUri}::authority]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 433:4-435:5
+    Visibility: public -/
+def uri.UUri.impl.authority (self : uri.UUri) : Result uri.AuthorityName := do
+  ok self.authority_field
+
+/-- [up_core::uri::{up_core::uri::UUri}::authority_bytes]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 439:4-441:5
+    Visibility: public -/
+def uri.UUri.impl.authority_bytes
+  (self : uri.UUri) : Result (Slice Std.U8) := do
+  uri.authority.AuthorityName.impl.as_bytes self.authority_field
+
+/-- [up_core::uri::{up_core::uri::UUri}::entity_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 445:4-447:5
+    Visibility: public -/
+def uri.UUri.impl.entity_id (self : uri.UUri) : Result uri.EntityId := do
+  ok self.entity_field
+
+/-- [up_core::uri::{up_core::uri::UUri}::uentity_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 451:4-453:5
+    Visibility: public -/
+def uri.UUri.impl.uentity_id (self : uri.UUri) : Result Std.U32 := do
+  uri.EntityId.impl.as_u32 self.entity_field
+
+/-- [up_core::uri::{up_core::uri::UUri}::uentity_major_version]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 469:4-471:5
+    Visibility: public -/
+def uri.UUri.impl.uentity_major_version (self : uri.UUri) : Result Std.U8 := do
+  ok self.major_field
+
+/-- [up_core::uri::{up_core::uri::UUri}::resource_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 475:4-477:5
+    Visibility: public -/
+def uri.UUri.impl.resource_id (self : uri.UUri) : Result Std.U16 := do
+  ok self.resource_field
+
+/-- [up_core::uri::{up_core::uri::UUri}::to_uri_ref]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 491:4-498:5
+    Visibility: public -/
+def uri.UUri.impl.to_uri_ref (self : uri.UUri) : Result uri.UUriRef := do
+  let s ← uri.authority.AuthorityName.impl.as_bytes self.authority_field
+  ok
+    {
+      authority_slice := s,
+      entity_field := self.entity_field,
+      major_field := self.major_field,
+      resource_field := self.resource_field
+    }
+
+/-- [up_core::uri::{up_core::uri::UUri}::is_valid]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 504:4-506:5
+    Visibility: public -/
+def uri.UUri.impl.is_valid (self : uri.UUri) : Result Bool := do
+  let b ← uri.authority.AuthorityName.impl.is_valid self.authority_field
+  if b
+  then uri.EntityId.impl.is_valid self.entity_field
+  else ok false
+
+/-- [up_core::uri::{up_core::uri::UUri}::has_unnamed_authority]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 537:4-539:5
+    Visibility: public -/
+def uri.UUri.impl.has_unnamed_authority (self : uri.UUri) : Result Bool := do
+  uri.authority.AuthorityName.impl.is_empty self.authority_field
+
+/-- [up_core::uri::{up_core::uri::UUri}::is_wildcard]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 573:4-579:5
+    Visibility: public -/
+def uri.UUri.impl.is_wildcard (self : uri.UUri) : Result Bool := do
+  let b ← uri.UUri.impl.has_wildcard_authority self
+  if b
+  then ok true
+  else
+    let b1 ← uri.UUri.impl.has_wildcard_entity_type self
+    if b1
+    then ok true
+    else
+      let b2 ← uri.UUri.impl.has_wildcard_entity_instance self
+      if b2
+      then ok true
+      else
+        let b3 ← uri.UUri.impl.has_wildcard_version self
+        if b3
+        then ok true
+        else uri.UUri.impl.has_wildcard_resource_id self
+
+/-- [up_core::uri::{up_core::uri::UUri}::is_concrete]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 583:4-585:5
+    Visibility: public -/
+def uri.UUri.impl.is_concrete (self : uri.UUri) : Result Bool := do
+  let b ← uri.UUri.impl.is_wildcard self
+  ok (¬ b)
+
+/-- [up_core::uri::{up_core::uri::UUri}::is_rpc_method]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 589:4-591:5
+    Visibility: public -/
+def uri.UUri.impl.is_rpc_method (self : uri.UUri) : Result Bool := do
+  if 1#u16 <= self.resource_field
+  then if self.resource_field <= 32767#u16
+       then ok true
+       else ok false
+  else ok false
+
+/-- [up_core::uri::{up_core::uri::UUri}::is_rpc_response]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 596:4-598:5
+    Visibility: public -/
+def uri.UUri.impl.is_rpc_response (self : uri.UUri) : Result Bool := do
+  ok (self.resource_field = 0#u16)
+
+/-- [up_core::uri::{up_core::uri::UUri}::is_event]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 602:4-604:5
+    Visibility: public -/
+def uri.UUri.impl.is_event (self : uri.UUri) : Result Bool := do
+  if 32768#u16 <= self.resource_field
+  then if self.resource_field <= 65534#u16
+       then ok true
+       else ok false
+  else ok false
+
+/-- [up_core::uri::{up_core::uri::UUri}::is_notification_destination]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 609:4-611:5
+    Visibility: public -/
+def uri.UUri.impl.is_notification_destination
+  (self : uri.UUri) : Result Bool := do
+  ok (self.resource_field = 0#u16)
+
+/-- [up_core::uri::{impl core::cmp::PartialEq<up_core::uri::UUri> for up_core::uri::UUri}::eq]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 616:4-621:5
+    Visibility: public -/
+def uri.UUri.Insts.CoreCmpPartialEqUUri.eq
+  (self : uri.UUri) (other : uri.UUri) : Result Bool := do
+  let b ←
+    uri.EntityId.Insts.CoreCmpPartialEqEntityId.eq self.entity_field
+      other.entity_field
+  if b
+  then
+    if self.major_field = other.major_field
+    then
+      if self.resource_field = other.resource_field
+      then
+        uri.AuthorityName.Insts.CoreCmpPartialEqAuthorityName.eq
+          self.authority_field other.authority_field
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [up_core::uri::{impl core::cmp::PartialEq<up_core::uri::UUri> for up_core::uri::UUri}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 615:0-622:1 -/
+@[reducible]
+def uri.UUri.Insts.CoreCmpPartialEqUUri : core.cmp.PartialEq uri.UUri uri.UUri
+  := {
+  eq := uri.UUri.Insts.CoreCmpPartialEqUUri.eq
+}
+
+/-- Trait implementation: [up_core::uri::{impl core::cmp::Eq for up_core::uri::UUri}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 624:0-624:19 -/
+@[reducible]
+def uri.UUri.Insts.CoreCmpEq : core.cmp.Eq uri.UUri := {
+  partialEqInst := uri.UUri.Insts.CoreCmpPartialEqUUri
+}
+
+/-- [up_core::uri::{up_core::uri::UUriRef<'a>}::try_from_parts]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 634:4-652:5
+    Visibility: public -/
+def uri.UUriRef.impl.try_from_parts
+  (authority_bytes : Slice Std.U8) (entity_id : uri.EntityId)
+  (major_version : Std.U8) (resource_id : Std.U16) :
+  Result (core.result.Result uri.UUriRef uri.UUriError)
+  := do
+  let b ← uri.authority.is_valid_utf8 authority_bytes
+  if b
+  then
+    let i := Slice.len authority_bytes
+    if i > uri.MAX_AUTHORITY_LEN
+    then ok (core.result.Result.Err uri.UUriError.AuthorityTooLong)
+    else
+      ok (core.result.Result.Ok
+        {
+          authority_slice := authority_bytes,
+          entity_field := entity_id,
+          major_field := major_version,
+          resource_field := resource_id
+        })
+  else ok (core.result.Result.Err uri.UUriError.InvalidUtf8)
+
+/-- [up_core::uri::{up_core::uri::UUriRef<'a>}::authority_bytes]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 656:4-658:5
+    Visibility: public -/
+def uri.UUriRef.impl.authority_bytes
+  (self : uri.UUriRef) : Result (Slice Std.U8) := do
+  ok self.authority_slice
+
+/-- [up_core::uri::{up_core::uri::UUriRef<'a>}::entity_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 662:4-664:5
+    Visibility: public -/
+def uri.UUriRef.impl.entity_id (self : uri.UUriRef) : Result uri.EntityId := do
+  ok self.entity_field
+
+/-- [up_core::uri::{up_core::uri::UUriRef<'a>}::uentity_type_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 668:4-670:5
+    Visibility: public -/
+def uri.UUriRef.impl.uentity_type_id
+  (self : uri.UUriRef) : Result Std.U16 := do
+  uri.EntityId.impl.type_id self.entity_field
+
+/-- [up_core::uri::{up_core::uri::UUriRef<'a>}::uentity_instance_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 674:4-676:5
+    Visibility: public -/
+def uri.UUriRef.impl.uentity_instance_id
+  (self : uri.UUriRef) : Result Std.U16 := do
+  uri.EntityId.impl.instance_id self.entity_field
+
+/-- [up_core::uri::{up_core::uri::UUriRef<'a>}::uentity_major_version]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 680:4-682:5
+    Visibility: public -/
+def uri.UUriRef.impl.uentity_major_version
+  (self : uri.UUriRef) : Result Std.U8 := do
+  ok self.major_field
+
+/-- [up_core::uri::{up_core::uri::UUriRef<'a>}::resource_id]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 686:4-688:5
+    Visibility: public -/
+def uri.UUriRef.impl.resource_id (self : uri.UUriRef) : Result Std.U16 := do
+  ok self.resource_field
+
+/-- [up_core::uri::{up_core::uri::UUriRef<'a>}::is_valid]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 692:4-699:5
+    Visibility: public -/
+def uri.UUriRef.impl.is_valid (self : uri.UUriRef) : Result Bool := do
+  let len := Slice.len self.authority_slice
+  if len > uri.MAX_AUTHORITY_LEN
+  then ok false
+  else
+    if len = 0#usize
+    then uri.EntityId.impl.is_valid self.entity_field
+    else
+      let b ← uri.host.is_valid_host_range self.authority_slice 0#usize len
+      if b
+      then uri.EntityId.impl.is_valid self.entity_field
+      else ok false
+
+/-- [up_core::uri::{up_core::uri::UUriRef<'a>}::validate]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 709:4-721:5
+    Visibility: public -/
+def uri.UUriRef.impl.validate
+  (self : uri.UUriRef) : Result (core.result.Result Unit uri.UUriError) := do
+  let len := Slice.len self.authority_slice
+  if len > uri.MAX_AUTHORITY_LEN
+  then ok (core.result.Result.Err uri.UUriError.AuthorityTooLong)
+  else
+    if len != 0#usize
+    then
+      let b ← uri.host.is_valid_host_range self.authority_slice 0#usize len
+      if b
+      then
+        let b1 ← uri.EntityId.impl.is_valid self.entity_field
+        if b1
+        then ok (core.result.Result.Ok ())
+        else ok (core.result.Result.Err uri.UUriError.ZeroInstanceId)
+      else ok (core.result.Result.Err uri.UUriError.InvalidAuthority)
+    else
+      let b ← uri.EntityId.impl.is_valid self.entity_field
+      if b
+      then ok (core.result.Result.Ok ())
+      else ok (core.result.Result.Err uri.UUriError.ZeroInstanceId)
+
+/-- [up_core::uri::{up_core::uri::UUriRef<'a>}::to_owned_uuri]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 726:4-739:5
+    Visibility: public -/
+def uri.UUriRef.impl.to_owned_uuri (self : uri.UUriRef) : Result uri.UUri := do
+  let len := Slice.len self.authority_slice
+  let r ← uri.authority.copy_authority_range self.authority_slice 0#usize len
+  let authority ←
+    match r with
+    | core.result.Result.Ok authority1 => ok authority1
+    | core.result.Result.Err _ => uri.authority.AuthorityName.impl.empty
+  uri.UUri.impl.from_packed_fields authority self.entity_field self.major_field
+    self.resource_field
+
+/-- [up_core::uri::{impl core::convert::From<&'a up_core::uri::UUri> for up_core::uri::UUriRef<'a>}::from]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 744:4-746:5
+    Visibility: public -/
+def uri.UUriRef.Insts.CoreConvertFromSharedAUUri.from
+  (address : uri.UUri) : Result uri.UUriRef := do
+  uri.UUri.impl.to_uri_ref address
+
+/-- Trait implementation: [up_core::uri::{impl core::convert::From<&'a up_core::uri::UUri> for up_core::uri::UUriRef<'a>}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 742:0-747:1 -/
+@[reducible]
+def uri.UUriRef.Insts.CoreConvertFromSharedAUUri : core.convert.From
+  uri.UUriRef uri.UUri := {
+  «from» := uri.UUriRef.Insts.CoreConvertFromSharedAUUri.from
+}
+
+/-- [up_core::uri::{impl core::convert::From<up_core::uri::UUriRef<'_0>> for up_core::uri::UUri}::from]:
+    Source: 'crates/up-core/src/uri/mod.rs', lines 751:4-753:5
+    Visibility: public -/
+def uri.UUri.Insts.CoreConvertFromUUriRef.from
+  (view : uri.UUriRef) : Result uri.UUri := do
+  uri.UUriRef.impl.to_owned_uuri view
+
+/-- Trait implementation: [up_core::uri::{impl core::convert::From<up_core::uri::UUriRef<'_0>> for up_core::uri::UUri}]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 749:0-754:1 -/
+@[reducible]
+def uri.UUri.Insts.CoreConvertFromUUriRef : core.convert.From uri.UUri
+  uri.UUriRef := {
+  «from» := uri.UUri.Insts.CoreConvertFromUUriRef.from
+}
+
+/-- [up_core::uri::parse::is_valid_scheme_range]:
+    Source: 'crates/up-core/src/uri/parse.rs', lines 9:0-33:1 -/
+def uri.parse.is_valid_scheme_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize) :
+  Result Bool
+  := do
+  if start > stop
+  then ok false
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok false
+    else
+      let span_len ← lift (core.num.Usize.wrapping_sub stop start)
+      if span_len = 0#usize
+      then ok true
+      else
+        if span_len != 3#usize
+        then ok false
+        else
+          let o ←
+            core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+              bytes start
+          match o with
+          | none => ok false
+          | some x =>
+            let i1 ← lift (core.num.Usize.wrapping_add start 1#usize)
+            let o1 ←
+              core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                Std.U8) bytes i1
+            match o1 with
+            | none => ok false
+            | some x1 =>
+              let i2 ← lift (core.num.Usize.wrapping_add start 2#usize)
+              let o2 ←
+                core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                  Std.U8) bytes i2
+              match o2 with
+              | none => ok false
+              | some x2 =>
+                if x = 117#u8
+                then
+                  if x1 = 112#u8
+                  then ok (x2 = 58#u8)
+                  else if x1 = 80#u8
+                       then ok (x2 = 58#u8)
+                       else ok false
+                else
+                  if x = 85#u8
+                  then
+                    if x1 = 112#u8
+                    then ok (x2 = 58#u8)
+                    else if x1 = 80#u8
+                         then ok (x2 = 58#u8)
+                         else ok false
+                  else ok false
+
+/-- [up_core::uri::parse::parse_hex_u16_range]: loop body 0:
+    Source: 'crates/up-core/src/uri/parse.rs', lines 46:4-56:5 -/
+@[rust_loop_body]
+def uri.parse.parse_hex_u16_range_loop.body
+  (bytes : Slice Std.U8) (stop : Std.Usize) (acc : Std.U16) (valid : Bool)
+  (idx : Std.Usize) :
+  Result (ControlFlow (Std.U16 × Bool × Std.Usize) (Std.U16 × Bool))
+  := do
+  if idx < stop
+  then
+    if valid
+    then
+      let cur ← uri.byte_or bytes idx 0#u8
+      let b ← uri.host.is_hex_digit cur
+      let (acc1, valid1) ←
+        if b
+        then
+          do
+          let i ← lift (core.num.U16.wrapping_shl acc 4#u32)
+          let i1 ← uri.host.hex_nibble_value cur
+          let i2 ← lift (UScalar.cast .U16 i1)
+          let acc2 ← lift (core.num.U16.wrapping_add i i2)
+          ok (acc2, valid)
+        else ok (acc, false)
+      let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+      ok (cont (acc1, valid1, idx1))
+    else ok (done (acc, valid))
+  else ok (done (acc, valid))
+
+/-- [up_core::uri::parse::parse_hex_u16_range]: loop 0:
+    Source: 'crates/up-core/src/uri/parse.rs', lines 46:4-56:5 -/
+@[rust_loop]
+def uri.parse.parse_hex_u16_range_loop
+  (bytes : Slice Std.U8) (stop : Std.Usize) (acc : Std.U16) (valid : Bool)
+  (idx : Std.Usize) :
+  Result (Std.U16 × Bool)
+  := do
+  loop
+    (fun (acc1, valid1, idx1) => uri.parse.parse_hex_u16_range_loop.body bytes
+      stop acc1 valid1 idx1)
+    (acc, valid, idx)
+
+/-- [up_core::uri::parse::parse_hex_u16_range]:
+    Source: 'crates/up-core/src/uri/parse.rs', lines 35:0-62:1 -/
+def uri.parse.parse_hex_u16_range
+  (bytes : Slice Std.U8) (start : Std.Usize) (stop : Std.Usize)
+  (max_width : Std.Usize) :
+  Result (Option Std.U16)
+  := do
+  if start >= stop
+  then ok none
+  else
+    let i := Slice.len bytes
+    if stop > i
+    then ok none
+    else
+      let span_len ← lift (core.num.Usize.wrapping_sub stop start)
+      if span_len > max_width
+      then ok none
+      else
+        if max_width > 4#usize
+        then ok none
+        else
+          let (acc, valid) ←
+            uri.parse.parse_hex_u16_range_loop bytes stop 0#u16 true start
+          if valid
+          then ok (some acc)
+          else ok none
+
+/-- [up_core::uri::parse::parse_bytes]: loop body 0:
+    Source: 'crates/up-core/src/uri/parse.rs', lines 74:4-180:1 -/
+@[rust_loop_body]
+def uri.parse.parse_bytes_loop.body
+  (input : Slice Std.U8) (slashes : Array Std.Usize 6#usize)
+  (slash_count : Std.Usize) (idx : Std.Usize) :
+  Result (ControlFlow ((Array Std.Usize 6#usize) × Std.Usize × Std.Usize)
+    (core.result.Result uri.UUri uri.UUriError))
+  := do
+  let i := Slice.len input
+  if idx < i
+  then
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) input
+        idx
+    match o with
+    | none => ok (done (core.result.Result.Err uri.UUriError.InvalidSyntax))
+    | some x =>
+      if x = 47#u8
+      then
+        if slash_count >= 6#usize
+        then ok (done (core.result.Result.Err uri.UUriError.InvalidSyntax))
+        else
+          let (_, slashes1) ← uri.write_usize slashes slash_count idx
+          let slash_count1 ←
+            lift (core.num.Usize.wrapping_add slash_count 1#usize)
+          let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+          ok (cont (slashes1, slash_count1, idx1))
+      else
+        let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+        ok (cont (slashes, slash_count, idx1))
+  else
+    if slash_count = 4#usize
+    then
+      let s0 ← uri.read_usize_or slashes 0#usize
+      let s1 ← uri.read_usize_or slashes 1#usize
+      let s2 ← uri.read_usize_or slashes 2#usize
+      let s3 ← uri.read_usize_or slashes 3#usize
+      let b ← uri.parse.is_valid_scheme_range input 0#usize s0
+      if b
+      then
+        let i1 ← lift (core.num.Usize.wrapping_add s0 1#usize)
+        let o ← uri.parse.parse_hex_u16_range input i1 s1 4#usize
+        match o with
+        | none =>
+          ok (done (core.result.Result.Err uri.UUriError.InvalidSyntax))
+        | some v =>
+          let i2 ← lift (core.num.Usize.wrapping_add s1 1#usize)
+          let o1 ← uri.parse.parse_hex_u16_range input i2 s2 4#usize
+          match o1 with
+          | none =>
+            ok (done (core.result.Result.Err uri.UUriError.InvalidSyntax))
+          | some v1 =>
+            let i3 ← lift (core.num.Usize.wrapping_add s2 1#usize)
+            let o2 ← uri.parse.parse_hex_u16_range input i3 s3 2#usize
+            match o2 with
+            | none =>
+              ok (done (core.result.Result.Err uri.UUriError.InvalidSyntax))
+            | some v2 =>
+              let i4 ← lift (core.num.Usize.wrapping_add s3 1#usize)
+              let i5 := Slice.len input
+              let o3 ← uri.parse.parse_hex_u16_range input i4 i5 4#usize
+              match o3 with
+              | none =>
+                ok (done (core.result.Result.Err uri.UUriError.InvalidSyntax))
+              | some v3 =>
+                if v1 = 0#u16
+                then
+                  ok (done (core.result.Result.Err
+                    uri.UUriError.ZeroInstanceId))
+                else
+                  let entity_id ← uri.EntityId.impl.from_parts v v1
+                  let an ← uri.authority.AuthorityName.impl.empty
+                  let i6 ← lift (UScalar.cast .U8 v2)
+                  let u ← uri.UUri.impl.from_packed_fields an entity_id i6 v3
+                  ok (done (core.result.Result.Ok u))
+      else ok (done (core.result.Result.Err uri.UUriError.InvalidSyntax))
+    else
+      if slash_count = 6#usize
+      then
+        let s0 ← uri.read_usize_or slashes 0#usize
+        let s1 ← uri.read_usize_or slashes 1#usize
+        let s2 ← uri.read_usize_or slashes 2#usize
+        let s3 ← uri.read_usize_or slashes 3#usize
+        let s4 ← uri.read_usize_or slashes 4#usize
+        let s5 ← uri.read_usize_or slashes 5#usize
+        let b ← uri.parse.is_valid_scheme_range input 0#usize s0
+        if b
+        then
+          let i1 ← lift (core.num.Usize.wrapping_add s0 1#usize)
+          if i1 != s1
+          then ok (done (core.result.Result.Err uri.UUriError.InvalidSyntax))
+          else
+            let host_start ← lift (core.num.Usize.wrapping_add s1 1#usize)
+            if host_start >= s2
+            then
+              ok (done (core.result.Result.Err uri.UUriError.InvalidAuthority))
+            else
+              let host_len ← lift (core.num.Usize.wrapping_sub s2 host_start)
+              if host_len > uri.MAX_AUTHORITY_LEN
+              then
+                ok (done (core.result.Result.Err
+                  uri.UUriError.AuthorityTooLong))
+              else
+                let b1 ← uri.host.is_valid_host_range input host_start s2
+                if b1
+                then
+                  let i2 ← lift (core.num.Usize.wrapping_add s2 1#usize)
+                  let o ← uri.parse.parse_hex_u16_range input i2 s3 4#usize
+                  match o with
+                  | none =>
+                    ok (done (core.result.Result.Err
+                      uri.UUriError.InvalidSyntax))
+                  | some v =>
+                    let i3 ← lift (core.num.Usize.wrapping_add s3 1#usize)
+                    let o1 ←
+                      uri.parse.parse_hex_u16_range input i3 s4 4#usize
+                    match o1 with
+                    | none =>
+                      ok (done (core.result.Result.Err
+                        uri.UUriError.InvalidSyntax))
+                    | some v1 =>
+                      let i4 ← lift (core.num.Usize.wrapping_add s4 1#usize)
+                      let o2 ←
+                        uri.parse.parse_hex_u16_range input i4 s5 2#usize
+                      match o2 with
+                      | none =>
+                        ok (done (core.result.Result.Err
+                          uri.UUriError.InvalidSyntax))
+                      | some v2 =>
+                        let i5 ←
+                          lift (core.num.Usize.wrapping_add s5 1#usize)
+                        let i6 := Slice.len input
+                        let o3 ←
+                          uri.parse.parse_hex_u16_range input i5 i6 4#usize
+                        match o3 with
+                        | none =>
+                          ok (done (core.result.Result.Err
+                            uri.UUriError.InvalidSyntax))
+                        | some v3 =>
+                          if v1 = 0#u16
+                          then
+                            ok (done (core.result.Result.Err
+                              uri.UUriError.ZeroInstanceId))
+                          else
+                            let r ←
+                              uri.authority.copy_authority_range input
+                                host_start s2
+                            match r with
+                            | core.result.Result.Ok a =>
+                              let entity_id ←
+                                uri.EntityId.impl.from_parts v v1
+                              let i7 ← lift (UScalar.cast .U8 v2)
+                              let u ←
+                                uri.UUri.impl.from_packed_fields a entity_id i7
+                                  v3
+                              ok (done (core.result.Result.Ok u))
+                            | core.result.Result.Err err =>
+                              ok (done (core.result.Result.Err err))
+                else
+                  ok (done (core.result.Result.Err
+                    uri.UUriError.InvalidAuthority))
+        else ok (done (core.result.Result.Err uri.UUriError.InvalidSyntax))
+      else ok (done (core.result.Result.Err uri.UUriError.InvalidSyntax))
+
+/-- [up_core::uri::parse::parse_bytes]: loop 0:
+    Source: 'crates/up-core/src/uri/parse.rs', lines 74:4-180:1 -/
+@[rust_loop]
+def uri.parse.parse_bytes_loop
+  (input : Slice Std.U8) (slashes : Array Std.Usize 6#usize)
+  (slash_count : Std.Usize) (idx : Std.Usize) :
+  Result (core.result.Result uri.UUri uri.UUriError)
+  := do
+  loop
+    (fun (slashes1, slash_count1, idx1) => uri.parse.parse_bytes_loop.body
+      input slashes1 slash_count1 idx1)
+    (slashes, slash_count, idx)
+
+/-- [up_core::uri::parse::parse_bytes]:
+    Source: 'crates/up-core/src/uri/parse.rs', lines 70:0-180:1 -/
+def uri.parse.parse_bytes
+  (input : Slice Std.U8) :
+  Result (core.result.Result uri.UUri uri.UUriError)
+  := do
+  let slashes := Array.repeat 6#usize 0#usize
+  uri.parse.parse_bytes_loop input slashes 0#usize 0#usize
+
+/-- [up_core::uri::parse::{up_core::uri::UUri}::parse]:
+    Source: 'crates/up-core/src/uri/parse.rs', lines 206:4-208:5
+    Visibility: public -/
+def uri.parse.UUri.impl.parse
+  (input : Slice Std.U8) :
+  Result (core.result.Result uri.UUri uri.UUriError)
+  := do
+  uri.parse.parse_bytes input
+
+/-- [up_core::uri::parse::{impl core::str::traits::FromStr<up_core::uri::UUriError> for up_core::uri::UUri}::from_str]:
+    Source: 'crates/up-core/src/uri/parse.rs', lines 215:4-217:5
+    Visibility: public -/
+def uri.UUri.Insts.CoreStrTraitsFromStrUUriError.from_str
+  (text : Str) : Result (core.result.Result uri.UUri uri.UUriError) := do
+  let s ← core.str.Str.impl.as_bytes text
+  uri.parse.UUri.impl.parse s
+
+/-- Trait implementation: [up_core::uri::parse::{impl core::str::traits::FromStr<up_core::uri::UUriError> for up_core::uri::UUri}]
+    Source: 'crates/up-core/src/uri/parse.rs', lines 211:0-218:1 -/
+@[reducible]
+def uri.UUri.Insts.CoreStrTraitsFromStrUUriError : core.str.traits.FromStr
+  uri.UUri uri.UUriError := {
+  from_str := uri.UUri.Insts.CoreStrTraitsFromStrUUriError.from_str
+}
+
+/-- [up_core::uri::render::{impl core::clone::Clone for up_core::uri::render::UriTextBuf}::clone]:
+    Source: 'crates/up-core/src/uri/render.rs', lines 21:9-21:14
+    Visibility: public -/
+def uri.render.UriTextBuf.Insts.CoreCloneClone.clone
+  (self : uri.render.UriTextBuf) : Result uri.render.UriTextBuf := do
+  let a ← core.array.CloneArray.clone core.clone.CloneU8 self.octets
+  let i ← lift (core.clone.impls.CloneU8.clone self.byte_len)
+  ok { octets := a, byte_len := i }
+
+/-- Trait implementation: [up_core::uri::render::{impl core::clone::Clone for up_core::uri::render::UriTextBuf}]
+    Source: 'crates/up-core/src/uri/render.rs', lines 21:9-21:14 -/
+@[reducible]
+def uri.render.UriTextBuf.Insts.CoreCloneClone : core.clone.Clone
+  uri.render.UriTextBuf := {
+  clone := uri.render.UriTextBuf.Insts.CoreCloneClone.clone
+}
+
+/-- [up_core::uri::render::{up_core::uri::render::UriTextBuf}::from_bytes]: loop body 0:
+    Source: 'crates/up-core/src/uri/render.rs', lines 46:8-53:9
+    Visibility: public -/
+@[rust_loop_body]
+def uri.render.UriTextBuf.impl.from_bytes_loop.body
+  (bytes : Slice Std.U8) (buf : Array Std.U8 160#usize) (idx : Std.Usize)
+  (copied : Bool) :
+  Result (ControlFlow ((Array Std.U8 160#usize) × Std.Usize × Bool) ((Array
+    Std.U8 160#usize) × Bool))
+  := do
+  let i := Slice.len bytes
+  if idx < i
+  then
+    if copied
+    then
+      let cur ← uri.byte_or bytes idx 0#u8
+      let (wrote, buf1) ← uri.write_byte buf idx cur
+      let copied1 ← if wrote
+                      then ok copied
+                      else ok false
+      let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+      ok (cont (buf1, idx1, copied1))
+    else ok (done (buf, copied))
+  else ok (done (buf, copied))
+
+/-- [up_core::uri::render::{up_core::uri::render::UriTextBuf}::from_bytes]: loop 0:
+    Source: 'crates/up-core/src/uri/render.rs', lines 46:8-53:9
+    Visibility: public -/
+@[rust_loop]
+def uri.render.UriTextBuf.impl.from_bytes_loop
+  (bytes : Slice Std.U8) (buf : Array Std.U8 160#usize) (idx : Std.Usize)
+  (copied : Bool) :
+  Result ((Array Std.U8 160#usize) × Bool)
+  := do
+  loop
+    (fun (buf1, idx1, copied1) =>
+      uri.render.UriTextBuf.impl.from_bytes_loop.body bytes buf1 idx1 copied1)
+    (buf, idx, copied)
+
+/-- [up_core::uri::render::{up_core::uri::render::UriTextBuf}::from_bytes]:
+    Source: 'crates/up-core/src/uri/render.rs', lines 36:4-61:5
+    Visibility: public -/
+def uri.render.UriTextBuf.impl.from_bytes
+  (bytes : Slice Std.U8) :
+  Result (core.result.Result uri.render.UriTextBuf uri.UUriError)
+  := do
+  let b ← uri.authority.is_valid_utf8 bytes
+  if b
+  then
+    let i := Slice.len bytes
+    if i > uri.MAX_URI_TEXT_LEN
+    then ok (core.result.Result.Err uri.UUriError.TextTooLong)
+    else
+      let buf := Array.repeat 160#usize 0#u8
+      let (buf1, copied) ←
+        uri.render.UriTextBuf.impl.from_bytes_loop bytes buf 0#usize true
+      if copied
+      then
+        let i1 := Slice.len bytes
+        let i2 ← lift (UScalar.cast .U8 i1)
+        ok (core.result.Result.Ok { octets := buf1, byte_len := i2 })
+      else ok (core.result.Result.Err uri.UUriError.TextTooLong)
+  else ok (core.result.Result.Err uri.UUriError.InvalidUtf8)
+
+/-- [up_core::uri::render::{up_core::uri::render::UriTextBuf}::len]:
+    Source: 'crates/up-core/src/uri/render.rs', lines 65:4-67:5
+    Visibility: public -/
+def uri.render.UriTextBuf.impl.len
+  (self : uri.render.UriTextBuf) : Result Std.Usize := do
+  ok (UScalar.cast .Usize self.byte_len)
+
+/-- [up_core::uri::render::{up_core::uri::render::UriTextBuf}::is_empty]:
+    Source: 'crates/up-core/src/uri/render.rs', lines 71:4-73:5
+    Visibility: public -/
+def uri.render.UriTextBuf.impl.is_empty
+  (self : uri.render.UriTextBuf) : Result Bool := do
+  ok (self.byte_len = 0#u8)
+
+/-- [up_core::uri::render::{up_core::uri::render::UriTextBuf}::as_bytes]:
+    Source: 'crates/up-core/src/uri/render.rs', lines 77:4-83:5
+    Visibility: public -/
+def uri.render.UriTextBuf.impl.as_bytes
+  (self : uri.render.UriTextBuf) : Result (Slice Std.U8) := do
+  let s ← lift (Array.to_slice self.octets)
+  let i ← lift (UScalar.cast .Usize self.byte_len)
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8)
+      s { «end» := i }
+  match o with
+  | none => ok (Array.to_slice (Std.Array.empty Std.U8))
+  | some bytes => ok bytes
+
+/-- [up_core::uri::render::{up_core::uri::render::UriTextBuf}::as_str]:
+    Source: 'crates/up-core/src/uri/render.rs', lines 89:4-95:5
+    Visibility: public -/
+def uri.render.UriTextBuf.impl.as_str
+  (self : uri.render.UriTextBuf) : Result Str := do
+  let s ← uri.render.UriTextBuf.impl.as_bytes self
+  let r ← core.str.converts.from_utf8 s
+  match r with
+  | core.result.Result.Ok text => ok text
+  | core.result.Result.Err _ => ok (toStr "")
+
+/-- [up_core::uri::render::write_short_hex_u16]:
+    Source: 'crates/up-core/src/uri/render.rs', lines 98:0-154:1 -/
+def uri.render.write_short_hex_u16
+  (buf : Array Std.U8 160#usize) (pos : Std.Usize) (value : Std.U16) :
+  Result ((core.result.Result Std.Usize uri.UUriError) × (Array Std.U8
+    160#usize))
+  := do
+  if value < 16#u16
+  then
+    let i ← lift (UScalar.cast .U8 value)
+    let i1 ← uri.host.upper_hex_byte i
+    let (b, buf1) ← uri.write_byte buf pos i1
+    if b
+    then
+      let i2 ← lift (core.num.Usize.wrapping_add pos 1#usize)
+      ok (core.result.Result.Ok i2, buf1)
+    else ok (core.result.Result.Err uri.UUriError.TextTooLong, buf1)
+  else
+    if value < 256#u16
+    then
+      let i ← lift (core.num.U16.wrapping_shr value 4#u32)
+      let i1 ← lift (UScalar.cast .U8 i)
+      let i2 ← uri.host.upper_hex_byte i1
+      let (b, buf1) ← uri.write_byte buf pos i2
+      if b
+      then
+        let i3 ← lift (core.num.Usize.wrapping_add pos 1#usize)
+        let i4 ← lift (UScalar.cast .U8 value)
+        let i5 ← uri.host.upper_hex_byte i4
+        let (b1, buf2) ← uri.write_byte buf1 i3 i5
+        if b1
+        then
+          let i6 ← lift (core.num.Usize.wrapping_add pos 2#usize)
+          ok (core.result.Result.Ok i6, buf2)
+        else ok (core.result.Result.Err uri.UUriError.TextTooLong, buf2)
+      else ok (core.result.Result.Err uri.UUriError.TextTooLong, buf1)
+    else
+      if value < 4096#u16
+      then
+        let i ← lift (core.num.U16.wrapping_shr value 8#u32)
+        let i1 ← lift (UScalar.cast .U8 i)
+        let i2 ← uri.host.upper_hex_byte i1
+        let (b, buf1) ← uri.write_byte buf pos i2
+        if b
+        then
+          let i3 ← lift (core.num.Usize.wrapping_add pos 1#usize)
+          let i4 ← lift (core.num.U16.wrapping_shr value 4#u32)
+          let i5 ← lift (UScalar.cast .U8 i4)
+          let i6 ← uri.host.upper_hex_byte i5
+          let (b1, buf2) ← uri.write_byte buf1 i3 i6
+          if b1
+          then
+            let i7 ← lift (core.num.Usize.wrapping_add pos 2#usize)
+            let i8 ← lift (UScalar.cast .U8 value)
+            let i9 ← uri.host.upper_hex_byte i8
+            let (b2, buf3) ← uri.write_byte buf2 i7 i9
+            if b2
+            then
+              let i10 ← lift (core.num.Usize.wrapping_add pos 3#usize)
+              ok (core.result.Result.Ok i10, buf3)
+            else ok (core.result.Result.Err uri.UUriError.TextTooLong, buf3)
+          else ok (core.result.Result.Err uri.UUriError.TextTooLong, buf2)
+        else ok (core.result.Result.Err uri.UUriError.TextTooLong, buf1)
+      else
+        let i ← lift (core.num.U16.wrapping_shr value 12#u32)
+        let i1 ← lift (UScalar.cast .U8 i)
+        let i2 ← uri.host.upper_hex_byte i1
+        let (b, buf1) ← uri.write_byte buf pos i2
+        if b
+        then
+          let i3 ← lift (core.num.Usize.wrapping_add pos 1#usize)
+          let i4 ← lift (core.num.U16.wrapping_shr value 8#u32)
+          let i5 ← lift (UScalar.cast .U8 i4)
+          let i6 ← uri.host.upper_hex_byte i5
+          let (b1, buf2) ← uri.write_byte buf1 i3 i6
+          if b1
+          then
+            let i7 ← lift (core.num.Usize.wrapping_add pos 2#usize)
+            let i8 ← lift (core.num.U16.wrapping_shr value 4#u32)
+            let i9 ← lift (UScalar.cast .U8 i8)
+            let i10 ← uri.host.upper_hex_byte i9
+            let (b2, buf3) ← uri.write_byte buf2 i7 i10
+            if b2
+            then
+              let i11 ← lift (core.num.Usize.wrapping_add pos 3#usize)
+              let i12 ← lift (UScalar.cast .U8 value)
+              let i13 ← uri.host.upper_hex_byte i12
+              let (b3, buf4) ← uri.write_byte buf3 i11 i13
+              if b3
+              then
+                let i14 ← lift (core.num.Usize.wrapping_add pos 4#usize)
+                ok (core.result.Result.Ok i14, buf4)
+              else ok (core.result.Result.Err uri.UUriError.TextTooLong, buf4)
+            else ok (core.result.Result.Err uri.UUriError.TextTooLong, buf3)
+          else ok (core.result.Result.Err uri.UUriError.TextTooLong, buf2)
+        else ok (core.result.Result.Err uri.UUriError.TextTooLong, buf1)
+
+/-- [up_core::uri::render::copy_authority_to_text]: loop body 0:
+    Source: 'crates/up-core/src/uri/render.rs', lines 168:4-177:5 -/
+@[rust_loop_body]
+def uri.render.copy_authority_to_text_loop.body
+  (src : Array Std.U8 128#usize) (span_len : Std.Usize)
+  (dst : Array Std.U8 160#usize) (idx : Std.Usize) (cursor : Std.Usize)
+  (copied : Bool) :
+  Result (ControlFlow ((Array Std.U8 160#usize) × Std.Usize × Std.Usize ×
+    Bool) ((Array Std.U8 160#usize) × Std.Usize × Bool))
+  := do
+  if idx < span_len
+  then
+    if copied
+    then
+      let cur ← uri.array_byte_or src idx 0#u8
+      let (wrote, dst1) ← uri.write_byte dst cursor cur
+      if wrote
+      then
+        let cursor1 ← lift (core.num.Usize.wrapping_add cursor 1#usize)
+        let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
+        ok (cont (dst1, idx1, cursor1, copied))
+      else ok (cont (dst1, idx, cursor, false))
+    else ok (done (dst, cursor, copied))
+  else ok (done (dst, cursor, copied))
+
+/-- [up_core::uri::render::copy_authority_to_text]: loop 0:
+    Source: 'crates/up-core/src/uri/render.rs', lines 168:4-177:5 -/
+@[rust_loop]
+def uri.render.copy_authority_to_text_loop
+  (src : Array Std.U8 128#usize) (span_len : Std.Usize)
+  (dst : Array Std.U8 160#usize) (idx : Std.Usize) (cursor : Std.Usize)
+  (copied : Bool) :
+  Result ((Array Std.U8 160#usize) × Std.Usize × Bool)
+  := do
+  loop
+    (fun (dst1, idx1, cursor1, copied1) =>
+      uri.render.copy_authority_to_text_loop.body src span_len dst1 idx1
+      cursor1 copied1)
+    (dst, idx, cursor, copied)
+
+/-- [up_core::uri::render::copy_authority_to_text]:
+    Source: 'crates/up-core/src/uri/render.rs', lines 156:0-182:1 -/
+def uri.render.copy_authority_to_text
+  (src : Array Std.U8 128#usize) (span_len : Std.Usize)
+  (dst : Array Std.U8 160#usize) (pos : Std.Usize) :
+  Result ((core.result.Result Std.Usize uri.UUriError) × (Array Std.U8
+    160#usize))
+  := do
+  if span_len > uri.MAX_AUTHORITY_LEN
+  then ok (core.result.Result.Err uri.UUriError.AuthorityTooLong, dst)
+  else
+    let (dst1, cursor, copied) ←
+      uri.render.copy_authority_to_text_loop src span_len dst 0#usize pos true
+    if copied
+    then ok (core.result.Result.Ok cursor, dst1)
+    else ok (core.result.Result.Err uri.UUriError.TextTooLong, dst1)
+
+/-- [up_core::uri::render::render_to_buf]:
+    Source: 'crates/up-core/src/uri/render.rs', lines 186:0-251:1 -/
+def uri.render.render_to_buf
+  (uuri : uri.UUri) :
+  Result (core.result.Result uri.render.UriTextBuf uri.UUriError)
+  := do
+  let auth_len ← lift (UScalar.cast .Usize uuri.authority_field.byte_len)
+  if auth_len > uri.MAX_AUTHORITY_LEN
+  then ok (core.result.Result.Err uri.UUriError.AuthorityTooLong)
+  else
+    let b ← uri.authority.AuthorityName.impl.is_valid uuri.authority_field
+    if b
+    then
+      let b1 ← uri.EntityId.impl.is_valid uuri.entity_field
+      if b1
+      then
+        let buf := Array.repeat 160#usize 0#u8
+        let (b2, buf1) ← uri.write_byte buf 0#usize 117#u8
+        if b2
+        then
+          let (b3, buf2) ← uri.write_byte buf1 1#usize 112#u8
+          if b3
+          then
+            let (b4, buf3) ← uri.write_byte buf2 2#usize 58#u8
+            if b4
+            then
+              if auth_len > 0#usize
+              then
+                let (b5, buf4) ← uri.write_byte buf3 3#usize 47#u8
+                if b5
+                then
+                  let i ← lift (core.num.Usize.wrapping_add 3#usize 1#usize)
+                  let (b6, buf5) ← uri.write_byte buf4 i 47#u8
+                  if b6
+                  then
+                    let i1 ←
+                      lift (core.num.Usize.wrapping_add 3#usize 2#usize)
+                    let (r, buf6) ←
+                      uri.render.copy_authority_to_text
+                        uuri.authority_field.octets auth_len buf5 i1
+                    match r with
+                    | core.result.Result.Ok p =>
+                      let (b7, buf7) ← uri.write_byte buf6 p 47#u8
+                      if b7
+                      then
+                        let i2 ← lift (core.num.Usize.wrapping_add p 1#usize)
+                        let i3 ← uri.UUri.impl.uentity_type_id uuri
+                        let (r1, buf8) ←
+                          uri.render.write_short_hex_u16 buf7 i2 i3
+                        match r1 with
+                        | core.result.Result.Ok p1 =>
+                          let (b8, buf9) ← uri.write_byte buf8 p1 47#u8
+                          if b8
+                          then
+                            let i4 ←
+                              lift (core.num.Usize.wrapping_add p1 1#usize)
+                            let i5 ← uri.UUri.impl.uentity_instance_id uuri
+                            let (r2, buf10) ←
+                              uri.render.write_short_hex_u16 buf9 i4 i5
+                            match r2 with
+                            | core.result.Result.Ok p2 =>
+                              let (b9, buf11) ← uri.write_byte buf10 p2 47#u8
+                              if b9
+                              then
+                                let i6 ←
+                                  lift (core.num.Usize.wrapping_add p2 1#usize)
+                                let i7 ←
+                                  lift (UScalar.cast .U16 uuri.major_field)
+                                let (r3, buf12) ←
+                                  uri.render.write_short_hex_u16 buf11 i6 i7
+                                match r3 with
+                                | core.result.Result.Ok p3 =>
+                                  let (b10, buf13) ←
+                                    uri.write_byte buf12 p3 47#u8
+                                  if b10
+                                  then
+                                    let i8 ←
+                                      lift (core.num.Usize.wrapping_add p3
+                                        1#usize)
+                                    let (r4, buf14) ←
+                                      uri.render.write_short_hex_u16 buf13 i8
+                                        uuri.resource_field
+                                    match r4 with
+                                    | core.result.Result.Ok p4 =>
+                                      let i9 ← lift (UScalar.cast .U8 p4)
+                                      ok (core.result.Result.Ok
+                                        { octets := buf14, byte_len := i9 })
+                                    | core.result.Result.Err err =>
+                                      ok (core.result.Result.Err err)
+                                  else
+                                    ok (core.result.Result.Err
+                                      uri.UUriError.TextTooLong)
+                                | core.result.Result.Err err =>
+                                  ok (core.result.Result.Err err)
+                              else
+                                ok (core.result.Result.Err
+                                  uri.UUriError.TextTooLong)
+                            | core.result.Result.Err err =>
+                              ok (core.result.Result.Err err)
+                          else
+                            ok (core.result.Result.Err
+                              uri.UUriError.TextTooLong)
+                        | core.result.Result.Err err =>
+                          ok (core.result.Result.Err err)
+                      else
+                        ok (core.result.Result.Err uri.UUriError.TextTooLong)
+                    | core.result.Result.Err err =>
+                      ok (core.result.Result.Err err)
+                  else ok (core.result.Result.Err uri.UUriError.TextTooLong)
+                else ok (core.result.Result.Err uri.UUriError.TextTooLong)
+              else
+                let (b5, buf4) ← uri.write_byte buf3 3#usize 47#u8
+                if b5
+                then
+                  let i ← lift (core.num.Usize.wrapping_add 3#usize 1#usize)
+                  let i1 ← uri.UUri.impl.uentity_type_id uuri
+                  let (r, buf5) ← uri.render.write_short_hex_u16 buf4 i i1
+                  match r with
+                  | core.result.Result.Ok p =>
+                    let (b6, buf6) ← uri.write_byte buf5 p 47#u8
+                    if b6
+                    then
+                      let i2 ← lift (core.num.Usize.wrapping_add p 1#usize)
+                      let i3 ← uri.UUri.impl.uentity_instance_id uuri
+                      let (r1, buf7) ←
+                        uri.render.write_short_hex_u16 buf6 i2 i3
+                      match r1 with
+                      | core.result.Result.Ok p1 =>
+                        let (b7, buf8) ← uri.write_byte buf7 p1 47#u8
+                        if b7
+                        then
+                          let i4 ←
+                            lift (core.num.Usize.wrapping_add p1 1#usize)
+                          let i5 ← lift (UScalar.cast .U16 uuri.major_field)
+                          let (r2, buf9) ←
+                            uri.render.write_short_hex_u16 buf8 i4 i5
+                          match r2 with
+                          | core.result.Result.Ok p2 =>
+                            let (b8, buf10) ← uri.write_byte buf9 p2 47#u8
+                            if b8
+                            then
+                              let i6 ←
+                                lift (core.num.Usize.wrapping_add p2 1#usize)
+                              let (r3, buf11) ←
+                                uri.render.write_short_hex_u16 buf10 i6
+                                  uuri.resource_field
+                              match r3 with
+                              | core.result.Result.Ok p3 =>
+                                let i7 ← lift (UScalar.cast .U8 p3)
+                                ok (core.result.Result.Ok
+                                  { octets := buf11, byte_len := i7 })
+                              | core.result.Result.Err err =>
+                                ok (core.result.Result.Err err)
+                            else
+                              ok (core.result.Result.Err
+                                uri.UUriError.TextTooLong)
+                          | core.result.Result.Err err =>
+                            ok (core.result.Result.Err err)
+                        else
+                          ok (core.result.Result.Err uri.UUriError.TextTooLong)
+                      | core.result.Result.Err err =>
+                        ok (core.result.Result.Err err)
+                    else ok (core.result.Result.Err uri.UUriError.TextTooLong)
+                  | core.result.Result.Err err =>
+                    ok (core.result.Result.Err err)
+                else ok (core.result.Result.Err uri.UUriError.TextTooLong)
+            else ok (core.result.Result.Err uri.UUriError.TextTooLong)
+          else ok (core.result.Result.Err uri.UUriError.TextTooLong)
+        else ok (core.result.Result.Err uri.UUriError.TextTooLong)
+      else ok (core.result.Result.Err uri.UUriError.ZeroInstanceId)
+    else ok (core.result.Result.Err uri.UUriError.InvalidAuthority)
+
+/-- [up_core::uri::render::{up_core::uri::UUri}::to_uri_text]:
+    Source: 'crates/up-core/src/uri/render.rs', lines 270:4-272:5
+    Visibility: public -/
+def uri.render.UUri.impl.to_uri_text
+  (self : uri.UUri) :
+  Result (core.result.Result uri.render.UriTextBuf uri.UUriError)
+  := do
+  uri.render.render_to_buf self
 
 /-- [up_core::uuid::issuer::{impl core::cmp::PartialEq<up_core::uuid::issuer::UuidV7State> for up_core::uuid::issuer::UuidV7State}::eq]:
     Source: 'crates/up-core/src/uuid/issuer.rs', lines 31:4-35:5
@@ -1191,7 +4286,7 @@ def uuid.issuer.UuidV7State.impl.entropy
   ok self.random_bits
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::from_words]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 127:4-136:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 156:4-165:5
     Visibility: public -/
 def uuid.UUID.impl.from_words
   (msb : Std.U64) (lsb : Std.U64) : Result uuid.UUID := do
@@ -1381,28 +4476,28 @@ def uuid.UUID.Insts.CoreMarkerCopy : core.marker.Copy uuid.UUID := {
 }
 
 /-- [up_core::uuid::{impl core::clone::Clone for up_core::uuid::UuidError}::clone]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 55:15-55:20
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 59:15-59:20
     Visibility: public -/
 def uuid.UuidError.Insts.CoreCloneClone.clone
   (self : uuid.UuidError) : Result uuid.UuidError := do
   ok self
 
 /-- Trait implementation: [up_core::uuid::{impl core::clone::Clone for up_core::uuid::UuidError}]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 55:15-55:20 -/
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 59:15-59:20 -/
 @[reducible]
 def uuid.UuidError.Insts.CoreCloneClone : core.clone.Clone uuid.UuidError := {
   clone := uuid.UuidError.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [up_core::uuid::{impl core::marker::Copy for up_core::uuid::UuidError}]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 55:9-55:13 -/
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 59:9-59:13 -/
 @[reducible]
 def uuid.UuidError.Insts.CoreMarkerCopy : core.marker.Copy uuid.UuidError := {
   cloneInst := uuid.UuidError.Insts.CoreCloneClone
 }
 
 /-- [up_core::uuid::{impl core::cmp::PartialEq<up_core::uuid::UuidError> for up_core::uuid::UuidError}::eq]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 80:4-93:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 84:4-97:5
     Visibility: public -/
 def uuid.UuidError.Insts.CoreCmpPartialEqUuidError.eq
   (self : uuid.UuidError) (other : uuid.UuidError) : Result Bool := do
@@ -1508,7 +4603,7 @@ def uuid.UuidError.Insts.CoreCmpPartialEqUuidError.eq
     | uuid.UuidError.CounterExhausted => ok true
 
 /-- Trait implementation: [up_core::uuid::{impl core::cmp::PartialEq<up_core::uuid::UuidError> for up_core::uuid::UuidError}]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 79:0-94:1 -/
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 83:0-98:1 -/
 @[reducible]
 def uuid.UuidError.Insts.CoreCmpPartialEqUuidError : core.cmp.PartialEq
   uuid.UuidError uuid.UuidError := {
@@ -1516,14 +4611,14 @@ def uuid.UuidError.Insts.CoreCmpPartialEqUuidError : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [up_core::uuid::{impl core::cmp::Eq for up_core::uuid::UuidError}]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 96:0-96:24 -/
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 100:0-100:24 -/
 @[reducible]
 def uuid.UuidError.Insts.CoreCmpEq : core.cmp.Eq uuid.UuidError := {
   partialEqInst := uuid.UuidError.Insts.CoreCmpPartialEqUuidError
 }
 
 /-- [up_core::uuid::hyphen_at]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 99:0-101:1 -/
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 124:0-126:1 -/
 def uuid.hyphen_at (text : Slice Std.U8) (i : Std.Usize) : Result Bool := do
   let o ←
     core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) text i
@@ -1534,21 +4629,21 @@ def uuid.hyphen_at (text : Slice Std.U8) (i : Std.Usize) : Result Bool := do
                | _ => ok false
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::from_be_bytes]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 106:4-108:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 131:4-133:5
     Visibility: public -/
 def uuid.UUID.impl.from_be_bytes
   (bytes : Array Std.U8 16#usize) : Result uuid.UUID := do
   ok { bytes }
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::to_be_bytes]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 112:4-114:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 141:4-143:5
     Visibility: public -/
 def uuid.UUID.impl.to_be_bytes
   (self : uuid.UUID) : Result (Array Std.U8 16#usize) := do
   ok self.bytes
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::msb]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 140:4-143:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 169:4-172:5
     Visibility: public -/
 def uuid.UUID.impl.msb (self : uuid.UUID) : Result Std.U64 := do
   let i ← Array.index_usize self.bytes 0#usize
@@ -1563,7 +4658,7 @@ def uuid.UUID.impl.msb (self : uuid.UUID) : Result Std.U64 := do
     (Array.make 8#usize [ i, i1, i2, i3, i4, i5, i6, i7 ]))
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::lsb]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 147:4-150:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 176:4-179:5
     Visibility: public -/
 def uuid.UUID.impl.lsb (self : uuid.UUID) : Result Std.U64 := do
   let i ← Array.index_usize self.bytes 8#usize
@@ -1578,20 +4673,20 @@ def uuid.UUID.impl.lsb (self : uuid.UUID) : Result Std.U64 := do
     (Array.make 8#usize [ i, i1, i2, i3, i4, i5, i6, i7 ]))
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::as_u128]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 154:4-156:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 183:4-185:5
     Visibility: public -/
 def uuid.UUID.impl.as_u128 (self : uuid.UUID) : Result Std.U128 := do
   ok (core.num.U128.from_be_bytes self.bytes)
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::timestamp_ms]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 160:4-162:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 189:4-191:5
     Visibility: public -/
 def uuid.UUID.impl.timestamp_ms (self : uuid.UUID) : Result Std.U64 := do
   let i ← uuid.UUID.impl.msb self
   i >>> 16#i32
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::version]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 166:4-168:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 195:4-197:5
     Visibility: public -/
 def uuid.UUID.impl.version (self : uuid.UUID) : Result Std.U8 := do
   let i ← uuid.UUID.impl.msb self
@@ -1600,7 +4695,7 @@ def uuid.UUID.impl.version (self : uuid.UUID) : Result Std.U8 := do
   ok (UScalar.cast .U8 i2)
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::variant]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 172:4-174:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 201:4-203:5
     Visibility: public -/
 def uuid.UUID.impl.variant (self : uuid.UUID) : Result Std.U8 := do
   let i ← uuid.UUID.impl.lsb self
@@ -1608,7 +4703,7 @@ def uuid.UUID.impl.variant (self : uuid.UUID) : Result Std.U8 := do
   ok (UScalar.cast .U8 i1)
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::is_uprotocol]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 178:4-180:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 207:4-209:5
     Visibility: public -/
 def uuid.UUID.impl.is_uprotocol (self : uuid.UUID) : Result Bool := do
   let i ← uuid.UUID.impl.version self
@@ -1618,7 +4713,7 @@ def uuid.UUID.impl.is_uprotocol (self : uuid.UUID) : Result Bool := do
   else ok false
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::is_expired]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 197:4-205:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 226:4-234:5
     Visibility: public -/
 def uuid.UUID.impl.is_expired
   (self : uuid.UUID) (ttl_ms : Option Std.U32) (now_ms : Std.U64) :
@@ -1640,7 +4735,7 @@ def uuid.UUID.impl.is_expired
   else ok false
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::parse_hyphenated]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 227:4-261:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 256:4-290:5
     Visibility: public -/
 def uuid.UUID.impl.parse_hyphenated
   (text : Slice Std.U8) :
@@ -1762,7 +4857,7 @@ def uuid.UUID.impl.parse_hyphenated
     else ok (core.result.Result.Err uuid.UuidError.MisplacedHyphen)
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::parse_uprotocol]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 281:4-293:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 310:4-322:5
     Visibility: public -/
 def uuid.UUID.impl.parse_uprotocol
   (text : Slice Std.U8) :
@@ -1782,7 +4877,7 @@ def uuid.UUID.impl.parse_uprotocol
   | core.result.Result.Err _ => ok r
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::to_hyphenated]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 306:4-328:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 339:4-361:5
     Visibility: public -/
 def uuid.UUID.impl.to_hyphenated
   (self : uuid.UUID) : Result (Array Std.U8 36#usize) := do
@@ -1858,7 +4953,7 @@ def uuid.UUID.impl.to_hyphenated
       ])
 
 /-- [up_core::uuid::{impl core::cmp::PartialEq<up_core::uuid::UUID> for up_core::uuid::UUID}::eq]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 332:4-334:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 365:4-367:5
     Visibility: public -/
 def uuid.UUID.Insts.CoreCmpPartialEqUUID.eq
   (self : uuid.UUID) (other : uuid.UUID) : Result Bool := do
@@ -1867,7 +4962,7 @@ def uuid.UUID.Insts.CoreCmpPartialEqUUID.eq
   ok (i = i1)
 
 /-- Trait implementation: [up_core::uuid::{impl core::cmp::PartialEq<up_core::uuid::UUID> for up_core::uuid::UUID}]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 331:0-335:1 -/
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 364:0-368:1 -/
 @[reducible]
 def uuid.UUID.Insts.CoreCmpPartialEqUUID : core.cmp.PartialEq uuid.UUID
   uuid.UUID := {
@@ -1875,14 +4970,14 @@ def uuid.UUID.Insts.CoreCmpPartialEqUUID : core.cmp.PartialEq uuid.UUID
 }
 
 /-- Trait implementation: [up_core::uuid::{impl core::cmp::Eq for up_core::uuid::UUID}]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 337:0-337:19 -/
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 370:0-370:19 -/
 @[reducible]
 def uuid.UUID.Insts.CoreCmpEq : core.cmp.Eq uuid.UUID := {
   partialEqInst := uuid.UUID.Insts.CoreCmpPartialEqUUID
 }
 
 /-- [up_core::uuid::{impl core::cmp::Ord for up_core::uuid::UUID}::cmp]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 341:4-350:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 374:4-383:5
     Visibility: public -/
 def uuid.UUID.Insts.CoreCmpOrd.cmp
   (self : uuid.UUID) (other : uuid.UUID) : Result Ordering := do
@@ -1895,7 +4990,7 @@ def uuid.UUID.Insts.CoreCmpOrd.cmp
        else ok Ordering.gt
 
 /-- [up_core::uuid::{impl core::cmp::PartialOrd<up_core::uuid::UUID> for up_core::uuid::UUID}::partial_cmp]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 354:4-356:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 387:4-389:5
     Visibility: public -/
 def uuid.UUID.Insts.CoreCmpPartialOrdUUID.partial_cmp
   (self : uuid.UUID) (other : uuid.UUID) : Result (Option Ordering) := do
@@ -1903,7 +4998,7 @@ def uuid.UUID.Insts.CoreCmpPartialOrdUUID.partial_cmp
   ok (some o)
 
 /-- Trait implementation: [up_core::uuid::{impl core::cmp::PartialOrd<up_core::uuid::UUID> for up_core::uuid::UUID}]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 353:0-357:1 -/
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 386:0-390:1 -/
 @[reducible]
 def uuid.UUID.Insts.CoreCmpPartialOrdUUID : core.cmp.PartialOrd uuid.UUID
   uuid.UUID := {
@@ -1912,7 +5007,7 @@ def uuid.UUID.Insts.CoreCmpPartialOrdUUID : core.cmp.PartialOrd uuid.UUID
 }
 
 /-- Trait implementation: [up_core::uuid::{impl core::cmp::Ord for up_core::uuid::UUID}]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 339:0-351:1 -/
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 372:0-384:1 -/
 @[reducible]
 def uuid.UUID.Insts.CoreCmpOrd : core.cmp.Ord uuid.UUID := {
   eqInst := uuid.UUID.Insts.CoreCmpEq
@@ -1921,7 +5016,7 @@ def uuid.UUID.Insts.CoreCmpOrd : core.cmp.Ord uuid.UUID := {
 }
 
 /-- [up_core::uuid::{impl core::str::traits::FromStr<up_core::uuid::UuidError> for up_core::uuid::UUID}::from_str]:
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 363:4-365:5
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 396:4-398:5
     Visibility: public -/
 def uuid.UUID.Insts.CoreStrTraitsFromStrUuidError.from_str
   (text : Str) : Result (core.result.Result uuid.UUID uuid.UuidError) := do
@@ -1929,7 +5024,7 @@ def uuid.UUID.Insts.CoreStrTraitsFromStrUuidError.from_str
   uuid.UUID.impl.parse_hyphenated s
 
 /-- Trait implementation: [up_core::uuid::{impl core::str::traits::FromStr<up_core::uuid::UuidError> for up_core::uuid::UUID}]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 359:0-366:1 -/
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 392:0-399:1 -/
 @[reducible]
 def uuid.UUID.Insts.CoreStrTraitsFromStrUuidError : core.str.traits.FromStr
   uuid.UUID uuid.UuidError := {

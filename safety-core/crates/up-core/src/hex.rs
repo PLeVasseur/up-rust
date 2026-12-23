@@ -54,6 +54,22 @@ impl PartialEq for HexError {
 
 impl Eq for HexError {}
 
+#[cfg(not(charon))]
+impl core::fmt::Display for HexError {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.pad(match self {
+            HexError::InvalidDigit => "invalid hexadecimal digit",
+            HexError::InvalidLength => "invalid hexadecimal length",
+            HexError::NibbleOutOfRange => "nibble out of range",
+            HexError::OutputTooSmall => "output buffer too small",
+        })
+    }
+}
+
+#[cfg(not(charon))]
+impl core::error::Error for HexError {}
+
 /// The ASCII digit of `nibble`, which must be at most `15` (`Hex.digit`).
 const fn digit(lower: bool, nibble: u8) -> u8 {
     if nibble < 10 {

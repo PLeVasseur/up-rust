@@ -3,6 +3,7 @@
 -- [up_core]: type definitions
 module
 public import Aeneas
+public import UpCore.TypesExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -69,18 +70,74 @@ structure status.UStatusCode where
   raw : Std.I32
 
 /-- [up_core::status::RefusalCode]
-    Source: 'crates/up-core/src/status.rs', lines 272:0-274:1
+    Source: 'crates/up-core/src/status.rs', lines 326:0-328:1
     Visibility: public -/
 structure status.RefusalCode where
   refused_code : status.UCode
 
 /-- [up_core::status::UStatus]
-    Source: 'crates/up-core/src/status.rs', lines 328:0-332:1
+    Source: 'crates/up-core/src/status.rs', lines 382:0-386:1
     Visibility: public -/
 structure status.UStatus where
   status_code : status.UStatusCode
   developer_message : Option Str
   detail_payloads : Slice (Slice Std.U8)
+
+/-- Trait declaration: [up_core::status::DetailEq]
+    Source: 'crates/up-core/src/status.rs', lines 540:0-542:1 -/
+structure status.DetailEq (Self : Type _) where
+  detail_pair_eq : Self → Self → Std.Usize → Result Bool
+
+/-- [up_core::uri::AuthorityName]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 98:0-101:1
+    Visibility: public -/
+structure uri.AuthorityName where
+  octets : Array Std.U8 128#usize
+  byte_len : Std.U8
+
+/-- [up_core::uri::UUriError]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 67:0-82:1
+    Visibility: public -/
+@[discriminant isize]
+inductive uri.UUriError where
+| InvalidUtf8 : uri.UUriError
+| AuthorityTooLong : uri.UUriError
+| InvalidAuthority : uri.UUriError
+| FieldOutOfRange : uri.UUriError
+| ZeroInstanceId : uri.UUriError
+| InvalidSyntax : uri.UUriError
+| TextTooLong : uri.UUriError
+
+/-- [up_core::uri::EntityId]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 108:0-110:1
+    Visibility: public -/
+structure uri.EntityId where
+  packed : Std.U32
+
+/-- [up_core::uri::UUri]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 125:0-130:1
+    Visibility: public -/
+structure uri.UUri where
+  authority_field : uri.AuthorityName
+  entity_field : uri.EntityId
+  major_field : Std.U8
+  resource_field : Std.U16
+
+/-- [up_core::uri::UUriRef]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 139:0-144:1
+    Visibility: public -/
+structure uri.UUriRef where
+  authority_slice : Slice Std.U8
+  entity_field : uri.EntityId
+  major_field : Std.U8
+  resource_field : Std.U16
+
+/-- [up_core::uri::render::UriTextBuf]
+    Source: 'crates/up-core/src/uri/render.rs', lines 22:0-25:1
+    Visibility: public -/
+structure uri.render.UriTextBuf where
+  octets : Array Std.U8 160#usize
+  byte_len : Std.U8
 
 /-- [up_core::uuid::issuer::UuidV7State]
     Source: 'crates/up-core/src/uuid/issuer.rs', lines 24:0-28:1
@@ -91,7 +148,7 @@ structure uuid.issuer.UuidV7State where
   random_bits : Std.U64
 
 /-- [up_core::uuid::UuidError]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 58:0-77:1
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 62:0-81:1
     Visibility: public -/
 @[discriminant isize]
 inductive uuid.UuidError where
@@ -106,7 +163,7 @@ inductive uuid.UuidError where
 | CounterExhausted : uuid.UuidError
 
 /-- [up_core::uuid::UUID]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 50:0-52:1
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 54:0-56:1
     Visibility: public -/
 structure uuid.UUID where
   bytes : Array Std.U8 16#usize

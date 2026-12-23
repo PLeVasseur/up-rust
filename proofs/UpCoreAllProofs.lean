@@ -1,15 +1,16 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreStatusHexAllProofs
 import UpCoreUuid.Headline
+import UpCoreUri.Headline
 
 /-! # `up-core` release root
 
-Every public function of `up-core` (and the private helpers listed in `coverage.json`) has a
-headline theorem: it returns successfully in Aeneas and satisfies its full postcondition,
-anchored to a definition from the pinned `UPProtocol.Spec.Basics.*` modules.
+The coverage inventory identifies the extracted operations and their headline postconditions.
+Registered A01 entries name their pinned spec definitions and concrete witnesses. Other rows
+describe implementation helpers, modeled library calls or tested boundaries. The URI parse,
+checked-match and canonical-render relations establish success, value and refusal at the spec's
+Option granularity. The oracle and directed tests additionally distinguish Rust error variants
+and ordering.
 
-* `UpCoreStatusHexAllProofs`: `status` and `hex` (headlines in `UpCoreStatusHex.Headline`).
-* `UpCoreUuid.Headline`: `uuid` and `uuid::issuer` (headlines in `UpCoreUuid.Headline`).
-
-`UpCoreUuid.Witness` (which imports `UpCoreStatusHex.Witness`) applies every headline to concrete
-arguments. -/
+`UpCoreStatusHexAllProofs`, `UpCoreUuid.Headline` and `UpCoreUri.Headline` provide the registered
+proof roots. `UpCoreUri.Witness` applies the URI headlines to concrete arguments. -/

@@ -1,0 +1,5 @@
+--- a/src/uri/authority.rs
++++ b/src/uri/authority.rs
+@@ -229 +229 @@
+-        match self.octets.as_slice().get(..self.byte_len as usize) {
++        match self.octets.as_slice().get(..self.byte_len.wrapping_add(1) as usize) {

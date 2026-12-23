@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! G10 driver linked against the byte-identical `up_core` rlib built in scratch.
+//! URI rows (`r*` ops) derive every address and text from integer arguments exactly as
+//! `Oracle.lean` does; the `uri` section below mirrors `Oracle.Uri`.
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
 use up_core::hex;
 use up_core::{HexError, RefusalCode, UCode, UStatus, UStatusCode};
+use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
 
 fn bytes(s: &str) -> Vec<u8> {
@@ -265,21 +268,25 @@ fn run_uuid(op: &str, a: &[&str]) -> String {
         "uw" => {
             let (m, l) = shape(n64(a[0]), n64(a[1]), n64(a[2]));
             let id = UUID::from_words(m, l);
-            let rt = UUID::parse_hyphenated(&id.to_hyphenated()) == Ok(id)
-                && UUID::from_be_bytes(id.to_be_bytes()) == id
-                && id.clone() == id;
+            let text = id.to_hyphenated();
+            let bytes = id.to_be_bytes();
+            let text_rt = UUID::parse_hyphenated(&text) == Ok(id);
+            let bytes_rt = UUID::from_be_bytes(bytes) == id;
+            let clone_eq = id.clone() == id;
             format!(
-                "{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{}",
                 id.timestamp_ms(),
                 id.version(),
                 id.variant(),
                 flag(id.is_uprotocol()),
                 id.as_u128(),
                 utext(id),
-                hex_of(&id.to_be_bytes()),
+                hex_of(&bytes),
                 id.msb(),
                 id.lsb(),
-                flag(rt)
+                flag(text_rt),
+                flag(bytes_rt),
+                flag(clone_eq)
             )
         }
         "ub" => {
@@ -566,11 +573,397 @@ fn uvh_branch(op: &str, args: &[&str], out: &str) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// uri (C6): shared input derivation, mirrored by `Oracle.Uri` in Oracle.lean.
+
+const URI_OPS: [&str; 11] = ["rc", "ra", "rp", "rb", "rm", "rq", "rr", "rt", "re", "rx", "rf"];
+
+/// Authority table; 13, 14 and 15 are `[0xff]`, 128 and 129 bytes of `a`; 45–60 use the bytes argument, 61–63 probe bracket limits.
+const AUTHS: [&str; 45] = [
+    "", "*", "vcu.my_vin", "vehicle-1", "192.168.1.1", "[2001:db8::7]", "[::1]", "[v1.x:y]",
+    "[V1F.ab]", "VCU", "a b", "a/b", "\u{e9}.x", "", "", "", "[1:2:3:4:5:6:7:8]",
+    "[1:2:3:4:5:6:7:8:9]", "[::ffff:192.168.1.1]", "[1::2::3]", "[v.x]", "[]", "*x", "1.2.3.256",
+    "a~-._", "[2001:db8::]", "x", "[fe80::1%25en0]", "[1:2:3:4:5:6:192.168.1.1]",
+    "[1:2:3:4:5:6:7:192.168.1.1]", "[V7.!$&'()*+,;=:]", "my_vin:1516", "2001:db8::7", "::",
+    "1:2:3:4:5:6:7:8", "v1.a", "V1A.host:80!$&'()*+,;=", "0.0.0.0", "255.255.255.255", "01.2.3.4",
+    "abcd", "12345", "::ffff:1.2.3.4", "1:2:3:4:5:6:7::8", ":::",
+];
+const SCHEMES: [&str; 8] = ["", "up:", "UP:", "uP:", "xy:", "up", "up::", "u:"];
+const ALPHA: [u8; 29] = [
+    b'/', b':', b'.', b'*', b'-', b'_', b'~', b'[', b']', b'v', b'V', b'x', b'X', b'a', b'A', b'f',
+    b'F', b'0', b'9', b'g', b'G', b'?', b'#', b'@', b'%', b' ', 0xff, 0xc3, 0x00,
+];
+
+fn auth(sel: &str, rnd: &str) -> Vec<u8> {
+    match n64(sel) {
+        13 => vec![0xff],
+        14 => vec![b'a'; 128],
+        15 => vec![b'a'; 129],
+        61 => [b"v1.".as_slice(), &[b'a'; 123]].concat(),
+        62 => [b"v1.".as_slice(), &[b'a'; 124]].concat(),
+        63 => [b"v1.".as_slice(), &[b'a'; 125]].concat(),
+        s if s < 45 => AUTHS[s as usize].as_bytes().to_vec(),
+        _ => bytes(rnd),
+    }
+}
+
+fn uname(e: UUriError) -> &'static str {
+    match e {
+        UUriError::InvalidUtf8 => "InvalidUtf8",
+        UUriError::AuthorityTooLong => "AuthorityTooLong",
+        UUriError::InvalidAuthority => "InvalidAuthority",
+        UUriError::FieldOutOfRange => "FieldOutOfRange",
+        UUriError::ZeroInstanceId => "ZeroInstanceId",
+        UUriError::InvalidSyntax => "InvalidSyntax",
+        UUriError::TextTooLong => "TextTooLong",
+    }
+}
+
+/// One hexadecimal segment: 0 minimal upper, 1 minimal lower, 2 zero-padded to `w`, 3 to `w + 1`.
+fn segment(n: u64, w: usize, fmt: u64) -> String {
+    match fmt {
+        1 => format!("{n:x}"),
+        2 => format!("{n:0w$X}"),
+        3 => format!("{n:0x$X}", x = w + 1),
+        _ => format!("{n:X}"),
+    }
+}
+
+/// The URI text of an `rp` row: scheme, authority layout, four segments, then one mutation.
+fn uri_text(a: &[&str]) -> Vec<u8> {
+    let host = auth(a[1], a[2]);
+    let mut t: Vec<u8> = SCHEMES[(n64(a[0]) % 8) as usize].as_bytes().to_vec();
+    match n64(a[3]) % 4 {
+        0 if host.is_empty() => t.push(b'/'),
+        0 | 1 => {
+            t.extend_from_slice(b"//");
+            t.extend_from_slice(&host);
+            t.push(b'/');
+        }
+        2 => {
+            t.push(b'/');
+            t.extend_from_slice(&host);
+            t.push(b'/');
+        }
+        _ => t.push(b'/'),
+    }
+    let fmt = n64(a[8]) % 5;
+    t.extend_from_slice(segment(n64(a[4]), 4, fmt).as_bytes());
+    t.push(b'/');
+    t.extend_from_slice(segment(n64(a[5]), 4, fmt).as_bytes());
+    t.push(b'/');
+    t.extend_from_slice(segment(n64(a[6]), 2, fmt).as_bytes());
+    t.push(b'/');
+    if fmt != 4 {
+        t.extend_from_slice(segment(n64(a[7]), 4, fmt).as_bytes());
+    }
+    let pos = (n64(a[10]) % (t.len() as u64 + 1)) as usize;
+    let byte = ALPHA[(n64(a[11]) % 29) as usize];
+    match n64(a[9]) % 16 {
+        1 if pos < t.len() => t[pos] = byte,
+        2 if pos < t.len() => {
+            t.remove(pos);
+        }
+        3 => t.insert(pos, byte),
+        4 => t.truncate(pos),
+        5 => t.push(b'/'),
+        6 => t.push(byte),
+        7 => t.make_ascii_uppercase(),
+        _ => {}
+    }
+    t
+}
+
+/// `AuthorityName::from_utf8_bytes` then `UUri::try_from_fields`.
+fn build(host: &[u8], t: u64, i: u64, v: u64, r: u64) -> Result<UUri, UUriError> {
+    AuthorityName::from_utf8_bytes(host).and_then(|a| UUri::try_from_fields(a, t, i, v, r))
+}
+
+fn uri_fields(u: &UUri) -> String {
+    let host = u.authority();
+    format!(
+        "{},{},{},{},{}",
+        hex_of(host.as_bytes()),
+        u.uentity_type_id(),
+        u.uentity_instance_id(),
+        u.uentity_major_version(),
+        u.resource_id()
+    )
+}
+
+fn mask(u: &UUri) -> String {
+    [
+        u.is_valid(),
+        u.has_unnamed_authority(),
+        u.has_wildcard_authority(),
+        u.has_wildcard_entity_type(),
+        u.has_wildcard_entity_instance(),
+        u.has_wildcard_version(),
+        u.has_wildcard_resource_id(),
+        u.is_wildcard(),
+        u.is_concrete(),
+        u.is_rpc_method(),
+        u.is_rpc_response(),
+        u.is_event(),
+        u.is_notification_destination(),
+    ]
+    .iter()
+    .map(|&b| flag(b))
+    .collect()
+}
+
+/// Pattern and candidate of an `rm`/`rq` row (flags: bits 0-4 pattern wildcards for authority,
+/// type, instance, major, resource; bits 5-9 candidate field equal to the pattern's base value).
+fn pair(a: &[&str]) -> Option<(UUri, UUri)> {
+    let flags = n64(a[4]);
+    let bit = |k: u32| flags >> k & 1 == 1;
+    let base = auth(a[0], a[1]);
+    let (t, i, v, r, d) = (n64(a[5]), n64(a[6]), n64(a[7]), n64(a[8]), n64(a[9]));
+    let p = build(
+        if bit(0) { b"*".as_slice() } else { base.as_slice() },
+        if bit(1) { 0xFFFF } else { t },
+        if bit(2) { 0xFFFF } else { i },
+        if bit(3) { 0xFF } else { v },
+        if bit(4) { 0xFFFF } else { r },
+    );
+    let c = build(
+        &if bit(5) { base.clone() } else { auth(a[2], a[3]) },
+        if bit(6) { t } else { (t + d) % 65536 },
+        if bit(7) { i } else { (i + d) % 65536 },
+        if bit(8) { v } else { (v + d) % 256 },
+        if bit(9) { r } else { (r + d) % 65536 },
+    );
+    match (p, c) {
+        (Ok(p), Ok(c)) => Some((p, c)),
+        _ => None,
+    }
+}
+
+fn text_buf_bytes(a: &[&str]) -> Vec<u8> {
+    let (len, mode, pos) = (n64(a[0]) as usize, n64(a[1]) % 4, n64(a[2]) as usize);
+    match mode {
+        1 => {
+            let mut b = vec![b'a'; len];
+            if len > 0 {
+                b[pos % len] = 0xff;
+            }
+            b
+        }
+        2 => "\u{e9}".repeat(len).into_bytes().into_iter().take(len).collect(),
+        3 => vec![b'/'; len],
+        _ => vec![b'a'; len],
+    }
+}
+
+/// `(out, branch)` of one URI row.
+fn run_uri(op: &str, a: &[&str]) -> (String, String) {
+    let w = |s: &str| (s.to_string(), s.to_string());
+    match op {
+        // One-byte authority: `*` is the wildcard, every other valid one is a host character.
+        "rc" => w(flag(AuthorityName::from_valid_bytes(&[n64(a[0]) as u8]).is_ok())),
+        "ra" | "rf" => {
+            let b = auth(a[0], a.get(1).copied().unwrap_or("-"));
+            let from = match AuthorityName::from_utf8_bytes(&b) {
+                Ok(x) => format!("ok:{}:{}:{}", flag(x.is_valid()), hex_of(x.as_bytes()), hex_of(x.as_str().as_bytes())),
+                Err(e) => uname(e).into(),
+            };
+            let valid = AuthorityName::from_valid_bytes(&b);
+            let named = valid.as_ref().map_or_else(|e| uname(*e).into(), |_| "ok".to_string());
+            // `FromStr` agrees with the byte constructor on every text.
+            let parsed = core::str::from_utf8(&b).map_or(true, |text| text.parse::<AuthorityName>() == valid);
+            let h = valid.is_ok() && !b.is_empty();
+            // The grammar of each literal is observed through its bracketed form.
+            let inside = |pre: &[u8], post: &[u8]| {
+                AuthorityName::from_valid_bytes(&[b"[".as_slice(), pre, &b, post, b"]"].concat()).is_ok()
+            };
+            let future = b.first().is_some_and(|c| c.eq_ignore_ascii_case(&b'v'));
+            let (v6, fut) = (!future && inside(b"", b""), future && inside(b"", b""));
+            let v4 = b.contains(&b'.') && inside(b"0:0:0:0:0:0:", b"");
+            let h16 = !future && !b.contains(&b':') && inside(b"", b":0:0:0:0:0:0:0");
+            let groups = inside(b"0:", b"");
+            let utf8 = core::str::from_utf8(&b).is_ok();
+            let out = format!(
+                "{from},{named},{},{},{},{},{},{},{},{}",
+                flag(h),
+                flag(v4),
+                flag(h16),
+                flag(groups),
+                flag(v6),
+                flag(fut),
+                flag(utf8),
+                flag(parsed)
+            );
+            let branch = if !utf8 {
+                "InvalidUtf8"
+            } else if b.len() > 128 {
+                "AuthorityTooLong"
+            } else if b.is_empty() {
+                "empty"
+            } else if v6 {
+                "ipv6"
+            } else if fut {
+                "ipvfuture"
+            } else if h && b.first() == Some(&b'[') {
+                "literal"
+            } else if h {
+                "name"
+            } else {
+                "invalid"
+            };
+            (out, branch.into())
+        }
+        "rp" => {
+            let text = uri_text(a);
+            let parsed = UUri::parse(&text);
+            if core::str::from_utf8(&text).is_ok_and(|t| t.parse::<UUri>() != parsed) {
+                return w("from-str-differs");
+            }
+            match parsed {
+                Ok(u) => (format!("ok,{},{}", uri_fields(&u), hex_of(u.to_string().as_bytes())), "ok".into()),
+                Err(e) => ("none".into(), uname(e).into()),
+            }
+        }
+        "rb" => match build(&auth(a[0], a[1]), n64(a[2]), n64(a[3]), n64(a[4]), n64(a[5])) {
+            Err(e) => w(uname(e)),
+            Ok(u) => {
+                let (txt, branch) = match u.to_uri_text() {
+                    Ok(b) => (hex_of(b.as_str().as_bytes()), "ok"),
+                    Err(e) => ("none".into(), uname(e)),
+                };
+                let reason = |r: Result<(), UUriError>| r.map_or_else(uname, |()| "ok");
+                let rebuilt = UUri::new(
+                    u.authority().clone(),
+                    u.entity_id(),
+                    u.uentity_major_version(),
+                    u.resource_id(),
+                );
+                let out = format!(
+                    "{txt},{},{},{},{},{},{}",
+                    mask(&u),
+                    u.uentity_id(),
+                    hex_of(u.to_string().as_bytes()),
+                    reason(u.validate()),
+                    reason(UUriRef::from(&u).validate()),
+                    reason(rebuilt.map(|v| assert!(v == u)))
+                );
+                (out, branch.into())
+            }
+        },
+        "rm" => match pair(a) {
+            None => w("badinput"),
+            Some((p, c)) => {
+                let checked = match p.checked_match(&c) {
+                    Ok(true) => "T",
+                    Ok(false) => "F",
+                    Err(e) => uname(e),
+                };
+                let out = format!(
+                    "{},{checked},{},{}",
+                    flag(p.matches(&c)),
+                    flag(p == c),
+                    flag(p.authority() == c.authority())
+                );
+                (out, checked.into())
+            }
+        },
+        "rq" => match pair(a) {
+            None => w("badinput"),
+            Some((p, c)) => (
+                format!("{},{}", flag(p == c), flag(p.authority() == c.authority())),
+                (if p == c { "eq" } else { "ne" }).into(),
+            ),
+        },
+        "rr" => {
+            let b = auth(a[0], a[1]);
+            let entity = EntityId::from_parts(n64(a[2]) as u16, n64(a[3]) as u16);
+            match UUriRef::try_from_parts(&b, entity, n64(a[4]) as u8, n64(a[5]) as u16) {
+                Err(e) => w(uname(e)),
+                Ok(view) => {
+                    let owned = view.to_owned_uuri();
+                    let back = owned.to_uri_ref();
+                    let owned_bytes_eq_input = owned.authority_bytes() == b.as_slice();
+                    let back_bytes_eq_input = back.authority_bytes() == b.as_slice();
+                    let back_eq_view = back == view;
+                    let from_back_eq_owned = UUri::from(back) == owned;
+                    let entity_eq = owned.entity_id() == view.entity_id();
+                    let out = format!(
+                        "ok,{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                        flag(view.is_valid()),
+                        flag(owned.is_valid()),
+                        flag(owned_bytes_eq_input),
+                        flag(back_bytes_eq_input),
+                        flag(back_eq_view),
+                        flag(from_back_eq_owned),
+                        flag(entity_eq),
+                        view.uentity_type_id(),
+                        view.uentity_instance_id(),
+                        view.uentity_major_version(),
+                        view.resource_id(),
+                        hex_of(view.authority_bytes()),
+                        owned.uentity_type_id(),
+                        owned.uentity_instance_id(),
+                        owned.uentity_major_version(),
+                        owned.resource_id(),
+                        hex_of(owned.authority_bytes())
+                    );
+                    (out, (if view.is_valid() { "ok-valid" } else { "ok-invalid" }).into())
+                }
+            }
+        }
+        "rt" => {
+            let b = text_buf_bytes(a);
+            match UriTextBuf::from_bytes(&b) {
+                Err(e) => w(uname(e)),
+                Ok(t) => (
+                    format!("ok,{},{},{}", t.len(), flag(t.is_empty()), hex_of(t.as_bytes())),
+                    "ok".into(),
+                ),
+            }
+        }
+        "re" => match EntityId::try_from_u64_parts(n64(a[0]), n64(a[1])) {
+            Err(e) => w(uname(e)),
+            Ok(e) => (
+                format!(
+                    "ok,{},{},{},{},{},{}",
+                    e.type_id(),
+                    e.instance_id(),
+                    e.as_u32(),
+                    flag(e.is_valid()),
+                    flag(e.has_wildcard_type()),
+                    flag(e.has_wildcard_instance())
+                ),
+                (if e.is_valid() { "ok-valid" } else { "ok-zero" }).into(),
+            ),
+        },
+        "rx" => {
+            // Packed construction and the wildcard address: from_packed / from_packed_fields / any.
+            let e = EntityId::from_packed(n64(a[0]) as u32);
+            let u = UUri::from_packed_fields(AuthorityName::empty(), e, n64(a[1]) as u8, n64(a[2]) as u16);
+            let any = UUri::any();
+            let out = format!(
+                "{},{},{},{},{}",
+                uri_fields(&u),
+                mask(&u),
+                flag(any.matches(&u)),
+                any.checked_match(&u).map_or_else(|e| uname(e).to_string(), |b| flag(b).to_string()),
+                mask(&any)
+            );
+            (out, (if u.is_valid() { "valid" } else { "zero" }).into())
+        }
+        _ => w("invalid-op"),
+    }
+}
+
 fn main() {
     use std::io::BufRead;
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
         let f: Vec<&str> = line.split('\t').collect();
+        if URI_OPS.contains(&f[1]) {
+            let (out, branch) = run_uri(f[1], &f[2..]);
+            println!("{}\t{}\tout={}\tbranch={}", f[0], f[1], out, branch);
+            continue;
+        }
         let out = run(&f[1..].join(" "));
         let shown = if out.is_empty() { "-" } else { out.as_str() };
         let branch = uvh_branch(f[1], &f[2..], &out);
