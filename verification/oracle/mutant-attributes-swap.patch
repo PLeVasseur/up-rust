@@ -1,0 +1,7 @@
+--- a/src/attributes/endpoint.rs
++++ b/src/attributes/endpoint.rs
+@@ -268,2 +268,2 @@
+-            source: Some(source.address),
+-            sink: Some(sink.address),
++            source: Some(sink.address),
++            sink: Some(source.address),

@@ -14,7 +14,6 @@ open Aeneas Aeneas.Std Result
 open UPProtocol.Basics
 
 namespace UpCoreStatusHex
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -58,8 +57,8 @@ theorem readPairs_some_iff : ∀ (l : List Char),
     rw [hmod]
     simp only [readPairs, read?_pair, List.all_cons]
     by_cases hx : x.isHexDigit <;> by_cases hy : y.isHexDigit <;>
-      simp only [hx, hy, and_self, and_true, and_false, true_and, false_and, ↓reduceIte,
-        Option.bind_some, Option.bind_none, Option.isSome_none, Bool.true_and, Bool.false_and,
+      simp only [hx, hy, and_self, and_true, true_and, ↓reduceIte,
+        Option.bind_some, Bool.true_and, Bool.false_and,
         Bool.and_false] <;>
       cases h : readPairs t <;> simp_all
 
@@ -79,7 +78,7 @@ theorem slice_set_some {α} (s : Slice α) (i : Usize) (x : α) :
 theorem get_mut_usize_spec {α} (s : Slice α) (i : Usize) (h : i.val < s.length) :
     core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice α) s i
       ⦃ o back => o = some (s.val[i.val]'h) ∧ back = s.set_opt i ⦄ := by
-  simp [core.slice.Slice.get_mut, core.slice.index.SliceIndexUsizeSlice,
+  simp [core.slice.Slice.get_mut,
     core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem h]
 
 theorem set_mid {α} (P R : List α) (z x : α) : (P ++ z :: R).set P.length x = P ++ x :: R := by
@@ -146,7 +145,7 @@ theorem encode_lower_into_loop_spec (bytes out0 : Slice U8)
       rfl
     have hb2 : 2 * i.val + 1 < (o.val.set (2 * i.val) hi0).length := by
       rw [List.length_set]; omega
-    simp only [core.slice.Slice.get_mut, core.slice.index.SliceIndexUsizeSlice,
+    simp only [core.slice.Slice.get_mut,
       core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, bind_ok, uncurry_apply_pair,
       slice_set_some, hoff, hoff1, List.getElem?_eq_getElem hb1, List.getElem?_eq_getElem hb2]
     have hj : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
@@ -221,6 +220,6 @@ theorem encode_lower_into_spec (bytes out : Slice U8) :
     · rw [hfin, List.take_append_of_le_length (by omega), List.take_of_length_le (by omega)]
       exact habs
     · rw [hfin, List.drop_append_of_le_length (by omega), List.drop_of_length_le (by omega)]
-      simp [hfinlen]
+      simp
 
 end UpCoreStatusHex

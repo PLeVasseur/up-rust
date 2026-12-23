@@ -1,0 +1,1029 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Stage-5 message attributes over the real `uuid` and `uri` modules: one
+//! accepted message per kind, one refusal per rule, owned text that does not
+//! fit, and every row of the up-spec `uattributes_uuid_validation.feature`.
+#![allow(clippy::panic, clippy::indexing_slicing)]
+
+use std::sync::Mutex;
+use up_core::attributes::{
+    EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, SendDecision,
+    SendOutcomes, SendRefusal, TokenBuf, TopicAddress, TraceParent, TraceRules, UAttributes,
+    UAttributesError, UAttributesRef, UAttributesValidationError as E, UMessage, UMessageType,
+    UPriority, DEFAULT_TOKEN_CAPACITY, DEFAULT_TRACEPARENT_CAPACITY,
+};
+use up_core::{AuthorityName, RefusalCode, UCode, UStatusCode, UUri, UUriError, UUID};
+
+const TRACE_00: &[u8] = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+fn v7() -> UUID {
+    match UUID::parse_uprotocol(b"01900000-0000-7abc-8000-000000000001") {
+        Ok(id) => id,
+        Err(_) => panic!("valid uProtocol UUID"),
+    }
+}
+
+fn v4() -> UUID {
+    match UUID::parse_hyphenated(b"01900000-0000-4abc-8000-000000000001") {
+        Ok(id) => id,
+        Err(_) => panic!("valid UUID"),
+    }
+}
+
+/// Every address of these tests. Headers borrow their addresses, so the helpers
+/// below keep them here and return `'static` headers.
+static ADDRESSES: Mutex<Vec<&'static UUri>> = Mutex::new(Vec::new());
+
+fn keep(address: UUri) -> &'static UUri {
+    let kept: &'static UUri = Box::leak(Box::new(address));
+    match ADDRESSES.lock() {
+        Ok(mut addresses) => addresses.push(kept),
+        Err(_) => panic!("another test panicked here"),
+    }
+    kept
+}
+
+fn uri(text: &[u8]) -> &'static UUri {
+    match UUri::parse(text) {
+        Ok(address) => keep(address),
+        Err(_) => panic!("valid URI {:?}", core::str::from_utf8(text)),
+    }
+}
+
+fn authority(text: &[u8]) -> AuthorityName {
+    match AuthorityName::from_utf8_bytes(text) {
+        Ok(name) => name,
+        Err(_) => panic!("valid authority"),
+    }
+}
+
+fn fields(name: &[u8], type_id: u64, instance: u64, major: u64, resource: u64) -> &'static UUri {
+    match UUri::try_from_fields(authority(name), type_id, instance, major, resource) {
+        Ok(address) => keep(address),
+        Err(_) => panic!("fields in range"),
+    }
+}
+
+fn address(resource: u64) -> &'static UUri {
+    fields(b"vcu.my_vin", 0x10AB, 1, 1, resource)
+}
+
+fn refusal(code: UCode) -> RefusalCode {
+    match RefusalCode::from_code(code) {
+        Some(refused) => refused,
+        None => panic!("not a refusal"),
+    }
+}
+
+fn base(kind: UMessageType) -> UAttributesRef<'static> {
+    UAttributesRef {
+        kind: Some(kind),
+        id: Some(v7()),
+        ..UAttributesRef::empty()
+    }
+}
+
+fn publish() -> UAttributesRef<'static> {
+    UAttributesRef {
+        source: Some(address(0x8001)),
+        ..base(UMessageType::Publish)
+    }
+}
+
+fn notification() -> UAttributesRef<'static> {
+    UAttributesRef {
+        source: Some(address(0x8001)),
+        sink: Some(address(0)),
+        ..base(UMessageType::Notification)
+    }
+}
+
+fn request() -> UAttributesRef<'static> {
+    UAttributesRef {
+        source: Some(address(0)),
+        sink: Some(address(1)),
+        priority: 5,
+        ttl: 1000,
+        ..base(UMessageType::Request)
+    }
+}
+
+fn response() -> UAttributesRef<'static> {
+    UAttributesRef {
+        source: Some(address(1)),
+        sink: Some(address(0)),
+        request_id: Some(v7()),
+        ..base(UMessageType::Response)
+    }
+}
+
+#[test]
+fn accepts_one_message_per_kind() {
+    for view in [publish(), notification(), request(), response()] {
+        assert_eq!(view.validate(false), Ok(()));
+        assert!(view.is_valid(false));
+        assert!(view.is_valid_with(TraceRules::NonEmptyExtension, false));
+    }
+}
+
+/// `uattributes_uuid_validation.feature`: every non-v7 version and every
+/// non-RFC variant is refused with `UCode::InvalidArgument`.
+#[test]
+fn gherkin_uattributes_uuid_validation() {
+    let rows: [&[u8]; 18] = [
+        b"00000000-0001-0000-8000-0000000000ab",
+        b"00000000-0001-1000-8000-0000000000ab",
+        b"00000000-0001-2000-8000-0000000000ab",
+        b"00000000-0001-3000-8000-0000000000ab",
+        b"00000000-0001-4000-8000-0000000000ab",
+        b"00000000-0001-5000-8000-0000000000ab",
+        b"00000000-0001-6000-8000-0000000000ab",
+        b"00000000-0001-8000-8000-0000000000ab",
+        b"00000000-0001-9000-8000-0000000000ab",
+        b"00000000-0001-a000-8000-0000000000ab",
+        b"00000000-0001-b000-8000-0000000000ab",
+        b"00000000-0001-c000-8000-0000000000ab",
+        b"00000000-0001-d000-8000-0000000000ab",
+        b"00000000-0001-e000-8000-0000000000ab",
+        b"00000000-0001-f000-8000-0000000000ab",
+        b"00000000-0001-7000-0000-0000000000ab",
+        b"00000000-0001-7000-4000-0000000000ab",
+        b"00000000-0001-7000-c000-0000000000ab",
+    ];
+    for text in rows {
+        let Ok(id) = UUID::parse_hyphenated(text) else {
+            panic!("row parses as a UUID");
+        };
+        assert!(!id.is_uprotocol());
+        for view in [publish(), notification(), request(), response()] {
+            let message = UMessage {
+                attributes: Some(UAttributesRef {
+                    id: Some(id),
+                    ..view
+                }),
+                payload: None,
+            };
+            let decision = SendDecision::decide(&message, SendOutcomes::accepted());
+            assert_eq!(decision, SendDecision::Invalid(E::InvalidId));
+            assert_eq!(decision.code(), UCode::InvalidArgument);
+        }
+    }
+    let Ok(good) = UUID::parse_hyphenated(b"00000000-0001-7000-8000-0000000000ab") else {
+        panic!("valid");
+    };
+    let message = UMessage {
+        attributes: Some(UAttributesRef {
+            id: Some(good),
+            ..publish()
+        }),
+        payload: None,
+    };
+    assert_eq!(
+        SendDecision::decide(&message, SendOutcomes::accepted()).code(),
+        UCode::Ok
+    );
+}
+
+#[test]
+fn refuses_the_unset_kind_and_a_missing_or_wrong_identifier() {
+    assert!(!UAttributesRef {
+        kind: None,
+        ..publish()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        id: None,
+        ..publish()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        id: Some(v4()),
+        ..publish()
+    }
+    .is_valid(false));
+}
+
+#[test]
+fn publish_rules() {
+    let any_sink = uri(b"//vcu.my_vin/FFFF/FFFF/FF/FFFF");
+    assert!(UAttributesRef {
+        sink: Some(any_sink),
+        ..publish()
+    }
+    .is_valid(false));
+    for sink in [uri(b"/FFFF/FFFF/FF/FFFF"), uri(b"//*/FFFF/FFFF/FF/FFFF")] {
+        assert!(!UAttributesRef {
+            sink: Some(sink),
+            ..publish()
+        }
+        .is_valid(false));
+    }
+    assert!(!UAttributesRef {
+        sink: Some(address(0)),
+        ..publish()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        source: Some(address(1)),
+        ..publish()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        commstatus: Some(UStatusCode::from_raw(0)),
+        ..publish()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        request_id: Some(v7()),
+        ..publish()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        permission_level: Some(0),
+        ..publish()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        token: Some(b""),
+        ..publish()
+    }
+    .is_valid(false));
+}
+
+#[test]
+fn notification_rules() {
+    assert!(!UAttributesRef {
+        sink: None,
+        ..notification()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        sink: Some(address(1)),
+        ..notification()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        commstatus: Some(UStatusCode::from_raw(3)),
+        ..notification()
+    }
+    .is_valid(false));
+}
+
+#[test]
+fn request_rules() {
+    for priority in [5, 6, 7] {
+        assert!(UAttributesRef {
+            priority,
+            ..request()
+        }
+        .is_valid(false));
+    }
+    for priority in [-1, 0, 4, 8] {
+        assert!(!UAttributesRef {
+            priority,
+            ..request()
+        }
+        .is_valid(false));
+    }
+    assert!(!UAttributesRef {
+        ttl: 0,
+        ..request()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        sink: Some(address(0x8000)),
+        ..request()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        commstatus: Some(UStatusCode::from_raw(0)),
+        ..request()
+    }
+    .is_valid(false));
+    assert!(UAttributesRef {
+        permission_level: Some(0),
+        token: Some(b"t"),
+        ..request()
+    }
+    .is_valid(false));
+}
+
+#[test]
+fn response_rules() {
+    assert!(!UAttributesRef {
+        request_id: None,
+        ..response()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        request_id: Some(v4()),
+        ..response()
+    }
+    .is_valid(false));
+    assert!(!UAttributesRef {
+        token: Some(b"t"),
+        ..response()
+    }
+    .is_valid(false));
+    assert!(UAttributesRef {
+        commstatus: Some(UStatusCode::from_raw(99)),
+        ..response()
+    }
+    .is_valid(false));
+}
+
+#[test]
+fn address_rules_use_the_real_uri_module() {
+    // Instance zero is not well formed; every wildcard field makes an address non-concrete.
+    let zero_instance = fields(b"vcu.my_vin", 0x10AB, 0, 1, 0x8001);
+    assert!(!zero_instance.is_valid());
+    assert!(!UAttributesRef {
+        source: Some(zero_instance),
+        ..publish()
+    }
+    .is_valid(false));
+    for pattern in [
+        fields(b"*", 0x10AB, 1, 1, 0x8001),
+        fields(b"vcu.my_vin", 0xFFFF, 1, 1, 0x8001),
+        fields(b"vcu.my_vin", 0x10AB, 0xFFFF, 1, 0x8001),
+        fields(b"vcu.my_vin", 0x10AB, 1, 0xFF, 0x8001),
+        fields(b"vcu.my_vin", 0x10AB, 1, 1, 0xFFFF),
+    ] {
+        assert!(pattern.is_valid() && !pattern.is_concrete());
+        assert!(!UAttributesRef {
+            source: Some(pattern),
+            ..publish()
+        }
+        .is_valid(false));
+    }
+    // A local (unnamed) source is fine; only the Publish sink must name an authority.
+    assert!(UAttributesRef {
+        source: Some(uri(b"/10AB/1/1/8001")),
+        ..publish()
+    }
+    .is_valid(false));
+    // An authority that violates the host grammar is refused by `UUri::is_valid`.
+    let Ok(bad_host) = AuthorityName::from_utf8_bytes(b"UPPER") else {
+        panic!("UTF-8 authority");
+    };
+    let Ok(malformed) = UUri::try_from_fields(bad_host, 0x10AB, 1, 1, 0x8001) else {
+        panic!("fields in range");
+    };
+    assert!(!malformed.is_valid());
+    assert!(!UAttributesRef {
+        source: Some(&malformed),
+        ..publish()
+    }
+    .is_valid(false));
+    assert!(address(0).is_rpc_response() && !address(1).is_rpc_response());
+    assert!(address(1).is_rpc_method() && address(0x7FFF).is_rpc_method());
+    assert!(address(0x8000).is_event() && address(0xFFFE).is_event());
+    assert!(!address(0xFFFF).is_event());
+}
+
+#[test]
+fn priority_domain_and_payload_presence() {
+    for priority in [0, 7] {
+        assert!(UAttributesRef {
+            priority,
+            ..publish()
+        }
+        .is_valid(false));
+    }
+    for priority in [-1, 8, i32::MAX, i32::MIN] {
+        assert!(!UAttributesRef {
+            priority,
+            ..publish()
+        }
+        .is_valid(false));
+    }
+    let encoded = UAttributesRef {
+        encoding: Some(EncodingId(1)),
+        ..publish()
+    };
+    assert!(encoded.is_valid(true) && !encoded.is_valid(false));
+    assert!(!publish().is_valid(true));
+}
+
+#[test]
+fn traceparent_rules() {
+    assert!(TraceRules::KnownPrefix.accepts(TRACE_00));
+    assert!(TraceRules::NonEmptyExtension.accepts(TRACE_00));
+    let refused: [&[u8]; 11] = [
+        b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01- ",
+        b"",
+        b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0",
+        b"ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        b"00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+        b"00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+        b"00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+        b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-",
+        b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-x",
+        b"00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01x",
+    ];
+    use up_core::TraceParentError as T;
+    let causes = [
+        T::MalformedSyntax,
+        T::BadLength,
+        T::BadLength,
+        T::ForbiddenVersion,
+        T::NonHex,
+        T::ZeroTraceId,
+        T::ZeroParentId,
+        T::InvalidExtension,
+        T::InvalidExtension,
+        T::BadSeparator,
+        T::InvalidExtension,
+    ];
+    for (text, cause) in refused.into_iter().zip(causes) {
+        let Ok(trace) = TraceParent::<64>::from_bytes(text) else {
+            panic!("trace test input exceeds capacity");
+        };
+        for rules in [TraceRules::KnownPrefix, TraceRules::NonEmptyExtension] {
+            assert_eq!(trace.validate(rules), Err(cause));
+            assert_eq!(trace.is_valid(rules), trace.validate(rules).is_ok());
+            assert_eq!(rules.validate(text), Err(cause));
+            assert!(!rules.accepts(text));
+        }
+    }
+    let bare: &[u8] = b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-";
+    let extended: &[u8] = b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-x-y";
+    assert!(TraceRules::KnownPrefix.accepts(bare));
+    assert!(!TraceRules::NonEmptyExtension.accepts(bare));
+    assert!(TraceRules::KnownPrefix.accepts(extended));
+    assert!(TraceRules::NonEmptyExtension.accepts(extended));
+    assert!(!TraceRules::KnownPrefix
+        .accepts(b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01- "));
+    assert!(TraceRules::KnownPrefix.accepts_optional(b""));
+    assert!(TraceRules::KnownPrefix.accepts_optional(TRACE_00));
+    assert!(!TraceRules::KnownPrefix.accepts_optional(b"x"));
+    assert!(UAttributesRef {
+        traceparent: Some(TRACE_00),
+        ..publish()
+    }
+    .is_valid(false));
+    for traceparent in [None, Some(&b""[..])] {
+        let header = UAttributesRef {
+            traceparent,
+            ..publish()
+        };
+        for rules in [TraceRules::KnownPrefix, TraceRules::NonEmptyExtension] {
+            assert_eq!(header.validate_with(rules, false), Ok(()));
+        }
+    }
+    assert!(!UAttributesRef {
+        traceparent: Some(b"x"),
+        ..publish()
+    }
+    .is_valid(false));
+    let strict = UAttributesRef {
+        traceparent: Some(bare),
+        ..publish()
+    };
+    assert!(strict.is_valid(false));
+    assert!(!strict.is_valid_with(TraceRules::NonEmptyExtension, false));
+}
+
+#[test]
+fn a_long_valid_traceparent_is_accepted_whole() {
+    let mut text = [b'x'; 300];
+    text[..56].copy_from_slice(b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-");
+    assert!(TraceRules::NonEmptyExtension.accepts(&text));
+    text[299] = b' ';
+    assert!(!TraceRules::KnownPrefix.accepts(&text));
+}
+
+#[test]
+fn traceparent_over_capacity_is_refused_not_shortened() {
+    let text = [b'a'; DEFAULT_TRACEPARENT_CAPACITY + 1];
+    assert_eq!(
+        <TraceParent>::from_bytes(&text),
+        Err(UAttributesError::TraceParentTooLong)
+    );
+    assert_eq!(
+        <TraceParent>::from_bytes(&[b'a'; 4096]),
+        Err(UAttributesError::TraceParentTooLong)
+    );
+    for length in [0, 1, 55, 127, DEFAULT_TRACEPARENT_CAPACITY] {
+        let part = &text[..length];
+        let Ok(owned) = <TraceParent>::from_bytes(part) else {
+            panic!("fits");
+        };
+        assert_eq!(owned.as_bytes(), part);
+        assert_eq!((owned.len(), owned.is_empty()), (length, length == 0));
+        assert_eq!(owned.capacity(), DEFAULT_TRACEPARENT_CAPACITY);
+    }
+}
+
+#[test]
+fn default_token_capacity_holds_a_real_jwt() {
+    assert_eq!(DEFAULT_TOKEN_CAPACITY, 2048);
+    let jwt = [b'j'; DEFAULT_TOKEN_CAPACITY];
+    let fits = UAttributesRef {
+        token: Some(&jwt),
+        ..request()
+    };
+    let Ok(owned) = UAttributes::<DEFAULT_TOKEN_CAPACITY>::from_ref(&fits) else {
+        panic!("a 2048-byte token fits the default capacity");
+    };
+    assert_eq!(owned.as_attributes_ref(), fits);
+    let too_long = [b't'; DEFAULT_TOKEN_CAPACITY + 1];
+    assert_eq!(
+        UAttributes::<DEFAULT_TOKEN_CAPACITY>::from_ref(&UAttributesRef {
+            token: Some(&too_long),
+            ..request()
+        }),
+        Err(UAttributesError::TokenTooLong)
+    );
+}
+
+#[test]
+fn token_capacity_is_generic() {
+    let text = [b't'; 33];
+    let view = |n: usize| UAttributesRef {
+        token: Some(&text[..n]),
+        ..request()
+    };
+    assert!(UAttributes::<32>::from_ref(&view(32)).is_ok());
+    assert_eq!(
+        UAttributes::<32>::from_ref(&view(33)),
+        Err(UAttributesError::TokenTooLong)
+    );
+    assert!(UAttributes::<0>::from_ref(&view(0)).is_ok());
+    assert_eq!(
+        UAttributes::<0>::from_ref(&view(1)),
+        Err(UAttributesError::TokenTooLong)
+    );
+    assert!(UAttributes::<8192>::from_ref(&view(33)).is_ok());
+    let Ok(token) = TokenBuf::<4>::from_bytes(b"abcd") else {
+        panic!("fits");
+    };
+    assert_eq!(token.as_bytes(), b"abcd");
+    assert_eq!(
+        (token.len(), token.is_empty(), token.capacity()),
+        (4, false, 4)
+    );
+    let Ok(other) = TokenBuf::<4>::from_bytes(b"abcd") else {
+        panic!("fits")
+    };
+    assert_eq!(token, other);
+    assert!(TokenBuf::<4>::from_bytes(b"abc").is_ok());
+    assert!(!format!("{token:?}").contains("abcd"));
+}
+
+#[test]
+fn owned_header_reports_the_first_field_that_does_not_fit() {
+    let token = [b't'; 65];
+    let trace = [b'a'; DEFAULT_TRACEPARENT_CAPACITY + 1];
+    assert_eq!(
+        UAttributes::<64>::from_ref(&UAttributesRef {
+            traceparent: Some(&trace),
+            ..request()
+        }),
+        Err(UAttributesError::TraceParentTooLong)
+    );
+    assert_eq!(
+        UAttributes::<64>::from_ref(&UAttributesRef {
+            token: Some(&token),
+            traceparent: Some(&trace),
+            ..request()
+        }),
+        Err(UAttributesError::TokenTooLong)
+    );
+}
+
+#[test]
+fn owned_header_round_trips_and_has_getters() {
+    let views = [
+        publish(),
+        notification(),
+        response(),
+        UAttributesRef {
+            token: Some(b"token"),
+            traceparent: Some(TRACE_00),
+            permission_level: Some(0),
+            encoding: Some(EncodingId(0xF001)),
+            ..request()
+        },
+        UAttributesRef {
+            token: Some(b""),
+            traceparent: Some(b""),
+            ..request()
+        },
+    ];
+    for view in views {
+        let Ok(owned) = UAttributes::<DEFAULT_TOKEN_CAPACITY>::from_ref(&view) else {
+            panic!("fits");
+        };
+        let back = owned.as_attributes_ref();
+        assert_eq!(back, view);
+        for has_payload in [false, true] {
+            assert_eq!(owned.is_valid(has_payload), view.is_valid(has_payload));
+            assert_eq!(owned.validate(has_payload), view.validate(has_payload));
+            for rules in [TraceRules::KnownPrefix, TraceRules::NonEmptyExtension] {
+                let verdict = view.validate_with(rules, has_payload);
+                assert_eq!(owned.validate_with(rules, has_payload), verdict);
+                assert_eq!(owned.is_valid_with(rules, has_payload), verdict.is_ok());
+            }
+        }
+        assert_eq!(owned.kind(), view.kind);
+        assert_eq!(owned.id(), view.id);
+        assert_eq!(owned.source(), view.source);
+        assert_eq!(owned.sink(), view.sink);
+        assert_eq!(owned.token(), view.token);
+        assert_eq!(owned.traceparent(), view.traceparent);
+        assert_eq!(owned.priority(), view.priority);
+        assert_eq!(owned.ttl(), view.ttl);
+        assert_eq!(owned.permission_level(), view.permission_level);
+        assert_eq!(owned.request_id(), view.request_id);
+        assert_eq!(owned.commstatus(), view.commstatus);
+        assert_eq!(owned.encoding(), view.encoding);
+    }
+    let Ok(a) = UAttributes::<16>::from_ref(&UAttributesRef {
+        token: Some(b"a"),
+        ..request()
+    }) else {
+        panic!("fits");
+    };
+    let Ok(b) = UAttributes::<16>::from_ref(&UAttributesRef {
+        token: Some(b"b"),
+        ..request()
+    }) else {
+        panic!("fits");
+    };
+    assert_ne!(a, b);
+}
+
+#[test]
+fn equality_is_field_wise() {
+    assert_eq!(publish(), publish());
+    assert_ne!(publish(), notification());
+    assert_ne!(
+        UAttributesRef {
+            token: Some(b"a"),
+            ..request()
+        },
+        UAttributesRef {
+            token: Some(b"b"),
+            ..request()
+        }
+    );
+    assert_ne!(
+        UAttributesRef {
+            token: Some(b""),
+            ..request()
+        },
+        request()
+    );
+    assert_ne!(
+        UAttributesRef {
+            sink: Some(address(2)),
+            ..request()
+        },
+        request()
+    );
+    let message = UMessage {
+        attributes: Some(publish()),
+        payload: Some(b"x"),
+    };
+    assert_eq!(message, message);
+    assert_ne!(
+        message,
+        UMessage {
+            payload: Some(b"y"),
+            ..message.clone()
+        }
+    );
+    assert_eq!(UPriority::CS3, UPriority::CS3);
+    assert_ne!(UPriority::CS3, UPriority::CS4);
+    assert_ne!(UMessageType::Request, UMessageType::Response);
+    assert_ne!(TraceRules::KnownPrefix, TraceRules::NonEmptyExtension);
+    assert_ne!(EncodingClass::Contract, EncodingClass::Registry);
+}
+
+#[test]
+fn message_types_and_priorities() {
+    let kinds = [
+        (UMessageType::Publish, 1, "up-pub.v1"),
+        (UMessageType::Request, 2, "up-req.v1"),
+        (UMessageType::Response, 3, "up-res.v1"),
+        (UMessageType::Notification, 4, "up-not.v1"),
+    ];
+    for (kind, number, cloud_event) in kinds {
+        assert_eq!(kind.to_i32(), number);
+        assert_eq!(kind.as_cloud_event_str(), cloud_event);
+        assert_eq!(UMessageType::from_i32(number), Ok(Some(kind)));
+    }
+    assert_eq!(UMessageType::from_i32(0), Ok(None));
+    for number in [-1, 5, i32::MIN, i32::MAX] {
+        let refused = Err(UAttributesError::UnknownMessageType);
+        assert_eq!(UMessageType::from_i32(number), refused);
+    }
+    let classes = [
+        UPriority::CS0,
+        UPriority::CS1,
+        UPriority::CS2,
+        UPriority::CS3,
+        UPriority::CS4,
+        UPriority::CS5,
+        UPriority::CS6,
+    ];
+    for (rank, class) in (1_i32..).zip(classes) {
+        assert_eq!(i32::from(class.rank()), rank);
+        assert_eq!(class.to_i32(), rank);
+        assert_eq!(class.is_rpc_eligible(), rank >= 5);
+        assert_eq!(UPriority::from_i32(rank), Ok(Some(class)));
+        assert_eq!(UPriority::originate(Some(class)), class);
+        assert_eq!(UPriority::effective_i32(rank), rank);
+    }
+    assert_eq!(UPriority::from_i32(0), Ok(None));
+    for number in [-1, 8, i32::MIN, i32::MAX] {
+        assert_eq!(
+            UPriority::from_i32(number),
+            Err(UAttributesError::UnknownPriority)
+        );
+    }
+    assert_eq!(UPriority::originate(None), UPriority::CS4);
+    assert_eq!(UPriority::effective_i32(0), UPriority::CS1.to_i32());
+    assert_eq!(UPriority::effective_i32(9), 9);
+}
+
+#[test]
+fn encodings() {
+    assert_eq!(EncodingId::from_u32(0xFFFF), Ok(EncodingId(0xFFFF)));
+    assert_eq!(
+        EncodingId::from_u32(0x1_0000),
+        Err(UAttributesError::EncodingTooWide)
+    );
+    assert_eq!(EncodingId(0xABCD).to_u32(), 0xABCD);
+    let class = |n: u16| EncodingId(n).class();
+    assert_eq!(class(0), EncodingClass::Contract);
+    assert_eq!(class(1), EncodingClass::Registry);
+    assert_eq!(class(0xDFFF), EncodingClass::Registry);
+    assert_eq!(class(0xE000), EncodingClass::Reserved);
+    assert_eq!(class(0xEFFF), EncodingClass::Reserved);
+    assert_eq!(class(0xF000), EncodingClass::PrivateUse);
+    assert_eq!(class(0xFFFE), EncodingClass::PrivateUse);
+    assert_eq!(class(0xFFFF), EncodingClass::Reserved);
+}
+
+#[test]
+fn send_decisions_follow_the_refusal_order() {
+    let unavailable = refusal(UCode::Unavailable);
+    let denied = refusal(UCode::PermissionDenied);
+    let good = UMessage {
+        attributes: Some(publish()),
+        payload: None,
+    };
+    let bad = UMessage {
+        attributes: None,
+        payload: None,
+    };
+    assert!(good.can_send() && good.can_send_with(TraceRules::NonEmptyExtension));
+    assert!(!bad.can_send());
+    assert!(!UMessage {
+        attributes: Some(publish()),
+        payload: Some(b""),
+    }
+    .can_send());
+    assert!(UMessage {
+        attributes: Some(UAttributesRef {
+            encoding: Some(EncodingId(1)),
+            ..publish()
+        }),
+        payload: Some(b""),
+    }
+    .can_send());
+
+    let earlier = SendRefusal {
+        code: denied,
+        cause: 7,
+    };
+    let failure = SendRefusal {
+        code: unavailable,
+        cause: 9,
+    };
+    let mut outcomes = SendOutcomes {
+        earlier: Some(earlier),
+        is_in_domain: false,
+        failure: Some(failure),
+    };
+    let invalid = SendDecision::decide(&bad, outcomes);
+    assert_eq!(invalid, SendDecision::Invalid(E::MissingAttributes));
+    assert_eq!(invalid.code(), UCode::InvalidArgument);
+    let refused = SendDecision::decide(&good, outcomes);
+    assert_eq!(refused, SendDecision::Earlier(earlier));
+    assert_eq!(refused.code(), UCode::PermissionDenied);
+    outcomes.earlier = None;
+    let outside = SendDecision::decide(&good, outcomes);
+    assert_eq!(outside, SendDecision::OutOfRange);
+    assert_eq!(outside.code(), UCode::OutOfRange);
+    outcomes.is_in_domain = true;
+    let failed = SendDecision::decide(&good, outcomes);
+    assert_eq!(failed, SendDecision::Runtime(failure));
+    assert_eq!(failed.code(), UCode::Unavailable);
+    outcomes.failure = None;
+    assert_eq!(outcomes, SendOutcomes::accepted());
+    let handed = SendDecision::decide(&good, outcomes);
+    assert_eq!(handed, SendDecision::Handed(&good));
+    assert_eq!(handed.code(), UCode::Ok);
+    let bare: &[u8] = b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-";
+    let traced = UMessage {
+        attributes: Some(UAttributesRef {
+            traceparent: Some(bare),
+            ..publish()
+        }),
+        payload: None,
+    };
+    assert_eq!(
+        SendDecision::decide(&traced, outcomes),
+        SendDecision::Handed(&traced)
+    );
+    assert_eq!(
+        SendDecision::decide_with(TraceRules::NonEmptyExtension, &traced, outcomes),
+        SendDecision::Invalid(E::InvalidTraceparent)
+    );
+}
+
+/// Every reason, in the order the rules are checked: each row breaks one more
+/// rule than the row after it.
+#[test]
+fn validation_names_the_first_broken_rule() {
+    let zero_instance = fields(b"vcu.my_vin", 0x10AB, 0, 1, 0x8001);
+    let any_version = fields(b"vcu.my_vin", 0x10AB, 1, 0xFF, 0x8001);
+    let mut view = UAttributesRef {
+        kind: None,
+        id: None,
+        source: None,
+        sink: Some(zero_instance),
+        priority: 8,
+        permission_level: Some(0),
+        token: Some(b""),
+        request_id: Some(v4()),
+        commstatus: Some(UStatusCode::from_raw(0)),
+        traceparent: Some(b"x"),
+        ..UAttributesRef::empty()
+    };
+    let malformed = EndpointError::Malformed(UUriError::ZeroInstanceId);
+    macro_rules! step {
+        ($reason:expr, $($field:ident = $value:expr),+) => {
+            assert_eq!(view.validate(true), Err($reason));
+            assert!(!view.is_valid(true));
+            $(view.$field = $value;)+
+        };
+    }
+    // Publish.
+    step!(E::PriorityOutOfRange, priority = 0);
+    step!(E::MissingMessageType, kind = Some(UMessageType::Publish));
+    step!(E::MissingSource, source = Some(zero_instance));
+    step!(E::InvalidSource(malformed), source = Some(any_version));
+    step!(
+        E::InvalidSource(EndpointError::Wildcard),
+        source = Some(address(1))
+    );
+    step!(
+        E::InvalidSource(EndpointError::NotTopic),
+        source = Some(address(0x8001))
+    );
+    step!(E::InvalidSink(malformed), sink = Some(address(0)));
+    step!(
+        E::SinkNotAuthorityOnly,
+        sink = Some(uri(b"//vcu.my_vin/FFFF/FFFF/FF/FFFF"))
+    );
+    step!(E::UnexpectedRequestId, request_id = None);
+    step!(E::UnexpectedCommstatus, commstatus = None);
+    step!(E::UnexpectedPermissionLevel, permission_level = None);
+    step!(E::UnexpectedToken, token = None);
+    step!(E::MissingId, id = Some(v4()));
+    step!(E::InvalidId, id = Some(v7()));
+    step!(E::InvalidTraceparent, traceparent = Some(b""));
+    step!(E::MissingEncoding, encoding = Some(EncodingId(1)));
+    assert_eq!(view.validate(true), Ok(()));
+    assert_eq!(view.validate(false), Err(E::UnexpectedEncoding));
+    // Notification.
+    view.kind = Some(UMessageType::Notification);
+    view.sink = None;
+    step!(E::MissingSink, sink = Some(address(1)));
+    step!(
+        E::InvalidSink(EndpointError::NotReply),
+        sink = Some(address(0))
+    );
+    assert_eq!(view.validate(true), Ok(()));
+    // Request.
+    view.kind = Some(UMessageType::Request);
+    step!(
+        E::InvalidSource(EndpointError::NotReply),
+        source = Some(address(0))
+    );
+    step!(
+        E::InvalidSink(EndpointError::NotMethod),
+        sink = Some(address(1))
+    );
+    step!(E::PriorityBelowRpc, priority = 5);
+    step!(E::MissingTtl, ttl = 1);
+    assert_eq!(view.validate(true), Ok(()));
+    // Response.
+    view.kind = Some(UMessageType::Response);
+    step!(
+        E::InvalidSource(EndpointError::NotMethod),
+        source = Some(address(1))
+    );
+    view.sink = Some(address(0));
+    step!(E::MissingRequestId, request_id = Some(v4()));
+    step!(E::InvalidRequestId, request_id = Some(v7()));
+    assert_eq!(view.validate(true), Ok(()));
+}
+
+#[test]
+fn addresses_are_checked_for_their_role() {
+    let zero_instance = fields(b"vcu.my_vin", 0x10AB, 0, 1, 0);
+    let malformed = EndpointError::Malformed(UUriError::ZeroInstanceId);
+    for resource in [0, 1, 0x7FFF, 0x8000, 0xFFFE, 0xFFFF] {
+        let endpoint = address(resource);
+        let verdict = |matches: bool, refusal: EndpointError| match (resource, matches) {
+            (0xFFFF, _) => Err(EndpointError::Wildcard),
+            (_, true) => Ok(endpoint),
+            (_, false) => Err(refusal),
+        };
+        assert_eq!(
+            TopicAddress::new(endpoint).map(TopicAddress::uri),
+            verdict(resource >= 0x8000, EndpointError::NotTopic)
+        );
+        assert_eq!(
+            MethodAddress::new(endpoint).map(MethodAddress::uri),
+            verdict((1..0x8000).contains(&resource), EndpointError::NotMethod)
+        );
+        assert_eq!(
+            ReplyAddress::new(endpoint).map(ReplyAddress::uri),
+            verdict(resource == 0, EndpointError::NotReply)
+        );
+    }
+    assert_eq!(TopicAddress::new(zero_instance).err(), Some(malformed));
+    assert_eq!(MethodAddress::new(zero_instance).err(), Some(malformed));
+    assert_eq!(ReplyAddress::new(zero_instance).err(), Some(malformed));
+}
+
+#[test]
+fn constructors_build_valid_headers() {
+    let (Ok(topic), Ok(method), Ok(reply)) = (
+        TopicAddress::new(address(0x8001)),
+        MethodAddress::new(address(1)),
+        ReplyAddress::new(address(0)),
+    ) else {
+        panic!("roles fit");
+    };
+    assert_eq!(UAttributesRef::publish(v7(), topic), Ok(publish()));
+    assert_eq!(
+        UAttributesRef::notification(v7(), topic, reply),
+        Ok(notification())
+    );
+    assert_eq!(
+        UAttributesRef::request(v7(), reply, method, 1000),
+        Ok(request())
+    );
+    let answer = UAttributesRef {
+        priority: 5,
+        ttl: 1000,
+        ..response()
+    };
+    assert_eq!(UAttributesRef::response(v7(), &request()), Ok(answer));
+
+    let bad_id = Err(E::InvalidId);
+    assert_eq!(UAttributesRef::publish(v4(), topic), bad_id);
+    assert_eq!(UAttributesRef::notification(v4(), topic, reply), bad_id);
+    assert_eq!(UAttributesRef::request(v4(), reply, method, 1), bad_id);
+    assert_eq!(UAttributesRef::response(v4(), &request()), bad_id);
+    let no_ttl = UAttributesRef::request(v4(), reply, method, 0);
+    assert_eq!(no_ttl, Err(E::MissingTtl));
+
+    // The answer copies nothing but the reply fields, whatever the request carries.
+    let full = UAttributesRef {
+        priority: 7,
+        token: Some(b"t"),
+        permission_level: Some(3),
+        traceparent: Some(TRACE_00),
+        encoding: Some(EncodingId(9)),
+        ..request()
+    };
+    let Ok(built) = UAttributesRef::response(v7(), &full) else {
+        panic!("a request with a payload is answered");
+    };
+    assert_eq!((built.source, built.sink), (full.sink, full.source));
+    assert_eq!((built.priority, built.ttl), (7, 1000));
+    assert_eq!(built.request_id, full.id);
+    assert!(built.token.is_none() && built.permission_level.is_none());
+    assert!(built.traceparent.is_none() && built.encoding.is_none());
+
+    assert_eq!(
+        UAttributesRef::response(v7(), &publish()),
+        Err(E::NotRequest)
+    );
+    let low = UAttributesRef {
+        priority: 4,
+        ..request()
+    };
+    assert_eq!(
+        UAttributesRef::response(v7(), &low),
+        Err(E::PriorityBelowRpc)
+    );
+}

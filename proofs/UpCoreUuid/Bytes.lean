@@ -14,7 +14,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUuid
 open UpCoreStatusHex
-set_option linter.unusedSimpArgs false
 
 /-- A Rust `[u8; N]` as a list of octets. -/
 def absArr {n : Usize} (a : Array U8 n) : List UInt8 := a.val.map fun x => UInt8.ofNat x.val
@@ -92,15 +91,13 @@ theorem toLEBytes_leBytes : ∀ (m w : Nat) (b : BitVec w), w = 8 * m →
 theorem from_be_bytes64_val (a : Array U8 8#usize) :
     (core.num.U64.from_be_bytes a).val = leVal ((a.val.map (fun x => UInt8.ofNat x.val)).reverse) := by
   rw [← List.map_reverse, ← fromLEBytes_toNat]
-  simp only [core.num.U64.from_be_bytes, UScalar.val, BitVec.toNat_cast, BitVec.fromBEBytes,
-    List.map_reverse]
+  simp only [core.num.U64.from_be_bytes, UScalar.val, BitVec.toNat_cast, BitVec.fromBEBytes]
   rw [List.map_reverse]
 
 theorem from_be_bytes128_val (a : Array U8 16#usize) :
     (core.num.U128.from_be_bytes a).val = leVal ((a.val.map (fun x => UInt8.ofNat x.val)).reverse) := by
   rw [← List.map_reverse, ← fromLEBytes_toNat]
-  simp only [core.num.U128.from_be_bytes, UScalar.val, BitVec.toNat_cast, BitVec.fromBEBytes,
-    List.map_reverse]
+  simp only [core.num.U128.from_be_bytes, UScalar.val, BitVec.toNat_cast, BitVec.fromBEBytes]
   rw [List.map_reverse]
 
 theorem to_be_bytes64_val (v : U64) :

@@ -20,7 +20,6 @@ open UPProtocol UPProtocol.Basics
 
 namespace UpCoreStatusHex
 
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -221,7 +220,7 @@ theorem ucode_eq_spec (a b : status.UCode) :
   unfold status.UCode.Insts.CoreCmpPartialEqUCode.eq
   step as ⟨x, hx⟩
   step as ⟨y, hy⟩
-  simp only [WP.spec_ok, decide_eq_decide]
+  simp only [decide_eq_decide]
   rw [← toNat_inj, ← Int.ofNat_inj, ← hx, ← hy]
   exact ⟨fun h => by rw [h], fun h => IScalar.eq_of_val_eq h⟩
 
@@ -480,7 +479,7 @@ theorem bytes_eq_loop_spec (a b : Slice U8) (hlen : a.length = b.length) :
   intro i ht hi hpre
   rw [bytes_eq_loop_unfold]
   unfold status.bytes_eq_loop.body
-  simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+  simp only [core.slice.Slice.get,
     core.slice.index.Usize.get, bind_ok, Slice.getElem?_Usize_eq]
   by_cases hin : i.val < a.length
   · have hla : i.val < a.val.length := by simpa [Slice.length] using hin
@@ -546,7 +545,7 @@ theorem detail_pair_eq_spec (a b : Slice (Slice U8)) (i : Usize) :
           | some x, some y => decide (x = y)
           | _, _ => false ⦄ := by
   unfold Shared0SliceShared1SliceU8.Insts.Up_coreStatusDetailEq.detail_pair_eq
-  simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+  simp only [core.slice.Slice.get,
     core.slice.index.Usize.get, bind_ok, Slice.getElem?_Usize_eq]
   cases a.val[i.val]? <;> cases b.val[i.val]? <;> simp only [WP.spec_ok]
   all_goals first | rfl | exact bytes_eq_spec _ _

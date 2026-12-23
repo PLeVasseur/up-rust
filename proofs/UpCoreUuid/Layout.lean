@@ -17,7 +17,6 @@ open UPProtocol.Basics
 
 namespace UpCoreUuid
 open UpCoreStatusHex
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -133,7 +132,7 @@ theorem from_words_spec (m l : U64) :
     List.drop_left' (by simp)
   rw [ht, hd]
   simp only [beVal, List.reverse_reverse, leVal_leBytes]
-  constructor <;> apply Fin.ext <;> simp [Fin.val_ofNat, Nat.mod_eq_of_lt, hmb, hlb]
+  constructor <;> apply Fin.ext <;> simp
 
 theorem absUuid_bijective : Function.Bijective absUuid := by
   refine ⟨absUuid_injective, fun y => ?_⟩
@@ -220,7 +219,7 @@ theorem uuid_eq_spec (a b : uuid.UUID) :
     · intro h; apply UScalar.eq_of_val_eq; rw [hx, hy, h]
   have e2 : absUuid a = absUuid b ↔ a = b :=
     ⟨fun h => absUuid_injective h, fun h => by rw [h]⟩
-  simp only [WP.spec_ok, decide_eq_true_eq]
+  simp only [decide_eq_true_eq]
   exact ⟨e1.trans e2, e1⟩
 
 theorem uuid_cmp_spec (a b : uuid.UUID) :

@@ -17,7 +17,6 @@ open UPProtocol.Basics
 
 namespace UpCoreUuid
 open UpCoreStatusHex
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -47,7 +46,7 @@ theorem variant_spec (u : uuid.UUID) :
   unfold uuid.UUID.impl.variant
   step with lsb_spec as ⟨l, hl⟩
   step as ⟨z, hz, _⟩
-  simp only [WP.spec_ok, UScalar.cast_val_eq, hz, hl, UUID.variant, Nat.shiftRight_eq_div_pow]
+  simp only [UScalar.cast_val_eq, hz, hl, UUID.variant, Nat.shiftRight_eq_div_pow]
   have := (absUuid u).lsb.isLt
   simp at this ⊢; omega
 
@@ -257,7 +256,7 @@ theorem to_hyphenated_spec (u : uuid.UUID) :
     pair_of_post a10_post h10_post l10_post, pair_of_post a11_post h11_post l11_post,
     pair_of_post a12_post h12_post l12_post, pair_of_post a13_post h13_post l13_post,
     pair_of_post a14_post h14_post l14_post, pair_of_post a15_post h15_post l15_post]
-  simp [absChars, Array.make_val, hyphen_char]
+  simp [absChars, Array.make_val]
 
 /-! ## Reading RFC 9562 text -/
 
@@ -301,7 +300,7 @@ theorem hyphen_ofNat : ∀ n < 256, (Char.ofNat n = '-') = (n = 45) := by decide
 theorem hyphen_at_spec (text : Slice U8) (i : Usize) :
     uuid.hyphen_at text i ⦃ b => b = decide ((absChars text.val)[i.val]? = some '-') ⦄ := by
   unfold uuid.hyphen_at
-  simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+  simp only [core.slice.Slice.get,
     core.slice.index.Usize.get, bind_ok, Slice.getElem?_Usize_eq]
   cases hx : text.val[i.val]? with
   | none =>
@@ -327,7 +326,7 @@ theorem absChars_subl (text : Slice U8) (i j : Nat) :
 theorem get_range (text : Slice U8) (i j : Usize) (h1 : i.val ≤ j.val) (h2 : j.val ≤ text.length) :
     ∃ sl, core.slice.Slice.get (core.slice.index.SliceIndexRangeUsizeSlice U8) text
       { start := i, «end» := j } = ok (some sl) ∧ sl.val = text.val.slice i.val j.val := by
-  simp only [core.slice.Slice.get, core.slice.index.SliceIndexRangeUsizeSlice,
+  simp only [core.slice.Slice.get,
     core.slice.index.SliceIndexRangeUsizeSlice.get]
   have hc : i ≤ j ∧ j ≤ Slice.length text := ⟨by scalar_tac, by scalar_tac⟩
   simp only [hc, and_self, ↓reduceIte]

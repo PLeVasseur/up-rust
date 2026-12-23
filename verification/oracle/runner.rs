@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! G10 driver linked against the byte-identical `up_core` rlib built in scratch.
 //! URI rows (`r*` ops) derive every address and text from integer arguments exactly as
-//! `Oracle.lean` does; the `uri` section below mirrors `Oracle.Uri`.
+//! `Oracle.lean` does; the `uri` section below mirrors `Oracle.Uri`. Message rows (`a*` ops) do the
+//! same for headers and traceparents, and mirror `OracleAttributes`.
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
 use up_core::hex;
+use up_core::{EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, TopicAddress};
+use up_core::{SendDecision, SendOutcomes, SendRefusal, TraceParent, TraceRules, UAttributes};
+use up_core::{UAttributesError, UAttributesRef, UAttributesValidationError, UMessage, UMessageType, UPriority};
 use up_core::{HexError, RefusalCode, UCode, UStatus, UStatusCode};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
@@ -954,6 +958,375 @@ fn run_uri(op: &str, a: &[&str]) -> (String, String) {
     }
 }
 
+const ATTRIBUTE_OPS: [&str; 6] = ["ak", "at", "ao", "av", "ac", "aq"];
+const TRACE: &[u8; 55] = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+/// Replacement characters for a traceparent.
+const MARKS: [u8; 10] = *b"-gA0f ~!\x7f1";
+
+/// A traceparent text chosen by one number.
+fn trace_text(v: u64) -> Vec<u8> {
+    let w = v / 8;
+    let mut t = TRACE.to_vec();
+    match v % 8 {
+        0 => t.clear(),
+        2 => t[(w % 55) as usize] = MARKS[(w / 55 % 10) as usize],
+        3 => t.truncate((w % 56) as usize),
+        4 => {
+            t[1] = b'1';
+            t.push(b'-');
+            t.extend((0..w % 80).map(|_| b'x'));
+        }
+        5 => {
+            t[0] = b'f';
+            t[1] = if w % 2 == 0 { b'f' } else { b'e' };
+        }
+        6 => t.extend_from_slice(if w % 2 == 0 { b"-x" } else { b"x" }),
+        7 => {
+            t[1] = b'1';
+            t.extend_from_slice("-\u{e9}".as_bytes());
+        }
+        _ => {}
+    }
+    t
+}
+
+/// A UUID with the version and variant chosen by one number.
+fn uuid_of(v: u64) -> UUID {
+    UUID::from_words(0x0190_0000_0000_0abc | (v % 16) << 12, (v / 16 % 4) << 62 | v / 64)
+}
+
+/// An address of type `0xA`, chosen by one number.
+fn address_of(v: u64) -> UUri {
+    let pick = v % 45;
+    let host = auth(&(if pick == 13 || pick == 15 { 26 } else { pick }).to_string(), "-");
+    let resource = [0, 1, 7, 0x7fff, 0x8000, 0x8001, 0xfffe, 0xffff][(v / 45 % 8) as usize];
+    let instance = [1, 1, 1, 0, 0xffff][(v / 360 % 5) as usize];
+    let major = [1, 1, 1, 0xff][(v / 1800 % 4) as usize];
+    build(&host, 0xa, instance, major, resource).unwrap()
+}
+
+/// The owned parts of a header.
+#[derive(Clone)]
+struct Parts {
+    header: UAttributesRef<'static>,
+    source: Option<UUri>,
+    sink: Option<UUri>,
+    token: Option<Vec<u8>>,
+    trace: Option<Vec<u8>>,
+}
+
+impl Parts {
+    fn view(&self) -> UAttributesRef<'_> {
+        UAttributesRef {
+            source: self.source.as_ref(),
+            sink: self.sink.as_ref(),
+            token: self.token.as_deref(),
+            traceparent: self.trace.as_deref(),
+            ..self.header.clone()
+        }
+    }
+}
+
+/// A valid header of type `kind`, or a Publish without a type for `0`.
+fn template(kind: u64) -> Parts {
+    let host = |resource: u64| Some(build(b"vcu.my_vin", 0xa, 1, 1, resource).unwrap());
+    let mut header = UAttributesRef { id: Some(uuid_of(7 + 2 * 16)), ..UAttributesRef::empty() };
+    header.kind = UMessageType::from_i32(kind as i32).unwrap();
+    let (source, sink) = match kind {
+        2 => (host(0), host(7)),
+        3 => (host(7), host(0)),
+        4 => (host(0x8001), host(0)),
+        _ => (host(0x8001), None),
+    };
+    if kind == 2 {
+        header.priority = 5;
+        header.ttl = 1000;
+    }
+    if kind == 3 {
+        header.request_id = Some(uuid_of(7 + 2 * 16 + 64));
+    }
+    Parts { header, source, sink, token: None, trace: None }
+}
+
+/// Change one field.
+fn change(p: &mut Parts, what: u64, v: u64) {
+    let status = UStatusCode::from_raw((v % 20) as i32 - 1);
+    match what {
+        8 => p.header.id = None,
+        9 => p.header.id = Some(uuid_of(v)),
+        10 => p.source = None,
+        11 => p.source = Some(address_of(v)),
+        12 => p.sink = None,
+        13 => p.sink = Some(address_of(v)),
+        14 => {
+            let host = address_of(v).authority().clone();
+            let entity = EntityId::from_parts(if v / 45 % 5 == 1 { 0xa } else { 0xffff }, if v / 45 % 5 == 2 { 1 } else { 0xffff });
+            let major = if v / 45 % 5 == 3 { 1 } else { 0xff };
+            p.sink = Some(UUri::from_packed_fields(host, entity, major, if v / 45 % 5 == 4 { 1 } else { 0xffff }));
+        }
+        15 => p.header.priority = (v % 12) as i32 - 2,
+        16 => p.header.ttl = (v % 3) as u32,
+        17 => p.header.permission_level = Some((v % 2) as u32),
+        18 => p.token = Some(vec![b't'; (v % 80) as usize]),
+        19 => p.header.request_id = None,
+        20 => p.header.request_id = Some(uuid_of(v)),
+        21 => p.header.commstatus = Some(status),
+        22 => p.trace = Some(trace_text(v)),
+        23 => std::mem::swap(&mut p.source, &mut p.sink),
+        _ => {}
+    }
+}
+
+fn endpoint_name(e: EndpointError) -> String {
+    match e {
+        EndpointError::Malformed(e) => uname(e).into(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// `ok` or the reason, with the address detail in brackets.
+fn reason(r: Result<(), UAttributesValidationError>) -> String {
+    match r {
+        Ok(()) => "ok".into(),
+        Err(UAttributesValidationError::InvalidSource(e)) => format!("InvalidSource[{}]", endpoint_name(e)),
+        Err(UAttributesValidationError::InvalidSink(e)) => format!("InvalidSink[{}]", endpoint_name(e)),
+        Err(e) => format!("{e:?}"),
+    }
+}
+
+fn decision(d: SendDecision<'_>, message: &UMessage<'_>) -> String {
+    let code = d.code().to_i32();
+    match d {
+        SendDecision::Invalid(e) => format!("I:{code}:{}", reason(Err(e))),
+        SendDecision::Earlier(r) => format!("E:{code}:{}", r.cause),
+        SendDecision::OutOfRange => format!("O:{code}"),
+        SendDecision::Runtime(r) => format!("R:{code}:{}", r.cause),
+        SendDecision::Handed(m) => format!("H:{code}:{}", flag(std::ptr::eq(m, message))),
+    }
+}
+
+/// The refusal numbered `n`, or none for `0` and above 16.
+fn refusal_of(n: u64, cause: u64) -> Option<SendRefusal> {
+    let code = UCode::from_i32(n as i32).and_then(RefusalCode::from_code)?;
+    Some(SendRefusal { code, cause })
+}
+
+/// `O` if the owned header holds the borrowed one exactly, else the field that does not fit.
+fn owned<const T: usize, const P: usize>(view: &UAttributesRef<'_>) -> &'static str {
+    match UAttributes::<T, P>::from_ref(view) {
+        Err(UAttributesError::TokenTooLong) => "T",
+        Err(UAttributesError::TraceParentTooLong) => "P",
+        Err(_) => "?",
+        Ok(o) => {
+            let fields = o.kind() == view.kind
+                && o.id() == view.id
+                && o.source() == view.source
+                && o.sink() == view.sink
+                && o.priority() == view.priority
+                && o.ttl() == view.ttl
+                && o.permission_level() == view.permission_level
+                && o.token() == view.token
+                && o.request_id() == view.request_id
+                && o.commstatus() == view.commstatus
+                && o.traceparent() == view.traceparent
+                && o.encoding() == view.encoding;
+            let checks = [false, true].iter().all(|&p| {
+                o.validate(p) == view.validate(p)
+                    && o.is_valid(p) == view.is_valid(p)
+                    && [TraceRules::KnownPrefix, TraceRules::NonEmptyExtension].iter().all(|&r| {
+                        o.validate_with(r, p) == view.validate_with(r, p) && o.is_valid_with(r, p) == view.is_valid_with(r, p)
+                    })
+            });
+            let fresh_equal = UAttributes::<T, P>::from_ref(view)
+                .map(|fresh| fresh == o)
+                .unwrap_or(false);
+            if fields && checks && o.as_attributes_ref() == *view && fresh_equal {
+                "O"
+            } else {
+                "!"
+            }
+        }
+    }
+}
+
+fn header_fields(h: &UAttributesRef<'_>) -> String {
+    let uri = |u: Option<&UUri>| u.map_or("-".into(), uri_fields);
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        h.kind.map_or(0, UMessageType::to_i32),
+        opt(h.id, utext),
+        uri(h.source),
+        uri(h.sink),
+        h.priority,
+        h.ttl,
+        opt(h.request_id, utext)
+    )
+}
+
+/// `(out, branch)` of one message row.
+fn run_attributes(op: &str, a: &[&str]) -> (String, String) {
+    let n = |i: usize| n64(a[i]);
+    match op {
+        "ak" => {
+            let raw: i32 = a[0].parse().unwrap();
+            let kind = UMessageType::from_i32(raw);
+            let class = UPriority::from_i32(raw);
+            let wide = n(1) as u32;
+            let encoding = EncodingId::from_u32(wide);
+            let other = UPriority::from_i32((wide % 8) as i32).unwrap();
+            let k = match kind {
+                Ok(Some(k)) => format!("{}:{}", k.to_i32(), k.as_cloud_event_str()),
+                Ok(None) => "0:-".into(),
+                Err(_) => "none".into(),
+            };
+            let p = match class {
+                Ok(c) => format!(
+                    "{}:{}:{}:{}:{}",
+                    c.map_or(0, UPriority::rank),
+                    c.map_or(0, UPriority::to_i32),
+                    flag(c.is_some_and(UPriority::is_rpc_eligible)),
+                    UPriority::originate(c).to_i32(),
+                    ord(c.cmp(&other))
+                ),
+                Err(_) => "none".into(),
+            };
+            let e = match encoding {
+                Ok(e) => format!(
+                    "{}:{}",
+                    e.to_u32(),
+                    match e.class() {
+                        EncodingClass::Contract => "contract",
+                        EncodingClass::Registry => "registry",
+                        EncodingClass::Reserved => "reserved",
+                        EncodingClass::PrivateUse => "private",
+                    }
+                ),
+                Err(_) => "none".into(),
+            };
+            let branch = format!(
+                "{}-{}",
+                if kind.is_ok() { "kind" } else if class.is_ok() { "class" } else { "none" },
+                e.rsplit(':').next().unwrap()
+            );
+            (format!("{k},{p},{e},{}", UPriority::effective_i32(raw)), branch)
+        }
+        "at" => {
+            let t = trace_text(n(0));
+            let (known, strict) = (TraceRules::KnownPrefix, TraceRules::NonEmptyExtension);
+            let kept = TraceParent::<140>::from_bytes(&t).unwrap();
+            let same = kept.as_bytes() == t && kept.len() == t.len() && kept.is_empty() == t.is_empty();
+            let same = same && kept.is_valid(known) == known.accepts(&t) && kept.is_valid(strict) == strict.accepts(&t);
+            let out = format!(
+                "{}{}{}{},{}",
+                flag(known.accepts(&t)),
+                flag(strict.accepts(&t)),
+                flag(known.accepts_optional(&t)),
+                flag(strict.accepts_optional(&t)),
+                flag(same)
+            );
+            let branch = if t.is_empty() {
+                "empty"
+            } else if !known.accepts(&t) {
+                "refused"
+            } else if !strict.accepts(&t) {
+                "bare-extension"
+            } else if t.len() > 55 {
+                "extension"
+            } else {
+                "plain"
+            };
+            (out, branch.into())
+        }
+        "ao" => {
+            let text = |present: bool, len: u64| present.then(|| (0..len).map(|i| i as u8).collect::<Vec<u8>>());
+            let (token, trace) = (text(n(2) % 2 == 0, n(0)), text(n(2) / 2 % 2 == 0, n(1)));
+            let view = UAttributesRef { token: token.as_deref(), traceparent: trace.as_deref(), ..UAttributesRef::empty() };
+            let out = [owned::<0, 0>(&view), owned::<1, 55>(&view), owned::<64, 128>(&view), owned::<2048, 300>(&view)].concat();
+            let branch = out.clone();
+            (out, if branch.contains('T') && branch.contains('P') { "both" } else if branch.contains('T') { "token" } else if branch.contains('P') { "trace" } else { "fits" }.into())
+        }
+        "av" => {
+            let mut p = template(n(0) % 5);
+            change(&mut p, n(1), n(2));
+            change(&mut p, n(3), n(4));
+            let present = n(5) & 1 == 1;
+            p.header.encoding = (present != (n(5) & 2 == 2)).then_some(EncodingId(n(4) as u16));
+            let view = p.view();
+            let rules = if n(6) == 1 { TraceRules::NonEmptyExtension } else { TraceRules::KnownPrefix };
+            let checked = view.validate_with(rules, present);
+            let message = UMessage { attributes: (n(5) & 4 == 0).then(|| view.clone()), payload: present.then_some(&[1, 2, 3][..]) };
+            let outcomes = SendOutcomes { earlier: refusal_of(n(7), n(4)), is_in_domain: n(6) != 2, failure: refusal_of(n(8), n(2)) };
+            let agree = view.is_valid_with(rules, present) == checked.is_ok()
+                && view.is_valid(present) == view.validate(present).is_ok()
+                && message.can_send() == message.validate().is_ok()
+                && message.can_send_with(rules) == message.validate_with(rules).is_ok();
+            let out = format!(
+                "{},{},{},{},{},{},{}",
+                reason(checked),
+                flag(view.is_valid(present)),
+                flag(message.can_send()),
+                decision(SendDecision::decide_with(rules, &message, outcomes), &message),
+                decision(SendDecision::decide(&message, outcomes), &message),
+                owned::<64, 128>(&view),
+                flag(agree)
+            );
+            (out, format!("{}-{}", n(0) % 5, reason(checked)))
+        }
+        "ac" => {
+            let (from, to) = (address_of(n(1)), address_of(n(2)));
+            let (id, ttl) = (uuid_of(n(3)), n(4) as u32);
+            let role = |u: &UUri| {
+                let name = |r: Result<&UUri, EndpointError>| r.map_or_else(endpoint_name, |v| (if v == u { "ok" } else { "!" }).to_string());
+                format!(
+                    "{}/{}/{}",
+                    name(TopicAddress::new(u).map(TopicAddress::uri)),
+                    name(MethodAddress::new(u).map(MethodAddress::uri)),
+                    name(ReplyAddress::new(u).map(ReplyAddress::uri))
+                )
+            };
+            let request = UAttributesRef {
+                kind: UMessageType::from_i32((n(5) % 5) as i32).unwrap(),
+                id: Some(uuid_of(n(3) / 64)),
+                source: Some(&from),
+                sink: Some(&to),
+                priority: 4 + (n(5) / 5 % 4) as i32,
+                ttl,
+                token: Some(b"t"),
+                encoding: Some(EncodingId(3)),
+                ..UAttributesRef::empty()
+            };
+            let built = match n(0) % 4 {
+                0 => TopicAddress::new(&from).ok().map(|s| UAttributesRef::publish(id, s)),
+                1 => TopicAddress::new(&from).ok().zip(ReplyAddress::new(&to).ok()).map(|(s, k)| UAttributesRef::notification(id, s, k)),
+                2 => ReplyAddress::new(&from).ok().zip(MethodAddress::new(&to).ok()).map(|(s, k)| UAttributesRef::request(id, s, k, ttl)),
+                _ => Some(UAttributesRef::response(id, &request)),
+            };
+            let (shown, branch) = match built {
+                None => ("no-role".to_string(), "no-role".to_string()),
+                Some(Ok(h)) => (header_fields(&h) + flag(h.is_valid(false)), "ok".into()),
+                Some(Err(e)) => (reason(Err(e)), reason(Err(e))),
+            };
+            (format!("{},{},{shown}", role(&from), role(&to)), format!("{}-{branch}", n(0) % 4))
+        }
+        "aq" => {
+            let side = |k: usize| {
+                let mut p = template(n(0) % 5);
+                change(&mut p, n(k), n(k + 1));
+                p.header.encoding = (n(5) >> (k / 3) & 1 == 1).then_some(EncodingId((n(k + 1) % 2) as u16));
+                p
+            };
+            let (l, r) = (side(1), side(3));
+            let (x, y) = (l.view(), r.view());
+            let own = |v: &UAttributesRef<'_>| UAttributes::<80, 140>::from_ref(v).unwrap();
+            let (m, o) = (UMessage { attributes: Some(x.clone()), payload: Some(b"p") }, UMessage { attributes: Some(y.clone()), payload: Some(b"p") });
+            let same = x == y;
+            let agree = (own(&x) == own(&y)) == same && (m == o) == same && (y == x) == same && x == x.clone() && m == m.clone();
+            (format!("{},{}", flag(same), flag(agree)), (if same { "eq" } else { "ne" }).into())
+        }
+        _ => ("invalid-op".into(), "invalid-op".into()),
+    }
+}
+
 fn main() {
     use std::io::BufRead;
     for line in std::io::stdin().lock().lines() {
@@ -961,6 +1334,11 @@ fn main() {
         let f: Vec<&str> = line.split('\t').collect();
         if URI_OPS.contains(&f[1]) {
             let (out, branch) = run_uri(f[1], &f[2..]);
+            println!("{}\t{}\tout={}\tbranch={}", f[0], f[1], out, branch);
+            continue;
+        }
+        if ATTRIBUTE_OPS.contains(&f[1]) {
+            let (out, branch) = run_attributes(f[1], &f[2..]);
             println!("{}\t{}\tout={}\tbranch={}", f[0], f[1], out, branch);
             continue;
         }

@@ -9,7 +9,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -229,10 +228,9 @@ private theorem assemble2_val (x x1 : U8) :
     apply UScalar.cast_val_mod_pow_greater_numBits_eq; simp
   have hc1 : (UScalar.cast .U32 (x1 &&& 63#u8)).val = (x1 &&& 63#u8).val := by
     apply UScalar.cast_val_mod_pow_greater_numBits_eq; simp
-  simp only [UScalar.val_or, core.num.U32.wrapping_shl, UScalar.wrapping_shl, UScalar.val,
-    BitVec.toNat_shiftLeft, ByteArray.utf8DecodeChar?.assemble₂Unchecked,
+  simp only [core.num.U32.wrapping_shl, UScalar.wrapping_shl, UScalar.val, ByteArray.utf8DecodeChar?.assemble₂Unchecked,
     UInt32.toNat_or, UInt32.toNat_shiftLeft, UInt8.toNat_toUInt32, UInt8.toNat_and,
-    toUInt8_toNat, UScalar.val_and]
+    toUInt8_toNat]
   change (((UScalar.cast .U32 (x &&& 31#u8)).val <<< 6) % 2 ^ 32 |||
     (UScalar.cast .U32 (x1 &&& 63#u8)).val) =
     (((x.val &&& 31) <<< 6) % 2 ^ 32 ||| (x1.val &&& 63))
@@ -249,10 +247,9 @@ private theorem assemble3_val (x x1 x2 : U8) :
     apply UScalar.cast_val_mod_pow_greater_numBits_eq; simp
   have hc2 : (UScalar.cast .U32 (x2 &&& 63#u8)).val = (x2 &&& 63#u8).val := by
     apply UScalar.cast_val_mod_pow_greater_numBits_eq; simp
-  simp only [UScalar.val_or, core.num.U32.wrapping_shl, UScalar.wrapping_shl, UScalar.val,
-    BitVec.toNat_shiftLeft, ByteArray.utf8DecodeChar?.assemble₃Unchecked,
+  simp only [core.num.U32.wrapping_shl, UScalar.wrapping_shl, UScalar.val, ByteArray.utf8DecodeChar?.assemble₃Unchecked,
     UInt32.toNat_or, UInt32.toNat_shiftLeft, UInt8.toNat_toUInt32, UInt8.toNat_and,
-    toUInt8_toNat, UScalar.val_and]
+    toUInt8_toNat]
   change ((((UScalar.cast .U32 (x &&& 15#u8)).val <<< 12) % 2 ^ 32 |||
     ((UScalar.cast .U32 (x1 &&& 63#u8)).val <<< 6) % 2 ^ 32) |||
     (UScalar.cast .U32 (x2 &&& 63#u8)).val) =
@@ -274,10 +271,9 @@ private theorem assemble4_val (x x1 x2 x3 : U8) :
     apply UScalar.cast_val_mod_pow_greater_numBits_eq; simp
   have hc3 : (UScalar.cast .U32 (x3 &&& 63#u8)).val = (x3 &&& 63#u8).val := by
     apply UScalar.cast_val_mod_pow_greater_numBits_eq; simp
-  simp only [UScalar.val_or, core.num.U32.wrapping_shl, UScalar.wrapping_shl, UScalar.val,
-    BitVec.toNat_shiftLeft, ByteArray.utf8DecodeChar?.assemble₄Unchecked,
+  simp only [core.num.U32.wrapping_shl, UScalar.wrapping_shl, UScalar.val, ByteArray.utf8DecodeChar?.assemble₄Unchecked,
     UInt32.toNat_or, UInt32.toNat_shiftLeft, UInt8.toNat_toUInt32, UInt8.toNat_and,
-    toUInt8_toNat, UScalar.val_and]
+    toUInt8_toNat]
   change (((((UScalar.cast .U32 (x &&& 7#u8)).val <<< 18) % 2 ^ 32 |||
     ((UScalar.cast .U32 (x1 &&& 63#u8)).val <<< 12) % 2 ^ 32) |||
     ((UScalar.cast .U32 (x2 &&& 63#u8)).val <<< 6) % 2 ^ 32) |||
@@ -325,7 +321,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
     have hik : i.val - start.val < ba.size := by omega
     simp only [show (i < stop) = True from eq_true hilt', ↓reduceIte]
     have hbl' : i.val < bs.val.length := by simp only [Slice.length] at hsl; omega
-    simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+    simp only [core.slice.Slice.get,
       core.slice.index.Usize.get, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hbl', bind_ok]
     set x : U8 := bs.val[i.val]'hbl'
     have hba0 : ba[i.val - start.val]'hik = toUInt8 x := by
@@ -343,7 +339,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
       obtain ⟨hf, hsz⟩ := isFirst_and_size_1 x h1
       have hfb : (ba[i.val - start.val]'hik).IsUTF8FirstByte := by rw [hba0]; exact hf
       have hsz' : (ba[i.val - start.val]'hik).utf8ByteSize hfb = 1 := by simp only [hba0]; exact hsz
-      simp only [h1, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+      simp only [h1, ↓reduceIte, bind_ok]
       set i' := core.num.Usize.wrapping_add i 1#usize
       have hi' : i'.val = i.val + 1 := by
         simpa [i', hu1] using wrapping_add_usize_val i 1#usize (by omega)
@@ -351,11 +347,11 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
       exact WP.spec_mono hrec fun r hr => by
         rw [hr, validateUTF8_go_true ba (i.val - start.val) hik hvalAt hfb 1 hsz' (by omega)]
         apply validateUTF8_go_congr; omega
-    · simp only [h1, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+    · simp only [h1, ↓reduceIte]
       by_cases h2 : (x &&& 224#u8) = 192#u8
       · have hp : ByteArray.utf8DecodeChar?.parseFirstByte (ba[i.val - start.val]'hik) = .oneMore := by
           rw [hba0]; exact parseFirstByte_oneMore x h1 h2
-        simp only [h2, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+        simp only [h2, ↓reduceIte]
         have hsub : (core.num.Usize.wrapping_sub stop i).val = stop.val - i.val :=
           wrapping_sub_usize_val stop i (by omega)
         by_cases hlen2 : stop.val - i.val < 2
@@ -364,7 +360,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
           have hnot1 : ¬ (i.val - start.val + 1 < ba.size) := by omega
           have hvalAt : ba.validateUTF8At (i.val - start.val) = false := by
             rw [validateUTF8At_oneMore ba (i.val - start.val) hik hp]; simp [hnot1]
-          simp only [hlt2, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+          simp only [hlt2, ↓reduceIte, bind_ok, WP.spec_ok]
           exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
         · have hnlt2 : ¬ core.num.Usize.wrapping_sub stop i < 2#usize := by
             change ¬ (core.num.Usize.wrapping_sub stop i).val < 2; omega
@@ -372,8 +368,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
           have hbl1 : i.val + 1 < bs.val.length := by simp only [Slice.length] at hsl; omega
           have hi1 : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
             simpa [hu1] using wrapping_add_usize_val i 1#usize (by omega)
-          simp only [hnlt2, ↓reduceIte, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
-            core.slice.index.Usize.get, Slice.getElem?_Usize_eq, hi1, List.getElem?_eq_getElem hbl1, bind_ok, bind_tc_ok]
+          simp only [hnlt2, ↓reduceIte, hi1, List.getElem?_eq_getElem hbl1]
           set x1 : U8 := bs.val[i.val + 1]'hbl1 with hx1
           have hba1 : ba[i.val - start.val + 1]'hik1 = toUInt8 x1 := by
             have := absRange_getElem bs start.val stop.val (i.val - start.val + 1) (by omega) hsl
@@ -383,7 +378,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
             simpa [heq, x1] using this
           step with is_utf8_cont_spec x1 as ⟨bc1, hbc1⟩
           by_cases hcont1 : (toUInt8 x1).isUTF8ContinuationByte = true
-          · simp only [hbc1, ← hx1, hcont1, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+          · simp only [hbc1, ← hx1, hcont1, ↓reduceIte]
             set cp := (core.num.U32.wrapping_shl (UScalar.cast .U32 (x &&& 31#u8)) 6#u32) |||
               (UScalar.cast .U32 (x1 &&& 63#u8))
             have hcp : cp.val = (ByteArray.utf8DecodeChar?.assemble₂Unchecked (toUInt8 x) (toUInt8 x1)).toNat :=
@@ -396,7 +391,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
                   hcont1, Bool.not_true, Bool.false_eq_true, ↓reduceIte, decide_eq_false_iff_not]
                 change ¬ 128 ≤ (ByteArray.utf8DecodeChar?.assemble₂Unchecked (toUInt8 x) (toUInt8 x1)).toNat
                 omega
-              simp only [hltc, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+              simp only [hltc, ↓reduceIte, bind_ok, WP.spec_ok]
               exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
             · have hnltc : ¬ cp < 128#u32 := hcp128
               have hvalAt : ba.validateUTF8At (i.val - start.val) = true := by
@@ -408,7 +403,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
               obtain ⟨hf, hsz⟩ := isFirst_and_size_2 x h1 h2
               have hfb : (ba[i.val - start.val]'hik).IsUTF8FirstByte := by rw [hba0]; exact hf
               have hsz' : (ba[i.val - start.val]'hik).utf8ByteSize hfb = 2 := by simp only [hba0]; exact hsz
-              simp only [hnltc, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+              simp only [hnltc, ↓reduceIte, bind_ok]
               set i' := core.num.Usize.wrapping_add i 2#usize
               have hi' : i'.val = i.val + 2 := by
                 simpa [i', hu2] using wrapping_add_usize_val i 2#usize (by omega)
@@ -420,15 +415,15 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
               cases h : (toUInt8 x1).isUTF8ContinuationByte <;> simp_all
             have hvalAt : ba.validateUTF8At (i.val - start.val) = false := by
               rw [validateUTF8At_oneMore ba (i.val - start.val) hik hp]
-              simp only [hik1, ↓reduceDIte, hba0, hba1, ByteArray.utf8DecodeChar?.verify₂, hcf,
+              simp only [hik1, ↓reduceDIte, hba1, ByteArray.utf8DecodeChar?.verify₂, hcf,
                 Bool.not_false, ↓reduceIte]
-            simp only [hbc1, ← hx1, hcf, Bool.false_eq_true, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+            simp only [hbc1, ← hx1, hcf, Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok]
             exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
-      · simp only [h2, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+      · simp only [h2, ↓reduceIte]
         by_cases h3 : (x &&& 240#u8) = 224#u8
         · have hp : ByteArray.utf8DecodeChar?.parseFirstByte (ba[i.val - start.val]'hik) = .twoMore := by
             rw [hba0]; exact parseFirstByte_twoMore x h1 h2 h3
-          simp only [h3, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+          simp only [h3, ↓reduceIte]
           have hsub : (core.num.Usize.wrapping_sub stop i).val = stop.val - i.val :=
             wrapping_sub_usize_val stop i (by omega)
           by_cases hlen3 : stop.val - i.val < 3
@@ -437,7 +432,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
             have hnot2 : ¬ (i.val - start.val + 2 < ba.size) := by omega
             have hvalAt : ba.validateUTF8At (i.val - start.val) = false := by
               rw [validateUTF8At_twoMore ba (i.val - start.val) hik hp]; simp [hnot2]
-            simp only [hlt3, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+            simp only [hlt3, ↓reduceIte, bind_ok, WP.spec_ok]
             exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
           · have hnlt3 : ¬ core.num.Usize.wrapping_sub stop i < 3#usize := by
               change ¬ (core.num.Usize.wrapping_sub stop i).val < 3; omega
@@ -448,9 +443,8 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
               simpa [hu1] using wrapping_add_usize_val i 1#usize (by omega)
             have hi2 : (core.num.Usize.wrapping_add i 2#usize).val = i.val + 2 := by
               simpa [hu2] using wrapping_add_usize_val i 2#usize (by omega)
-            simp only [hnlt3, ↓reduceIte, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
-              core.slice.index.Usize.get, Slice.getElem?_Usize_eq, hi1, hi2,
-              List.getElem?_eq_getElem hbl1, List.getElem?_eq_getElem hbl2, bind_ok, bind_tc_ok]
+            simp only [hnlt3, ↓reduceIte, hi1, hi2,
+              List.getElem?_eq_getElem hbl1, List.getElem?_eq_getElem hbl2]
             set x1 : U8 := bs.val[i.val + 1]'hbl1 with hx1
             set x2 : U8 := bs.val[i.val + 2]'hbl2 with hx2
             have hba1 : ba[i.val - start.val + 1]'(by omega) = toUInt8 x1 := by
@@ -470,7 +464,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
             · simp only [hbc1, ← hx1, hcont1, ↓reduceIte]
               step with is_utf8_cont_spec x2 as ⟨bc2, hbc2⟩
               by_cases hcont2 : (toUInt8 x2).isUTF8ContinuationByte = true
-              · simp only [hbc2, ← hx2, hcont2, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+              · simp only [hbc2, ← hx2, hcont2, ↓reduceIte]
                 set cp := ((core.num.U32.wrapping_shl (UScalar.cast .U32 (x &&& 15#u8)) 12#u32) |||
                    (core.num.U32.wrapping_shl (UScalar.cast .U32 (x1 &&& 63#u8)) 6#u32)) |||
                   (UScalar.cast .U32 (x2 &&& 63#u8))
@@ -497,7 +491,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
                   obtain ⟨hf, hsz⟩ := isFirst_and_size_3 x h1 h2 h3
                   have hfb : (ba[i.val - start.val]'hik).IsUTF8FirstByte := by rw [hba0]; exact hf
                   have hsz' : (ba[i.val - start.val]'hik).utf8ByteSize hfb = 3 := by simp only [hba0]; exact hsz
-                  simp only [hge2048, ↓reduceIte, hnsurr, bind_ok, bind_tc_ok, Bool.false_eq_true, lift]
+                  simp only [hge2048, ↓reduceIte, hnsurr, bind_ok, Bool.false_eq_true]
                   set i' := core.num.Usize.wrapping_add i 3#usize
                   have hi' : i'.val = i.val + 3 := by
                     simpa [i', hu3] using wrapping_add_usize_val i 3#usize (by omega)
@@ -516,34 +510,34 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
                     omega
                   by_cases hlt2048 : cp.val < 2048
                   · have hc : cp < 2048#u32 := hlt2048
-                    simp only [hc, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+                    simp only [hc, ↓reduceIte, bind_ok, WP.spec_ok]
                     exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
                   · have hc : ¬ cp < 2048#u32 := hlt2048
                     have h55 : 55296#u32 ≤ cp := by change 55296 ≤ cp.val; omega
                     have h57 : cp ≤ 57343#u32 := by change cp.val ≤ 57343; omega
-                    simp only [hc, h55, h57, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+                    simp only [hc, h55, h57, ↓reduceIte, bind_ok, WP.spec_ok]
                     exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
               · have hcf2 : (toUInt8 x2).isUTF8ContinuationByte = false := by
                   cases h : (toUInt8 x2).isUTF8ContinuationByte <;> simp_all
                 have hvalAt : ba.validateUTF8At (i.val - start.val) = false := by
                   rw [validateUTF8At_twoMore ba (i.val - start.val) hik hp]
-                  simp only [hik2, ↓reduceDIte, hba0, hba1, hba2,
+                  simp only [hik2, ↓reduceDIte, hba1, hba2,
                     ByteArray.utf8DecodeChar?.verify₃, hcont1, hcf2, Bool.not_false, Bool.or_true, ↓reduceIte]
-                simp only [hbc2, ← hx2, hcf2, Bool.false_eq_true, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+                simp only [hbc2, ← hx2, hcf2, Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok]
                 exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
             · have hcf1 : (toUInt8 x1).isUTF8ContinuationByte = false := by
                 cases h : (toUInt8 x1).isUTF8ContinuationByte <;> simp_all
               have hvalAt : ba.validateUTF8At (i.val - start.val) = false := by
                 rw [validateUTF8At_twoMore ba (i.val - start.val) hik hp]
-                simp only [hik2, ↓reduceDIte, hba0, hba1, hba2,
+                simp only [hik2, ↓reduceDIte, hba1, hba2,
                   ByteArray.utf8DecodeChar?.verify₃, hcf1, Bool.not_false, Bool.true_or, ↓reduceIte]
-              simp only [hbc1, ← hx1, hcf1, Bool.false_eq_true, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+              simp only [hbc1, ← hx1, hcf1, Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok]
               exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
-        · simp only [h3, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+        · simp only [h3, ↓reduceIte]
           by_cases h4 : (x &&& 248#u8) = 240#u8
           · have hp : ByteArray.utf8DecodeChar?.parseFirstByte (ba[i.val - start.val]'hik) = .threeMore := by
               rw [hba0]; exact parseFirstByte_threeMore x h1 h2 h3 h4
-            simp only [h4, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+            simp only [h4, ↓reduceIte]
             have hsub : (core.num.Usize.wrapping_sub stop i).val = stop.val - i.val :=
               wrapping_sub_usize_val stop i (by omega)
             by_cases hlen4 : stop.val - i.val < 4
@@ -552,7 +546,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
               have hnot3 : ¬ (i.val - start.val + 3 < ba.size) := by omega
               have hvalAt : ba.validateUTF8At (i.val - start.val) = false := by
                 rw [validateUTF8At_threeMore ba (i.val - start.val) hik hp]; simp [hnot3]
-              simp only [hlt4, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+              simp only [hlt4, ↓reduceIte, bind_ok, WP.spec_ok]
               exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
             · have hnlt4 : ¬ core.num.Usize.wrapping_sub stop i < 4#usize := by
                 change ¬ (core.num.Usize.wrapping_sub stop i).val < 4; omega
@@ -566,10 +560,8 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
                 simpa [hu2] using wrapping_add_usize_val i 2#usize (by omega)
               have hi3 : (core.num.Usize.wrapping_add i 3#usize).val = i.val + 3 := by
                 simpa [hu3] using wrapping_add_usize_val i 3#usize (by omega)
-              simp only [hnlt4, ↓reduceIte, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
-                core.slice.index.Usize.get, Slice.getElem?_Usize_eq, hi1, hi2, hi3,
-                List.getElem?_eq_getElem hbl1, List.getElem?_eq_getElem hbl2, List.getElem?_eq_getElem hbl3,
-                bind_ok, bind_tc_ok]
+              simp only [hnlt4, ↓reduceIte, hi1, hi2, hi3,
+                List.getElem?_eq_getElem hbl1, List.getElem?_eq_getElem hbl2, List.getElem?_eq_getElem hbl3]
               set x1 : U8 := bs.val[i.val + 1]'hbl1 with hx1
               set x2 : U8 := bs.val[i.val + 2]'hbl2 with hx2
               set x3 : U8 := bs.val[i.val + 3]'hbl3 with hx3
@@ -599,7 +591,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
                 · simp only [hbc2, ← hx2, hcont2, ↓reduceIte]
                   step with is_utf8_cont_spec x3 as ⟨bc3, hbc3⟩
                   by_cases hcont3 : (toUInt8 x3).isUTF8ContinuationByte = true
-                  · simp only [hbc3, ← hx3, hcont3, ↓reduceIte, lift, bind_ok, bind_tc_ok]
+                  · simp only [hbc3, ← hx3, hcont3, ↓reduceIte]
                     set cp := (((core.num.U32.wrapping_shl (UScalar.cast .U32 (x &&& 7#u8)) 18#u32) |||
                        (core.num.U32.wrapping_shl (UScalar.cast .U32 (x1 &&& 63#u8)) 12#u32)) |||
                       (core.num.U32.wrapping_shl (UScalar.cast .U32 (x2 &&& 63#u8)) 6#u32)) |||
@@ -620,7 +612,7 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
                       obtain ⟨hf, hsz⟩ := isFirst_and_size_4 x h1 h2 h3 h4
                       have hfb : (ba[i.val - start.val]'hik).IsUTF8FirstByte := by rw [hba0]; exact hf
                       have hsz' : (ba[i.val - start.val]'hik).utf8ByteSize hfb = 4 := by simp only [hba0]; exact hsz
-                      simp only [hlo4, hhi4, ↓reduceIte, bind_ok, bind_tc_ok, lift]
+                      simp only [hlo4, hhi4, ↓reduceIte, bind_ok]
                       set i' := core.num.Usize.wrapping_add i 4#usize
                       have hi' : i'.val = i.val + 4 := by
                         simpa [i', hu4] using wrapping_add_usize_val i 4#usize (by omega)
@@ -639,44 +631,44 @@ private theorem utf8_go_spec (bs : Slice U8) (start stop : Usize)
                       by_cases h65 : 65536#u32 ≤ cp
                       · have : ¬ cp ≤ 1114111#u32 := by
                           have h65' : 65536 ≤ cp.val := h65; change ¬ cp.val ≤ 1114111; omega
-                        simp only [h65, this, ↓reduceIte, bind_ok, bind_tc_ok, Bool.false_eq_true, WP.spec_ok]
+                        simp only [h65, this, ↓reduceIte, bind_ok, Bool.false_eq_true, WP.spec_ok]
                         exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
-                      · simp only [h65, ↓reduceIte, bind_ok, bind_tc_ok, Bool.false_eq_true, WP.spec_ok]
+                      · simp only [h65, ↓reduceIte, bind_ok, Bool.false_eq_true, WP.spec_ok]
                         exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
                   · have hcf3 : (toUInt8 x3).isUTF8ContinuationByte = false := by
                       cases h : (toUInt8 x3).isUTF8ContinuationByte <;> simp_all
                     have hvalAt : ba.validateUTF8At (i.val - start.val) = false := by
                       rw [validateUTF8At_threeMore ba (i.val - start.val) hik hp]
-                      simp only [hik3, ↓reduceDIte, hba0, hba1, hba2, hba3,
+                      simp only [hik3, ↓reduceDIte, hba1, hba2, hba3,
                         ByteArray.utf8DecodeChar?.verify₄, hcont1, hcont2, hcf3, Bool.not_false,
                         Bool.or_true, ↓reduceIte]
-                    simp only [hbc3, ← hx3, hcf3, Bool.false_eq_true, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+                    simp only [hbc3, ← hx3, hcf3, Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok]
                     exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
                 · have hcf2 : (toUInt8 x2).isUTF8ContinuationByte = false := by
                     cases h : (toUInt8 x2).isUTF8ContinuationByte <;> simp_all
                   have hvalAt : ba.validateUTF8At (i.val - start.val) = false := by
                     rw [validateUTF8At_threeMore ba (i.val - start.val) hik hp]
-                    simp only [hik3, ↓reduceDIte, hba0, hba1, hba2, hba3,
+                    simp only [hik3, ↓reduceDIte, hba1, hba2, hba3,
                       ByteArray.utf8DecodeChar?.verify₄, hcont1, hcf2, Bool.not_false,
                       Bool.or_true, Bool.true_or, ↓reduceIte]
-                  simp only [hbc2, ← hx2, hcf2, Bool.false_eq_true, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+                  simp only [hbc2, ← hx2, hcf2, Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok]
                   exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
               · have hcf1 : (toUInt8 x1).isUTF8ContinuationByte = false := by
                   cases h : (toUInt8 x1).isUTF8ContinuationByte <;> simp_all
                 have hvalAt : ba.validateUTF8At (i.val - start.val) = false := by
                   rw [validateUTF8At_threeMore ba (i.val - start.val) hik hp]
-                  simp only [hik3, ↓reduceDIte, hba0, hba1, hba2, hba3,
+                  simp only [hik3, ↓reduceDIte, hba1, hba2, hba3,
                     ByteArray.utf8DecodeChar?.verify₄, hcf1, Bool.not_false, Bool.true_or, ↓reduceIte]
-                simp only [hbc1, ← hx1, hcf1, Bool.false_eq_true, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+                simp only [hbc1, ← hx1, hcf1, Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok]
                 exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
           · have hp : ByteArray.utf8DecodeChar?.parseFirstByte (ba[i.val - start.val]'hik) = .invalid := by
               rw [hba0]; exact parseFirstByte_invalid x h1 h2 h3 h4
             have hvalAt := validateUTF8At_invalid ba (i.val - start.val) hik hp
-            simp only [h4, ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+            simp only [h4, ↓reduceIte, bind_ok, WP.spec_ok]
             exact (validateUTF8_go_false ba (i.val - start.val) hik hvalAt).symm
   · have hnlt' : ¬ i < stop := by scalar_tac
     have hnik : ¬ i.val - start.val < ba.size := by omega
-    simp only [show (i < stop) = False from eq_false hnlt', ↓reduceIte, bind_ok, bind_tc_ok, WP.spec_ok]
+    simp only [show (i < stop) = False from eq_false hnlt', ↓reduceIte, bind_ok, WP.spec_ok]
     exact (validateUTF8_go_end ba (i.val - start.val) (by omega) hnik).symm
 
 @[step]

@@ -2,6 +2,14 @@
 import UpCoreStatusHexAllProofs
 import UpCoreUuid.Headline
 import UpCoreUri.Headline
+import UpCoreAttributes.Endpoint
+import UpCoreAttributes.Scalars
+import UpCoreAttributes.Text
+import UpCoreAttributes.Trace
+import UpCoreAttributes.Validate
+import UpCoreAttributes.Owned
+import UpCoreAttributes.Send
+import UpCoreAttributes.Eq
 
 /-! # `up-core` release root
 
@@ -12,5 +20,6 @@ checked-match and canonical-render relations establish success, value and refusa
 Option granularity. The oracle and directed tests additionally distinguish Rust error variants
 and ordering.
 
-`UpCoreStatusHexAllProofs`, `UpCoreUuid.Headline` and `UpCoreUri.Headline` provide the registered
-proof roots. `UpCoreUri.Witness` applies the URI headlines to concrete arguments. -/
+`UpCoreStatusHexAllProofs`, `UpCoreUuid.Headline`, `UpCoreUri.Headline` and the
+`UpCoreAttributes.*` modules provide the registered proof roots. `UpCoreAttributes.Witness`
+applies the attribute headlines to concrete arguments. -/

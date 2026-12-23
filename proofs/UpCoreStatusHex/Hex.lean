@@ -15,7 +15,6 @@ open Aeneas Aeneas.Std Result
 open UPProtocol.Basics
 
 namespace UpCoreStatusHex
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -74,11 +73,11 @@ theorem digit_spec (lower : Bool) (nibble : U8) (h : nibble.val < 16) :
     simp only [h', ↓reduceIte]
     split
     · step as ⟨k, hk⟩
-      simp only [WP.spec_ok, core.num.U8.wrapping_add_val_eq, hk]
-      simp only [U8.size, U8.numBits, UScalar.size]; scalar_tac
+      simp only [core.num.U8.wrapping_add_val_eq, hk]
+      simp only [UScalar.size]; scalar_tac
     · step as ⟨k, hk⟩
-      simp only [WP.spec_ok, core.num.U8.wrapping_add_val_eq, hk]
-      simp only [U8.size, U8.numBits, UScalar.size]; scalar_tac
+      simp only [core.num.U8.wrapping_add_val_eq, hk]
+      simp only [UScalar.size]; scalar_tac
 
 theorem encode_nibble_lower_spec (nibble : U8) :
     hex.encode_nibble_lower nibble ⦃ r =>
@@ -91,7 +90,7 @@ theorem encode_nibble_lower_spec (nibble : U8) :
     simp [h]
   · have h : nibble.val < 16 := by scalar_tac
     step with digit_spec true nibble h as ⟨d, hd⟩
-    simp only [WP.spec_ok, h, ↓reduceDIte, ↓reduceIte, okValue_ok, errValue_ok, Option.map_some,
+    simp only [h, ↓reduceDIte, ↓reduceIte, okValue_ok, errValue_ok, Option.map_some,
       hd, and_true]
     congr 3
     exact Fin.ext (by simp [Nat.mod_eq_of_lt h])
@@ -107,7 +106,7 @@ theorem encode_nibble_upper_spec (nibble : U8) :
     simp [h]
   · have h : nibble.val < 16 := by scalar_tac
     step with digit_spec false nibble h as ⟨d, hd⟩
-    simp only [WP.spec_ok, h, ↓reduceDIte, ↓reduceIte, okValue_ok, errValue_ok, Option.map_some,
+    simp only [h, ↓reduceDIte, ↓reduceIte, okValue_ok, errValue_ok, Option.map_some,
       hd, and_true]
     congr 3
     exact Fin.ext (by simp [Nat.mod_eq_of_lt h])
@@ -161,7 +160,7 @@ theorem encode_byte_spec (lower : Bool) (b : U8)
   have hm : (b &&& 15#u8).val < 16 := by
     rw [UScalar.val_and]; exact Nat.lt_of_le_of_lt Nat.and_le_right (by decide)
   step with digit_spec lower (b &&& 15#u8) hm as ⟨d0, hd0⟩
-  simp only [WP.spec_ok, absChars, Array.make_val, List.map_cons, List.map_nil, digits_two, hd1,
+  simp only [absChars, Array.make_val, List.map_cons, List.map_nil, digits_two, hd1,
     hd0, Char.ofNat_toNat, List.cons.injEq, and_true]
   have h15 : (15#u8 : U8).val = 15 := by simp
   have hn := byte_nibbles b
@@ -308,7 +307,7 @@ theorem decode_bounded_loop_spec (text : Slice U8) (hlen : text.length ≤ 16) :
   intro i acc ht hi hall hacc
   rw [decode_bounded_loop_unfold]
   unfold hex.decode_bounded_loop.body
-  simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+  simp only [core.slice.Slice.get,
     core.slice.index.Usize.get, bind_ok, Slice.getElem?_Usize_eq]
   by_cases hin : i.val < text.length
   · have hlt : i.val < text.val.length := by simpa [Slice.length] using hin
@@ -324,7 +323,7 @@ theorem decode_bounded_loop_spec (text : Slice U8) (hlen : text.length ≤ 16) :
       have : (absChars text.val).all Char.isHexDigit = false := by
         rw [List.all_eq_false]
         exact ⟨_, List.mem_map.mpr ⟨_, List.getElem_mem hlt, rfl⟩, by simp [hnot]⟩
-      simp only [hnot, ↓reduceIte, Option.some.injEq] at he
+      simp only [hnot] at he
       simp [this, he]
     | Ok v =>
       simp only [okValue_ok, Option.map_some] at ho
@@ -359,14 +358,14 @@ theorem decode_bounded_loop_spec (text : Slice U8) (hlen : text.length ≤ 16) :
         (by omega)
         (by rw [hjv, htake]
             simp only [absChars, List.map_append, List.all_append, List.map_cons, List.map_nil,
-              List.all_cons, List.all_nil, hhex, Bool.and_true, Bool.true_and]
+              List.all_cons, List.all_nil, hhex, Bool.and_true]
             simpa only [absChars] using hall)
         (by rw [hjv, htake, ha3v, hacc, hv]
             simp only [absChars, List.map_append, List.map_cons, List.map_nil, hexFold_append])
       exact this
   · have hge : text.val.length ≤ i.val := by simp [Slice.length] at hin; omega
     rw [List.getElem?_eq_none hge]
-    simp only [WP.spec_ok, okValue_ok, errValue_ok, Option.map_some]
+    simp only
     have hi' : i.val = text.val.length := by simp [Slice.length] at hi; omega
     rw [hi', List.take_length] at hall hacc
     simp [hall, hacc]

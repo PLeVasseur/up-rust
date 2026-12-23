@@ -4,6 +4,8 @@ import UPProtocol.Spec.Basics.Hex
 import UPProtocol.Spec.Basics.Proto
 import UPProtocol.Spec.Basics.UUID
 import UPProtocol.Spec.Basics.UUri
+import UPProtocol.Spec.Basics.UAttributes
+import UPProtocol.Spec.Basics.Registry
 
 /-! Direct evaluation of the pinned `up-spec-lean4` specification (`695061f`). Neither Aeneas nor any Rust model is
 imported. Only the domain `UStatus` structure, `UStatus.ucode?` and `ofUCode` are used from
@@ -13,7 +15,9 @@ and `commit`. The spec has `Option` refusals only; the oracle names the refusal 
 first and checks that every named refusal is a spec refusal. URIs (`r*` ops, section `OracleUri`)
 use `Basics/UUri.lean` only: `UUri.{parse?, canonical?, parts, fromFields?, wellFormed, hostOnly,
 hostChar, ipv4Tail, h16, groups, ipv6, rawAccepts, checkedMatch, anyAuthority, anyId, anyVersion,
-all}`, the predicates `reply`, `method`, `topic`, `concrete`, and `Hex.read?`/`Hex.short`. -/
+all}`, the predicates `reply`, `method`, `topic`, `concrete`, and `Hex.read?`/`Hex.short`. Messages
+(`a*` ops, section `OracleAttributes`) use `Basics/UAttributes.lean` and `Registry.encodingClass`, and
+none of their wire functions. -/
 open UPProtocol UPProtocol.Basics
 
 namespace Oracle
@@ -639,6 +643,248 @@ def runUri (op : String) (a : List String) : String × String :=
 
 end OracleUri
 
+/-! ## Messages (C7). Headers and traceparents are derived from integer arguments exactly as in
+`runner.rs`. Every accept or refuse comes from `UPProtocol.Spec.Basics.UAttributes`. The specification
+gives no reasons, so `reason` finds the first rule that a header breaks from the same definitions, and
+`inconsistent` is printed if that disagrees with `validWith`. -/
+namespace OracleAttributes
+open Oracle OracleUri
+
+def attributeOps : List String := ["ak", "at", "ao", "av", "ac", "aq"]
+
+def traceBase : List Char := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".toList
+def marks : List Char := ['-', 'g', 'A', '0', 'f', ' ', '~', '!', Char.ofNat 127, '1']
+
+/-- As `trace_text`. -/
+def traceText (v : Nat) : String :=
+  let w := v / 8
+  let t := traceBase
+  String.ofList <| match v % 8 with
+  | 0 => []
+  | 2 => t.set (w % 55) (marks.getD (w / 55 % 10) '-')
+  | 3 => t.take (w % 56)
+  | 4 => t.set 1 '1' ++ ['-'] ++ List.replicate (w % 80) 'x'
+  | 5 => (t.set 0 'f').set 1 (if w % 2 == 0 then 'f' else 'e')
+  | 6 => t ++ (if w % 2 == 0 then ['-', 'x'] else ['x'])
+  | 7 => t.set 1 '1' ++ ['-', 'é']
+  | _ => t
+
+/-- As `uuid_of`. -/
+def uuidOf (v : Nat) : UUID :=
+  ⟨Fin.ofNat _ (0x0190000000000abc + v % 16 * 4096), Fin.ofNat _ (v / 16 % 4 * 2 ^ 62 + v / 64)⟩
+
+def uriOf (host : String) (t i v r : Nat) : UUri :=
+  (UUri.fromFields? host t i v r).getD UUri.all
+
+/-- As `address_of`. -/
+def hostOf (v : Nat) : String :=
+  let k := v % 45
+  (text? (authBytes (if k == 13 || k == 15 then 26 else k) "-")).getD ""
+
+def addressOf (v : Nat) : UUri :=
+  uriOf (hostOf v) 0xa ([1, 1, 1, 0, 0xffff].getD (v / 360 % 5) 0)
+    ([1, 1, 1, 0xff].getD (v / 1800 % 4) 0)
+    ([0, 1, 7, 0x7fff, 0x8000, 0x8001, 0xfffe, 0xffff].getD (v / 45 % 8) 0)
+
+/-- As `template`. -/
+def template (kind : Nat) : UAttributes :=
+  let host (r : Nat) := some (uriOf "vcu.my_vin" 0xa 1 1 r)
+  let i := some (uuidOf (7 + 2 * 16))
+  match kind with
+  | 1 => { kind := .publish, id := i, source := host 0x8001 }
+  | 2 => { kind := .request, id := i, source := host 0, sink := host 7, priority := 5, ttl := 1000 }
+  | 3 => { kind := .response, id := i, source := host 7, sink := host 0,
+           requestId := some (uuidOf (7 + 2 * 16 + 64)) }
+  | 4 => { kind := .notification, id := i, source := host 0x8001, sink := host 0 }
+  | _ => { kind := .unspecified, id := i, source := host 0x8001 }
+
+/-- As `change`. -/
+def change (a : UAttributes) (what v : Nat) : UAttributes :=
+  match what with
+  | 8 => { a with id := none }
+  | 9 => { a with id := some (uuidOf v) }
+  | 10 => { a with source := none }
+  | 11 => { a with source := some (addressOf v) }
+  | 12 => { a with sink := none }
+  | 13 => { a with sink := some (addressOf v) }
+  | 14 =>
+    let k := v / 45 % 5
+    { a with sink := some (uriOf (hostOf v) (if k == 1 then 0xa else 0xffff)
+        (if k == 2 then 1 else 0xffff) (if k == 3 then 1 else 0xff) (if k == 4 then 1 else 0xffff)) }
+  | 15 => { a with priority := Int32.ofInt ((v % 12 : Nat) - 2 : Int) }
+  | 16 => { a with ttl := Fin.ofNat _ (v % 3) }
+  | 17 => { a with permissionLevel := some (Fin.ofNat _ (v % 2)) }
+  | 18 => { a with token := some (String.ofList (List.replicate (v % 80) 't')) }
+  | 19 => { a with requestId := none }
+  | 20 => { a with requestId := some (uuidOf v) }
+  | 21 => { a with commstatus := some (Int32.ofInt ((v % 20 : Nat) - 1 : Int)) }
+  | 22 => { a with traceparent := some (traceText v) }
+  | 23 => { a with source := a.sink, sink := a.source }
+  | _ => a
+
+/-- The first clause of `endpoint` that an address breaks. -/
+def endpointReason (u : UUri) (role : UUri → Prop) [DecidablePred role] (name : String) : String :=
+  if endpoint (some u) role then "ok"
+  else if !u.wellFormed then refusal u
+  else if !decide u.concrete then "Wildcard" else name
+
+def topicReason (u : UUri) : String := endpointReason u UUri.topic "NotTopic"
+def methodReason (u : UUri) : String := endpointReason u UUri.method "NotMethod"
+def replyReason (u : UUri) : String := endpointReason u UUri.reply "NotReply"
+
+/-- The first failing check. -/
+def first : List (Bool × String) → String
+  | [] => "ok"
+  | (true, _) :: rest => first rest
+  | (false, name) :: _ => name
+
+def required (side : String) (check : UUri → String) (o : Option UUri) : Bool × String :=
+  match o with
+  | none => (false, "Missing" ++ side)
+  | some u => (check u == "ok", s!"Invalid{side}[{check u}]")
+
+/-- The first rule that a header breaks. -/
+def reason (policy : TraceExtensionPolicy) (a : UAttributes) (p : Bool) : String :=
+  let noReply := [(a.requestId.isNone, "UnexpectedRequestId"), (a.commstatus.isNone, "UnexpectedCommstatus")]
+  let noAuth := [(a.permissionLevel.isNone, "UnexpectedPermissionLevel"), (a.token.isNone, "UnexpectedToken")]
+  let publishSinks := match a.sink with
+    | some u => [(u.wellFormed, s!"InvalidSink[{refusal u}]"), (publishSink a.sink, "SinkNotAuthorityOnly")]
+    | none => []
+  let shapes := match a.kind with
+    | .unspecified => [(false, "MissingMessageType")]
+    | .publish => [required "Source" topicReason a.source] ++ publishSinks ++ noReply ++ noAuth
+    | .notification =>
+      [required "Source" topicReason a.source, required "Sink" replyReason a.sink] ++ noReply ++ noAuth
+    | .request =>
+      [required "Source" replyReason a.source, required "Sink" methodReason a.sink] ++ noReply ++
+        [(rpcPriority a.priority, "PriorityBelowRpc"), (decide (a.ttl.val > 0), "MissingTtl")]
+    | .response =>
+      [required "Source" methodReason a.source, required "Sink" replyReason a.sink] ++ noAuth ++
+        [(a.requestId.isSome, "MissingRequestId"), (a.requestId.any UUID.isV7, "InvalidRequestId")]
+  let r := first ([(priorityInDomain a.priority, "PriorityOutOfRange")] ++ shapes ++
+    [(a.id.isSome, "MissingId"), (a.id.any UUID.isV7, "InvalidId"),
+     (a.traceparent.all (traceValueOptional policy), "InvalidTraceparent"),
+     (a.encoding.isSome || !p, "MissingEncoding"), (!a.encoding.isSome || p, "UnexpectedEncoding")])
+  if (r == "ok") == validWith policy a p then r else "inconsistent"
+
+def refusalOf (n cause : Nat) : Option (RefusalCode × Nat) :=
+  ((UCode.ofNat? n).bind refusal?).map fun c => (c, cause)
+
+def decision (why : String) (m : UMessage) (d : Decision) : String :=
+  let code := d.code.toNat
+  match d with
+  | .invalid => s!"I:{code}:{why}"
+  | .earlier _ n => s!"E:{code}:{n}"
+  | .outOfRange => s!"O:{code}"
+  | .runtime _ n => s!"R:{code}:{n}"
+  | .handed x => s!"H:{code}:{flag (decide (x = m))}"
+
+/-- The capacity rule of the owned Rust header: exact, or the first field that does not fit. This is
+the one result here that the specification does not define. -/
+def ownedAt (t p : Nat) (a : UAttributes) : String :=
+  if a.token.any fun s => t < s.utf8ByteSize then "T"
+  else if a.traceparent.any fun s => p < s.utf8ByteSize then "P" else "O"
+
+def headerFields (a : UAttributes) : String :=
+  let uri (o : Option UUri) := (o.map fieldsOf).getD "-"
+  let i (o : Option UUID) := optional (fun u => u.text) o
+  s!"{(descriptor a.kind).1.toInt}|{i a.id}|{uri a.source}|{uri a.sink}|{a.priority.toInt}|" ++
+    s!"{a.ttl.val}|{i a.requestId}"
+
+def priorityOf (n : Nat) : UPriority :=
+  [.unspecified, .cs0, .cs1, .cs2, .cs3, .cs4, .cs5, .cs6].getD n .unspecified
+
+/-- `(out, branch)` of one message row. -/
+def runAttributes (op : String) (a : List String) : String × String :=
+  let n (i : Nat) := (a.getD i "0").toNat!
+  match op with
+  | "ak" =>
+    let raw := Int32.ofInt (a.getD 0 "0").toInt!
+    let wide := n 1
+    let k := match kind? raw with
+      | some k => s!"{(descriptor k).1.toInt}:{(descriptor k).2.getD "-"}"
+      | none => "none"
+    let known := priorityInDomain raw
+    let p := if known then
+        let c := priorityOf raw.toInt.toNat
+        let o := if c == .unspecified then none else some c
+        s!"{c.rank}:{(Int32.ofNat c.rank).toInt}:{flag c.isRpcEligible}:{(originatePriority o).toInt}:" ++
+          Oracle.orderName (compare c.rank (priorityOf (wide % 8)).rank)
+      else "none"
+    let cls := if h : wide < 65536 then
+        match Registry.encodingClass ⟨wide, h⟩ with
+        | .contract => "contract"
+        | .registry => "registry"
+        | .reserved => "reserved"
+        | .privateUse => "private"
+      else "none"
+    let e := if wide < 65536 then s!"{wide}:{cls}" else "none"
+    (s!"{k},{p},{e},{(effectivePriority raw).toInt}",
+      s!"{if (kind? raw).isSome then "kind" else if known then "class" else "none"}-{cls}")
+  | "at" =>
+    let t := traceText (n 0)
+    let known := traceValueWithPolicy knownPrefixPolicy t
+    let strict := traceValueWithPolicy nonEmptyExtensionPolicy t
+    (s!"{flag known}{flag strict}{flag (traceValueOptional knownPrefixPolicy t)}" ++
+        s!"{flag (traceValueOptional nonEmptyExtensionPolicy t)},1",
+      if t.isEmpty then "empty" else if !known then "refused" else if !strict then "bare-extension"
+      else if t.length > 55 then "extension" else "plain")
+  | "ao" =>
+    let text (off len : Nat) : Option String :=
+      if n 2 / off % 2 == 0 then some (String.ofList (List.replicate len 'x')) else none
+    let h : UAttributes := { kind := .unspecified, token := text 1 (n 0), traceparent := text 2 (n 1) }
+    let out := [ownedAt 0 0 h, ownedAt 1 55 h, ownedAt 64 128 h, ownedAt 2048 300 h]
+    (String.join out, if out.contains "T" && out.contains "P" then "both" else if out.contains "T" then "token"
+      else if out.contains "P" then "trace" else "fits")
+  | "av" =>
+    let h := change (change (template (n 0 % 5)) (n 1) (n 2)) (n 3) (n 4)
+    let present := n 5 % 2 == 1
+    let h := { h with encoding := if present != (n 5 / 2 % 2 == 1) then some (Fin.ofNat _ (n 4)) else none }
+    let policy : TraceExtensionPolicy := if n 6 == 1 then nonEmptyExtensionPolicy else knownPrefixPolicy
+    let m : UMessage := ⟨if n 5 / 4 % 2 == 0 then some h else none, if present then some [1, 2, 3] else none⟩
+    let why (q : TraceExtensionPolicy) := if m.attributes.isSome then reason q h present else "MissingAttributes"
+    let (early, inside, failure) := (refusalOf (n 7) (n 4), n 6 != 2, refusalOf (n 8) (n 2))
+    let r := reason policy h present
+    (s!"{r},{flag (valid h present)},{flag (canSend m)}," ++
+        s!"{decision (why policy) m (sendWith policy m early inside failure)}," ++
+        s!"{decision (why knownPrefixPolicy) m (send m early inside failure)},{ownedAt 64 128 h},1",
+      s!"{n 0 % 5}-{r}")
+  | "ac" =>
+    let (from', to) := (addressOf (n 1), addressOf (n 2))
+    let i := uuidOf (n 3)
+    let ttl : Scalar32 := Fin.ofNat _ (n 4)
+    let role (u : UUri) := s!"{topicReason u}/{methodReason u}/{replyReason u}"
+    let request : UAttributes :=
+      { kind := (kind? (Int32.ofNat (n 5 % 5))).getD .unspecified, id := some (uuidOf (n 3 / 64)),
+        source := some from', sink := some to, priority := Int32.ofNat (4 + n 5 / 5 % 4), ttl := ttl,
+        token := some "t", encoding := some 3 }
+    let built : Option UAttributes := match n 0 % 4 with
+      | 0 => if topicReason from' == "ok" then some { kind := .publish, id := some i, source := some from' } else none
+      | 1 => if topicReason from' == "ok" && replyReason to == "ok" then
+          some { kind := .notification, id := some i, source := some from', sink := some to } else none
+      | 2 => if replyReason from' == "ok" && methodReason to == "ok" then
+          some { kind := .request, id := some i, source := some from', sink := some to,
+                 priority := originatePriority none, ttl := ttl } else none
+      | _ => some { kind := .response, id := some i, source := request.sink, sink := request.source,
+                    requestId := request.id, priority := request.priority, ttl := request.ttl }
+    let before := if n 0 % 4 != 3 then "ok" else if request.kind != .request then "NotRequest"
+      else reason knownPrefixPolicy request true
+    let (shown, branch) := match built with
+      | none => ("no-role", "no-role")
+      | some h =>
+        let r := if before == "ok" then reason knownPrefixPolicy h false else before
+        if r == "ok" then (headerFields h ++ flag (valid h false), "ok") else (r, r)
+    (s!"{role from'},{role to},{shown}", s!"{n 0 % 4}-{branch}")
+  | "aq" =>
+    let side (k : Nat) : UAttributes :=
+      { change (template (n 0 % 5)) (n k) (n (k + 1)) with
+        encoding := if n 5 / 2 ^ (k / 3) % 2 == 1 then some (Fin.ofNat _ (n (k + 1) % 2)) else none }
+    let same := decide (side 1 = side 3)
+    (s!"{flag same},1", if same then "eq" else "ne")
+  | _ => ("invalid-op", "invalid-op")
+
+end OracleAttributes
+
 /-- Coverage label, computed exactly as `uvh_branch` in `runner.rs`. -/
 def uvhBranch (op : String) (args : List String) (out : String) : String :=
   let f := out.splitOn ","
@@ -671,6 +917,9 @@ partial def uvhLoop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
   let f : List String := (line.replace "\n" "").splitOn "\t"
   if OracleUri.uriOps.contains f[1]! then
     let (r, b) := OracleUri.runUri f[1]! (f.drop 2)
+    out.putStrLn s!"{f[0]!}\t{f[1]!}\tout={r}\tbranch={b}"
+  else if OracleAttributes.attributeOps.contains f[1]! then
+    let (r, b) := OracleAttributes.runAttributes f[1]! (f.drop 2)
     out.putStrLn s!"{f[0]!}\t{f[1]!}\tout={r}\tbranch={b}"
   else
     let r := Oracle.run (" ".intercalate (f.drop 1))

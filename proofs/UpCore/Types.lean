@@ -30,6 +30,87 @@ namespace UpCoreStatusHex
 structure core.str.traits.FromStr (Self : Type _) (Self_Err : Type _) where
   from_str : Str → Result (core.result.Result Self Self_Err)
 
+/-- [up_core::attributes::encoding::EncodingId]
+    Source: 'crates/up-core/src/attributes/encoding.rs', lines 11:0-11:31
+    Visibility: public -/
+@[reducible]
+def attributes.encoding.EncodingId := Std.U16
+
+/-- [up_core::attributes::UAttributesError]
+    Source: 'crates/up-core/src/attributes/mod.rs', lines 82:0-93:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.UAttributesError where
+| UnknownMessageType : attributes.UAttributesError
+| UnknownPriority : attributes.UAttributesError
+| EncodingTooWide : attributes.UAttributesError
+| TokenTooLong : attributes.UAttributesError
+| TraceParentTooLong : attributes.UAttributesError
+
+/-- [up_core::attributes::encoding::EncodingClass]
+    Source: 'crates/up-core/src/attributes/encoding.rs', lines 93:0-103:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.encoding.EncodingClass where
+| Contract : attributes.encoding.EncodingClass
+| Registry : attributes.encoding.EncodingClass
+| Reserved : attributes.encoding.EncodingClass
+| PrivateUse : attributes.encoding.EncodingClass
+
+/-- [up_core::uri::UUriError]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 67:0-82:1
+    Visibility: public -/
+@[discriminant isize]
+inductive uri.UUriError where
+| InvalidUtf8 : uri.UUriError
+| AuthorityTooLong : uri.UUriError
+| InvalidAuthority : uri.UUriError
+| FieldOutOfRange : uri.UUriError
+| ZeroInstanceId : uri.UUriError
+| InvalidSyntax : uri.UUriError
+| TextTooLong : uri.UUriError
+
+/-- [up_core::attributes::endpoint::EndpointError]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 18:0-29:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.endpoint.EndpointError where
+| Malformed : uri.UUriError → attributes.endpoint.EndpointError
+| Wildcard : attributes.endpoint.EndpointError
+| NotTopic : attributes.endpoint.EndpointError
+| NotMethod : attributes.endpoint.EndpointError
+| NotReply : attributes.endpoint.EndpointError
+
+/-- [up_core::attributes::endpoint::EndpointRole]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 32:0-39:1 -/
+@[discriminant isize]
+inductive attributes.endpoint.EndpointRole where
+| Topic : attributes.endpoint.EndpointRole
+| Method : attributes.endpoint.EndpointRole
+| Reply : attributes.endpoint.EndpointRole
+
+/-- [up_core::uri::EntityId]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 108:0-110:1
+    Visibility: public -/
+structure uri.EntityId where
+  packed : Std.U32
+
+/-- [up_core::uri::AuthorityName]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 98:0-101:1
+    Visibility: public -/
+structure uri.AuthorityName where
+  octets : Array Std.U8 128#usize
+  byte_len : Std.U8
+
+/-- [up_core::uri::UUri]
+    Source: 'crates/up-core/src/uri/mod.rs', lines 125:0-130:1
+    Visibility: public -/
+structure uri.UUri where
+  authority_field : uri.AuthorityName
+  entity_field : uri.EntityId
+  major_field : Std.U8
+  resource_field : Std.U16
+
 /-- [up_core::hex::HexError]
     Source: 'crates/up-core/src/hex.rs', lines 32:0-41:1
     Visibility: public -/
@@ -39,6 +120,182 @@ inductive hex.HexError where
 | InvalidLength : hex.HexError
 | NibbleOutOfRange : hex.HexError
 | OutputTooSmall : hex.HexError
+
+/-- [up_core::attributes::endpoint::TopicAddress]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 84:0-86:1
+    Visibility: public -/
+structure attributes.endpoint.TopicAddress where
+  address : uri.UUri
+
+/-- [up_core::attributes::endpoint::MethodAddress]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 114:0-116:1
+    Visibility: public -/
+structure attributes.endpoint.MethodAddress where
+  address : uri.UUri
+
+/-- [up_core::attributes::endpoint::ReplyAddress]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 145:0-147:1
+    Visibility: public -/
+structure attributes.endpoint.ReplyAddress where
+  address : uri.UUri
+
+/-- [up_core::attributes::validate::UAttributesValidationError]
+    Source: 'crates/up-core/src/attributes/validate.rs', lines 13:0-59:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.validate.UAttributesValidationError where
+| MissingAttributes : attributes.validate.UAttributesValidationError
+| MissingMessageType : attributes.validate.UAttributesValidationError
+| NotRequest : attributes.validate.UAttributesValidationError
+| PriorityOutOfRange : attributes.validate.UAttributesValidationError
+| MissingSource : attributes.validate.UAttributesValidationError
+| InvalidSource :
+  attributes.endpoint.EndpointError →
+  attributes.validate.UAttributesValidationError
+| MissingSink : attributes.validate.UAttributesValidationError
+| InvalidSink :
+  attributes.endpoint.EndpointError →
+  attributes.validate.UAttributesValidationError
+| SinkNotAuthorityOnly : attributes.validate.UAttributesValidationError
+| UnexpectedRequestId : attributes.validate.UAttributesValidationError
+| UnexpectedCommstatus : attributes.validate.UAttributesValidationError
+| UnexpectedPermissionLevel : attributes.validate.UAttributesValidationError
+| UnexpectedToken : attributes.validate.UAttributesValidationError
+| PriorityBelowRpc : attributes.validate.UAttributesValidationError
+| MissingTtl : attributes.validate.UAttributesValidationError
+| MissingRequestId : attributes.validate.UAttributesValidationError
+| InvalidRequestId : attributes.validate.UAttributesValidationError
+| MissingId : attributes.validate.UAttributesValidationError
+| InvalidId : attributes.validate.UAttributesValidationError
+| InvalidTraceparent : attributes.validate.UAttributesValidationError
+| MissingEncoding : attributes.validate.UAttributesValidationError
+| UnexpectedEncoding : attributes.validate.UAttributesValidationError
+
+/-- [up_core::uuid::UUID]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 54:0-56:1
+    Visibility: public -/
+structure uuid.UUID where
+  bytes : Array Std.U8 16#usize
+
+/-- [up_core::status::UStatusCode]
+    Source: 'crates/up-core/src/status.rs', lines 208:0-210:1
+    Visibility: public -/
+structure status.UStatusCode where
+  raw : Std.I32
+
+/-- [up_core::attributes::kind::UMessageType]
+    Source: 'crates/up-core/src/attributes/kind.rs', lines 12:0-21:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.kind.UMessageType where
+| Publish : attributes.kind.UMessageType
+| Request : attributes.kind.UMessageType
+| Response : attributes.kind.UMessageType
+| Notification : attributes.kind.UMessageType
+
+/-- [up_core::attributes::header::UAttributesRef]
+    Source: 'crates/up-core/src/attributes/header.rs', lines 16:0-41:1
+    Visibility: public -/
+structure attributes.header.UAttributesRef where
+  kind : Option attributes.kind.UMessageType
+  id : Option uuid.UUID
+  source : Option uri.UUri
+  sink : Option uri.UUri
+  priority : Std.I32
+  ttl : Std.U32
+  permission_level : Option Std.U32
+  token : Option (Slice Std.U8)
+  request_id : Option uuid.UUID
+  commstatus : Option status.UStatusCode
+  traceparent : Option (Slice Std.U8)
+  encoding : Option attributes.encoding.EncodingId
+
+/-- [up_core::attributes::trace::ByteClass]
+    Source: 'crates/up-core/src/attributes/trace.rs', lines 130:0-137:1 -/
+@[discriminant isize]
+inductive attributes.trace.ByteClass where
+| LowerHex : attributes.trace.ByteClass
+| Visible : attributes.trace.ByteClass
+| Zero : attributes.trace.ByteClass
+
+/-- [up_core::attributes::trace::TraceRules]
+    Source: 'crates/up-core/src/attributes/trace.rs', lines 97:0-103:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.trace.TraceRules where
+| KnownPrefix : attributes.trace.TraceRules
+| NonEmptyExtension : attributes.trace.TraceRules
+
+/-- [up_core::attributes::trace::TraceParentError]
+    Source: 'crates/up-core/src/attributes/trace.rs', lines 109:0-128:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.trace.TraceParentError where
+| BadLength : attributes.trace.TraceParentError
+| MalformedSyntax : attributes.trace.TraceParentError
+| BadSeparator : attributes.trace.TraceParentError
+| NonHex : attributes.trace.TraceParentError
+| ForbiddenVersion : attributes.trace.TraceParentError
+| ZeroTraceId : attributes.trace.TraceParentError
+| ZeroParentId : attributes.trace.TraceParentError
+| InvalidExtension : attributes.trace.TraceParentError
+| EmptyExtension : attributes.trace.TraceParentError
+
+/-- [up_core::attributes::kind::UPriority]
+    Source: 'crates/up-core/src/attributes/kind.rs', lines 106:0-121:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.kind.UPriority where
+| CS0 : attributes.kind.UPriority
+| CS1 : attributes.kind.UPriority
+| CS2 : attributes.kind.UPriority
+| CS3 : attributes.kind.UPriority
+| CS4 : attributes.kind.UPriority
+| CS5 : attributes.kind.UPriority
+| CS6 : attributes.kind.UPriority
+
+/-- [up_core::attributes::header::UMessage]
+    Source: 'crates/up-core/src/attributes/header.rs', lines 165:0-170:1
+    Visibility: public -/
+structure attributes.header.UMessage where
+  attributes : Option attributes.header.UAttributesRef
+  payload : Option (Slice Std.U8)
+
+/-- [up_core::attributes::text::BoundedText]
+    Source: 'crates/up-core/src/attributes/text.rs', lines 32:0-35:1 -/
+structure attributes.text.BoundedText (N : Std.Usize) where
+  length : Std.Usize
+  bytes : Array Std.U8 N
+
+/-- [up_core::attributes::trace::TraceParent]
+    Source: 'crates/up-core/src/attributes/trace.rs', lines 24:0-26:1
+    Visibility: public -/
+structure attributes.trace.TraceParent (N : Std.Usize) where
+  text : attributes.text.BoundedText N
+
+/-- [up_core::attributes::text::TokenBuf]
+    Source: 'crates/up-core/src/attributes/text.rs', lines 105:0-107:1
+    Visibility: public -/
+structure attributes.text.TokenBuf (N : Std.Usize) where
+  text : attributes.text.BoundedText N
+
+/-- [up_core::attributes::owned::UAttributes]
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 48:0-64:1
+    Visibility: public -/
+structure attributes.owned.UAttributes (TOKEN_CAP : Std.Usize) (TRACE_CAP :
+  Std.Usize) where
+  kind : Option attributes.kind.UMessageType
+  id : Option uuid.UUID
+  source : Option uri.UUri
+  sink : Option uri.UUri
+  priority : Std.I32
+  ttl : Std.U32
+  permission_level : Option Std.U32
+  token : Option (attributes.text.TokenBuf TOKEN_CAP)
+  request_id : Option uuid.UUID
+  commstatus : Option status.UStatusCode
+  traceparent : Option (attributes.trace.TraceParent TRACE_CAP)
+  encoding : Option attributes.encoding.EncodingId
 
 /-- [up_core::status::UCode]
     Source: 'crates/up-core/src/status.rs', lines 36:0-71:1
@@ -63,17 +320,39 @@ inductive status.UCode where
 | DataLoss : status.UCode
 | Unauthenticated : status.UCode
 
-/-- [up_core::status::UStatusCode]
-    Source: 'crates/up-core/src/status.rs', lines 208:0-210:1
-    Visibility: public -/
-structure status.UStatusCode where
-  raw : Std.I32
-
 /-- [up_core::status::RefusalCode]
     Source: 'crates/up-core/src/status.rs', lines 326:0-328:1
     Visibility: public -/
 structure status.RefusalCode where
   refused_code : status.UCode
+
+/-- [up_core::attributes::send::SendRefusal]
+    Source: 'crates/up-core/src/attributes/send.rs', lines 11:0-16:1
+    Visibility: public -/
+structure attributes.send.SendRefusal where
+  code : status.RefusalCode
+  cause : Std.U64
+
+/-- [up_core::attributes::send::SendOutcomes]
+    Source: 'crates/up-core/src/attributes/send.rs', lines 30:0-37:1
+    Visibility: public -/
+structure attributes.send.SendOutcomes where
+  earlier : Option attributes.send.SendRefusal
+  is_in_domain : Bool
+  failure : Option attributes.send.SendRefusal
+
+/-- [up_core::attributes::send::SendDecision]
+    Source: 'crates/up-core/src/attributes/send.rs', lines 55:0-66:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.send.SendDecision where
+| Invalid :
+  attributes.validate.UAttributesValidationError →
+  attributes.send.SendDecision
+| Earlier : attributes.send.SendRefusal → attributes.send.SendDecision
+| OutOfRange : attributes.send.SendDecision
+| Runtime : attributes.send.SendRefusal → attributes.send.SendDecision
+| Handed : attributes.header.UMessage → attributes.send.SendDecision
 
 /-- [up_core::status::UStatus]
     Source: 'crates/up-core/src/status.rs', lines 382:0-386:1
@@ -87,41 +366,6 @@ structure status.UStatus where
     Source: 'crates/up-core/src/status.rs', lines 540:0-542:1 -/
 structure status.DetailEq (Self : Type _) where
   detail_pair_eq : Self → Self → Std.Usize → Result Bool
-
-/-- [up_core::uri::AuthorityName]
-    Source: 'crates/up-core/src/uri/mod.rs', lines 98:0-101:1
-    Visibility: public -/
-structure uri.AuthorityName where
-  octets : Array Std.U8 128#usize
-  byte_len : Std.U8
-
-/-- [up_core::uri::UUriError]
-    Source: 'crates/up-core/src/uri/mod.rs', lines 67:0-82:1
-    Visibility: public -/
-@[discriminant isize]
-inductive uri.UUriError where
-| InvalidUtf8 : uri.UUriError
-| AuthorityTooLong : uri.UUriError
-| InvalidAuthority : uri.UUriError
-| FieldOutOfRange : uri.UUriError
-| ZeroInstanceId : uri.UUriError
-| InvalidSyntax : uri.UUriError
-| TextTooLong : uri.UUriError
-
-/-- [up_core::uri::EntityId]
-    Source: 'crates/up-core/src/uri/mod.rs', lines 108:0-110:1
-    Visibility: public -/
-structure uri.EntityId where
-  packed : Std.U32
-
-/-- [up_core::uri::UUri]
-    Source: 'crates/up-core/src/uri/mod.rs', lines 125:0-130:1
-    Visibility: public -/
-structure uri.UUri where
-  authority_field : uri.AuthorityName
-  entity_field : uri.EntityId
-  major_field : Std.U8
-  resource_field : Std.U16
 
 /-- [up_core::uri::UUriRef]
     Source: 'crates/up-core/src/uri/mod.rs', lines 139:0-144:1
@@ -161,12 +405,6 @@ inductive uuid.UuidError where
 | StaleRevision : uuid.UuidError
 | ClockRollback : uuid.UuidError
 | CounterExhausted : uuid.UuidError
-
-/-- [up_core::uuid::UUID]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 54:0-56:1
-    Visibility: public -/
-structure uuid.UUID where
-  bytes : Array Std.U8 16#usize
 
 /-- [up_core::uuid::issuer::UuidIssuer]
     Source: 'crates/up-core/src/uuid/issuer.rs', lines 167:0-170:1

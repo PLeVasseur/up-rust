@@ -13,7 +13,6 @@ open Aeneas Aeneas.Std Result
 open UPProtocol.Basics
 
 namespace UpCoreStatusHex
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -42,7 +41,7 @@ theorem check_digits_loop_spec (text : Slice U8) :
   intro i ht hi hall
   rw [check_digits_loop_unfold]
   unfold hex.check_digits_loop.body
-  simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+  simp only [core.slice.Slice.get,
     core.slice.index.Usize.get, bind_ok, Slice.getElem?_Usize_eq]
   by_cases hin : i.val < text.length
   · have hlt : i.val < text.val.length := by simpa [Slice.length] using hin
@@ -72,11 +71,11 @@ theorem check_digits_loop_spec (text : Slice U8) :
         (by omega)
         (by rw [hjv, htake]
             simp only [absChars, List.map_append, List.all_append, List.map_cons, List.map_nil,
-              List.all_cons, List.all_nil, hhex, Bool.and_true, Bool.true_and]
+              List.all_cons, List.all_nil, hhex, Bool.and_true]
             simpa only [absChars] using hall)
   · have hge : text.val.length ≤ i.val := by simp [Slice.length] at hin; omega
     rw [List.getElem?_eq_none hge]
-    simp only [WP.spec_ok]
+    simp only
     have hi' : i.val = text.val.length := by simp [Slice.length] at hi; omega
     rw [hi', List.take_length] at hall
     simp [hall]
@@ -109,7 +108,7 @@ theorem pair_at_spec (text : Slice U8) (p : Usize) (hp : 2 * p.val + 1 < text.le
     have := List.all_eq_true.mp hall _ (List.mem_map.mpr ⟨_, List.getElem_mem hk, rfl⟩)
     exact this
   unfold hex.pair_at
-  simp only [lift, bind_ok, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+  simp only [lift, bind_ok, core.slice.Slice.get,
     core.slice.index.Usize.get, Slice.getElem?_Usize_eq, hoff, hoff1,
     List.getElem?_eq_getElem (show 2 * p.val < text.val.length by omega),
     List.getElem?_eq_getElem hl]
@@ -129,7 +128,7 @@ theorem pair_at_spec (text : Slice U8) (p : Usize) (hp : 2 * p.val + 1 < text.le
       have hv1 : v1.val < 16 := by rw [h1]; exact value_lt_of_byte _ hy
       simp only
       step as ⟨s, hs, _⟩
-      simp only [WP.spec_ok, read?_pair, hx, hy, and_self, ↓reduceIte, Option.some.injEq]
+      simp only [read?_pair, hx, hy, and_self, ↓reduceIte, Option.some.injEq]
       rw [UScalar.val_or, hs, ← h0, ← h1]
       have : (v0.val <<< 4) % U8.size = v0.val <<< 4 := by
         rw [u8_size, Nat.shiftLeft_eq]; apply Nat.mod_eq_of_lt; omega
@@ -179,7 +178,7 @@ theorem decode_pairs_loop_spec (text out0 : Slice U8) (count : Usize)
     step with pair_at_spec text p hp1 hall as ⟨b, hb⟩
     have hb1 : p.val < o.val.length := by
       rw [ho, List.length_append, List.length_drop]; omega
-    simp only [core.slice.Slice.get_mut, core.slice.index.SliceIndexUsizeSlice,
+    simp only [core.slice.Slice.get_mut,
       core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, bind_ok, uncurry_apply_pair,
       List.getElem?_eq_getElem hb1, lift]
     have hj : (core.num.Usize.wrapping_add p 1#usize).val = p.val + 1 := by
@@ -196,7 +195,7 @@ theorem decode_pairs_loop_spec (text out0 : Slice U8) (count : Usize)
         take_two_more _ _ (by rw [← htl]; exact hp1)]
       simp only [absChars, List.map_append, List.map_cons, List.map_nil] at hpre ⊢
       rw [readPairs_append _ _ _ (by simp; omega), hpre]
-      simp only [Option.bind_some, List.map_append, List.map_cons, List.map_nil]
+      simp only [Option.bind_some]
       rw [hb]
       rfl
   · rename_i hge
@@ -257,7 +256,7 @@ theorem decode_into_spec (text out : Slice U8) :
           exact hread
         · rw [hfin, ← hcount, List.drop_append_of_le_length (by omega),
             List.drop_of_length_le (by omega)]
-          simp [hfinlen]
+          simp
       · have hall' : (absChars text.val).all Char.isHexDigit = false := by simpa using hall
         simp only [hall', Bool.false_eq_true, ↓reduceIte] at hc
         subst hc

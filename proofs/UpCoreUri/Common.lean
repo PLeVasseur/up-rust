@@ -14,7 +14,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -405,12 +404,12 @@ theorem byte_or_spec (bs : Slice U8) (idx : Usize) (d : U8) :
     UpCoreStatusHex.uri.byte_or bs idx d ⦃ r =>
       r = (if h : idx.val < bs.length then bs.val[idx.val]'h else d) ⦄ := by
   unfold UpCoreStatusHex.uri.byte_or
-  simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
-    core.slice.index.Usize.get, Slice.getElem?_Usize_eq, bind_tc_ok]
+  simp only [core.slice.Slice.get,
+    core.slice.index.Usize.get, Slice.getElem?_Usize_eq]
   by_cases h : idx.val < bs.length
-  · simp [List.getElem?_eq_getElem h, h]
+  · simp [h]
   · have hle : bs.val.length ≤ idx.val := by simp only [Slice.length] at h; omega
-    simp [List.getElem?_eq_none hle, h]
+    simp [h]
 
 @[step]
 theorem array_byte_or_spec {N : Usize} (buf : Array U8 N) (idx : Usize) (d : U8)
@@ -418,8 +417,8 @@ theorem array_byte_or_spec {N : Usize} (buf : Array U8 N) (idx : Usize) (d : U8)
     UpCoreStatusHex.uri.array_byte_or buf idx d ⦃ r =>
       r = buf.val[idx.val]'(by have := buf.property; omega) ⦄ := by
   unfold UpCoreStatusHex.uri.array_byte_or
-  simp only [lift, Array.to_slice, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
-    core.slice.index.Usize.get, Slice.getElem?_Usize_eq, Slice.from_val, bind_tc_ok]
+  simp only [lift, Array.to_slice, core.slice.Slice.get,
+    core.slice.index.Usize.get, Slice.getElem?_Usize_eq]
   have hb : idx.val < buf.val.length := by have := buf.property; omega
   simp [List.getElem?_eq_getElem hb]
 
@@ -429,8 +428,8 @@ theorem read_usize_or_spec {N : Usize} (buf : Array Usize N) (idx : Usize)
     UpCoreStatusHex.uri.read_usize_or buf idx ⦃ r =>
       r = buf.val[idx.val]'(by have := buf.property; omega) ⦄ := by
   unfold UpCoreStatusHex.uri.read_usize_or
-  simp only [lift, Array.to_slice, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
-    core.slice.index.Usize.get, Slice.getElem?_Usize_eq, Slice.from_val, bind_tc_ok]
+  simp only [lift, Array.to_slice, core.slice.Slice.get,
+    core.slice.index.Usize.get, Slice.getElem?_Usize_eq]
   have hb : idx.val < buf.val.length := by have := buf.property; omega
   simp [List.getElem?_eq_getElem hb]
 
@@ -449,9 +448,8 @@ theorem write_byte_spec {N : Usize} (buf : Array U8 N) (idx : Usize) (val : U8)
     UpCoreStatusHex.uri.write_byte buf idx val ⦃ res =>
       res.1 = true ∧ res.2.val = buf.val.set idx.val val ⦄ := by
   unfold UpCoreStatusHex.uri.write_byte
-  simp only [lift, Array.to_slice_mut, Array.to_slice, core.slice.Slice.get_mut,
-    core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get_mut,
-    Slice.getElem?_Usize_eq, Slice.from_val, bind_tc_ok]
+  simp only [lift, Array.to_slice_mut, Array.to_slice, core.slice.Slice.get_mut, core.slice.index.Usize.get_mut,
+    Slice.getElem?_Usize_eq]
   have hb : idx.val < buf.val.length := by have := buf.property; omega
   simp [List.getElem?_eq_getElem hb, Slice.set_opt, list_set_opt_some, Array.from_slice,
     Array.property]
@@ -462,9 +460,8 @@ theorem write_usize_spec {N : Usize} (buf : Array Usize N) (idx : Usize) (val : 
     UpCoreStatusHex.uri.write_usize buf idx val ⦃ res =>
       res.1 = true ∧ res.2.val = buf.val.set idx.val val ⦄ := by
   unfold UpCoreStatusHex.uri.write_usize
-  simp only [lift, Array.to_slice_mut, Array.to_slice, core.slice.Slice.get_mut,
-    core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get_mut,
-    Slice.getElem?_Usize_eq, Slice.from_val, bind_tc_ok]
+  simp only [lift, Array.to_slice_mut, Array.to_slice, core.slice.Slice.get_mut, core.slice.index.Usize.get_mut,
+    Slice.getElem?_Usize_eq]
   have hb : idx.val < buf.val.length := by have := buf.property; omega
   simp [List.getElem?_eq_getElem hb, Slice.set_opt, list_set_opt_some, Array.from_slice,
     Array.property]

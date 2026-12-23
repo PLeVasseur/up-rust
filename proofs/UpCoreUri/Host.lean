@@ -10,7 +10,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -238,7 +237,7 @@ theorem is_valid_ipv4_octet_range_spec (bs : Slice U8) (start stop : Usize) :
           change ¬ (core.num.Usize.wrapping_sub stop start).val > 3; omega
         simp only [hgt3', ↓reduceIte]
         have hbl0 : start.val < bs.val.length := by simp only [Slice.length] at hsl; omega
-        simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+        simp only [core.slice.Slice.get,
           core.slice.index.Usize.get, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hbl0, bind_ok]
         set x0 : U8 := bs.val[start.val]'hbl0 with hx0
         step with is_ascii_digit_spec x0 as ⟨d0, hd0⟩
@@ -251,8 +250,8 @@ theorem is_valid_ipv4_octet_range_spec (bs : Slice U8) (start stop : Usize) :
           have hlen1' : core.num.Usize.wrapping_sub stop start = 1#usize := by
             apply UScalar.eq_of_val_eq; omega
           by_cases hd0t : (Char.ofNat x0.val).isDigit = true
-          · simp [hd0t, hlen1', hdec, hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8, ipv4OctetChars]
-          · simp [hd0t, hdec, hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8, ipv4OctetChars]
+          · simp [hd0t, hlen1', hdec, hrange, asciiChars_cons, asciiChars_nil, ipv4OctetChars]
+          · simp [hd0t, hdec, hrange, asciiChars_cons, asciiChars_nil, ipv4OctetChars]
         · have hlen1' : core.num.Usize.wrapping_sub stop start ≠ 1#usize := by
             intro h; have := congrArg UScalar.val h; omega
           have hbl1 : start.val + 1 < bs.val.length := by simp only [Slice.length] at hsl; omega
@@ -270,19 +269,17 @@ theorem is_valid_ipv4_octet_range_spec (bs : Slice U8) (start stop : Usize) :
             · simp only [hd0t, ↓reduceIte, hlen1']
               by_cases hz : x0 = 48#u8
               · have hc0 : Char.ofNat x0.val = '0' := by rw [hz]; rfl
-                simp [hz, hdec, hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8, ipv4OctetChars, hc0]
+                simp [hz, hdec, hrange, asciiChars_cons, asciiChars_nil, ipv4OctetChars]
               · have hc0 : Char.ofNat x0.val ≠ '0' := fun h => hz ((u8_eq_iff_char x0 48#u8).mpr h)
-                simp only [hz, ↓reduceIte, lift, bind_ok, core.slice.Slice.get,
-                  core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get,
-                  Slice.getElem?_Usize_eq, hi1, List.getElem?_eq_getElem hbl1]
+                simp only [hz, ↓reduceIte, hi1, List.getElem?_eq_getElem hbl1]
                 step with is_ascii_digit_spec x1 as ⟨d1, hd1⟩
                 rw [← hx1] at hd1; subst hd1
                 by_cases hd1t : (Char.ofNat x1.val).isDigit = true
-                · simp [hd1t, hlen2', hdec, hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8,
+                · simp [hd1t, hlen2', hdec, hrange, asciiChars_cons, asciiChars_nil,
                     ipv4OctetChars, hd0t, hc0]
-                · simp [hd1t, hdec, hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8,
+                · simp [hd1t, hdec, hrange, asciiChars_cons, asciiChars_nil,
                     ipv4OctetChars, hd0t]
-            · simp [hd0t, hdec, hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8, ipv4OctetChars]
+            · simp [hd0t, hdec, hrange, asciiChars_cons, asciiChars_nil, ipv4OctetChars]
           · have hlen3 : stop.val - start.val = 3 := by omega
             have hlen2' : core.num.Usize.wrapping_sub stop start ≠ 2#usize := by
               intro h; have := congrArg UScalar.val h; omega
@@ -299,22 +296,18 @@ theorem is_valid_ipv4_octet_range_spec (bs : Slice U8) (start stop : Usize) :
             · simp only [hd0t, ↓reduceIte, hlen1']
               by_cases hz : x0 = 48#u8
               · have hc0 : Char.ofNat x0.val = '0' := by rw [hz]; rfl
-                simp [hz, hdec, hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8, ipv4OctetChars, hc0]
+                simp [hz, hdec, hrange, asciiChars_cons, asciiChars_nil, ipv4OctetChars]
               · have hc0 : Char.ofNat x0.val ≠ '0' := fun h => hz ((u8_eq_iff_char x0 48#u8).mpr h)
                 have hbn0 : (Char.ofNat x0.val != '0') = true := by simp [hc0]
-                simp only [hz, ↓reduceIte, lift, bind_ok, core.slice.Slice.get,
-                  core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get,
-                  Slice.getElem?_Usize_eq, hi1, List.getElem?_eq_getElem hbl1]
+                simp only [hz, ↓reduceIte, hi1, List.getElem?_eq_getElem hbl1]
                 step with is_ascii_digit_spec x1 as ⟨d1, hd1⟩
                 rw [← hx1] at hd1; subst hd1
                 by_cases hd1t : (Char.ofNat x1.val).isDigit = true
-                · simp only [hd1t, ↓reduceIte, hlen2', lift, bind_ok, core.slice.Slice.get,
-                    core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get,
-                    Slice.getElem?_Usize_eq, hi2, List.getElem?_eq_getElem hbl2]
+                · simp only [hd1t, ↓reduceIte, hlen2', hi2, List.getElem?_eq_getElem hbl2]
                   step with is_ascii_digit_spec x2 as ⟨d2, hd2⟩
                   rw [← hx2] at hd2; subst hd2
                   by_cases hd2t : (Char.ofNat x2.val).isDigit = true
-                  · simp only [hd2t, ↓reduceIte, lift, bind_ok, WP.spec_ok, hdec, Bool.true_and,
+                  · simp only [hd2t, ↓reduceIte, WP.spec_ok, hdec, Bool.true_and,
                       hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8, ipv4OctetChars,
                       hd0t, hd1t, hbn0, Bool.and_true, Bool.true_and]
                     have hd_bounds : ∀ x : U8, (Char.ofNat x.val).isDigit = true → 48 ≤ x.val ∧ x.val ≤ 57 := by
@@ -336,11 +329,11 @@ theorem is_valid_ipv4_octet_range_spec (bs : Slice U8) (start stop : Usize) :
                     simp only [decide_eq_true_eq]
                     change _ < 256 ↔ _
                     rw [hsum_val]
-                  · simp [hd2t, hdec, hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8,
+                  · simp [hd2t, hdec, hrange, asciiChars_cons, asciiChars_nil,
                       ipv4OctetChars, hd0t, hd1t]
-                · simp [hd1t, hdec, hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8,
+                · simp [hd1t, hdec, hrange, asciiChars_cons, asciiChars_nil,
                     ipv4OctetChars, hd0t]
-            · simp [hd0t, hdec, hrange, asciiChars_cons, asciiChars_nil, char_ofNat_toUInt8, ipv4OctetChars]
+            · simp [hd0t, hdec, hrange, asciiChars_cons, asciiChars_nil, ipv4OctetChars]
 
 def ipv4Chars (l : List Char) : Bool :=
   let octets := l.splitOn '.'
@@ -398,7 +391,7 @@ private theorem is_valid_ipv4_range_loop_spec (bs : Slice U8) (start stop : Usiz
   by_cases hilt : i.val < stop.val
   · have hilt' : i < stop := by scalar_tac
     have hbl : i.val < bs.val.length := by simp only [Slice.length] at hsl; omega
-    simp only [hilt', ↓reduceIte, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+    simp only [hilt', ↓reduceIte, core.slice.Slice.get,
       core.slice.index.Usize.get, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hbl, bind_ok]
     set x : U8 := bs.val[i.val]'hbl with hx
     have hcons := absRange_cons bs i.val stop.val hilt hsl
@@ -573,11 +566,11 @@ private theorem all_hex_digits_loop_spec (bs : Slice U8) (stop : Usize) (hsl : s
       have hi1 : i1.val = i.val + 1 := by simpa [i1, hu1] using wrapping_add_usize_val i 1#usize (by omega)
       have hcons := absRange_cons bs i.val stop.val hilt hsl
       cases hh : (Char.ofNat (bs.val[i.val]'hbl).val).isHexDigit
-      · simp only [hh, Bool.false_eq_true, ↓reduceIte, bind_ok]
+      · simp only [Bool.false_eq_true, ↓reduceIte, bind_ok]
         have hrec := ih (stop.val - i1.val) (by omega) i1 false rfl (by omega)
         exact WP.spec_mono hrec fun r hr => by
           rw [hr, hcons, asciiChars_cons, char_ofNat_toUInt8, List.all_cons, hh]; simp
-      · simp only [hh, ↓reduceIte, bind_ok]
+      · simp only [↓reduceIte, bind_ok]
         have hrec := ih (stop.val - i1.val) (by omega) i1 true rfl (by omega)
         exact WP.spec_mono hrec fun r hr => by
           rw [hr, hi1, hcons, asciiChars_cons, char_ofNat_toUInt8, List.all_cons, hh]
@@ -675,10 +668,10 @@ theorem groups_eq_groupsChars (allowV4 : Bool) (s : String) :
     | some last =>
       have hml : (parts.map String.ofList).getLast? = some (String.ofList last) := by
         rw [List.getLast?_map, hlast]; rfl
-      simp only [hml, Option.bind_some, hdrop]
+      simp only [hml, hdrop]
       cases hdl : parts.dropLast.all h16Chars
       · rfl
-      · simp only [↓reduceIte, guard, pure, Option.pure_def, Bind.bind, Option.bind_some]
+      · simp only [↓reduceIte, guard, pure, Bind.bind, Option.bind_some]
         rw [h16_eq_h16Chars, ipv4Tail_eq_ipv4Chars, String.toList_ofList, List.length_map]
         by_cases hh : h16Chars last = true
         · simp [hh]
@@ -770,7 +763,7 @@ private theorem count_ipv6_groups_range_loop_spec (bs : Slice U8) (start stop : 
   by_cases hilt : i.val < stop.val
   · have hilt' : i < stop := by scalar_tac
     have hbl : i.val < bs.val.length := by simp only [Slice.length] at hsl; omega
-    simp only [hilt', ↓reduceIte, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+    simp only [hilt', ↓reduceIte, core.slice.Slice.get,
       core.slice.index.Usize.get, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hbl, bind_ok]
     set x : U8 := bs.val[i.val]'hbl with hx
     have hcons := absRange_cons bs i.val stop.val hilt hsl
@@ -992,7 +985,7 @@ private theorem find_double_colon_loop_spec (bs : Slice U8) (start stop limit : 
     have hbl1 : i.val + 1 < bs.val.length := by simp only [Slice.length] at hsl; omega
     have hi1 : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
       simpa [hu1] using wrapping_add_usize_val i 1#usize (by omega)
-    simp only [hilt', ↓reduceIte, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+    simp only [hilt', ↓reduceIte, core.slice.Slice.get,
       core.slice.index.Usize.get, Slice.getElem?_Usize_eq, hi1,
       List.getElem?_eq_getElem hbl0, List.getElem?_eq_getElem hbl1, lift, bind_ok]
     set x0 : U8 := bs.val[i.val]'hbl0 with hx0
@@ -1011,7 +1004,7 @@ private theorem find_double_colon_loop_spec (bs : Slice U8) (start stop limit : 
         rw [hcons2, asciiChars_cons, asciiChars_cons, char_ofNat_toUInt8, char_ofNat_toUInt8, hch0, hch1]
         simp [splitDoubleColonAux, splitDoubleColon]
       · have hch1 : Char.ofNat x1.val ≠ ':' := fun h => hc1 ((u8_eq_iff_char x1 58#u8).mpr h)
-        simp only [hc1, ↓reduceIte, lift, bind_ok]
+        simp only [hc1, ↓reduceIte, bind_ok]
         set i1 := core.num.Usize.wrapping_add i 1#usize
         have hi1' : i1.val = i.val + 1 := hi1
         have hrec := ih (limit.val - i1.val) (by omega) i1 rfl (by omega) (by omega)
@@ -1031,7 +1024,7 @@ private theorem find_double_colon_loop_spec (bs : Slice U8) (start stop limit : 
           | none => rw [hstep]; exact hr
           | some pos => obtain ⟨a, b, c⟩ := hr; exact ⟨a, b, hstep.trans c⟩
     · have hch0 : Char.ofNat x0.val ≠ ':' := fun h => hc0 ((u8_eq_iff_char x0 58#u8).mpr h)
-      simp only [hc0, ↓reduceIte, lift, bind_ok]
+      simp only [hc0, ↓reduceIte, bind_ok]
       set i1 := core.num.Usize.wrapping_add i 1#usize
       have hi1' : i1.val = i.val + 1 := hi1
       have hrec := ih (limit.val - i1.val) (by omega) i1 rfl (by omega) (by omega)
@@ -1092,7 +1085,7 @@ theorem find_double_colon_spec (bs : Slice U8) (start stop : Usize)
     · rw [hl] at hlen; simp at hlen
   · have hlt2' : ¬ core.num.Usize.wrapping_sub stop start < 2#usize := by
       change ¬ (core.num.Usize.wrapping_sub stop start).val < 2; omega
-    simp only [hlt2', ↓reduceIte, lift, bind_ok]
+    simp only [hlt2', ↓reduceIte]
     have hu1 : (1#usize).val = 1 := by scalar_tac
     set lim := core.num.Usize.wrapping_sub stop 1#usize
     have hlim_val : lim.val = stop.val - 1 := by
@@ -1193,7 +1186,7 @@ theorem is_valid_ipv6_range_spec (bs : Slice U8) (start stop : Usize) :
               · have hv8' : v < 8#usize := by scalar_tac
                 have hsub : (core.num.Usize.wrapping_sub 8#usize v).val = 8 - v.val := by
                   simpa [hu8] using wrapping_sub_usize_val 8#usize v (by omega)
-                simp only [hv8', ↓reduceIte, lift, bind_ok, WP.spec_ok]
+                simp only [hv8', ↓reduceIte, WP.spec_ok]
                 rw [Bool.eq_iff_iff]; simp only [decide_eq_true_eq]
                 change v1.val < (core.num.Usize.wrapping_sub 8#usize v).val ↔ v.val + v1.val < 8
                 omega
@@ -1267,7 +1260,7 @@ theorem ipvFutureSpec_eq_ipvFutureChars (s : String) :
       rw [← htail_list]; rfl
     have htail_dot : (s.drop (ver.length + 1)).toString.startsWith "." =
         decide (['.'] <+: rest.drop (rest.takeWhile Char.isHexDigit).length) := by
-      rw [Bool.eq_iff_iff, ← htail_list]; simp [String.startsWith_string_iff]
+      rw [Bool.eq_iff_iff, ← htail_list]; simp
     have htail_drop : ((s.drop (ver.length + 1)).toString.drop 1).toString.toList =
         (rest.drop (rest.takeWhile Char.isHexDigit).length).drop 1 := by
       have h1 : ((s.drop (ver.length + 1)).toString.drop 1).copy.toList =
@@ -1335,12 +1328,12 @@ private theorem scan_hex_end_loop_spec (bs : Slice U8) (stop : Usize) (hsl : sto
       subst hb hbh
       have hcons := absRange_cons bs i.val stop.val hilt hsl
       cases hh : (Char.ofNat (bs.val[i.val]'hbl).val).isHexDigit
-      · simp only [hh, Bool.false_eq_true, ↓reduceIte, bind_ok]
+      · simp only [Bool.false_eq_true, ↓reduceIte, bind_ok]
         rw [scan_hex_end_loop_unfold]
         unfold UpCoreStatusHex.uri.host.scan_hex_stop_loop.body
         simp only [hilt', ↓reduceIte, Bool.false_eq_true, bind_ok, WP.spec_ok]
         rw [hcons, asciiChars_cons, char_ofNat_toUInt8, List.takeWhile_cons, hh]; simp
-      · simp only [hh, ↓reduceIte, lift, bind_ok]
+      · simp only [↓reduceIte, lift, bind_ok]
         set i1 := core.num.Usize.wrapping_add i 1#usize
         have hi1 : i1.val = i.val + 1 := by simpa [i1, hu1] using wrapping_add_usize_val i 1#usize (by omega)
         have hrec := ih (stop.val - i1.val) (by omega) i1 true rfl (by omega)
@@ -1390,11 +1383,11 @@ private theorem all_ipv_future_tail_loop_spec (bs : Slice U8) (stop : Usize) (hs
       have hi1 : i1.val = i.val + 1 := by simpa [i1, hu1] using wrapping_add_usize_val i 1#usize (by omega)
       have hcons := absRange_cons bs i.val stop.val hilt hsl
       cases hh : ipvFutureTailCharSpec (Char.ofNat (bs.val[i.val]'hbl).val)
-      · simp only [hh, Bool.false_eq_true, ↓reduceIte, bind_ok]
+      · simp only [Bool.false_eq_true, ↓reduceIte, bind_ok]
         have hrec := ih (stop.val - i1.val) (by omega) i1 false rfl (by omega)
         exact WP.spec_mono hrec fun r hr => by
           rw [hr, hcons, asciiChars_cons, char_ofNat_toUInt8, List.all_cons, hh]; simp
-      · simp only [hh, ↓reduceIte, bind_ok]
+      · simp only [↓reduceIte, bind_ok]
         have hrec := ih (stop.val - i1.val) (by omega) i1 true rfl (by omega)
         exact WP.spec_mono hrec fun r hr => by
           rw [hr, hi1, hcons, asciiChars_cons, char_ofNat_toUInt8, List.all_cons, hh]
@@ -1473,7 +1466,7 @@ private theorem ipv_future_after_v_spec (bs : Slice U8) (start stop : Usize)
       simp [hge', heq, absRange_empty, asciiChars_nil]
     · have hge' : ¬ dot_pos ≥ stop := by scalar_tac
       have hbl : dot_pos.val < bs.val.length := by simp only [Slice.length] at hsl; omega
-      simp only [hge', ↓reduceIte, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+      simp only [hge', ↓reduceIte, core.slice.Slice.get,
         core.slice.index.Usize.get, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hbl, bind_ok]
       set x1 : U8 := bs.val[dot_pos.val]'hbl with hx1
       have hcons1 : absRange bs dot_pos.val stop.val =
@@ -1482,7 +1475,7 @@ private theorem ipv_future_after_v_spec (bs : Slice U8) (start stop : Usize)
       rw [hcons1, asciiChars_cons, char_ofNat_toUInt8]
       by_cases hdot : x1 = 46#u8
       · have hch1 : Char.ofNat x1.val = '.' := by rw [hdot]; rfl
-        simp only [hdot, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hch1, lift, bind_ok]
+        simp only [hdot, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
         set tail_start := core.num.Usize.wrapping_add dot_pos 1#usize
         have hts : tail_start.val = dot_pos.val + 1 := by
           simpa [tail_start, hu1] using wrapping_add_usize_val dot_pos 1#usize (by omega)
@@ -1539,7 +1532,7 @@ theorem is_valid_ipv_future_range_spec (bs : Slice U8) (start stop : Usize) :
       have hdec : decide (start.val ≤ stop.val ∧ stop.val ≤ bs.length) = true := by simp [Nat.le_of_lt hss, hsl]
       have hget0 : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice U8) bs start =
           ok (some (bs.val[start.val]'hbl)) := by
-        simp [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+        simp [core.slice.Slice.get,
           core.slice.index.Usize.get, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hbl]
       rw [hget0]; simp only [bind_ok, hdec, Bool.true_and]
       set x : U8 := bs.val[start.val]'hbl with hx
@@ -1581,7 +1574,7 @@ theorem hostOnly_eq_hostOnlyChars (s : String) :
   have hend : s.endsWith "]" = decide ([']'] <:+ s.toList) := by
     rw [Bool.eq_iff_iff, ← String.endsWith_toSlice, String.Slice.endsWith_string_iff, String.copy_toSlice]
     change [']'] <:+ s.toList ↔ decide ([']'] <:+ s.toList) = true
-    simp [decide_eq_true_iff]
+    simp
   cases hl : s.toList with
   | nil =>
     have hs : s = "" := by apply String.toList_injective; simpa using hl
@@ -1619,7 +1612,7 @@ theorem hostOnly_eq_hostOnlyChars (s : String) :
         have hrest : rest = midRev.reverse ++ [last] := by
           have := congrArg List.reverse hrev; simpa using this
         have hmid : ((s.drop 1).dropEnd 1).toString.toList = midRev.reverse := by
-          rw [hin, hrest]; simp [List.take_left]
+          rw [hin, hrest]; simp
         rw [ipv6_eq_ipv6Chars, ipvFutureSpec_eq_ipvFutureChars, hmid]
     · simp only [hbr, Bool.false_eq_true, ↓reduceIte]
       have hemp : s.isEmpty = false := by
@@ -1677,11 +1670,11 @@ private theorem all_host_chars_loop_spec (bs : Slice U8) (stop : Usize) (hsl : s
       have hi1 : i1.val = i.val + 1 := by simpa [i1, hu1] using wrapping_add_usize_val i 1#usize (by omega)
       have hcons := absRange_cons bs i.val stop.val hilt hsl
       cases hh : UPProtocol.Basics.UUri.hostChar (Char.ofNat (bs.val[i.val]'hbl).val)
-      · simp only [hh, Bool.false_eq_true, ↓reduceIte, bind_ok]
+      · simp only [Bool.false_eq_true, ↓reduceIte, bind_ok]
         have hrec := ih (stop.val - i1.val) (by omega) i1 false rfl (by omega)
         exact WP.spec_mono hrec fun r hr => by
           rw [hr, hcons, asciiChars_cons, char_ofNat_toUInt8, List.all_cons, hh]; simp
-      · simp only [hh, ↓reduceIte, bind_ok]
+      · simp only [↓reduceIte, bind_ok]
         have hrec := ih (stop.val - i1.val) (by omega) i1 true rfl (by omega)
         exact WP.spec_mono hrec fun r hr => by
           rw [hr, hi1, hcons, asciiChars_cons, char_ofNat_toUInt8, List.all_cons, hh]
@@ -1774,7 +1767,7 @@ theorem is_valid_host_range_spec (bs : Slice U8) (start stop : Usize) :
       have hdec : decide (start.val ≤ stop.val ∧ stop.val ≤ bs.length) = true := by simp [Nat.le_of_lt hss, hsl]
       have hlast_idx : (core.num.Usize.wrapping_sub stop 1#usize).val = stop.val - 1 := by
         simpa [hu1] using wrapping_sub_usize_val stop 1#usize (by omega)
-      simp only [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
+      simp only [core.slice.Slice.get,
         core.slice.index.Usize.get, Slice.getElem?_Usize_eq, hlast_idx,
         List.getElem?_eq_getElem hbl0, List.getElem?_eq_getElem hbl1, bind_ok, hdec, Bool.true_and]
       set x0 : U8 := bs.val[start.val]'hbl0 with hx0
@@ -1791,7 +1784,7 @@ theorem is_valid_host_range_spec (bs : Slice U8) (start stop : Usize) :
         simp only [hlb, ↓reduceIte]
         by_cases hrb : x1 = 93#u8
         · have hch1 : Char.ofNat x1.val = ']' := by rw [hrb]; rfl
-          simp only [hrb, ↓reduceIte, lift, bind_ok]
+          simp only [hrb, ↓reduceIte]
           set ist := core.num.Usize.wrapping_add start 1#usize with hist_def
           set ien := core.num.Usize.wrapping_sub stop 1#usize with hien_def
           have hist : ist.val = start.val + 1 := by

@@ -30,4 +30,8 @@ name = "UpCoreUri"
 globs = ["UpCoreUri.+"]
 
 [[lean_lib]]
+name = "UpCoreAttributes"
+globs = ["UpCoreAttributes.+"]
+
+[[lean_lib]]
 name = "UpCoreAllProofs"

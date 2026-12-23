@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Traits only callers use: `Debug` with redacted credentials, `Display`,
+//! `Error`, `Hash` and `Default`.
+//!
+//! This module is not compiled under `--cfg charon`, so `core::fmt` and
+//! `core::hash` stay out of the proof model. Each `fmt` is `#[inline]`, so the `up-core` object code
+//! itself references no `core::fmt` routine.
+
+use super::{
+    EncodingId, EndpointError, TokenBuf, TraceParent, TraceParentError, UAttributes,
+    UAttributesError, UAttributesRef, UAttributesValidationError, UMessage, UMessageType,
+    UPriority,
+};
+use core::fmt;
+use core::hash::{Hash, Hasher};
+
+/// Stands in for a present token. It carries nothing about the token.
+struct Redacted;
+
+impl fmt::Debug for Redacted {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// Bytes that are usually text: quoted, with other bytes escaped.
+struct Text<'a>(&'a [u8]);
+
+impl fmt::Debug for Text<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\"{}\"", self.0.escape_ascii())
+    }
+}
+
+/// The size of a payload instead of its content.
+struct Length(usize);
+
+impl fmt::Debug for Length {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0)
+    }
+}
+
+/// Prints every field except the token, of which only the presence is shown.
+///
+/// ```
+/// use up_core::UAttributesRef;
+///
+/// let header = UAttributesRef { token: Some(b"secret"), ..UAttributesRef::empty() };
+/// let shown = format!("{header:?}");
+/// assert!(shown.contains("token: Some(<redacted>)"));
+/// ```
+impl fmt::Debug for UAttributesRef<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_header("UAttributesRef", self, f)
+    }
+}
+
+/// As for [`UAttributesRef`].
+impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> fmt::Debug
+    for UAttributes<TOKEN_CAP, TRACE_CAP>
+{
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_header("UAttributes", &self.as_attributes_ref(), f)
+    }
+}
+
+#[inline]
+fn fmt_header(name: &str, header: &UAttributesRef<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct(name)
+        .field("kind", &header.kind)
+        .field("id", &header.id)
+        .field("source", &header.source)
+        .field("sink", &header.sink)
+        .field("priority", &header.priority)
+        .field("ttl", &header.ttl)
+        .field("permission_level", &header.permission_level)
+        .field("token", &header.token.map(|_| Redacted))
+        .field("request_id", &header.request_id)
+        .field("commstatus", &header.commstatus)
+        .field("traceparent", &header.traceparent.map(Text))
+        .field("encoding", &header.encoding)
+        .finish()
+}
+
+/// Prints the header, without its token, and the payload length.
+impl fmt::Debug for UMessage<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UMessage")
+            .field("attributes", &self.attributes)
+            .field("payload", &self.payload.map(|bytes| Length(bytes.len())))
+            .finish()
+    }
+}
+
+/// Prints the capacity only: a token is a credential, so neither its bytes nor
+/// their number are shown.
+impl<const N: usize> fmt::Debug for TokenBuf<N> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenBuf")
+            .field("capacity", &N)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Prints the stored text.
+impl<const N: usize> fmt::Debug for TraceParent<N> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("TraceParent")
+            .field(&Text(self.as_bytes()))
+            .finish()
+    }
+}
+
+impl Hash for UMessageType {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.to_i32().hash(state);
+    }
+}
+
+impl Hash for UPriority {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.rank().hash(state);
+    }
+}
+
+impl Hash for EncodingId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+/// [`UAttributesRef::empty`].
+impl Default for UAttributesRef<'_> {
+    fn default() -> Self {
+        UAttributesRef::empty()
+    }
+}
+
+impl fmt::Display for TraceParentError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Self::BadLength => "traceparent needs at least 55 bytes",
+            Self::MalformedSyntax => "traceparent contains a byte outside visible ASCII",
+            Self::BadSeparator => "traceparent fields must be separated by hyphens",
+            Self::NonHex => "traceparent fields require lowercase hexadecimal digits",
+            Self::ForbiddenVersion => "traceparent version ff is forbidden",
+            Self::ZeroTraceId => "trace ID is all zero",
+            Self::ZeroParentId => "parent ID is all zero",
+            Self::InvalidExtension => "traceparent extension requires a later version and a hyphen",
+            Self::EmptyExtension => "traceparent extension must be nonempty under this policy",
+        })
+    }
+}
+
+impl core::error::Error for TraceParentError {}
+
+impl fmt::Display for UAttributesError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            UAttributesError::UnknownMessageType => "message type number is not in 0..=4",
+            UAttributesError::UnknownPriority => "priority number is not in 0..=7",
+            UAttributesError::EncodingTooWide => "encoding number exceeds 16 bits",
+            UAttributesError::TokenTooLong => "token is longer than its capacity",
+            UAttributesError::TraceParentTooLong => "traceparent is longer than its capacity",
+        })
+    }
+}
+
+impl core::error::Error for UAttributesError {}
+
+/// Names the problem. For [`EndpointError::Malformed`],
+/// [`source`](core::error::Error::source) has the details.
+impl fmt::Display for EndpointError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            EndpointError::Malformed(_) => "address is not well formed",
+            EndpointError::Wildcard => "address has a wildcard field",
+            EndpointError::NotTopic => "resource is not a topic",
+            EndpointError::NotMethod => "resource is not an RPC method",
+            EndpointError::NotReply => "resource is not the reply endpoint",
+        })
+    }
+}
+
+impl core::error::Error for EndpointError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            EndpointError::Malformed(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Names the broken rule. For an invalid address,
+/// [`source`](core::error::Error::source) has the details.
+impl fmt::Display for UAttributesValidationError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use UAttributesValidationError as E;
+        f.pad(match self {
+            E::MissingAttributes => "message has no attributes",
+            E::MissingMessageType => "message type is unset",
+            E::NotRequest => "header is not a request",
+            E::PriorityOutOfRange => "priority number is not in 0..=7",
+            E::MissingSource => "source address is missing",
+            E::InvalidSource(_) => "source address does not fit the message type",
+            E::MissingSink => "sink address is missing",
+            E::InvalidSink(_) => "sink address does not fit the message type",
+            E::SinkNotAuthorityOnly => "publish sink does not only name an authority",
+            E::UnexpectedRequestId => "message type does not allow a request identifier",
+            E::UnexpectedCommstatus => "message type does not allow a communication status",
+            E::UnexpectedPermissionLevel => "message type does not allow a permission level",
+            E::UnexpectedToken => "message type does not allow a token",
+            E::PriorityBelowRpc => "request priority is below CS4",
+            E::MissingTtl => "request has no time to live",
+            E::MissingRequestId => "response has no request identifier",
+            E::InvalidRequestId => "request identifier is not a uProtocol UUID",
+            E::MissingId => "message identifier is missing",
+            E::InvalidId => "message identifier is not a uProtocol UUID",
+            E::InvalidTraceparent => "traceparent is malformed",
+            E::MissingEncoding => "payload has no encoding",
+            E::UnexpectedEncoding => "encoding is set but there is no payload",
+        })
+    }
+}
+
+impl core::error::Error for UAttributesValidationError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            UAttributesValidationError::InvalidSource(error)
+            | UAttributesValidationError::InvalidSink(error) => Some(error),
+            _ => None,
+        }
+    }
+}

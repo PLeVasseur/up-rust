@@ -1,0 +1,297 @@
+-- SPDX-License-Identifier: Apache-2.0
+import UpCoreAttributes.Endpoint
+import UpCoreAttributes.Send
+import UpCoreAttributes.Eq
+import UpCoreUri.NonVacuity
+import UpCoreUri.Witness
+
+/-!
+# Concrete runs of the extracted `attributes` functions
+
+* The premises of the headlines hold for real values: addresses in each role, and a refusal built by
+  `RefusalCode::from_code`.
+* The four constructors return valid headers for real addresses, and the header `request` builds
+  keeps `source` and `sink` apart: the swapped pair is refused.
+* A Publish from the parsed Gherkin address r040 (`//vcu.my_vin/AA/1/1/A1FB`) is valid without a
+  payload, refused with `MissingEncoding` with one, and handed over by `decide`.
+* Every row of the up-spec `uattributes_uuid_validation.feature` (15 wrong versions and 3 wrong
+  variants) is refused by `decide` with `UCode::InvalidArgument`.
+* An owned header keeps a text of exactly its capacity and refuses one byte more, for the default
+  capacities, for zero and for every other choice.
+
+Specification values are computed with `decide +kernel` only.
+-/
+
+open Aeneas Aeneas.Std Result
+open UPProtocol UPProtocol.Basics
+open UpCoreStatusHex UpCoreUuid
+open UpCoreUri (absUUri AuthorityWf)
+open UpCoreUuid.Witness (idA)
+
+namespace UpCoreAttributes.NonVacuity
+
+/-! ## Real premises -/
+
+/-- `up:/A/1/1/8001` -/
+def topicUri : uri.UUri := UpCoreUri.Witness.addr
+/-- `up:/A/1/1/7` -/
+def methodUri : uri.UUri := { topicUri with resource_field := 7#u16 }
+/-- `up:/A/1/1/0` -/
+def replyUri : uri.UUri := { topicUri with resource_field := 0#u16 }
+
+theorem topicUri_role : HoldsRole .Topic topicUri := by unfold HoldsRole; decide +kernel
+theorem methodUri_role : HoldsRole .Method methodUri := by unfold HoldsRole; decide +kernel
+theorem replyUri_role : HoldsRole .Reply replyUri := by unfold HoldsRole; decide +kernel
+
+theorem internal_refusal :
+    ∃ c, status.RefusalCode.impl.from_code status.UCode.Internal = ok (some c) ∧ RefusalWf c := by
+  obtain ⟨r, hr, hp⟩ := ok_of_spec (refusal_from_code_spec status.UCode.Internal)
+  cases r with
+  | none => simp [refusal?, absUCode] at hp
+  | some c => exact ⟨c, hr, refusal_nonzero _ c hr⟩
+
+example : ∃ (s : attributes.send.SendRefusal) (c : RefusalCode) (n : Nat),
+    CauseRel (some s) (some (c, n)) := by
+  obtain ⟨c, _, h⟩ := internal_refusal
+  exact ⟨⟨c, 7#u64⟩, _, _, causeRel_of_wf ⟨c, 7#u64⟩ h⟩
+
+theorem idA_isV7 : (absUuid idA).isV7 = true := by decide +kernel
+
+/-! ## Constructors -/
+
+theorem publish_accepts :
+    attributes.endpoint.UAttributesRef.impl.publish idA ⟨topicUri⟩ =
+      ok (.Ok (publishRef idA topicUri)) := by
+  obtain ⟨r, hr, hp, _⟩ := publish_spec idA ⟨topicUri⟩ topicUri_role
+  rw [hr, hp, idA_isV7]; rfl
+
+theorem notification_accepts :
+    attributes.endpoint.UAttributesRef.impl.notification idA ⟨topicUri⟩ ⟨replyUri⟩ =
+      ok (.Ok (notificationRef idA topicUri replyUri)) := by
+  obtain ⟨r, hr, hp, _⟩ := notification_spec idA ⟨topicUri⟩ ⟨replyUri⟩ topicUri_role replyUri_role
+  rw [hr, hp, idA_isV7]; rfl
+
+theorem request_accepts :
+    attributes.endpoint.UAttributesRef.impl.request idA ⟨replyUri⟩ ⟨methodUri⟩ 1000#u32 =
+      ok (.Ok (requestRef idA replyUri methodUri 1000#u32)) := by
+  obtain ⟨r, hr, hp, _⟩ :=
+    request_spec idA ⟨replyUri⟩ ⟨methodUri⟩ 1000#u32 replyUri_role methodUri_role
+  rw [hr, hp, idA_isV7]; rfl
+
+theorem request_refuses_zero_ttl :
+    attributes.endpoint.UAttributesRef.impl.request idA ⟨replyUri⟩ ⟨methodUri⟩ 0#u32 =
+      ok (.Err .MissingTtl) := by
+  obtain ⟨r, hr, hp, _⟩ :=
+    request_spec idA ⟨replyUri⟩ ⟨methodUri⟩ 0#u32 replyUri_role methodUri_role
+  rw [hr, hp]; rfl
+
+/-- The swapped pair is not valid, so the order of the two addresses matters. The address types
+keep Rust callers from writing it. -/
+theorem swapped_request_invalid :
+    valid (absView (requestRef idA replyUri methodUri 1000#u32)) false = true ∧
+      valid (absView (requestRef idA methodUri replyUri 1000#u32)) false = false := by
+  decide +kernel
+
+/-- The response to a built request is valid and goes back to the caller. -/
+theorem response_accepts :
+    ∃ v, attributes.endpoint.UAttributesRef.impl.response idA
+        (requestRef idA replyUri methodUri 1000#u32) = ok (.Ok v) ∧
+      valid (absView v) false = true ∧ (absView v).sink = some (absUUri replyUri) := by
+  have hv : verdict .KnownPrefix (requestRef idA replyUri methodUri 1000#u32) false = .Ok () :=
+    (verdict_ok_iff _ _ _).mpr swapped_request_invalid.1
+  obtain ⟨r, hr, hp, hok⟩ := response_spec idA (requestRef idA replyUri methodUri 1000#u32)
+  change r = (match verdict .KnownPrefix (requestRef idA replyUri methodUri 1000#u32) false with
+    | .Ok _ => if (absUuid idA).isV7 = true then
+        .Ok (responseRef idA (requestRef idA replyUri methodUri 1000#u32)) else .Err .InvalidId
+    | .Err e => .Err e) at hp
+  rw [hv, idA_isV7] at hp
+  have hp' : r = .Ok (responseRef idA (requestRef idA replyUri methodUri 1000#u32)) := hp
+  subst hp'
+  obtain ⟨_, h2, _, _, _, _, _, h8, _⟩ := hok _ rfl
+  exact ⟨_, hr, h2, h8⟩
+
+/-! ## The Gherkin rows of `uattributes_uuid_validation.feature` -/
+
+/-- `00000000-0001-V000-W000-0000000000ab`. -/
+def row (v w : U8) : uuid.UUID := ⟨Array.make 16#usize [0#u8, 0#u8, 0#u8, 0#u8, 0#u8, 1#u8, v, 0#u8,
+  w, 0#u8, 0#u8, 0#u8, 0#u8, 0#u8, 0#u8, 0xab#u8]⟩
+
+/-- The 15 wrong versions (variant `0b10`) and the 3 wrong variants (version 7) of the feature. -/
+def gherkinRows : List uuid.UUID :=
+  [row 0x00#u8 0x80#u8, row 0x10#u8 0x80#u8, row 0x20#u8 0x80#u8, row 0x30#u8 0x80#u8,
+   row 0x40#u8 0x80#u8, row 0x50#u8 0x80#u8, row 0x60#u8 0x80#u8, row 0x80#u8 0x80#u8,
+   row 0x90#u8 0x80#u8, row 0xa0#u8 0x80#u8, row 0xb0#u8 0x80#u8, row 0xc0#u8 0x80#u8,
+   row 0xd0#u8 0x80#u8, row 0xe0#u8 0x80#u8, row 0xf0#u8 0x80#u8,
+   row 0x70#u8 0x00#u8, row 0x70#u8 0x40#u8, row 0x70#u8 0xc0#u8]
+
+theorem gherkinRows_not_v7 : ∀ u ∈ gherkinRows, (absUuid u).isV7 = false := by decide +kernel
+
+/-- The accepted control row `00000000-0001-7000-8000-0000000000ab`. -/
+theorem gherkin_control_v7 : (absUuid (row 0x70#u8 0x80#u8)).isV7 = true := by decide +kernel
+
+/-- `SendOutcomes::accepted()`. -/
+def accepted : attributes.send.SendOutcomes := ⟨none, true, none⟩
+
+/-- Any message whose identifier is not a UUIDv7 is refused by the extracted `decide`, whatever its
+other fields, with `UCode::InvalidArgument`. -/
+theorem decide_refuses_non_v7 (a : attributes.header.UAttributesRef) (u : uuid.UUID)
+    (payload : Option (Slice U8)) (hid : a.id = some u) (hv : (absUuid u).isV7 = false) :
+    ∃ e, attributes.send.SendDecision.impl.decide ⟨some a, payload⟩ accepted = ok (.Invalid e) ∧
+      ∃ c, attributes.send.SendDecision.impl.code (.Invalid e) = ok c ∧
+        absUCode c = .invalidArgument := by
+  obtain ⟨r, hr, hrel, _⟩ := decide_spec ⟨some a, payload⟩ accepted none none trivial trivial
+  have hs : send (absMessage ⟨some a, payload⟩) none true none = .invalid := by
+    simp [send, sendWith, canSendWith, absMessage, validWith, absView, hid, hv]
+  have hrel' : DecisionRel r (send (absMessage ⟨some a, payload⟩) none true none) := hrel
+  rw [hs] at hrel'
+  cases r <;> simp only [DecisionRel] at hrel'
+  exact ⟨_, hr, decision_code_spec (.Invalid _) .invalid trivial⟩
+
+/-- A Publish that is wrong only in its identifier is refused with `InvalidId`. -/
+theorem gherkin_rows_refused : ∀ u ∈ gherkinRows,
+    attributes.endpoint.UAttributesRef.impl.publish u ⟨topicUri⟩ = ok (.Err .InvalidId) ∧
+    ∃ e, attributes.send.SendDecision.impl.decide ⟨some (publishRef u topicUri), none⟩ accepted =
+      ok (.Invalid e) := by
+  intro u hu
+  have hv := gherkinRows_not_v7 u hu
+  constructor
+  · obtain ⟨r, hr, hp, _⟩ := publish_spec u ⟨topicUri⟩ topicUri_role
+    rw [hr, hp, hv]; rfl
+  · obtain ⟨e, he, _⟩ := decide_refuses_non_v7 (publishRef u topicUri) u none rfl hv
+    exact ⟨e, he⟩
+
+example : gherkinRows.length = 18 := rfl
+
+/-! ## A parsed address -/
+
+theorem publish_r040 :
+    ∃ u, uri.parse.UUri.impl.parse UpCoreUri.NonVacuity.r040 = ok (.Ok u) ∧
+      AddrWf (publishRef idA u) ∧
+      attributes.validate.UAttributesRef.impl.validate (publishRef idA u) false = ok (.Ok ()) ∧
+      attributes.validate.UAttributesRef.impl.validate (publishRef idA u) true =
+        ok (.Err .MissingEncoding) ∧
+      attributes.send.SendDecision.impl.decide ⟨some (publishRef idA u), none⟩ accepted =
+        ok (.Handed ⟨some (publishRef idA u), none⟩) := by
+  obtain ⟨u, hp, habs, hwf⟩ := UpCoreUri.NonVacuity.r040_accepted
+  have hrole : HoldsRole .Topic u := by
+    unfold HoldsRole; rw [habs]; decide +kernel
+  obtain ⟨r, hr, hr', _⟩ := publish_spec idA ⟨u⟩ hrole
+  have hv : verdict .KnownPrefix (publishRef idA u) false = .Ok () := by
+    have h : valid (absView (publishRef idA u)) false = true := by
+      obtain ⟨r2, _, h2, h3⟩ := publish_spec idA ⟨u⟩ hrole
+      exact (h3 _ (by rw [h2, idA_isV7]; rfl)).1
+    exact (verdict_ok_iff _ _ _).mpr h
+  have hv2 : verdict .KnownPrefix (publishRef idA u) true = .Err .MissingEncoding := by
+    simp only [verdict, next_ok] at hv
+    obtain ⟨h1, h2, h3, h4, _⟩ := hv
+    simp only [verdict, h1, h2, h3, h4, next]
+    rfl
+  refine ⟨u, hp, ⟨by simpa [publishRef, emptyRef] using hwf, by simp [publishRef, emptyRef]⟩,
+    by rw [validate_eq, hv], by rw [validate_eq, hv2], ?_⟩
+  unfold attributes.send.SendDecision.impl.decide attributes.send.SendDecision.impl.decide_with
+  rw [message_validate_with_eq]
+  have hm : messageVerdict .KnownPrefix ⟨some (publishRef idA u), none⟩ = .Ok () := hv
+  rw [hm]
+  simp only [bind_ok]
+  rfl
+
+/-! ## Standalone trace diagnostics -/
+
+/-- Compute the positional checks on concrete examples by a finite list traversal. -/
+private theorem seg_all (p : Char → Bool) (l : List Char) (s e : Nat) :
+    seg p l s e =
+      (decide (((l.drop s).take (e - s)).length = e - s) && ((l.drop s).take (e - s)).all p) := by
+  by_cases h : s ≤ e
+  · have hs := seg_iff p l s (e - s)
+    rw [Nat.add_sub_of_le h] at hs
+    rw [Bool.eq_iff_iff, hs]
+    simp
+  · simp [seg_of_le (Nat.le_of_not_le h), Nat.sub_eq_zero_of_le (Nat.le_of_not_le h)]
+
+set_option maxRecDepth 4096 in
+/-- The strict policy changes exactly the bare-extension verdict on these inputs.
+Version and ID failures retain different causes even with a valid suffix. -/
+theorem distinct_trace_causes :
+    traceVerdict false "ff-00000000000000000000000000000001-2000000000000000-cf-?".toList =
+      .Err .ForbiddenVersion ∧
+    traceVerdict false "ae-00000000000000000000000000000001-0000000000000000-cf-!".toList =
+      .Err .ZeroParentId ∧
+    traceVerdict true "b7-00000000000000000000000000000000-6000000000000000-7f-!".toList =
+      .Err .ZeroTraceId ∧
+    traceVerdict true "b7-00000000000000000000000000000002-6000000000000000-7f-".toList =
+      .Err .EmptyExtension ∧
+    traceVerdict false "b7-00000000000000000000000000000002-6000000000000000-7f-".toList =
+      .Ok () ∧
+    traceVerdict true "b7-00000000000000000000000000000002-6000000000000000-7f--".toList =
+      .Ok () := by
+  simp only [traceVerdict, hexFields, seg_all]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-! ## Capacities -/
+
+/-- `n` bytes of text. -/
+def textOf (n : Nat) (h : n ≤ Usize.max) : Slice U8 :=
+  Slice.from (List.replicate n (106#u8)) (by simpa using h)
+
+theorem textOf_length (n : Nat) (h : n ≤ Usize.max) : (textOf n h).length = n := by
+  simp [textOf, Slice.length, Slice.from_val]
+
+/-- A header with a token and a traceparent. -/
+def withText (t p : Slice U8) : attributes.header.UAttributesRef :=
+  { emptyRef with token := some t, traceparent := some p }
+
+/-- Every pair of capacities below `usize::MAX`, zero included, keeps text of exactly that length
+and refuses one byte more in either field. -/
+theorem every_capacity_is_exact (N M : Usize) (hN : N.val < Usize.max) (hM : M.val < Usize.max) :
+    (∃ a, attributes.owned.UAttributes.impl.from_ref N M
+        (withText (textOf N.val (by omega)) (textOf M.val (by omega))) = ok (.Ok a) ∧
+      attributes.owned.UAttributes.impl.as_attributes_ref a =
+        ok (withText (textOf N.val (by omega)) (textOf M.val (by omega)))) ∧
+    attributes.owned.UAttributes.impl.from_ref N M
+        (withText (textOf (N.val + 1) (by omega)) (textOf M.val (by omega))) =
+      ok (.Err .TokenTooLong) ∧
+    attributes.owned.UAttributes.impl.from_ref N M
+        (withText (textOf N.val (by omega)) (textOf (M.val + 1) (by omega))) =
+      ok (.Err .TraceParentTooLong) := by
+  refine ⟨?_, ?_, ?_⟩
+  · obtain ⟨r, hr, hfit, _⟩ := from_ref_spec N M
+      (withText (textOf N.val (by omega)) (textOf M.val (by omega)))
+    obtain ⟨a, ha, hv, _⟩ := hfit (by simp [TokenFits, withText, textOf_length])
+      (by simp [TraceFits, withText, textOf_length])
+    exact ⟨a, by rw [hr, ha], by rw [as_attributes_ref_eq, hv]⟩
+  · obtain ⟨r, hr, _, hover, _⟩ := from_ref_spec N M
+      (withText (textOf (N.val + 1) (by omega)) (textOf M.val (by omega)))
+    rw [hr, hover (by simp [TokenFits, withText, textOf_length])]
+  · obtain ⟨r, hr, _, _, hover⟩ := from_ref_spec N M
+      (withText (textOf N.val (by omega)) (textOf (M.val + 1) (by omega)))
+    rw [hr, hover (by simp [TokenFits, withText, textOf_length])
+      (by simp [TraceFits, withText, textOf_length])]
+
+/-- The default capacities are 2048 and 128 bytes. -/
+theorem default_capacities : attributes.DEFAULT_TOKEN_CAPACITY.val = 2048 ∧
+    attributes.DEFAULT_TRACEPARENT_CAPACITY.val = 128 :=
+  ⟨default_token_capacity_val, default_traceparent_capacity_val⟩
+
+/-! ## Equality -/
+
+/-- Equality of headers is reflexive when the addresses satisfy C6's invariant. -/
+theorem ref_eq_refl (a : attributes.header.UAttributesRef) (h : AddrWf a) :
+    attributes.header.UAttributesRef.Insts.CoreCmpPartialEqUAttributesRef.eq a a = ok true := by
+  obtain ⟨r, hr, _, hi⟩ := attributes_ref_eq_spec a a
+  rw [hr, (hi h h).mpr rfl]
+
+example : ∃ u, uri.parse.UUri.impl.parse UpCoreUri.NonVacuity.r040 = ok (.Ok u) ∧
+    attributes.header.UAttributesRef.Insts.CoreCmpPartialEqUAttributesRef.eq (publishRef idA u)
+      (publishRef idA u) = ok true ∧
+    attributes.header.UAttributesRef.Insts.CoreCmpPartialEqUAttributesRef.eq (publishRef idA u)
+      emptyRef = ok false := by
+  obtain ⟨u, hp, hwf, _⟩ := publish_r040
+  refine ⟨u, hp, ref_eq_refl _ hwf, ?_⟩
+  obtain ⟨r, hr, hi, _⟩ := attributes_ref_eq_spec (publishRef idA u) emptyRef
+  rw [hr]
+  cases r
+  · rfl
+  · have := (hi.mp rfl).1
+    simp [publishRef, emptyRef] at this
+
+end UpCoreAttributes.NonVacuity

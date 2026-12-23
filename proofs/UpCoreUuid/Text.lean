@@ -15,7 +15,6 @@ open UPProtocol.Basics
 
 namespace UpCoreUuid
 open UpCoreStatusHex
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -145,7 +144,7 @@ theorem pos_join (l : List Char) (h : posOK l) :
     simp only [subl]; exact List.take_of_length_le (by simp; omega)
   simp only [List.drop_zero] at s0
   rw [e24]
-  simp only [subl, joinG, List.drop_zero, show (36 : Nat) - 24 = 12 from rfl]
+  simp only [subl, joinG, List.drop_zero]
   conv => lhs; rw [s0, s9, s14, s19]
   simp
 
@@ -176,7 +175,7 @@ theorem parse?_eq_posParse (l : List Char) : UUID.parse? (String.ofList l) = pos
       have l3 : (subl l 14 18).length = 4 := by simp [subl]; omega
       have l4 : (subl l 19 23).length = 4 := by simp [subl]; omega
       have l5 : (subl l 24 36).length = 12 := by simp [subl]; omega
-      simp only [l1, l2, l3, l4, l5, and_self, ↓reduceIte]
+      simp only [l1, l2, l3, l4, l5, ↓reduceIte]
       exact hp
     · simp at hp
   | none =>

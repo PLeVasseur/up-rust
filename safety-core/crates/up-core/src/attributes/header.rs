@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Borrowed headers and messages.
+
+use super::text::bytes_equal;
+use super::{EncodingId, UMessageType};
+use crate::status::UStatusCode;
+use crate::uri::UUri;
+use crate::uuid::UUID;
+
+/// A borrowed header (`Header UMessageType Id16`). Optional fields and
+/// implicit scalar defaults are kept apart, and text is of any length.
+///
+/// Holding one does not mean it is valid: see [`UAttributesRef::validate`]. It
+/// is `Clone` but not `Copy`, because it is larger than 64 bytes.
+#[must_use]
+pub struct UAttributesRef<'a> {
+    /// Message type. `None` is the unset type.
+    pub kind: Option<UMessageType>,
+    /// Message identifier.
+    pub id: Option<UUID>,
+    /// Sending endpoint.
+    pub source: Option<&'a UUri>,
+    /// Destination or authority restriction.
+    pub sink: Option<&'a UUri>,
+    /// Open priority number, read by [`UPriority::from_i32`](super::UPriority::from_i32).
+    pub priority: i32,
+    /// Time to live in milliseconds. Zero is absent.
+    pub ttl: u32,
+    /// Permission level. An explicit zero differs from absence.
+    pub permission_level: Option<u32>,
+    /// Request credentials. Never printed.
+    pub token: Option<&'a [u8]>,
+    /// Correlation identifier.
+    pub request_id: Option<UUID>,
+    /// Communication status, including unrecognized codes.
+    pub commstatus: Option<UStatusCode>,
+    /// Distributed tracing context.
+    pub traceparent: Option<&'a [u8]>,
+    /// Payload encoding. Its presence tracks payload presence.
+    pub encoding: Option<EncodingId>,
+}
+
+impl UAttributesRef<'_> {
+    /// The header with every field unset or zero: no kind, so it is not valid.
+    #[must_use = "a header to fill in"]
+    pub const fn empty() -> Self {
+        UAttributesRef {
+            kind: None,
+            id: None,
+            source: None,
+            sink: None,
+            priority: 0,
+            ttl: 0,
+            permission_level: None,
+            token: None,
+            request_id: None,
+            commstatus: None,
+            traceparent: None,
+            encoding: None,
+        }
+    }
+}
+
+// Written out because a derive clones each field through a trait call that the
+// proof model would need as an external. Every field is `Copy`.
+impl Clone for UAttributesRef<'_> {
+    fn clone(&self) -> Self {
+        UAttributesRef {
+            kind: self.kind,
+            id: self.id,
+            source: self.source,
+            sink: self.sink,
+            priority: self.priority,
+            ttl: self.ttl,
+            permission_level: self.permission_level,
+            token: self.token,
+            request_id: self.request_id,
+            commstatus: self.commstatus,
+            traceparent: self.traceparent,
+            encoding: self.encoding,
+        }
+    }
+}
+
+pub(super) fn same_kind(left: Option<UMessageType>, right: Option<UMessageType>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn same_uuid(left: Option<UUID>, right: Option<UUID>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn same_uuri(left: Option<&UUri>, right: Option<&UUri>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => *a == *b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn same_u32(left: Option<u32>, right: Option<u32>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn same_status(left: Option<UStatusCode>, right: Option<UStatusCode>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn same_text(left: Option<&[u8]>, right: Option<&[u8]>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => bytes_equal(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn same_encoding(left: Option<EncodingId>, right: Option<EncodingId>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Field-wise equality; text compares its bytes and addresses use [`UUri`]
+/// equality. Not constant-time, so do not use it to check a credential.
+impl PartialEq for UAttributesRef<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        same_kind(self.kind, other.kind)
+            && same_uuid(self.id, other.id)
+            && same_uuri(self.source, other.source)
+            && same_uuri(self.sink, other.sink)
+            && self.priority == other.priority
+            && self.ttl == other.ttl
+            && same_u32(self.permission_level, other.permission_level)
+            && same_text(self.token, other.token)
+            && same_uuid(self.request_id, other.request_id)
+            && same_status(self.commstatus, other.commstatus)
+            && same_text(self.traceparent, other.traceparent)
+            && same_encoding(self.encoding, other.encoding)
+    }
+}
+
+impl Eq for UAttributesRef<'_> {}
+
+/// A message (`UMessage`). Absence of attributes or payload remains
+/// observable, and a present empty payload is `Some(&[])`.
+#[must_use]
+pub struct UMessage<'a> {
+    /// Optional header.
+    pub attributes: Option<UAttributesRef<'a>>,
+    /// Optional payload.
+    pub payload: Option<&'a [u8]>,
+}
+
+impl Clone for UMessage<'_> {
+    fn clone(&self) -> Self {
+        let attributes = match &self.attributes {
+            Some(header) => Some(header.clone()),
+            None => None,
+        };
+        UMessage {
+            attributes,
+            payload: self.payload,
+        }
+    }
+}
+
+fn same_header(left: &Option<UAttributesRef<'_>>, right: &Option<UAttributesRef<'_>>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Equal headers and equal payload bytes.
+impl PartialEq for UMessage<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        same_header(&self.attributes, &other.attributes) && same_text(self.payload, other.payload)
+    }
+}
+
+impl Eq for UMessage<'_> {}

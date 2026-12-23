@@ -25,7 +25,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -62,7 +61,7 @@ private theorem nat_lor_shift_eq_add (k : Nat) :
       simp [Nat.testBit_div_two, Nat.testBit_or]
     have h2 : ((a * 2 ^ (k + 1)) ||| b) % 2 = b % 2 := by
       have ht := Nat.testBit_or (a * 2 ^ (k + 1)) b 0
-      simp only [Nat.testBit_zero, hmod, show (0 == 1) = false by decide, Bool.false_or] at ht
+      simp only [Nat.testBit_zero, hmod] at ht
       have hmod_eq : ∀ n m : Nat, (n % 2 == 1) = (m % 2 == 1) → n % 2 = m % 2 := by
         intro n m h
         by_cases h1 : n % 2 = 1 <;> by_cases h2 : m % 2 = 1 <;> simp_all
@@ -75,7 +74,7 @@ theorem pack_u32_fields_val (inst typ : U32) (hi : inst.val < 65536) (ht : typ.v
     ((core.num.U32.wrapping_shl inst 16#u32) ||| typ).val % 65536 = typ.val ∧
     ((core.num.U32.wrapping_shl inst 16#u32) ||| typ).val / 65536 = inst.val := by
   have hshl : (core.num.U32.wrapping_shl inst 16#u32).val = inst.val * 65536 := by
-    simp only [core.num.U32.wrapping_shl, UScalar.wrapping_shl, UScalar.val, BitVec.toNat_shiftLeft]
+    simp only [core.num.U32.wrapping_shl, UScalar.wrapping_shl, UScalar.val]
     change ((inst.val <<< 16) % 2 ^ 32) = inst.val * 65536
     rw [Nat.shiftLeft_eq]; omega
   have hor : ((core.num.U32.wrapping_shl inst 16#u32) ||| typ).val = inst.val * 65536 + typ.val := by
@@ -237,7 +236,7 @@ theorem EntityId.instance_id_spec (e : UpCoreStatusHex.uri.EntityId) :
   unfold UpCoreStatusHex.uri.EntityId.impl.instance_id absEntityInstanceId
   simp only [lift, bind_ok, WP.spec_ok]
   have hshr : (core.num.U32.wrapping_shr e.packed 16#u32).val = e.packed.val / 65536 := by
-    simp only [core.num.U32.wrapping_shr, UScalar.wrapping_shr, UScalar.val, BitVec.toNat_ushiftRight]
+    simp only [core.num.U32.wrapping_shr, UScalar.wrapping_shr, UScalar.val]
     change e.packed.val >>> 16 = e.packed.val / 65536
     rw [Nat.shiftRight_eq_div_pow]
   have hlt : e.packed.val / 65536 < 2 ^ UScalarTy.U16.numBits := by scalar_tac
@@ -361,9 +360,9 @@ theorem UUri.try_from_fields_spec (a : UpCoreStatusHex.uri.AuthorityName) (t i v
             simp only [hv', ↓reduceIte]
             by_cases hr : r.val < 65536
             · have hr' : r < 65536#u64 := hr
-              simp only [hr', ↓reduceIte, lift, bind_ok]
+              simp only [hr', ↓reduceIte]
               have hcond : t.val < 65536 ∧ i.val < 65536 ∧ v.val < 256 ∧ r.val < 65536 := ⟨ht, hi, hv, hr⟩
-              simp only [hcond, ↓reduceDIte]
+              simp only [hcond]
               have hct : (UScalar.cast .U16 t).val = t.val := by
                 rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
               have hci : (UScalar.cast .U16 i).val = i.val := by
@@ -499,7 +498,7 @@ theorem UUri.eq_spec (u v : UpCoreStatusHex.uri.UUri) :
         exact WP.spec_mono (AuthorityName.eq_spec u.authority_field v.authority_field)
           fun r hr => by
           obtain ⟨hr1, hr2⟩ := hr
-          refine ⟨by simp [hr1, h1, h2, h3], ?_⟩
+          refine ⟨by simp [hr1, h1], ?_⟩
           intro hwu hwv
           rw [hr2 hwu hwv, Bool.eq_iff_iff]
           simp only [beq_iff_eq]
@@ -852,7 +851,7 @@ theorem UUriRef.is_valid_spec (u : UpCoreStatusHex.uri.UUriRef) :
         rw [habs]
         cases hho : UPProtocol.Basics.UUri.hostOnly s with
         | false =>
-          rw [hho] at hbh; simp [hbh, hne_s, hho]
+          rw [hho] at hbh; simp [hbh, hne_s]
         | true =>
           rw [hho] at hbh
           have hns : s.toList.contains '/' = false := by
@@ -862,7 +861,7 @@ theorem UUriRef.is_valid_spec (u : UpCoreStatusHex.uri.UUriRef) :
             · rw [hc] at this; simp at this
           simp only [hbh, ↓reduceIte]
           step with EntityId.is_valid_spec u.entity_field as ⟨be, hbe⟩
-          simp only [hbe, hlen_le, decide_true, hne_s, hho, hns, Bool.true_and, Bool.false_or,
+          simp only [hbe, hlen_le, decide_true, hne_s, hns, Bool.true_and, Bool.false_or,
             Bool.not_false, Bool.and_true, absUUriRef]
 
 /-- `UUriRef::to_owned_uuri` copies the address. The empty fallback needs more than 128 authority
@@ -880,7 +879,7 @@ theorem UUriRef.to_owned_uuri_spec (v : UpCoreStatusHex.uri.UUriRef) :
   have hfull : absRange v.authority_slice 0 (Slice.len v.authority_slice).val = absBytes v.authority_slice := by
     rw [slice_len_val]; exact absRange_full v.authority_slice
   rw [hfull, slice_len_val] at hrc
-  simp only [usize_zero_val, show ¬ 0 > v.authority_slice.length by omega,
+  simp only [show ¬ 0 > v.authority_slice.length by omega,
     show ¬ v.authority_slice.length > v.authority_slice.length by omega, or_self, ↓reduceIte,
     Nat.sub_zero] at hrc
   by_cases hle : v.authority_slice.length ≤ 128
@@ -1327,7 +1326,7 @@ theorem UUri.matches_spec (p c : UpCoreStatusHex.uri.UUri) :
       subst hra_t
       simp only [↓reduceIte]
       exact WP.spec_mono (match_type_tail_ok_spec p c) fun r hr => by
-        refine ⟨by simp [hr, hbeq], ?_⟩
+        refine ⟨by simp [hr], ?_⟩
         intro hwp hwc
         have ha_eq := hra2 hwp hwc
         have hstr : (absUUri p).authorityName = (absUUri c).authorityName :=
@@ -1337,7 +1336,7 @@ theorem UUri.matches_spec (p c : UpCoreStatusHex.uri.UUri) :
       have hra_f : ra = false := by rw [hra1, hbeq]
       subst hra_f
       simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
-      refine ⟨by simp [beq_false_of_ne hnw, hbeq], ?_⟩
+      refine ⟨by simp [beq_false_of_ne hnw], ?_⟩
       intro hwp hwc
       have ha_eq := hra2 hwp hwc
       have hane : (absUUri p).authorityName ≠ (absUUri c).authorityName := by

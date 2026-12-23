@@ -13,7 +13,6 @@ Universal lemmas over ALL `s : String` (ASCII and non-ASCII) connecting:
 
 namespace UpCoreUri
 
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -63,24 +62,24 @@ theorem utf8Len_eq_utf8ByteSize (s : String) : utf8Len s.toList = s.utf8ByteSize
         by_cases h1 : c.val.toNat ≤ 127
         · have hc1 : c.val ≤ 127 := h1
           have ht1 : c.toNat ≤ 127 := h1
-          simp [h1, ht1, hc1]
+          simp [ht1, hc1]
         · have hc1 : ¬ c.val ≤ 127 := h1
           have ht1 : ¬ c.toNat ≤ 127 := h1
-          simp only [h1, ht1, hc1, ↓reduceIte]
+          simp only [h1, ↓reduceIte]
           by_cases h2 : c.val.toNat ≤ 2047
           · have hc2 : c.val ≤ 2047 := h2
             have ht2 : c.toNat ≤ 2047 := h2
-            simp [h1, ht1, hc1, h2, ht2, hc2]
+            simp [hc1, ht2, hc2]
           · have hc2 : ¬ c.val ≤ 2047 := h2
             have ht2 : ¬ c.toNat ≤ 2047 := h2
-            simp only [h1, ht1, hc1, h2, ht2, hc2, ↓reduceIte]
+            simp only [h2, ↓reduceIte]
             by_cases h3 : c.val.toNat ≤ 65535
             · have hc3 : c.val ≤ 65535 := h3
               have ht3 : c.toNat ≤ 65535 := h3
-              simp [h1, ht1, hc1, h2, ht2, hc2, h3, ht3, hc3]
+              simp [hc1, hc2, ht3, hc3]
             · have hc3 : ¬ c.val ≤ 65535 := h3
               have ht3 : ¬ c.toNat ≤ 65535 := h3
-              simp [h1, ht1, hc1, h2, ht2, hc2, h3, ht3, hc3]
+              simp [hc1, hc2, ht3, hc3]
       simp only [List.utf8Encode, List.flatMap_cons, list_toByteArray_eq, toByteArray_size,
         List.length_append, hch, utf8Len_cons]
       have ih' : (cs.flatMap String.utf8EncodeChar).length = utf8Len cs := by
@@ -432,9 +431,9 @@ private theorem list_takeWhile_of_split {α} (p : α → Bool) (a b : List α)
     cases b with
     | nil => rfl
     | cons x xs =>
-      simp [List.takeWhile, hb x rfl]
+      simp [hb x rfl]
   | cons y ys ih =>
-    simp [List.takeWhile, ha y List.mem_cons_self, ih (fun x hx => ha x (List.mem_cons_of_mem y hx))]
+    simp [ha y List.mem_cons_self, ih (fun x hx => ha x (List.mem_cons_of_mem y hx))]
 
 theorem string_takeWhile_toList (s : String) (p : Char → Bool) :
     (s.takeWhile p).copy.toList = s.toList.takeWhile p := by
@@ -917,7 +916,7 @@ theorem groups_ascii (s : String) (allowV4 : Bool) (n : Nat)
             exact Option.some.inj hparts
           rw [← hl]
           exact (List.dropLast_append_getLast hne).symm
-        simp only [hmap_last, Option.bind_some, hdrop, List.all_map, Function.comp_def] at h
+        simp only [hmap_last, hdrop, List.all_map, Function.comp_def] at h
         cases hg : parts.dropLast.all (fun x => UPProtocol.Basics.UUri.h16 (String.ofList x))
         · rw [hg] at h; cases h
         · rw [hsplit] at hpmem
@@ -926,10 +925,10 @@ theorem groups_ascii (s : String) (allowV4 : Bool) (n : Nat)
             exact h16_ascii (String.ofList part) hh c (by simpa using hcpart)
           · have heq := List.mem_singleton.mp hlst
             subst heq
-            simp only [hg, guard, ↓reduceIte, pure, Option.pure_def, Bind.bind, Option.bind_some] at h
+            simp only [hg, guard, ↓reduceIte, pure, Bind.bind, Option.bind_some] at h
             by_cases hh : UPProtocol.Basics.UUri.h16 (String.ofList part) = true
             · exact h16_ascii (String.ofList part) hh c (by simpa using hcpart)
-            · simp only [hh, ↓reduceIte] at h
+            · simp only [hh] at h
               cases hv4 : (allowV4 && UPProtocol.Basics.UUri.ipv4Tail (String.ofList part))
               · rw [hv4] at h; cases h
               · simp only [Bool.and_eq_true] at hv4
@@ -969,7 +968,7 @@ private theorem mem_takeWhile_true {α} (p : α → Bool) (l : List α) (x : α)
     unfold List.takeWhile at h
     cases hy : p y
     · simp [hy] at h
-    · simp only [hy, ↓reduceIte, List.mem_cons] at h
+    · simp only [hy, List.mem_cons] at h
       rcases h with rfl | h'
       · exact hy
       · exact ih h'
@@ -1071,7 +1070,7 @@ private theorem bracket_split (s : String) (h1 : s.startsWith "[" = true) (h2 : 
         rw [heq_list, hgl2] at hgl1
         exact Option.some.inj hgl1
       refine Or.inr ⟨midRev.reverse, by simp [hfirst, hrest, hlast], ?_⟩
-      rw [hin, hl, List.drop_succ_cons, List.drop_zero, hrest]; simp [List.take_left]
+      rw [hin, hl, List.drop_succ_cons, List.drop_zero, hrest]; simp
 
 theorem hostOnly_ascii (s : String) (h : UPProtocol.Basics.UUri.hostOnly s = true) :
     ∀ c ∈ s.toList, c.toNat < 128 := by
@@ -1088,7 +1087,7 @@ theorem hostOnly_ascii (s : String) (h : UPProtocol.Basics.UUri.hostOnly s = tru
         · exact ipvFutureSpec_ascii _ hf
       intro c hc
       rw [hmid_s] at hc
-      simp only [List.mem_cons, List.mem_append, List.mem_singleton, List.not_mem_nil, or_false] at hc
+      simp only [List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at hc
       rcases hc with rfl | hcm | rfl
       · decide
       · exact hinside_ascii c hcm
@@ -1118,7 +1117,7 @@ theorem hostOnly_no_slash (s : String) (h : UPProtocol.Basics.UUri.hostOnly s = 
     · have hslash_in : '/' ∈ ((s.drop 1).dropEnd 1).toString.toList := by
         rw [hmid_in]
         rw [hmid_s] at hmem
-        simp only [List.mem_cons, List.mem_append, List.mem_singleton, List.not_mem_nil, or_false] at hmem
+        simp only [List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at hmem
         rcases hmem with h1 | h2 | h3
         · cases h1
         · exact h2
@@ -1154,7 +1153,7 @@ theorem hostOnly_no_slash (s : String) (h : UPProtocol.Basics.UUri.hostOnly s = 
                 have hl : parts.getLast hne = last := by
                   rw [List.getLast?_eq_getLast_of_ne_nil hne] at hparts; exact Option.some.inj hparts
                 rw [← hl]; exact (List.dropLast_append_getLast hne).symm
-              simp only [hmap_last, Option.bind_some, hdrop, List.all_map, Function.comp_def] at hg
+              simp only [hmap_last, hdrop, List.all_map, Function.comp_def] at hg
               cases hdl : parts.dropLast.all (fun x => UPProtocol.Basics.UUri.h16 (String.ofList x))
               · rw [hdl] at hg; cases hg
               · rw [hsplit] at hsmem
@@ -1164,12 +1163,12 @@ theorem hostOnly_no_slash (s : String) (h : UPProtocol.Basics.UUri.hostOnly s = 
                   simp only [Bool.and_eq_true, List.all_eq_true, String.toList_ofList] at hh
                   have := hh.2 '/' hcseg; revert this; decide
                 · have heq := List.mem_singleton.mp h2; subst heq
-                  simp only [hdl, guard, ↓reduceIte, pure, Option.pure_def, Bind.bind, Option.bind_some] at hg
+                  simp only [hdl, guard, ↓reduceIte, pure, Bind.bind, Option.bind_some] at hg
                   by_cases hh : UPProtocol.Basics.UUri.h16 (String.ofList seg) = true
                   · unfold UPProtocol.Basics.UUri.h16 at hh
                     simp only [Bool.and_eq_true, List.all_eq_true, String.toList_ofList] at hh
                     have := hh.2 '/' hcseg; revert this; decide
-                  · simp only [hh, ↓reduceIte] at hg
+                  · simp only [hh] at hg
                     cases hv4 : (av4 && UPProtocol.Basics.UUri.ipv4Tail (String.ofList seg))
                     · rw [hv4] at hg; cases hg
                     · simp only [Bool.and_eq_true] at hv4

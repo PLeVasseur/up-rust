@@ -6,6 +6,9 @@
 use core::hint::black_box;
 use core::str::FromStr;
 use up_core::hex;
+use up_core::{EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, TopicAddress};
+use up_core::{SendDecision, SendOutcomes, SendRefusal, TokenBuf, TraceParent, TraceRules};
+use up_core::{UAttributes, UAttributesError, UAttributesRef, UMessage, UMessageType, UPriority};
 use up_core::{RefusalCode, UCode, UStatus, UStatusCode};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
@@ -259,6 +262,178 @@ pub fn audit_uri_str(text: &str, host: &str) -> u32 {
     address ^ name << 16
 }
 
+/// The default 2048-byte token and 128-byte traceparent capacities. Only borrowed operations are
+/// probed at this size: one such header is 2.5 KiB, and `from_ref` needs that twice, which is more
+/// than the 4096-byte budget. `Small` covers the operations that make a header.
+type Header = UAttributes;
+type Small = UAttributes<512, 128>;
+
+fn rules(strict: bool) -> TraceRules {
+    if strict { TraceRules::NonEmptyExtension } else { TraceRules::KnownPrefix }
+}
+
+#[no_mangle]
+pub fn audit_kinds(raw: i32, wide: u32) -> u32 {
+    let mut acc = 0u32;
+    match black_box(UMessageType::from_i32(black_box(raw))) {
+        Ok(Some(k)) => {
+            acc ^= black_box(k.to_i32()) as u32 ^ black_box(black_box(k).as_cloud_event_str()).len() as u32;
+            acc ^= u32::from(black_box(k) == black_box(k).clone());
+        }
+        Ok(None) => acc ^= 1,
+        Err(e) => acc ^= u32::from(matches!(black_box(e).clone(), UAttributesError::UnknownMessageType)),
+    }
+    if let Ok(choice) = UPriority::from_i32(black_box(raw)) {
+        let p = UPriority::originate(choice);
+        acc ^= p.to_i32() as u32 ^ u32::from(p.rank()) ^ u32::from(p.is_rpc_eligible());
+        acc ^= u32::from(p == black_box(p).clone()) ^ u32::from(p < black_box(UPriority::CS3)) ^ (p.cmp(&UPriority::CS5) as i8 as u8) as u32;
+    }
+    acc ^= UPriority::effective_i32(black_box(raw)) as u32;
+    if let Ok(e) = EncodingId::from_u32(black_box(wide)) {
+        acc ^= e.to_u32() ^ u32::from(e == EncodingId::from(black_box(7)));
+        acc ^= u32::from(matches!(e.class(), EncodingClass::Reserved)) ^ u32::from(e == EncodingId::CONTRACT);
+    }
+    acc
+}
+
+#[no_mangle]
+pub fn audit_validate(view: &UAttributesRef<'_>, strict: bool, has_payload: bool) -> u32 {
+    let rules = black_box(rules(strict));
+    let mut acc = u32::from(view.is_valid(has_payload)) ^ u32::from(view.is_valid_with(rules, has_payload)) << 1;
+    acc ^= u32::from(view.validate(has_payload).is_ok()) << 2 ^ u32::from(view.validate_with(rules, has_payload).is_ok()) << 3;
+    acc ^= u32::from(view == &black_box(view).clone()) << 4;
+    acc ^ u32::from(view.traceparent.is_some_and(|t| rules.accepts(t) == rules.accepts_optional(t))) << 5
+}
+
+#[no_mangle]
+pub fn audit_owned(view: &UAttributesRef<'_>, other: &UAttributesRef<'_>, has_payload: bool) -> u32 {
+    // Borrow the result in place: moving the header out of it would need its size again.
+    match &Small::from_ref(black_box(view)) {
+        Ok(owned) => audit_getters(owned, has_payload) ^ audit_same(owned, other),
+        Err(_) => 1,
+    }
+}
+
+#[inline(never)]
+fn audit_getters<const T: usize, const P: usize>(owned: &UAttributes<T, P>, has_payload: bool) -> u32 {
+    let mut acc = owned.kind().map_or(0, UMessageType::to_i32) as u32 ^ owned.priority() as u32 ^ owned.ttl();
+    acc ^= owned.id().map_or(3, |i| i.lsb() as u32) ^ owned.request_id().map_or(5, |i| i.lsb() as u32);
+    acc ^= owned.source().map_or(7, UUri::uentity_id) ^ owned.sink().map_or(9, UUri::uentity_id);
+    acc ^= owned.permission_level().unwrap_or(11) ^ owned.commstatus().map_or(13, |c| c.raw_code() as u32);
+    acc ^= owned.token().map_or(17, <[u8]>::len) as u32 ^ owned.traceparent().map_or(19, <[u8]>::len) as u32;
+    acc ^= owned.encoding().map_or(23, EncodingId::to_u32);
+    acc ^= u32::from(owned.is_valid(has_payload)) ^ u32::from(owned.validate(has_payload).is_ok()) << 1;
+    acc ^= u32::from(owned.is_valid_with(TraceRules::NonEmptyExtension, has_payload)) << 2;
+    acc ^ u32::from(owned.validate_with(TraceRules::NonEmptyExtension, has_payload).is_ok()) << 3
+}
+
+#[inline(never)]
+fn audit_same<const T: usize, const P: usize>(owned: &UAttributes<T, P>, other: &UAttributesRef<'_>) -> u32 {
+    u32::from(owned.as_attributes_ref() == *other)
+}
+
+#[no_mangle]
+pub fn audit_small(view: &UAttributesRef<'_>) -> u32 {
+    let Ok(owned) = UAttributes::<256, 128>::from_ref(view) else { return 1 };
+    let Ok(fresh) = UAttributes::<256, 128>::from_ref(view) else { return 2 };
+    u32::from(owned.as_attributes_ref() == *view)
+        ^ (u32::from(fresh.as_attributes_ref() == *view) << 1)
+        ^ (u32::from(owned == fresh) << 2)
+}
+#[no_mangle]
+pub fn audit_text(text: &[u8]) -> u32 {
+    let mut acc = 0u32;
+    if let Ok(t) = TokenBuf::<256>::from_bytes(black_box(text)) {
+        acc ^= t.len() as u32 ^ u32::from(t.is_empty()) ^ t.capacity() as u32 ^ t.as_bytes().len() as u32;
+        if let Ok(fresh) = TokenBuf::<256>::from_bytes(black_box(text)) {
+            acc ^= u32::from(t == fresh);
+        }
+    }
+    if let Ok(t) = TraceParent::<128>::from_bytes(black_box(text)) {
+        acc ^= t.len() as u32 ^ u32::from(t.is_empty()) ^ t.capacity() as u32 ^ t.as_bytes().len() as u32;
+        if let Ok(fresh) = TraceParent::<128>::from_bytes(black_box(text)) {
+            acc ^= u32::from(fresh == t);
+        }
+        acc ^= u32::from(t.is_valid(TraceRules::KnownPrefix));
+        let result = black_box(t.validate(TraceRules::NonEmptyExtension));
+        acc ^= u32::from(result.is_ok()) << 1;
+        acc ^= u32::from(result == Err(up_core::TraceParentError::EmptyExtension)) << 2;
+    }
+    acc
+}
+
+#[no_mangle]
+pub fn audit_constructors(id: &UUID, a: &UUri, b: &UUri, ttl: u32) -> u32 {
+    let refused = |e: EndpointError| match e {
+        EndpointError::Malformed(e) => u32::from(e.code()),
+        _ => 40,
+    };
+    let mut acc = 0u32;
+    let topic = TopicAddress::new(a);
+    let method = MethodAddress::new(a);
+    let reply = ReplyAddress::new(b);
+    acc ^= topic.map_or_else(refused, |x| x.uri().uentity_id());
+    acc ^= method.map_or_else(refused, |x| x.uri().uentity_id());
+    acc ^= reply.map_or_else(refused, |x| x.uri().uentity_id());
+    if let Ok(t) = topic {
+        acc ^= u32::from(UAttributesRef::publish(*id, t).is_ok());
+        if let Ok(r) = reply {
+            acc ^= u32::from(UAttributesRef::notification(*id, t, r).is_ok()) << 1;
+        }
+    }
+    if let (Ok(m), Ok(r)) = (method, reply) {
+        if let Ok(request) = UAttributesRef::request(*id, r, m, black_box(ttl)) {
+            acc ^= UAttributesRef::response(*id, &request).map_or(2, |x| x.ttl);
+        }
+    }
+    acc
+}
+
+#[no_mangle]
+pub fn audit_send(message: &UMessage<'_>, raw: i32, cause: u64, inside: bool) -> u32 {
+    let refusal = UCode::from_i32(black_box(raw)).and_then(RefusalCode::from_code).map(|code| SendRefusal { code, cause });
+    let mut acc = u32::from(message.can_send()) ^ u32::from(message.can_send_with(TraceRules::NonEmptyExtension)) << 1;
+    acc ^= u32::from(message.validate().is_ok()) << 2 ^ u32::from(message.validate_with(TraceRules::NonEmptyExtension).is_ok()) << 3;
+    acc ^= u32::from(*message == black_box(message).clone()) << 4;
+    for outcomes in [
+        SendOutcomes::accepted(),
+        SendOutcomes { earlier: refusal, is_in_domain: inside, failure: None },
+        SendOutcomes { earlier: None, is_in_domain: inside, failure: refusal },
+    ] {
+        acc ^= SendDecision::decide(message, black_box(outcomes)).code().to_i32() as u32;
+        acc ^= SendDecision::decide_with(TraceRules::NonEmptyExtension, message, outcomes).code().to_i32() as u32;
+    }
+    acc
+}
+
+#[inline(never)]
+fn audit_attributes(id: UUID, trace: &[u8], token: &[u8]) {
+    let any = UUri::any();
+    let method = UUri::parse(black_box(b"//vcu/AA/1/1/7")).unwrap_or(any.clone());
+    let reply = UUri::parse(black_box(b"/BB/1/1/0")).unwrap_or(any.clone());
+    let view = UAttributesRef {
+        kind: Some(UMessageType::Request),
+        id: Some(id),
+        source: Some(&reply),
+        sink: Some(&method),
+        priority: 5,
+        ttl: 9,
+        token: Some(token),
+        traceparent: Some(trace),
+        encoding: Some(EncodingId(1)),
+        ..UAttributesRef::empty()
+    };
+    black_box(audit_validate(black_box(&view), black_box(true), black_box(true)));
+    black_box(audit_owned(black_box(&view), black_box(&view), black_box(true)));
+    black_box(audit_constructors(black_box(&id), &method, &reply, black_box(9)));
+    black_box(audit_small(black_box(&view)));
+    if let Some(header) = black_box(None::<&Header>) {
+        black_box(audit_getters(header, black_box(true)) ^ audit_same(header, &view) ^ u32::from(header == black_box(header)));
+    }
+    let message = UMessage { attributes: Some(view), payload: Some(token) };
+    black_box(audit_send(black_box(&message), black_box(14), black_box(3), black_box(true)));
+}
+
 /// Entry driven by the harness runtime; black_box keeps every probe live.
 pub fn uvh_audit_entry() {
     let mut out = [0u8; 16];
@@ -280,4 +455,11 @@ pub fn uvh_audit_entry() {
     black_box(audit_authority(black_box(&[0xff]), black_box(1), black_box(0), black_box(1), black_box(0)));
     black_box(audit_uri_str(black_box("up:/AA/1/1/0"), black_box("vcu.my_vin")));
     black_box(audit_authority(black_box(b"[2001:db8::7]"), black_box(0xAA), black_box(1), black_box(2), black_box(0x8001)));
+    black_box(audit_kinds(black_box(5), black_box(0xF000)));
+    black_box(audit_text(black_box(b"bearer")));
+    audit_attributes(
+        UUID::from_words(black_box(words[0]), black_box(words[1])),
+        black_box(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        black_box(b"bearer"),
+    );
 }

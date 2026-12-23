@@ -20,7 +20,6 @@ open UPProtocol.Basics
 
 namespace UpCoreUuid
 open UpCoreStatusHex
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -73,18 +72,18 @@ theorem new_spec (a : U64) (b : U16) (c : U64) :
       split
       · have h : a.val < 2 ^ 48 ∧ b.val < 4096 ∧ c.val < 2 ^ 62 := ⟨by scalar_tac, by scalar_tac,
           by scalar_tac⟩
-        simp only [WP.spec_ok, okV7, okWf_ok, okWf_err, h, and_self, ↓reduceIte, absV7, V7wf]
+        simp only [WP.spec_ok, okV7, okWf_ok, h, and_self, ↓reduceIte, absV7, V7wf]
       · have h : ¬ (a.val < 2 ^ 48 ∧ b.val < 4096 ∧ c.val < 2 ^ 62) := by
           intro h; have : c < m3 := by scalar_tac
           contradiction
-        simp only [h, ↓reduceIte, WP.spec_ok, okV7, okWf_ok, okWf_err, and_true]
+        simp only [h, ↓reduceIte, WP.spec_ok, okV7, okWf_err, and_true]
     · have h : ¬ (a.val < 2 ^ 48 ∧ b.val < 4096 ∧ c.val < 2 ^ 62) := by
         intro h; rename_i hb; apply hb; scalar_tac
-      simp only [h, ↓reduceIte, WP.spec_ok, okV7, okWf_ok, okWf_err, and_true]
+      simp only [h, ↓reduceIte, WP.spec_ok, okV7, okWf_err, and_true]
   · have h : ¬ (a.val < 2 ^ 48 ∧ b.val < 4096 ∧ c.val < 2 ^ 62) := by
       intro h; have : a < m1 := by scalar_tac
       contradiction
-    simp only [h, ↓reduceIte, WP.spec_ok, okV7, okWf_ok, okWf_err, and_true]
+    simp only [h, ↓reduceIte, WP.spec_ok, okV7, okWf_err, and_true]
 
 theorem unix_ms_spec (x : uuid.issuer.UuidV7State) (h : V7wf x) :
     uuid.issuer.UuidV7State.impl.unix_ms x ⦃ r => r.val = (absV7 x).unixMs.val ⦄ := by
@@ -150,13 +149,13 @@ theorem next_spec (x : uuid.issuer.UuidV7State) (h : V7wf x) (now entropy : U64)
   · have hc : ¬ (now.val < 2 ^ 48 ∧ entropy.val < 2 ^ 62) := by
       intro ⟨hn, _⟩; have : now < m1 := by scalar_tac
       scalar_tac
-    simp only [hc, ↓reduceIte, WP.spec_ok, okV7, okWf_ok, okWf_err, and_true]
+    simp only [hc, ↓reduceIte, WP.spec_ok, okV7, okWf_err, and_true]
   · step with entropy_limit_spec as ⟨m2, hm2⟩
     split
     · have hc : ¬ (now.val < 2 ^ 48 ∧ entropy.val < 2 ^ 62) := by
         intro ⟨_, he⟩; have : entropy < m2 := by scalar_tac
         scalar_tac
-      simp only [hc, ↓reduceIte, WP.spec_ok, okV7, okWf_ok, okWf_err, and_true]
+      simp only [hc, ↓reduceIte, WP.spec_ok, okV7, okWf_err, and_true]
     · have hn : now.val < 2 ^ 48 := by scalar_tac
       have he : entropy.val < 2 ^ 62 := by scalar_tac
       have hnow : (Fin.ofNat (2 ^ 48) now.val).val = now.val := by
@@ -170,9 +169,9 @@ theorem next_spec (x : uuid.issuer.UuidV7State) (h : V7wf x) (now entropy : U64)
       · rename_i hlt
         have hlt' : (absV7 x).unixMs < Fin.ofNat (2 ^ 48) now.val := by
           rw [Fin.lt_def, hxm, hnow]; scalar_tac
-        simp only [hlt', ↓reduceIte, WP.spec_ok, okV7, okWf_ok, okWf_err, V7wf]
+        simp only [hlt', ↓reduceIte, WP.spec_ok, okV7, okWf_ok, V7wf]
         refine ⟨?_, hn, by simp, he⟩
-        simp only [absV7, V7.mk.injEq, true_and, and_true]
+        simp only [absV7]
         rfl
       · rename_i hlt
         have hlt' : ¬ (absV7 x).unixMs < Fin.ofNat (2 ^ 48) now.val := by
@@ -184,7 +183,7 @@ theorem next_spec (x : uuid.issuer.UuidV7State) (h : V7wf x) (now entropy : U64)
               (absV7 x).randA.val + 1 < 4096) := by
             intro ⟨h, _⟩; simp only [bne_iff_ne, ne_eq] at hne; apply hne
             have := congrArg Fin.val h; rw [hxm, hnow] at this; scalar_tac
-          simp only [hcond, ↓reduceDIte, WP.spec_ok, okV7, okWf_ok, okWf_err, and_true]
+          simp only [hcond, ↓reduceDIte, WP.spec_ok, okV7, okWf_err, and_true]
         · rename_i heq
           have heq' : now.val = x.unix_time_ms.val := by
             simp only [bne_iff_ne, ne_eq, not_not] at heq; rw [heq]
@@ -193,7 +192,7 @@ theorem next_spec (x : uuid.issuer.UuidV7State) (h : V7wf x) (now entropy : U64)
             have hcond : Fin.ofNat (2 ^ 48) now.val = (absV7 x).unixMs ∧
                 (absV7 x).randA.val + 1 < 4096 := by
               refine ⟨Fin.ext (by rw [hxm, hnow]; exact heq'), by rw [hxa]; scalar_tac⟩
-            simp only [hcond, and_self, ↓reduceDIte, lift, bind_ok, WP.spec_ok, okV7, okWf_ok, okWf_err, V7wf]
+            simp only [hcond, and_self, ↓reduceDIte, lift, bind_ok, WP.spec_ok, okV7, okWf_ok, V7wf]
             have hw : (core.num.U16.wrapping_add x.sequence 1#u16).val = x.sequence.val + 1 := by
               rw [core.num.U16.wrapping_add_val_eq, UScalar.size_UScalarTyU16, u16_size]
               apply Nat.mod_eq_of_lt; simp; scalar_tac
@@ -208,7 +207,7 @@ theorem next_spec (x : uuid.issuer.UuidV7State) (h : V7wf x) (now entropy : U64)
             have hcond : ¬ (Fin.ofNat (2 ^ 48) now.val = (absV7 x).unixMs ∧
                 (absV7 x).randA.val + 1 < 4096) := by
               intro ⟨_, h⟩; rw [hxa] at h; scalar_tac
-            simp only [hcond, ↓reduceDIte, WP.spec_ok, okV7, okWf_ok, okWf_err, and_true]
+            simp only [hcond, ↓reduceDIte, WP.spec_ok, okV7, okWf_err, and_true]
 
 /-! ## The issuer -/
 
@@ -375,18 +374,18 @@ theorem new_error_spec (a : U64) (b : U16) (c : U64) :
       split
       · have h : a.val < 2 ^ 48 ∧ b.val < 4096 ∧ c.val < 2 ^ 62 := ⟨by scalar_tac, by scalar_tac,
           by scalar_tac⟩
-        simp only [h, ↓reduceIte, WP.spec_ok, errValue_ok, and_self, not_false_eq_true, not_true_eq_false]
+        simp only [h, ↓reduceIte, WP.spec_ok, errValue_ok, and_self]
       · have h : ¬ (a.val < 2 ^ 48 ∧ b.val < 4096 ∧ c.val < 2 ^ 62) := by
           intro h; have : c < m3 := by scalar_tac
           contradiction
-        simp only [h, ↓reduceIte, WP.spec_ok, errValue_err, and_self, not_false_eq_true, not_true_eq_false]
+        simp only [h, ↓reduceIte, WP.spec_ok, errValue_err]
     · have h : ¬ (a.val < 2 ^ 48 ∧ b.val < 4096 ∧ c.val < 2 ^ 62) := by
         intro h; rename_i hb; apply hb; scalar_tac
-      simp only [h, ↓reduceIte, WP.spec_ok, errValue_err, and_self, not_false_eq_true, not_true_eq_false]
+      simp only [h, ↓reduceIte, WP.spec_ok, errValue_err]
   · have h : ¬ (a.val < 2 ^ 48 ∧ b.val < 4096 ∧ c.val < 2 ^ 62) := by
       intro h; have : a < m1 := by scalar_tac
       contradiction
-    simp only [h, ↓reduceIte, WP.spec_ok, errValue_err, and_self, not_false_eq_true, not_true_eq_false]
+    simp only [h, ↓reduceIte, WP.spec_ok, errValue_err]
 
 /-- The exact refusal of one issuer step: an out-of-range sample, then a clock rollback, then an
 exhausted counter. -/
@@ -412,20 +411,20 @@ theorem next_error_spec (x : uuid.issuer.UuidV7State) (h : V7wf x) (now entropy 
   · have hc : ¬ (now.val < 2 ^ 48 ∧ entropy.val < 2 ^ 62) := by
       intro ⟨hn, _⟩; have : now < m1 := by scalar_tac
       scalar_tac
-    simp only [hc, ↓reduceIte, WP.spec_ok, errValue_err, and_self, not_false_eq_true, not_true_eq_false]
+    simp only [hc, ↓reduceIte, WP.spec_ok, errValue_err, not_false_eq_true]
   · step with entropy_limit_spec as ⟨m2, hm2⟩
     split
     · have hc : ¬ (now.val < 2 ^ 48 ∧ entropy.val < 2 ^ 62) := by
         intro ⟨_, he⟩; have : entropy < m2 := by scalar_tac
         scalar_tac
-      simp only [hc, ↓reduceIte, WP.spec_ok, errValue_err, and_self, not_false_eq_true, not_true_eq_false]
+      simp only [hc, ↓reduceIte, WP.spec_ok, errValue_err, not_false_eq_true]
     · have hn : now.val < 2 ^ 48 := by scalar_tac
       have he : entropy.val < 2 ^ 62 := by scalar_tac
       simp only [hn, he, and_self, not_true_eq_false, ↓reduceIte]
       split
       · rename_i hlt
         have : x.unix_time_ms.val < now.val := by scalar_tac
-        simp only [this, ↓reduceIte, WP.spec_ok, errValue_ok, and_self, not_false_eq_true, not_true_eq_false]
+        simp only [this, ↓reduceIte, WP.spec_ok, errValue_ok]
       · rename_i hlt
         have : ¬ x.unix_time_ms.val < now.val := by scalar_tac
         simp only [this, ↓reduceIte]
@@ -433,16 +432,16 @@ theorem next_error_spec (x : uuid.issuer.UuidV7State) (h : V7wf x) (now entropy 
         · rename_i hne
           have : now.val ≠ x.unix_time_ms.val := by
             simp only [bne_iff_ne, ne_eq] at hne; intro e; exact hne (UScalar.eq_of_val_eq e)
-          simp only [this, ne_eq, not_false_eq_true, ↓reduceIte, WP.spec_ok, errValue_err, and_self, not_false_eq_true, not_true_eq_false]
+          simp only [this, ne_eq, not_false_eq_true, ↓reduceIte, WP.spec_ok, errValue_err, not_false_eq_true]
         · rename_i heq
           have : now.val = x.unix_time_ms.val := by
             simp only [bne_iff_ne, ne_eq, not_not] at heq; rw [heq]
           simp only [this, ne_eq, not_true_eq_false, ↓reduceIte]
           split
           · have : x.sequence.val + 1 < 4096 := by scalar_tac
-            simp only [this, ↓reduceIte, lift, bind_ok, WP.spec_ok, errValue_ok, and_self, not_false_eq_true, not_true_eq_false]
+            simp only [this, ↓reduceIte, lift, bind_ok, WP.spec_ok, errValue_ok]
           · have : ¬ x.sequence.val + 1 < 4096 := by scalar_tac
-            simp only [this, ↓reduceIte, WP.spec_ok, errValue_err, and_self, not_false_eq_true, not_true_eq_false]
+            simp only [this, ↓reduceIte, WP.spec_ok, errValue_err]
 
 
 /-- The exact refusal of `issue`: a stale revision, an exhausted revision counter, an
@@ -557,11 +556,11 @@ theorem v7_state_eq_spec (a b : uuid.issuer.UuidV7State) :
       exact ⟨by simp, fun wa wb => by rw [key wa wb]; simp⟩
     · rename_i h2
       simp only [WP.spec_ok, Bool.false_eq_true, false_iff, uuid.issuer.UuidV7State.mk.injEq, h2,
-        false_and, and_false, not_false_eq_true, true_and]
+        false_and, and_false, true_and]
       intro wa wb; rw [key wa wb]; simp [h2]
   · rename_i h1
     simp only [WP.spec_ok, Bool.false_eq_true, false_iff, uuid.issuer.UuidV7State.mk.injEq, h1,
-      false_and, not_false_eq_true, true_and]
+      false_and, true_and]
     intro wa wb; rw [key wa wb]; simp [h1]
 
 /-! ## Headline statements: success value, field widths and the exact refusal together -/

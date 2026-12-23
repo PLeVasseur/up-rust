@@ -1,0 +1,5 @@
+--- a/src/attributes/text.rs
++++ b/src/attributes/text.rs
+@@ -68 +68 @@
+-        match self.bytes.as_slice().get(..self.length) {
++        match self.bytes.as_slice().get(..self.length.saturating_sub(1)) {

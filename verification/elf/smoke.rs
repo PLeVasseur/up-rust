@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! QEMU smoke for up-core C4, C5 and C6: the crate's tests/hex.rs, tests/status.rs, tests/uuid.rs
-//! and tests/uri.rs assertions, ported to a no_std check callback (`check(name, ok)`). Executed
-//! only under emulation (QEMU_EMULATED_ONLY).
+//! QEMU smoke for up-core C4 to C7: the crate's tests/hex.rs, tests/status.rs, tests/uuid.rs,
+//! tests/uri.rs and tests/attributes.rs assertions, ported to a no_std check callback
+//! (`check(name, ok)`). Executed only under emulation (QEMU_EMULATED_ONLY).
 use up_core::hex::{
     decode_byte, decode_into, decode_nibble, decode_u16, decode_u32, encode_byte_lower,
     encode_byte_upper, encode_lower_into, encode_nibble_lower, encode_nibble_upper,
     encode_u16_short_upper,
 };
 use up_core::{HexError, RefusalCode, UCode, UStatus, UStatusCode};
+use up_core::attributes::UAttributesValidationError as Reason;
+use up_core::{EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, TopicAddress};
+use up_core::{SendDecision, SendOutcomes, SendRefusal, TokenBuf, TraceParent, TraceRules};
+use up_core::{UAttributes, UAttributesError, UAttributesRef, UMessage, UMessageType, UPriority};
 use up_core::uri::{MAX_AUTHORITY_LEN, MAX_URI_TEXT_LEN};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
@@ -128,6 +132,7 @@ pub fn uvh_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     check("details", base.details() == same);
     uuid_smoke(check);
     uri_smoke(check);
+    attributes_smoke(check);
 }
 
 /// `uuid_string_serialization.feature` scenario 2 rows: well-formed text, not a uProtocol UUID.
@@ -546,4 +551,143 @@ fn uri_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     check("checked pattern first", bad_authority.checked_match(&zero) == Err(UUriError::InvalidAuthority));
     check("checked candidate", zero.checked_match(&bad_authority) == Err(UUriError::ZeroInstanceId));
     check("checked authority first", any.checked_match(&both) == Err(UUriError::InvalidAuthority));
+}
+
+const TRACE: &[u8; 55] = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+fn attributes_smoke(check: &mut dyn FnMut(&'static str, bool)) {
+    let any = UUri::any();
+    let address = |resource: u16| {
+        UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0xA, 1), 1, resource)
+    };
+    let (reply, method, topic) = (address(0), address(7), address(0x8001));
+    let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
+    // message_types_and_priorities, encodings
+    for raw in -2..10 {
+        let kind = UMessageType::from_i32(raw);
+        check("kind range", kind.is_ok() == (0..=4).contains(&raw));
+        if let Ok(Some(kind)) = kind {
+            check("kind round trip", kind.to_i32() == raw);
+            check("kind name", kind.as_cloud_event_str().ends_with(".v1") && kind.as_cloud_event_str().len() == 9);
+        }
+        let class = UPriority::from_i32(raw);
+        check("priority range", class.is_ok() == (0..=7).contains(&raw));
+        if let Ok(Some(class)) = class {
+            check("priority round trip", class.to_i32() == raw && i32::from(class.rank()) == raw);
+            check("priority rpc", class.is_rpc_eligible() == (raw >= 5) && (class >= UPriority::CS4) == (raw >= 5));
+            check("originate", UPriority::originate(Some(class)) == class);
+        }
+        check("effective", UPriority::effective_i32(raw) == if raw == 0 { 2 } else { raw });
+    }
+    check("originate default", UPriority::originate(None) == UPriority::CS4);
+    for (number, class) in [(0, EncodingClass::Contract), (1, EncodingClass::Registry), (0xDFFF, EncodingClass::Registry),
+        (0xE000, EncodingClass::Reserved), (0xEFFF, EncodingClass::Reserved), (0xF000, EncodingClass::PrivateUse),
+        (0xFFFE, EncodingClass::PrivateUse), (0xFFFF, EncodingClass::Reserved)] {
+        check("encoding class", EncodingId::from_u32(number).is_ok_and(|e| e.class() == class && e.to_u32() == number));
+    }
+    check("encoding too wide", EncodingId::from_u32(0x1_0000) == Err(UAttributesError::EncodingTooWide));
+    // addresses_are_checked_for_their_role
+    for resource in [0u16, 1, 0x7FFF, 0x8000, 0xFFFE, 0xFFFF] {
+        let endpoint = address(resource);
+        check("topic role", TopicAddress::new(&endpoint).is_ok() == (0x8000..=0xFFFE).contains(&resource));
+        check("method role", MethodAddress::new(&endpoint).is_ok() == (1..=0x7FFF).contains(&resource));
+        check("reply role", ReplyAddress::new(&endpoint).is_ok() == (resource == 0));
+    }
+    check("wildcard role", TopicAddress::new(&any).err() == Some(EndpointError::Wildcard));
+    // constructors_build_valid_headers
+    let (Ok(from_topic), Ok(to_method), Ok(from_reply)) =
+        (TopicAddress::new(&topic), MethodAddress::new(&method), ReplyAddress::new(&reply))
+    else {
+        check("roles", false);
+        return;
+    };
+    check("role keeps address", from_topic.uri() == &topic && to_method.uri() == &method && from_reply.uri() == &reply);
+    check("publish", UAttributesRef::publish(id, from_topic).is_ok_and(|h| h.is_valid(false)));
+    check("notification", UAttributesRef::notification(id, from_topic, from_reply).is_ok_and(|h| h.is_valid(false)));
+    check("request ttl", UAttributesRef::request(id, from_reply, to_method, 0).err() == Some(Reason::MissingTtl));
+    let version_four = UUID::from_words(0x0190_0000_0000_4abc, 0x8000_0000_0000_0001);
+    check("publish id", UAttributesRef::publish(version_four, from_topic).err() == Some(Reason::InvalidId));
+    let Ok(mut request) = UAttributesRef::request(id, from_reply, to_method, 1000) else {
+        check("request", false);
+        return;
+    };
+    check("request sides", request.source == Some(&reply) && request.sink == Some(&method) && request.priority == 5);
+    request.token = Some(b"token");
+    request.traceparent = Some(TRACE);
+    request.encoding = Some(EncodingId(1));
+    check("request valid", request.validate(true) == Ok(()));
+    check("request encoding", request.validate(false) == Err(Reason::UnexpectedEncoding));
+    match UAttributesRef::response(id, &request) {
+        Ok(response) => {
+            check("response sides", response.source == Some(&method) && response.sink == Some(&reply));
+            check("response copies", response.request_id == Some(id) && response.ttl == 1000 && response.priority == 5);
+            check("response token", response.token.is_none() && response.is_valid(false));
+            check("response twice", UAttributesRef::response(id, &response).err() == Some(Reason::NotRequest));
+        }
+        Err(_) => check("response", false),
+    }
+    // validation_names_the_first_broken_rule
+    let swapped = UAttributesRef { source: Some(&method), sink: Some(&reply), ..request };
+    check("swapped", swapped.validate(true) == Err(Reason::InvalidSource(EndpointError::NotReply)));
+    let mut broken = request.clone();
+    broken.ttl = 0;
+    check("no ttl", broken.validate(true) == Err(Reason::MissingTtl));
+    broken.priority = 4;
+    check("low priority", broken.validate(true) == Err(Reason::PriorityBelowRpc));
+    broken.commstatus = Some(UStatusCode::from_raw(0));
+    check("commstatus", broken.validate(true) == Err(Reason::UnexpectedCommstatus));
+    broken.sink = None;
+    check("no sink", broken.validate(true) == Err(Reason::MissingSink) && !broken.is_valid(true));
+    // traceparent_rules
+    let rules = [TraceRules::KnownPrefix, TraceRules::NonEmptyExtension];
+    for (text, known, strict) in [(&TRACE[..], true, true), (&TRACE[..54], false, false), (b"", false, false),
+        (b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-", true, false),
+        (b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-x", true, true),
+        (b"ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", false, false),
+        (b"00-00000000000000000000000000000000-00f067aa0ba902b7-01", false, false)] {
+        check("trace known", rules[0].accepts(text) == known && rules[0].accepts_optional(text) == (known || text.is_empty()));
+        check("trace strict", rules[1].accepts(text) == strict && rules[1].accepts_optional(text) == (strict || text.is_empty()));
+        check("trace kept", TraceParent::<64>::from_bytes(text).is_ok_and(|t| t.as_bytes() == text && t.is_valid(rules[0]) == known));
+        check("trace diagnostic", TraceParent::<64>::from_bytes(text).is_ok_and(|t| {
+            let result = t.validate(rules[1]);
+            t.validate(rules[0]).is_ok() == known && result.is_ok() == strict
+                && (result == Err(up_core::TraceParentError::EmptyExtension)) == (known && !strict)
+        }));
+    }
+    // token_capacity_is_generic, owned_header_round_trips_and_has_getters
+    check("token fits", TokenBuf::<5>::from_bytes(b"token").is_ok_and(|t| t.as_bytes() == b"token" && t.len() == 5 && t.capacity() == 5));
+    check("token refused", TokenBuf::<4>::from_bytes(b"token").err() == Some(UAttributesError::TokenTooLong));
+    check("token empty", TokenBuf::<0>::from_bytes(b"").is_ok_and(|t| t.is_empty()));
+    check("owned token", UAttributes::<4, 55>::from_ref(&request).err() == Some(UAttributesError::TokenTooLong));
+    check("owned trace", UAttributes::<5, 54>::from_ref(&request).err() == Some(UAttributesError::TraceParentTooLong));
+    match &UAttributes::<5, 55>::from_ref(&request) {
+        Ok(owned) => {
+            check("owned view", owned.as_attributes_ref() == request && UAttributes::<256, 128>::from_ref(&request).is_ok_and(|fresh| fresh.as_attributes_ref() == request));
+            check("owned text", owned.token() == Some(b"token") && owned.traceparent() == Some(&TRACE[..]));
+            check("owned valid", owned.is_valid(true) && owned.validate(false) == Err(Reason::UnexpectedEncoding));
+        }
+        Err(_) => check("owned", false),
+    }
+    // send_decisions_follow_the_refusal_order
+    let message = UMessage { attributes: Some(request), payload: Some(b"") };
+    let absent = UMessage { attributes: None, payload: None };
+    let refusal = |code| RefusalCode::from_code(code).map(|code| SendRefusal { code, cause: 7 });
+    let mut outcomes = SendOutcomes { earlier: refusal(UCode::Aborted), is_in_domain: false, failure: refusal(UCode::Internal) };
+    check("decide invalid", SendDecision::decide(&absent, outcomes) == SendDecision::Invalid(Reason::MissingAttributes));
+    check("decide earlier", SendDecision::decide(&message, outcomes).code() == UCode::Aborted);
+    outcomes.earlier = None;
+    check("decide domain", SendDecision::decide(&message, outcomes).code() == UCode::OutOfRange);
+    outcomes.is_in_domain = true;
+    check("decide runtime", SendDecision::decide(&message, outcomes).code() == UCode::Internal);
+    outcomes.failure = None;
+    let handed = SendDecision::decide(&message, outcomes);
+    check("decide handed", handed == SendDecision::Handed(&message) && handed.code() == UCode::Ok && message.can_send());
+    // gherkin_uattributes_uuid_validation
+    for version in 0..16u64 {
+        for variant in 0..4u64 {
+            let id = UUID::from_words(0x0000_0000_0001_0000 | version << 12, variant << 62 | 0xab);
+            let header = UAttributesRef::publish(id, from_topic);
+            check("gherkin uuid", header.is_ok() == (version == 7 && variant == 2));
+        }
+    }
 }

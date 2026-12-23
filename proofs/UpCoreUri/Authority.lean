@@ -12,7 +12,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedSimpArgs false
 set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
@@ -70,7 +69,7 @@ private theorem copy_authority_range_loop_spec
       | ControlFlow.cont (buf', idx', copied') =>
         UpCoreStatusHex.uri.authority.copy_authority_range_loop bs start span_len buf' idx' copied'
       | ControlFlow.done o => ok o) ⦃ _ ⦄
-    simp only [↓reduceIte, lift, bind_ok]
+    simp only [↓reduceIte, bind_ok]
     set idx1 := core.num.Usize.wrapping_add idx 1#usize
     have hi1 : idx1.val = idx.val + 1 := by simpa [idx1, hu1] using wrapping_add_usize_val idx 1#usize (by omega)
     have hinv1 : ∀ k (hk : k < idx1.val), buf1.val[k]'(by have := buf1.property; scalar_tac) =
@@ -126,7 +125,7 @@ theorem copy_authority_range_spec (bs : Slice U8) (start stop : Usize) :
           (by intro k hk; scalar_tac)
         step with hloop as ⟨buf1, copied, hcop, hbytes⟩
         subst hcop
-        simp only [↓reduceIte, lift, bind_ok, WP.spec_ok, h1, h2, or_self, h3]
+        simp only [↓reduceIte, WP.spec_ok, h1, h2, or_self, h3]
         have hcast : (UScalar.cast .U8 span_len).val = span_len.val := by
           rw [UScalar.cast_val_eq]
           have hlt : span_len.val < 2 ^ UScalarTy.U8.numBits := by scalar_tac
@@ -229,7 +228,7 @@ theorem AuthorityName.from_utf8_bytes_spec (bs : Slice U8) :
       have hfull : absRange bs 0 (Slice.len bs).val = absBytes bs := by
         rw [slice_len_val]; exact absRange_full bs
       rw [hfull, slice_len_val] at hrc
-      simp only [usize_zero_val, show ¬ 0 > bs.length by omega, show ¬ bs.length > bs.length by omega,
+      simp only [show ¬ 0 > bs.length by omega, show ¬ bs.length > bs.length by omega,
         or_self, ↓reduceIte, Nat.sub_zero, hgt] at hrc
       obtain ⟨a, hra, halen, hab⟩ := hrc
       simp only [show bs.length ≤ 128 by omega, ↓reduceIte]
@@ -284,7 +283,7 @@ theorem AuthorityName.from_valid_bytes_spec (bs : Slice U8) :
       · simp only [hlen0, decide_true, ↓reduceIte]
         step with copy_authority_range_spec bs 0#usize (Slice.len bs) as ⟨rc, hrc⟩
         rw [hfull, slice_len_val] at hrc
-        simp only [usize_zero_val, show ¬ 0 > bs.length by omega, show ¬ bs.length > bs.length by omega,
+        simp only [show ¬ 0 > bs.length by omega, show ¬ bs.length > bs.length by omega,
           or_self, ↓reduceIte, Nat.sub_zero, hgt] at hrc
         obtain ⟨a, hra, halen, hab⟩ := hrc
         have hemp_s : s.isEmpty = true := by simp [String.isEmpty, hsz, hlen0]
@@ -306,7 +305,7 @@ theorem AuthorityName.from_valid_bytes_spec (bs : Slice U8) :
           simp only [hbh, hho, or_true, ↓reduceIte]
           step with copy_authority_range_spec bs 0#usize (Slice.len bs) as ⟨rc, hrc⟩
           rw [hfull, slice_len_val] at hrc
-          simp only [usize_zero_val, show ¬ 0 > bs.length by omega, show ¬ bs.length > bs.length by omega,
+          simp only [show ¬ 0 > bs.length by omega, show ¬ bs.length > bs.length by omega,
             or_self, ↓reduceIte, Nat.sub_zero, hgt] at hrc
           obtain ⟨a, hra, halen, hab⟩ := hrc
           have hle : a.byte_len.val ≤ 128 := by omega
@@ -530,7 +529,7 @@ theorem AuthorityName.is_valid_spec (a : UpCoreStatusHex.uri.AuthorityName) :
           (UScalar.cast .Usize a.byte_len).val ≤ (Array.to_slice a.octets).length) = true := by
         have hlen_s : (Array.to_slice a.octets).length = 128 := by
           simp [Array.to_slice, Slice.from_val, Slice.length]
-        simp [hcast, hlen_s, hle]
+        simp [hcast, hle]
       rw [hdec, Bool.true_and, hcast, hrange] at hbh
       have hlifted := utf8_match_eq_ascii_chars (absAuthorityBytes a) UPProtocol.Basics.UUri.hostOnly
         hostOnly_ascii hostOnlyChars hostOnly_eq_hostOnlyChars hostOnlyChars_ascii
@@ -577,8 +576,8 @@ theorem AuthorityName.is_valid_spec (a : UpCoreStatusHex.uri.AuthorityName) :
 theorem array_byte_or_getD_spec {N : Usize} (buf : Array U8 N) (idx : Usize) (d : U8) :
     UpCoreStatusHex.uri.array_byte_or buf idx d ⦃ r => r = (buf.val[idx.val]?).getD d ⦄ := by
   unfold UpCoreStatusHex.uri.array_byte_or
-  simp only [lift, Array.to_slice, core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice,
-    core.slice.index.Usize.get, Slice.getElem?_Usize_eq, Slice.from_val, bind_tc_ok]
+  simp only [lift, Array.to_slice, core.slice.Slice.get,
+    core.slice.index.Usize.get, Slice.getElem?_Usize_eq]
   cases h : buf.val[idx.val]? <;> simp [h]
 
 private theorem AuthorityName.eq_loop_unfold

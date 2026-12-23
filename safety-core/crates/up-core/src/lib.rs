@@ -19,18 +19,20 @@
 //!   [`UUriError`] refusal type and wildcard pattern matching
 //!   ([`UUri::matches`], [`UUri::checked_match`]).
 //!
-//! The coverage inventory identifies the extracted functions and their Lean 4
-//! postconditions against the pinned `UPProtocol.Spec` (`Spec/Prelude.lean`,
-//! `Spec/Basics/Status.lean`, `Spec/Basics/Hex.lean`, `Spec/Basics/UUID.lean`,
-//! `Spec/Basics/UUri.lean` and the domain `UStatus` of
-//! `Spec/Basics/Proto.lean`).
+//! * [`attributes`]: the message header, borrowed ([`UAttributesRef`]) and
+//!   owned ([`UAttributes`]), its fail-closed validation with the reason for a
+//!   refusal ([`UAttributesValidationError`]), and checked submission of a
+//!   [`UMessage`] ([`SendDecision`]).
 //!
-//! Every public type implements `Debug`, [`UUID`] implements `Display` as its
-//! hyphenated text and [`UUri`] as its URI text, except under `--cfg charon`.
-//! So `core::fmt` never enters the extracted proof model, while tests and
-//! shells still get `assert_eq!`, `{:?}` and `{}`. The other traits only
-//! callers use (`Error`, `Hash` and the ordering of addresses) are compiled
-//! out there too; tests cover them.
+//! Charon and Aeneas extract the core operations for Lean 4. The inventory
+//! in `proofs/coverage.json` distinguishes refinements of the pinned
+//! `UPProtocol.Spec` from local implementation contracts, such as exact
+//! copying into bounded storage and refusal on overflow.
+//!
+//! Tests cover caller-facing traits excluded from extraction under
+//! `--cfg charon`, including formatting, `Error`, `Hash` and address ordering.
+//! All public types support `Debug`, which hides token bytes and lengths.
+//! [`UUID`] and [`UUri`] display their hyphenated and URI text respectively.
 //!
 //! # Examples
 //!
@@ -64,11 +66,18 @@
 // The `Debug` impls are compiled out for Charon, so the lint must be too.
 #![cfg_attr(not(charon), deny(missing_debug_implementations))]
 
+pub mod attributes;
 pub mod hex;
 pub mod status;
 pub mod uri;
 pub mod uuid;
 
+pub use attributes::{
+    EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, SendDecision,
+    SendOutcomes, SendRefusal, TokenBuf, TopicAddress, TraceParent, TraceParentError, TraceRules,
+    UAttributes, UAttributesError, UAttributesRef, UAttributesValidationError, UMessage,
+    UMessageType, UPriority,
+};
 pub use hex::HexError;
 pub use status::{RefusalCode, UCode, UStatus, UStatusCode};
 pub use uri::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
