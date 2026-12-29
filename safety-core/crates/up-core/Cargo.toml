@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
+repository = "https://github.com/eclipse-uprotocol/up-rust"
 description = "Allocation-free, wire-format-agnostic uProtocol primitives"
 publish = false
 

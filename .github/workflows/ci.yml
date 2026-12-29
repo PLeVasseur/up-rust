@@ -20,8 +20,8 @@ permissions:
 
 jobs:
   verify:
-    # Placeholder 40-hex SHA; replace with the published
-    # eclipse-uprotocol/up-verify-harness v2.0.0 commit SHA at cutover.
+    # PHASE-1 PRE-TAG PLACEHOLDER (intentional): replace both all-zero 0000... SHAs
+    # (`uses:` and `harness-ref:`) with the tagged up-verify-harness v2.0.0 SHA before push.
     uses: eclipse-uprotocol/up-verify-harness/.github/workflows/verify-reusable.yml@0000000000000000000000000000000000000000 # v2.0.0
     with:
       harness-ref: "0000000000000000000000000000000000000000" # v2.0.0

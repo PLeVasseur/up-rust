@@ -7,8 +7,9 @@
 ## Licensing, Eclipse ECA & DCO
 
 - Licensed under the Apache License, Version 2.0 ([`LICENSE`](LICENSE) · [`NOTICE`](NOTICE) ·
-  [`REUSE.toml`](REUSE.toml)). Add `SPDX-License-Identifier: Apache-2.0` to every new source,
-  Lean, config, workflow, and doc file.
+  [`REUSE.toml`](REUSE.toml)).
+  Add <!-- REUSE-IgnoreStart -->`SPDX-License-Identifier: Apache-2.0`<!-- REUSE-IgnoreEnd --> to
+  every new source, Lean, config, workflow, and doc file.
 - Contributors must have a signed [Eclipse Contributor Agreement (ECA)](https://www.eclipse.org/legal/eca/)
   and sign off every commit with a DCO (`git commit -s` -> `Signed-off-by: Name <email>`).
 - Use [Conventional Commits](https://www.conventionalcommits.org/) (`type(scope): subject`,
