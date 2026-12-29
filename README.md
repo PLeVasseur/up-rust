@@ -39,8 +39,8 @@ and [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
   (`up boundary` auto-resolves the repository profile).
 - **Full `up verify` stages**: `boundary`, `fmt`, `clippy` (`-D warnings`), `doc`, `nextest`
   (tests + doctests), `deny`, `hack`, `machete`, MSRV `+1.88.0`, smart-gated `miri` and
-  Tier-3 `kani`, `proofs` (Tier 2), and `elf` (plus `check32`, `asan`, and `tsan` once `qm/`
-  lands).
+  Tier-3 `kani`, `proofs` (Tier 2), and `elf` (plus `check32` once `qm/` lands; opt-in
+  `--stage asan,tsan,diagnostics`).
 - **Formal proofs (Tier 2)**: `up proofs` reads `proofs/SPEC_PIN.json` and auto-discovers the
   cached spec and Aeneas Lean backend (Charon `--cfg charon` -> Aeneas `-impl-namespace` ->
   Lake -> `up-lean-check` + `nanoda_bin`).
