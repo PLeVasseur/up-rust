@@ -1,5 +1,4 @@
 -- SPDX-License-Identifier: Apache-2.0
-import UpCoreAllProofs
 import UpCoreUuid.Witness
 import UpCoreUri.NonVacuity
 

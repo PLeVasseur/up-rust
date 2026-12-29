@@ -11,6 +11,7 @@ import UpCoreAttributes.Owned
 import UpCoreAttributes.Send
 import UpCoreAttributes.Eq
 import UpCoreTransport.Refine
+import UpCoreTransport.Witness
 
 /-! # `up-core` release root
 
@@ -22,7 +23,7 @@ Option granularity. Directed Rust tests additionally distinguish Rust error vari
 ordering.
 
 `UpCoreStatusHexAllProofs`, `UpCoreUuid.Headline`, `UpCoreUri.Headline` and the
-`UpCoreAttributes.*` modules provide the proof roots. `UpCoreAttributes.Witness`
-applies the attribute headlines to concrete arguments. `UpCoreTransport.Refine`
-relates the lease and admitted reservation operations to the pinned transport model.
-The transport witness module imports this root separately. -/
+`UpCoreAttributes.*` modules provide the proof roots. `UpCoreTransport.Refine`
+relates the lease and admitted reservation operations to the pinned transport model,
+and `UpCoreTransport.Witness` aggregates the concrete non-vacuity witnesses across
+all slices into this root. -/
