@@ -3,12 +3,21 @@ name = "up-core-status-hex-proofs"
 version = "0.1.0"
 defaultTargets = ["UpCoreAllProofs"]
 
+# Portable dependency declarations; `up proofs` passes Lake `--packages <json>` offline to resolve:
+# - `up-spec-lean4`: `UP_SPEC_DIR`, `$XDG_DATA_HOME/up/current/spec`, or sibling `../../up-spec-lean4`
+#   (pinned in `proofs/SPEC_PIN.json` to v0.11.2 / 48d926dffa352b774c95b6035fc1cbd4b9ff7722).
+# - `aeneas`: `UP_AENEAS_LEAN_DIR`, `$XDG_DATA_HOME/up/toolchains/aeneas/backends/lean`
+#   (the `bootstrap.sh --tier 2` install path), or `$XDG_DATA_HOME/up/lean-packages-v4.36.0/aeneas`.
+# For direct `lake` invocations without `up proofs`, pass `--packages` pointing at the
+# `$XDG_DATA_HOME/up/toolchains/aeneas/backends/lean` and spec store paths (or use the sibling defaults below).
+[[require]]
+name = "up-spec-lean4"
+path = "../../up-spec-lean4"
+
+# Overridden by `up proofs` to `$XDG_DATA_HOME/up/toolchains/aeneas/backends/lean` (or `UP_AENEAS_LEAN_DIR`).
 [[require]]
 name = "aeneas"
-path = "../tc/aeneas/backends/lean"
-
-[[lean_lib]]
-name = "UPProtocol"
+path = "../../aeneas/backends/lean"
 
 [[lean_lib]]
 name = "UpCore"

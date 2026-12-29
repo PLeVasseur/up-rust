@@ -17,7 +17,7 @@ per-function triples already do. This file holds the bridge lemmas for the rest:
 * a rendered `UriTextBuf` holds the spec's canonical text (`UUri.canonical?`), which is never
   empty and fits in 151 bytes.
 
-Nothing here imports `Basics/Proto.lean`.
+Nothing here imports any wire-format module.
 -/
 
 open Aeneas Aeneas.Std Result

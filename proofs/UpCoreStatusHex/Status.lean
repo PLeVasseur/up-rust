@@ -1,7 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreStatusHex.Common
 import UPProtocol.Spec.Basics.Status
-import UPProtocol.Spec.Basics.Proto
 
 /-!
 # `up_core::status` refines the domain status vocabulary
@@ -9,7 +8,7 @@ import UPProtocol.Spec.Basics.Proto
 * `UCode` refines `UPProtocol.UCode` with `UCode.toNat` and `UCode.ofNat?` (`Spec/Prelude.lean`).
 * `RefusalCode` refines `RefusalCode` and `refusal?` (`Spec/Basics/Status.lean`).
 * `UStatusCode` and `UStatus` refine the domain `UStatus`, `UStatus.ucode?` and `ofUCode`
-  (`Spec/Basics/Proto.lean`). Only the domain structure is used; no wire function is referenced.
+  (`Spec/Basics/Status.lean`). Only the domain structure is used; no wire function is referenced.
 
 `Rel r s` relates a borrowed Rust status to a spec status: the same signed number, the same
 message bytes (`String.toByteArray`) and the same detail payloads in the same order.
@@ -82,14 +81,14 @@ theorem absI32_eq_zero (x : I32) : absI32 x = 0 ↔ x.val = 0 := by
   · intro h; have := congrArg Int32.toInt h; rw [absI32_toInt] at this; simpa using this
   · intro h; apply Int32.toInt_inj.mp; rw [absI32_toInt, h]; rfl
 
-theorem ofUCode_eq (c : UPProtocol.UCode) : Proto.ofUCode c = Int32.ofInt (c.toNat : Int) := by
+theorem ofUCode_eq (c : UPProtocol.UCode) : ofUCode c = Int32.ofInt (c.toNat : Int) := by
   cases c <;> rfl
 
 /-- The spec's canonical code of a status whose number is `x`. -/
-theorem ucode?_absI32 (x : I32) (m : Option String) (d : List Proto.Bytes) :
-    ({ code := absI32 x, message := m, details := d } : Proto.UStatus).ucode? =
+theorem ucode?_absI32 (x : I32) (m : Option String) (d : List Bytes) :
+    ({ code := absI32 x, message := m, details := d } : UStatus).ucode? =
       if 0 ≤ x.val then UPProtocol.UCode.ofNat? x.val.toNat else none := by
-  simp only [Proto.UStatus.ucode?, absI32_toInt]
+  simp only [UStatus.ucode?, absI32_toInt]
 
 /-- The `ucode.proto` enumerator names without the `UCODE_` prefix. -/
 def protoName : UPProtocol.UCode → String
@@ -122,7 +121,7 @@ def utf8 (t : String) : List UInt8 := t.toByteArray.data.toList
 def MsgRel (m : Option Str) (t : Option String) : Prop := m.map absBytes = t.map utf8
 
 /-- A Rust status and a spec status denote the same value. -/
-def Rel (r : status.UStatus) (s : Proto.UStatus) : Prop :=
+def Rel (r : status.UStatus) (s : UStatus) : Prop :=
   absI32 r.status_code.raw = s.code ∧ MsgRel r.developer_message s.message ∧
     r.detail_payloads.val.map absBytes = s.details
 
@@ -159,13 +158,13 @@ theorem to_i32_spec (c : status.UCode) :
   cases c <;> simp [status.UCode.impl.to_i32, absUCode, UPProtocol.UCode.toNat]
 
 theorem to_i32_absI32 {c : status.UCode} {r : I32} (h : r.val = ((absUCode c).toNat : Int)) :
-    absI32 r = Proto.ofUCode (absUCode c) := by
+    absI32 r = ofUCode (absUCode c) := by
   rw [ofUCode_eq, absI32, h]
 
 @[step]
 theorem from_i32_spec (raw : I32) :
     status.UCode.impl.from_i32 raw ⦃ r => r.map absUCode =
-      ({ code := absI32 raw } : Proto.UStatus).ucode? ⦄ := by
+      ({ code := absI32 raw } : UStatus).ucode? ⦄ := by
   rw [ucode?_absI32]
   unfold status.UCode.impl.from_i32
   split
@@ -236,14 +235,14 @@ theorem status_code_from_raw_spec (raw : I32) :
 
 @[step]
 theorem status_code_from_code_spec (c : status.UCode) :
-    status.UStatusCode.impl.from_code c ⦃ r => absI32 r.raw = Proto.ofUCode (absUCode c) ⦄ := by
+    status.UStatusCode.impl.from_code c ⦃ r => absI32 r.raw = ofUCode (absUCode c) ⦄ := by
   unfold status.UStatusCode.impl.from_code
   step as ⟨x, hx⟩
   exact to_i32_absI32 hx
 
 theorem status_code_from_spec (c : status.UCode) :
     status.UStatusCode.Insts.CoreConvertFromUCode.from c
-      ⦃ r => absI32 r.raw = Proto.ofUCode (absUCode c) ⦄ := by
+      ⦃ r => absI32 r.raw = ofUCode (absUCode c) ⦄ := by
   unfold status.UStatusCode.Insts.CoreConvertFromUCode.from
   exact status_code_from_code_spec c
 
@@ -254,7 +253,7 @@ theorem status_code_raw_code_spec (s : status.UStatusCode) :
 @[step]
 theorem status_code_canonical_code_spec (s : status.UStatusCode) :
     status.UStatusCode.impl.canonical_code s ⦃ r => r.map absUCode =
-      ({ code := absI32 s.raw } : Proto.UStatus).ucode? ⦄ := by
+      ({ code := absI32 s.raw } : UStatus).ucode? ⦄ := by
   unfold status.UStatusCode.impl.canonical_code
   exact from_i32_spec s.raw
 
@@ -268,7 +267,7 @@ theorem status_code_is_ok_spec (s : status.UStatusCode) :
 
 /-- Success is exactly the number whose canonical code is `ok`. -/
 theorem ucode?_eq_ok_iff (x : I32) :
-    ({ code := absI32 x } : Proto.UStatus).ucode? = some .ok ↔ absI32 x = 0 := by
+    ({ code := absI32 x } : UStatus).ucode? = some .ok ↔ absI32 x = 0 := by
   rw [ucode?_absI32, absI32_eq_zero]
   constructor
   · intro h
@@ -355,7 +354,7 @@ theorem empty_details :
 
 @[step]
 theorem ustatus_from_code_spec (c : status.UCode) :
-    status.UStatus.impl.from_code c ⦃ r => Rel r { code := Proto.ofUCode (absUCode c) } ∧
+    status.UStatus.impl.from_code c ⦃ r => Rel r { code := ofUCode (absUCode c) } ∧
       r.developer_message = none ∧ r.detail_payloads.val = [] ⦄ := by
   unfold status.UStatus.impl.from_code
   step as ⟨x, hx⟩
@@ -363,7 +362,7 @@ theorem ustatus_from_code_spec (c : status.UCode) :
   refine ⟨⟨hx, rfl, ?_⟩, ?_, ?_⟩ <;> simp
 
 theorem ustatus_success_spec :
-    status.UStatus.impl.success ⦃ r => Rel r { code := Proto.ofUCode .ok } ∧
+    status.UStatus.impl.success ⦃ r => Rel r { code := ofUCode .ok } ∧
       r.developer_message = none ∧ r.detail_payloads.val = [] ⦄ := by
   unfold status.UStatus.impl.success
   exact ustatus_from_code_spec .Ok
@@ -371,7 +370,7 @@ theorem ustatus_success_spec :
 theorem ustatus_with_message_spec (c : status.UCode) (message : Str) :
     status.UStatus.impl.with_message c message ⦃ r =>
       (∀ m : String, absBytes message = utf8 m →
-        Rel r { code := Proto.ofUCode (absUCode c), message := some m }) ∧
+        Rel r { code := ofUCode (absUCode c), message := some m }) ∧
       r.developer_message = some message ∧ r.detail_payloads.val = [] ⦄ := by
   unfold status.UStatus.impl.with_message
   step as ⟨x, hx⟩
@@ -410,7 +409,7 @@ theorem ustatus_canonical_code_spec (s : status.UStatus) :
   apply WP.spec_mono (status_code_canonical_code_spec s.status_code)
   intro r hr S hS
   rw [hr]
-  simp only [Proto.UStatus.ucode?, hS.1]
+  simp only [UStatus.ucode?, hS.1]
 
 theorem ustatus_is_ok_spec (s : status.UStatus) :
     status.UStatus.impl.is_ok s ⦃ r => ∀ S, Rel s S → r = decide (S.ucode? = some .ok) ⦄ := by
@@ -418,7 +417,7 @@ theorem ustatus_is_ok_spec (s : status.UStatus) :
   apply WP.spec_mono (status_code_is_ok_spec s.status_code)
   intro r hr S hS
   rw [hr, decide_eq_decide, ← ucode?_eq_ok_iff]
-  simp only [Proto.UStatus.ucode?, hS.1]
+  simp only [UStatus.ucode?, hS.1]
 
 theorem ustatus_message_spec (s : status.UStatus) :
     status.UStatus.impl.message s ⦃ r => r = s.developer_message ∧ ∀ S, Rel s S → MsgRel r S.message ⦄ := by
@@ -679,7 +678,7 @@ theorem ustatus_eq_spec (a b : status.UStatus) :
     rcases A with ⟨Ac, Am, Ad⟩
     rcases B with ⟨Bc, Bm, Bd⟩
     simp only at ac am ad bc bm bd
-    simp only [Proto.UStatus.mk.injEq]
+    simp only [UStatus.mk.injEq]
     rw [← ac, ← bc, ← ad, ← bd, absI32_inj, ← msgRel_eq am bm]
     exact ⟨fun ⟨h1, h2, h3⟩ => ⟨h1, h2, map_absBytes_inj h3⟩,
       fun ⟨h1, h2, h3⟩ => ⟨h1, h2, by rw [h3]⟩⟩

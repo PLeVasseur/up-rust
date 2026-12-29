@@ -11,7 +11,7 @@ lemmas that connect the per-function triples (stated over local helpers) to thos
 
 * `Spec/Basics/Hex.lean`: `Hex.read?` explains every hex refusal and every decoded pair.
 * `Spec/Basics/Status.lean`: `RefusalCode` and `refusal?` explain the never-success code.
-* `Spec/Basics/Proto.lean` (domain `UStatus` only): `Proto.ofUCode`, `Proto.UStatus` and
+* `Spec/Basics/Status.lean` (domain `UStatus` only): `ofUCode`, `UStatus` and
   `UStatus.ucode?` explain canonical numbers, status codes and payload bytes.
 -/
 
@@ -69,11 +69,11 @@ theorem readPairs_getElem? : ∀ (l : List Char) (vs : List Nat), readPairs l = 
 
 /-! ## `UCode` -/
 
-theorem ofUCode_toInt (c : UPProtocol.UCode) : (Proto.ofUCode c).toInt = (c.toNat : Int) := by
+theorem ofUCode_toInt (c : UPProtocol.UCode) : (ofUCode c).toInt = (c.toNat : Int) := by
   cases c <;> decide
 
-/-- `Proto.ofUCode` is injective: canonical codes have distinct spec numbers. -/
-theorem ofUCode_inj {a b : UPProtocol.UCode} : Proto.ofUCode a = Proto.ofUCode b ↔ a = b := by
+/-- `ofUCode` is injective: canonical codes have distinct spec numbers. -/
+theorem ofUCode_inj {a b : UPProtocol.UCode} : ofUCode a = ofUCode b ↔ a = b := by
   constructor
   · intro h
     have h1 := congrArg Int32.toInt h
@@ -83,13 +83,13 @@ theorem ofUCode_inj {a b : UPProtocol.UCode} : Proto.ofUCode a = Proto.ofUCode b
 
 /-- The `ucode.proto` enumerator name of a spec status number, through the spec's
 `UStatus.ucode?`; empty for a number with no canonical code. -/
-def protoNameOf (n : Int32) : String := ((({ code := n } : Proto.UStatus).ucode?).map protoName).getD ""
+def protoNameOf (n : Int32) : String := ((({ code := n } : UStatus).ucode?).map protoName).getD ""
 
 theorem ucode?_ofUCode (c : UPProtocol.UCode) :
-    ({ code := Proto.ofUCode c } : Proto.UStatus).ucode? = some c := by
+    ({ code := ofUCode c } : UStatus).ucode? = some c := by
   cases c <;> decide
 
-theorem protoNameOf_ofUCode (c : UPProtocol.UCode) : protoNameOf (Proto.ofUCode c) = protoName c := by
+theorem protoNameOf_ofUCode (c : UPProtocol.UCode) : protoNameOf (ofUCode c) = protoName c := by
   simp only [protoNameOf, ucode?_ofUCode, Option.map_some, Option.getD_some]
 
 /-- Success is exactly the code that the spec does not accept as a refusal. -/
@@ -99,7 +99,7 @@ theorem refusal?_isNone (c : UPProtocol.UCode) : (refusal? c).isNone = decide (c
 /-! ## `UStatusCode` -/
 
 /-- A status code as the spec status that carries only that number. -/
-def codeStatus (s : status.UStatusCode) : Proto.UStatus := { code := absI32 s.raw }
+def codeStatus (s : status.UStatusCode) : UStatus := { code := absI32 s.raw }
 
 theorem codeStatus_eq_iff (a b : status.UStatusCode) :
     codeStatus a = codeStatus b ↔ absI32 a.raw = absI32 b.raw := by

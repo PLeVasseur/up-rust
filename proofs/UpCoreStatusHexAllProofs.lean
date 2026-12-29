@@ -6,7 +6,7 @@ Formatting and Error traits are exercised in the Rust contract tests.
 
 Every statement is anchored to a definition from a pinned `UPProtocol.Spec.Basics.*` module
 (`Hex.digit`, `Hex.digits`, `Hex.value`, `Hex.read?`, `Hex.short`, `Hex.width`, `RefusalCode`,
-`refusal?`, `Proto.ofUCode`, `Proto.UStatus`, `UStatus.ucode?`, `Proto.Bytes`); `up proofs` checks
+`refusal?`, `ofUCode`, `UStatus`, `UStatus.ucode?`, `Bytes`); `up proofs` checks
 the anchor, and `UpCoreStatusHex.Witness` instantiates every theorem on
 concrete arguments. The bridge lemmas are in `UpCoreStatusHex.Anchors`. -/
 
@@ -146,7 +146,7 @@ theorem encode_u16_short_upper_refines (v : U16) :
 /-- `status::UCode::clone` -/
 theorem ucode_clone_refines (c : status.UCode) :
     ∃ r, status.UCode.Insts.CoreCloneClone.clone c = ok r ∧ (r = c ∧
-      Proto.ofUCode (absUCode r) = Proto.ofUCode (absUCode c)) := by
+      ofUCode (absUCode r) = ofUCode (absUCode c)) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (ucode_clone_spec c)
   subst hp
   exact ⟨r, h, rfl, rfl⟩
@@ -154,14 +154,14 @@ theorem ucode_clone_refines (c : status.UCode) :
 /-- `status::UCode::to_i32` -/
 theorem to_i32_refines (c : status.UCode) :
     ∃ r, status.UCode.impl.to_i32 c = ok r ∧ (r.val = ((absUCode c).toNat : Int) ∧
-      absI32 r = Proto.ofUCode (absUCode c)) := by
+      absI32 r = ofUCode (absUCode c)) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (to_i32_spec c)
   exact ⟨r, h, hp, to_i32_absI32 hp⟩
 
 /-- `status::UCode::from_i32` -/
 theorem from_i32_refines (raw : I32) :
     ∃ r, status.UCode.impl.from_i32 raw = ok r ∧ (r.map absUCode =
-      ({ code := absI32 raw } : Proto.UStatus).ucode?) :=
+      ({ code := absI32 raw } : UStatus).ucode?) :=
   ok_of_spec (from_i32_spec raw)
 
 /-- `status::UCode::is_ok` -/
@@ -174,21 +174,21 @@ theorem is_ok_refines (c : status.UCode) :
 /-- `status::UCode::as_str` -/
 theorem as_str_refines (c : status.UCode) :
     ∃ r, status.UCode.impl.as_str c = ok r ∧
-      (absChars r.val = (protoNameOf (Proto.ofUCode (absUCode c))).toList) := by
+      (absChars r.val = (protoNameOf (ofUCode (absUCode c))).toList) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (as_str_spec c)
   exact ⟨r, h, by rw [protoNameOf_ofUCode]; exact hp⟩
 
 /-- `status::UCode::eq` -/
 theorem ucode_eq_refines (a b : status.UCode) :
     ∃ r, status.UCode.Insts.CoreCmpPartialEqUCode.eq a b = ok r ∧ (r = decide (absUCode a = absUCode b) ∧
-      r = decide (Proto.ofUCode (absUCode a) = Proto.ofUCode (absUCode b))) := by
+      r = decide (ofUCode (absUCode a) = ofUCode (absUCode b))) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (ucode_eq_spec a b)
   exact ⟨r, h, hp, by simp only [ofUCode_inj]; exact hp⟩
 
 /-- `status::UStatusCode::clone` -/
 theorem status_code_clone_refines (s : status.UStatusCode) :
     ∃ r, status.UStatusCode.Insts.CoreCloneClone.clone s = ok r ∧ (r = s ∧
-      @Eq Proto.UStatus (codeStatus r) (codeStatus s)) := by
+      @Eq UStatus (codeStatus r) (codeStatus s)) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (status_code_clone_spec s)
   subst hp
   exact ⟨r, h, rfl, rfl⟩
@@ -196,13 +196,13 @@ theorem status_code_clone_refines (s : status.UStatusCode) :
 /-- `status::UStatusCode::from_raw` -/
 theorem status_code_from_raw_refines (raw : I32) :
     ∃ r, status.UStatusCode.impl.from_raw raw = ok r ∧ (r.raw = raw ∧
-      codeStatus r = ({ code := absI32 raw } : Proto.UStatus)) := by
+      codeStatus r = ({ code := absI32 raw } : UStatus)) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (status_code_from_raw_spec raw)
   exact ⟨r, h, hp, by simp [codeStatus, hp]⟩
 
 /-- `status::UStatusCode::from_code` -/
 theorem status_code_from_code_refines (c : status.UCode) :
-    ∃ r, status.UStatusCode.impl.from_code c = ok r ∧ (absI32 r.raw = Proto.ofUCode (absUCode c)) :=
+    ∃ r, status.UStatusCode.impl.from_code c = ok r ∧ (absI32 r.raw = ofUCode (absUCode c)) :=
   ok_of_spec (status_code_from_code_spec c)
 
 /-- `status::UStatusCode::raw_code` -/
@@ -216,7 +216,7 @@ theorem status_code_raw_code_refines (s : status.UStatusCode) :
 /-- `status::UStatusCode::canonical_code` -/
 theorem status_code_canonical_code_refines (s : status.UStatusCode) :
     ∃ r, status.UStatusCode.impl.canonical_code s = ok r ∧ (r.map absUCode =
-      ({ code := absI32 s.raw } : Proto.UStatus).ucode?) :=
+      ({ code := absI32 s.raw } : UStatus).ucode?) :=
   ok_of_spec (status_code_canonical_code_spec s)
 
 /-- `status::UStatusCode::is_ok` -/
@@ -228,13 +228,13 @@ theorem status_code_is_ok_refines (s : status.UStatusCode) :
 
 /-- `status::UStatusCode::from` -/
 theorem status_code_from_refines (c : status.UCode) :
-    ∃ r, status.UStatusCode.Insts.CoreConvertFromUCode.from c = ok r ∧ (absI32 r.raw = Proto.ofUCode (absUCode c)) :=
+    ∃ r, status.UStatusCode.Insts.CoreConvertFromUCode.from c = ok r ∧ (absI32 r.raw = ofUCode (absUCode c)) :=
   ok_of_spec (status_code_from_spec c)
 
 /-- `status::UStatusCode::eq` -/
 theorem status_code_eq_refines (a b : status.UStatusCode) :
     ∃ r, status.UStatusCode.Insts.CoreCmpPartialEqUStatusCode.eq a b = ok r ∧
-      (r = decide (@Eq Proto.UStatus (codeStatus a) (codeStatus b))) := by
+      (r = decide (@Eq UStatus (codeStatus a) (codeStatus b))) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (status_code_eq_spec a b)
   exact ⟨r, h, by simp only [codeStatus_eq_iff]; exact hp⟩
 
@@ -274,27 +274,27 @@ theorem refusal_eq_refines (a b : status.RefusalCode) :
 /-- `status::UStatus::clone` -/
 theorem ustatus_clone_refines (s : status.UStatus) :
     ∃ r, status.UStatus.Insts.CoreCloneClone.clone s = ok r ∧ (r = s ∧
-      ∀ S : Proto.UStatus, Rel s S → Rel r S) := by
+      ∀ S : UStatus, Rel s S → Rel r S) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (ustatus_clone_spec s)
   subst hp
   exact ⟨r, h, rfl, fun _ hS => hS⟩
 
 /-- `status::UStatus::from_code` -/
 theorem ustatus_from_code_refines (c : status.UCode) :
-    ∃ r, status.UStatus.impl.from_code c = ok r ∧ (Rel r { code := Proto.ofUCode (absUCode c) } ∧
+    ∃ r, status.UStatus.impl.from_code c = ok r ∧ (Rel r { code := ofUCode (absUCode c) } ∧
       r.developer_message = none ∧ r.detail_payloads.val = []) :=
   ok_of_spec (ustatus_from_code_spec c)
 
 /-- `status::UStatus::success` -/
 theorem ustatus_success_refines  :
-    ∃ r, status.UStatus.impl.success = ok r ∧ (Rel r { code := Proto.ofUCode .ok } ∧
+    ∃ r, status.UStatus.impl.success = ok r ∧ (Rel r { code := ofUCode .ok } ∧
       r.developer_message = none ∧ r.detail_payloads.val = []) :=
   ok_of_spec (ustatus_success_spec )
 
 /-- `status::UStatus::with_message` -/
 theorem ustatus_with_message_refines (c : status.UCode) (message : Str) :
     ∃ r, status.UStatus.impl.with_message c message = ok r ∧ ((∀ m : String, absBytes message = utf8 m →
-        Rel r { code := Proto.ofUCode (absUCode c), message := some m }) ∧
+        Rel r { code := ofUCode (absUCode c), message := some m }) ∧
       r.developer_message = some message ∧ r.detail_payloads.val = []) :=
   ok_of_spec (ustatus_with_message_spec c message)
 
@@ -314,7 +314,7 @@ theorem ustatus_with_details_refines (code : status.UStatusCode) (message : Opti
 /-- `status::UStatus::code` -/
 theorem ustatus_code_refines (s : status.UStatus) :
     ∃ r, status.UStatus.impl.code s = ok r ∧ (r = s.status_code ∧
-      ∀ S : Proto.UStatus, Rel s S → (codeStatus r).code = S.code) := by
+      ∀ S : UStatus, Rel s S → (codeStatus r).code = S.code) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (ustatus_code_spec s)
   subst hp
   exact ⟨_, h, rfl, fun _ hS => hS.1⟩
@@ -354,7 +354,7 @@ theorem ustatus_into_result_refines (s : status.UStatus) :
 /-- `status::bytes_eq` -/
 theorem bytes_eq_refines (a b : Slice U8) :
     ∃ r, status.bytes_eq a b = ok r ∧ (r = decide (a = b) ∧
-      r = decide (@Eq Proto.Bytes (absBytes a) (absBytes b))) := by
+      r = decide (@Eq Bytes (absBytes a) (absBytes b))) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (bytes_eq_spec a b)
   refine ⟨r, h, hp, ?_⟩
   rw [hp]
@@ -363,7 +363,7 @@ theorem bytes_eq_refines (a b : Slice U8) :
 /-- `status::details_eq` -/
 theorem details_eq_refines (a b : Slice (Slice U8)) :
     ∃ r, status.details_eq a b = ok r ∧ (r = decide (a.val = b.val) ∧
-      r = decide (@Eq (List Proto.Bytes) (a.val.map absBytes) (b.val.map absBytes))) := by
+      r = decide (@Eq (List Bytes) (a.val.map absBytes) (b.val.map absBytes))) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (details_eq_spec a b)
   refine ⟨r, h, hp, ?_⟩
   rw [hp]
@@ -372,7 +372,7 @@ theorem details_eq_refines (a b : Slice (Slice U8)) :
 /-- `status::message_eq` -/
 theorem message_eq_refines (a b : Option Str) :
     ∃ r, status.message_eq a b = ok r ∧ (r = decide (a = b) ∧
-      ∀ A B : Proto.UStatus, MsgRel a A.message → MsgRel b B.message →
+      ∀ A B : UStatus, MsgRel a A.message → MsgRel b B.message →
         r = decide (A.message = B.message)) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (message_eq_spec a b)
   refine ⟨r, h, hp, fun A B hA hB => ?_⟩
@@ -389,7 +389,7 @@ theorem ustatus_eq_refines (a b : status.UStatus) :
 /-- `core::str::as_bytes` -/
 theorem as_bytes_refines (s : Str) :
     ∃ r, core.str.Str.impl.as_bytes s = ok r ∧ (r = s ∧
-      ∀ S : Proto.UStatus, MsgRel (some s) S.message → MsgRel (some r) S.message) := by
+      ∀ S : UStatus, MsgRel (some s) S.message → MsgRel (some r) S.message) := by
   obtain ⟨r, h, hp⟩ := ok_of_spec (as_bytes_spec s)
   subst hp
   exact ⟨_, h, rfl, fun _ hS => hS⟩

@@ -3,7 +3,7 @@ import UpCoreAllProofs
 import UpCoreStatusHex.Witness
 
 /-!
-# Non-vacuity witnesses (A01) for `up-core`
+# Non-vacuity witnesses for `up-core`
 
 This is the slice's witness module. It imports `UpCoreStatusHex.Witness` (the `status` and `hex`
 witnesses) and adds one witness per `uuid` headline: each witness theorem's proof term is the

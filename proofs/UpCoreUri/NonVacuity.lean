@@ -8,7 +8,7 @@ Every hypothesis of a `uri` headline is satisfiable, and the per-function triple
 extracted Rust model, instantiated on concrete inputs, reach the accepting branch and several
 refusing branches of `UUri::parse`, the canonical text, both outcomes of `matches`, a refusal of
 `checked_match`, each result of `validate`, the text of `as_str`, a view round trip, and `eq`. The model's results are derived through the refinement theorems; the
-spec side is evaluated by `decide +kernel` only. IP literals are exercised by the G10 oracle. Rows
+spec side is evaluated by `decide +kernel` only. IP literals are exercised by the Rust URI test suite. Rows
 are from the upstream UUri feature files; `r040b` and `r064` are alternate spellings (another
 case, and the scheme-less local form of `up:/1/1/1/A1FB`) of the rows they are named after.
 -/

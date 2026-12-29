@@ -15,7 +15,7 @@ bridge lemmas that connect the per-function triples to those definitions:
 * issuing strictly increases the 128-bit key (`UUID.key`) over the previous newest entry, which
   is the Rust-level form of the spec's monotonicity claim for one issuer.
 
-Nothing here imports `Basics/Proto.lean`.
+Nothing here imports any wire-format module.
 -/
 
 open Aeneas Aeneas.Std Result

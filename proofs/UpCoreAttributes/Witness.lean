@@ -4,7 +4,7 @@ import UpCoreUri.Witness
 import UpCoreAttributes.NonVacuity
 
 /-!
-# Non-vacuity witnesses (A01) for `up-core`
+# Non-vacuity witnesses for `up-core`
 
 This is the slice's witness module. It imports `UpCoreUri.Witness` (and, through it, the C4 and C5
 witnesses) and adds one witness per `attributes` headline: each proof term is the headline applied

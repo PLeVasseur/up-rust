@@ -2,7 +2,7 @@
 import UpCoreStatusHexAllProofs
 
 /-!
-# Non-vacuity witnesses (A01)
+# Non-vacuity witnesses
 
 Every headline theorem is applied to concrete extracted values. Each witness theorem's proof term
 is the headline applied to those arguments, with every premise discharged by `decide`, so the

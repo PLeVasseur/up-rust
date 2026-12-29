@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreUuid.Anchors
 
-/-! The registered UUID headlines cover the extracted operations listed in the coverage inventory.
+/-! The UUID headlines cover the extracted `uuid` operations.
 Each statement specifies its own success and refusal conditions. Rust tests also exercise the
 formatting and error traits outside the extracted model.
 
@@ -10,7 +10,7 @@ Every statement is anchored to a definition from the pinned `UPProtocol.Spec.Bas
 `UUID.version`, `UUID.variant`, `UUID.isV7`, `UUID.expired`, `V7`, `V7.unixMs`, `V7.randA`,
 `V7.randB`, `V7.pack`, `V7.next?`, `History`, `issue?`); `up proofs` checks
 the anchor, and `UpCoreUuid.Witness` applies every theorem to concrete arguments. The bridge
-lemmas are in `UpCoreUuid.Anchors`. No UUID module imports `Basics/Proto.lean`. -/
+lemmas are in `UpCoreUuid.Anchors`. No UUID module imports any wire-format module. -/
 
 open Aeneas Aeneas.Std Result
 open UPProtocol.Basics

@@ -4,7 +4,7 @@ import UpCoreUuid.Witness
 import UpCoreUri.NonVacuity
 
 /-!
-# Non-vacuity witnesses (A01) for `up-core`
+# Non-vacuity witnesses for `up-core`
 
 This is the slice's witness module. It imports `UpCoreUuid.Witness` (and, through it,
 `UpCoreStatusHex.Witness`) and adds one witness per `uri` headline: each witness theorem's proof

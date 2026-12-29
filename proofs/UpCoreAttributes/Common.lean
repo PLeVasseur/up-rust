@@ -69,7 +69,7 @@ def absText (s : Slice U8) : List Char := s.val.map absByte
 def absString (s : Slice U8) : String := String.ofList (absText s)
 
 /-- A payload as specification bytes. -/
-def absPayload (s : Slice U8) : Proto.Bytes := s.val.map fun b => UInt8.ofNat b.val
+def absPayload (s : Slice U8) : Bytes := s.val.map fun b => UInt8.ofNat b.val
 
 theorem u8_lt (b : U8) : b.val < 256 := by
   have := b.hBounds; simp at this; omega

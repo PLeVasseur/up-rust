@@ -3,7 +3,7 @@ import UpCoreAllProofs
 import UpCoreTransport.NonVacuity
 
 /-!
-# Non-vacuity witnesses (A01) for `up-core`
+# Non-vacuity witnesses for `up-core`
 
 This is the slice's witness module. It imports the witnesses of the earlier modules and adds one per
 headline of `frame`, `lease`, `transport`, `wire` and `loopback`: each proof term is the headline

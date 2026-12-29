@@ -17,7 +17,7 @@ silicon or safety case exists yet.
 | `safety-core/` | Cargo workspace, Rust Edition 2021, MSRV 1.88 (`safety-core/rust-toolchain.toml`, `safety-core/clippy.toml`), `#![no_std]`, `#![forbid(unsafe_code)]`, no external dependencies, its own `Cargo.lock`. Wire-format-agnostic. |
 | `safety-bindings/` | (added by later slices) Nested audited-binding `#![no_std]` Cargo workspace (Edition 2021, MSRV 1.88, own `Cargo.lock`) for `up-binding-core`. |
 | `qm/` | (added by later slices) `qm/` is the non-safety-critical Rust Edition 2024 `std` workspace with its own `Cargo.lock` and no formal extraction. QM denotes ISO 26262 Quality Management scope and makes no certification claim. Depends on `safety-core` crates directly through Cargo. |
-| `proofs/` | Lean 4 (`v4.36.0`) refinement proofs of the Charon/Aeneas extraction of `safety-core` (pinned in `proofs/SPEC_PIN.json`; currently against the vendored `UPProtocol.Spec` snapshot and repinned in `proofs/lakefile.toml` to `up-spec-lean4@v0.11.2` in the next commit). |
+| `proofs/` | Lean 4 (`v4.36.0`) refinement proofs of the Charon/Aeneas extraction of `safety-core` against the pinned `up-spec-lean4` `v0.11.2` specification (`48d926dffa352b774c95b6035fc1cbd4b9ff7722`, recorded in `proofs/SPEC_PIN.json`). |
 | `verification/elf/` | Bare-metal ELF audit probe and QEMU smoke suite (`probe.rs`, `smoke.rs`) for `up elf`; optional standalone `verification/diagnostics/<lane>/` packages (`DIAGNOSTIC_ONLY`). |
 
 ## Verification

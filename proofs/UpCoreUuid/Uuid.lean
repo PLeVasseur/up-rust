@@ -536,8 +536,8 @@ theorem parse_uprotocol_spec (text : Slice U8) :
         simp [h7', this]
 
 /-- `str::as_bytes` returns the UTF-8 bytes that Aeneas uses to represent `str`. Restated here (the
-proof of `UpCoreStatusHex.as_bytes_spec`) so that no UUID module imports `Basics/Proto.lean`,
-even transitively. -/
+proof of `UpCoreStatusHex.as_bytes_spec`) so that no UUID module imports status or wire-format
+modules, even transitively. -/
 theorem str_as_bytes_spec (s : Str) : core.str.Str.impl.as_bytes s ⦃ r => r = s ⦄ := by
   unfold core.str.Str.impl.as_bytes
   exact (WP.spec_ok (x := (s : Slice U8))).mpr rfl
