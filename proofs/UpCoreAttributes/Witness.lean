@@ -8,7 +8,7 @@ import UpCoreAttributes.NonVacuity
 
 This is the slice's witness module. It imports `UpCoreUri.Witness` (and, through it, the C4 and C5
 witnesses) and adds one witness per `attributes` headline: each proof term is the headline applied
-to concrete extracted values, with every premise discharged on those values. `check-proofs` checks
+to concrete extracted values, with every premise discharged on those values. `up proofs` checks
 the shape of each witness in the kernel sweep. `UpCoreAttributes.NonVacuity` runs the extracted
 functions on real addresses and on the up-spec Gherkin rows.
 -/

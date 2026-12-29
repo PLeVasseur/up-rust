@@ -6,8 +6,8 @@ Formatting and Error traits are exercised in the Rust contract tests.
 
 Every statement is anchored to a definition from a pinned `UPProtocol.Spec.Basics.*` module
 (`Hex.digit`, `Hex.digits`, `Hex.value`, `Hex.read?`, `Hex.short`, `Hex.width`, `RefusalCode`,
-`refusal?`, `Proto.ofUCode`, `Proto.UStatus`, `UStatus.ucode?`, `Proto.Bytes`); the A01 gate of
-`check-proofs` checks the anchor, and `UpCoreStatusHex.Witness` instantiates every theorem on
+`refusal?`, `Proto.ofUCode`, `Proto.UStatus`, `UStatus.ucode?`, `Proto.Bytes`); `up proofs` checks
+the anchor, and `UpCoreStatusHex.Witness` instantiates every theorem on
 concrete arguments. The bridge lemmas are in `UpCoreStatusHex.Anchors`. -/
 
 open Aeneas Aeneas.Std Result

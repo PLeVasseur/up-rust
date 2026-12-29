@@ -9,7 +9,7 @@ This is the slice's witness module. It imports `UpCoreStatusHex.Witness` (the `s
 witnesses) and adds one witness per `uuid` headline: each witness theorem's proof term is the
 headline applied to concrete extracted values, with every premise (`V7wf`, `Represents`)
 discharged on those values, so the premises are inhabited and no theorem is vacuous.
-`check-proofs` checks the shape of each witness in the kernel sweep.
+`up proofs` checks the shape of each witness in the kernel sweep.
 
 The `example`s at the end (carried from the C5 non-vacuity module) evaluate the extracted Rust
 model on the `uuid_string_serialization.feature` rows and reach the accepting branch and every

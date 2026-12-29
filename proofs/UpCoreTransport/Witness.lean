@@ -7,7 +7,7 @@ import UpCoreTransport.NonVacuity
 
 This is the slice's witness module. It imports the witnesses of the earlier modules and adds one per
 headline of `frame`, `lease`, `transport`, `wire` and `loopback`: each proof term is the headline
-applied to concrete values, with every premise discharged on them. `check-proofs` checks the shape of
+applied to concrete values, with every premise discharged on them. `up proofs` checks the shape of
 each witness in the kernel sweep.
 -/
 

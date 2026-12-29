@@ -6,7 +6,7 @@ import UpCoreStatusHexAllProofs
 
 Every headline theorem is applied to concrete extracted values. Each witness theorem's proof term
 is the headline applied to those arguments, with every premise discharged by `decide`, so the
-premises are inhabited and the theorem is not vacuous. `check-proofs` checks the shape of each
+premises are inhabited and the theorem is not vacuous. `up proofs` checks the shape of each
 witness in the kernel sweep; the `example`s at the end restate the three premise-bearing cases.
 -/
 

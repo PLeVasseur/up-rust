@@ -8,8 +8,8 @@ license = "Apache-2.0"
 description = "Allocation-free, wire-format-agnostic uProtocol primitives"
 publish = false
 
-# Keep every lint in this file. `stage_offline_deps.py` vendors the crate
-# directory on its own and rejects manifests that inherit from a parent.
+# Keep every lint explicit in this crate manifest so standalone safety builds
+# stay self-contained without workspace lint inheritance.
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"

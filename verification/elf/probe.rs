@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! check-target-elf probe for up-core C4 (status, hex), C5 (uuid, issuer), C6 (uri), C7 (attributes) and C8 (transport).
+//! Bare-metal `up elf` probe for up-core (status, hex, uuid, issuer, uri, attributes, and transport).
 //! Both public text accessors are reached from opaque linked-image inputs. The stack audit
 //! must account for the linked `core::str::from_utf8` leaf.
 

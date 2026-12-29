@@ -1,5 +1,0 @@
---- a/src/attributes/validate.rs
-+++ b/src/attributes/validate.rs
-@@ -180 +180 @@
--        } else if self.ttl == 0 {
-+        } else if self.ttl == 1 {

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Pinned MSRV / Edition 2021 toolchain for `safety-core/`.
+# Bare-metal ELF audits invoke `+1.100.1` with `-Z build-std=core` via `up elf`.
+
+[toolchain]
+channel = "1.88.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

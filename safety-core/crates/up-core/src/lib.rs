@@ -34,8 +34,8 @@
 //!   [`UNativeWire`]). No format is defined here.
 //! * [`loopback`]: [`Loopback`], an in-process transport without a heap.
 //!
-//! Charon and Aeneas extract the core operations for Lean 4. The inventory
-//! in `proofs/coverage.json` distinguishes refinements of the pinned
+//! Charon and Aeneas extract the core operations for Lean 4. The refinement
+//! proofs under `proofs/` distinguish refinements of the pinned
 //! `UPProtocol.Spec` from local implementation contracts, such as exact
 //! copying into bounded storage and refusal on overflow.
 //!

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Wire-format-agnostic status codes and the borrowed status carrier
-//! (`Spec/Prelude.lean` `UCode`, `Spec/Basics/Status.lean` `RefusalCode`,
-//! and the domain `UStatus` of `Spec/Basics/Proto.lean`).
+//! (`Spec/Prelude.lean` `UCode`, and `Spec/Basics/Status.lean` `RefusalCode`
+//! and domain `UStatus`).
 //!
 //! No wire encoding is defined here. Codecs live in the wire crates.
 //!

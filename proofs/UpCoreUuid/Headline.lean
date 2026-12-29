@@ -8,7 +8,7 @@ formatting and error traits outside the extracted model.
 Every statement is anchored to a definition from the pinned `UPProtocol.Spec.Basics.UUID` module
 (`UUID.parse?`, `UUID.text`, `UUID.key`, `UUID.msb`, `UUID.lsb`, `UUID.timestamp`,
 `UUID.version`, `UUID.variant`, `UUID.isV7`, `UUID.expired`, `V7`, `V7.unixMs`, `V7.randA`,
-`V7.randB`, `V7.pack`, `V7.next?`, `History`, `issue?`); the A01 gate of `check-proofs` checks
+`V7.randB`, `V7.pack`, `V7.next?`, `History`, `issue?`); `up proofs` checks
 the anchor, and `UpCoreUuid.Witness` applies every theorem to concrete arguments. The bridge
 lemmas are in `UpCoreUuid.Anchors`. No UUID module imports `Basics/Proto.lean`. -/
 

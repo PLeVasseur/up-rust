@@ -9,7 +9,7 @@ import UpCoreUri.NonVacuity
 This is the slice's witness module. It imports `UpCoreUuid.Witness` (and, through it,
 `UpCoreStatusHex.Witness`) and adds one witness per `uri` headline: each witness theorem's proof
 term is the headline applied to concrete extracted values, with every premise discharged on those
-values, so the premises are inhabited and no theorem is vacuous. `check-proofs` checks the shape of
+values, so the premises are inhabited and no theorem is vacuous. `up proofs` checks the shape of
 each witness in the kernel sweep. `UpCoreUri.NonVacuity` (imported here) instantiates the
 per-function triples on rows of the upstream UUri Gherkin features.
 -/

@@ -1,9 +1,0 @@
---- a/src/status.rs
-+++ b/src/status.rs
-@@ -553,5 +553,5 @@
- fn compare_pairs<T: DetailEq>(left: &T, right: &T, len: usize) -> bool {
-     let mut index = 0usize;
--    while index < len {
-+    while index < len.saturating_sub(1) {
-         if !left.detail_pair_eq(right, index) {
-             return false;

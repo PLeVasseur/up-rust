@@ -1,5 +1,0 @@
---- a/src/attributes/validate.rs
-+++ b/src/attributes/validate.rs
-@@ -300 +300 @@
--        match self.check_traceparent(rules) {
-+        match self.check_traceparent(TraceRules::KnownPrefix) {

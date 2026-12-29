@@ -1,0 +1,14 @@
+{
+  "schema": "up-verify-harness-spec-pin-v2",
+  "repo": "https://github.com/eclipse-uprotocol/up-spec-lean4",
+  "tag": "v0.11.2",
+  "tag_object": "ac1ea4dd59f33baad5f7202b8183c7cd5f8da535",
+  "commit": "48d926dffa352b774c95b6035fc1cbd4b9ff7722",
+  "tree": "ac61aa99efd8a7a72385fcca95feb01bef28a23c",
+  "inventory_sha256": "04ecf98767502c7f6cb9525e144362e9cf594d36320fc90833736b9055bf31b8",
+  "lake_manifest_sha256": "a013d806a44705c4570ddc935e1454debbf0a009471c8ee9230b39ff943004a2",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
+  "lean_toolchain_sha256": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a",
+  "bridge_blob": "244bad9c10e91b6be32ea855aa92f775c79b2feb",
+  "spec_sources_sha256": "388b00b394832f89b90cd13bc562bd1af70e8d9f2eb240c2c6f01c394b2327d7"
+}

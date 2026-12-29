@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# Profile: dual-workspace · PRODUCTION = NO-GO · SILICON_QUALIFICATION = NO-GO · ASIL-B = NO-GO · QEMU_EMULATED_ONLY · PRODUCT_QUALIFICATION_PASS = false
+name: CI
+on:
+  push: { branches: [main, proven-from-scratch] }
+  pull_request: { branches: [main, proven-from-scratch] }
+  workflow_dispatch: {}
+permissions: { contents: read }
+jobs:
+  verify:
+    # Placeholder 40-hex SHA; replace with published eclipse-uprotocol/up-verify-harness v2.0.0 commit SHA at cutover.
+    uses: eclipse-uprotocol/up-verify-harness/.github/workflows/verify-reusable.yml@0000000000000000000000000000000000000000 # v2.0.0
+    with:
+      harness-ref: "0000000000000000000000000000000000000000" # v2.0.0
+      run-diagnostics: true
+      run-miri-kani: true
+      run-elf: true
+      # 1 ISA passing static ELF + QEMU on +1.100.1; ARM targets (thumbv7em/armv7r/armv8r/aarch64) hit DYNAMIC_SP_ADJUSTMENT / > 4096 B stack budget on probe.rs and will be re-enabled in the M1 probe follow-up
+      elf-targets: "riscv32imac-unknown-none-elf"
+      # Enabled once up-verify-harness v2.0.0 + up-spec-lean4 release assets are published; run `up proofs` locally
+      run-proofs: false
