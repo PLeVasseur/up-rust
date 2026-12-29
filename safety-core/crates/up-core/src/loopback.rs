@@ -10,7 +10,9 @@
 //! no byte of an earlier frame is ever visible. In this backend, `slot_mut`
 //! can inspect either kind of live writer. Only Owned handoff can supply
 //! metadata for a writer that reserved room without a header. Nothing is deferred:
-//! `return_loan` frees the slot, and `service` has nothing to do.
+//! `return_loan` frees the slot, a successfully published `SendOnly` slot (no
+//! local receiver) is immediately reclaimed and wiped, and `service` has nothing
+//! to do.
 //!
 //! ```
 //! use up_core::{
@@ -460,7 +462,9 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     }
 
     /// Publish a reserved slot. A live reservation is consumed whatever the
-    /// outcome, and a refused slot is wiped.
+    /// outcome, and a refused slot is wiped. On a `SendOnly` route (no local
+    /// receiver), a successfully published slot is immediately reclaimed and
+    /// wiped.
     fn publish(
         &mut self,
         reservation: TxReservation,
@@ -470,11 +474,13 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             Ok(found) => found.0,
             Err(_) => return Err(CommitRefused::rejected(self.lanes.origin(), reservation)),
         };
-        let slot = reservation.slot() as usize;
-        let (sizing, matches) = match self.route(route) {
+        let slot_id = reservation.slot();
+        let slot = slot_id as usize;
+        let (sizing, matches, receives) = match self.route(route) {
             Ok(entry) => {
                 let matches = self.matches_slot(entry, slot);
-                (entry.setup.sizing(), matches)
+                let receives = entry.setup.direction().allows_receive();
+                (entry.setup.sizing(), matches, receives)
             }
             Err(refusal) => {
                 let _aborted = self.give_up(reservation);
@@ -490,7 +496,13 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             None => 0,
         };
         match self.lanes.commit(reservation, len) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                if !receives {
+                    let _ = self.lanes.discard(slot_id, route);
+                    self.wipe(slot);
+                }
+                Ok(())
+            }
             Err(refusal) => {
                 self.wipe(slot);
                 Err(refusal)

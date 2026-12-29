@@ -325,8 +325,9 @@ def afterCommit (lb : LB S B N M) (lt : lease.LeaseTable S) (i : Usize) (m : fra
 /-- `publish` (`commit` of the zero-copy core). A stale or foreign reservation is refused with
 nothing changed. On a closed route (`NotFound`), and for a length that is not admitted
 (`InvalidArgument`), the reservation is given up. Otherwise the written length is recorded in the
-metadata and the lanes are exactly `LeaseTable::commit`; its refusal wipes the slot. **The payload
-bytes are never touched by a successful commit.** -/
+metadata and the lanes are exactly `LeaseTable::commit`; its refusal wipes the slot. On a receiving
+route, **the payload bytes are never touched by a successful commit.** On a `SendOnly` route (no
+local receiver), a successful commit immediately discards and wipes the slot. -/
 theorem publish_spec (lb : LB S B N M) (res : lease.TxReservation) (w : Option U32) :
     ∃ r, loopback.Loopback.impl.publish lb res w = ok r ∧
       match liveTx lb.lanes res with
@@ -342,7 +343,11 @@ theorem publish_spec (lb : LB S B N M) (res : lease.TxReservation) (w : Option U
               loopback.Loopback.impl.give_up lb res = ok (.Ok (), r.2)) ∧
           (∀ m, lb.metas.val[res.slot.val]? = some (some m) → CanPublish e m w →
             ∃ rr lt, lease.LeaseTable.impl.commit lb.lanes res (writtenLen w) = ok (rr, lt) ∧
-              r = (rr, afterCommit lb lt (UScalar.cast .Usize res.slot) { m with payload_len := w } rr)) := by
+              if rr = .Ok () ∧ (directionAllows e.setup.direction).2 = false then
+                ∃ d lt', lease.LeaseTable.impl.discard lt res.slot c.route = ok (d, lt') ∧
+                  r = (.Ok (), wiped { lb with lanes := lt' } (UScalar.cast .Usize res.slot))
+              else
+                r = (rr, afterCommit lb lt (UScalar.cast .Usize res.slot) { m with payload_len := w } rr)) := by
   unfold loopback.Loopback.impl.publish
   rw [reserved_spec, bind_ok]
   obtain ⟨ar, lta, hab, hgu⟩ := give_up_spec lb res
@@ -363,27 +368,50 @@ theorem publish_spec (lb : LB S B N M) (res : lease.TxReservation) (w : Option U
     | some e =>
       obtain ⟨b,hb,pm⟩ := matches_slot_spec lb e (UScalar.cast .Usize res.slot)
       rw [cast_u32_usize] at pm
-      simp only [hb,setup_sizing_spec, bind_ok]
+      simp only [hb, setup_direction_spec, allows_receive_spec, setup_sizing_spec, bind_ok]
       obtain ⟨h1, h2⟩ := seal_spec lb (UScalar.cast .Usize res.slot) e.setup.sizing w
       rw [cast_u32_usize] at h1 h2
       by_cases ha : ∃ m, lb.metas.val[res.slot.val]? = some (some m) ∧ CanPublish e m w
       · obtain ⟨m, hm, ha⟩ := ha
         obtain ⟨rr, lt, hc, -⟩ := commit_spec lb.lanes res (writtenLen w)
-        have hws : ∀ x : Option (frame.FrameMeta N M),
-            wiped (S := S) (B := B) { lb with lanes := lt, metas := lb.metas.set (UScalar.cast .Usize res.slot) x }
-              (UScalar.cast .Usize res.slot) = wiped { lb with lanes := lt } (UScalar.cast .Usize res.slot) := by
-          intro x; unfold wiped
+        have hws : ∀ (t : lease.LeaseTable S) (x : Option (frame.FrameMeta N M)),
+            wiped (S := S) (B := B) { lb with lanes := t, metas := lb.metas.set (UScalar.cast .Usize res.slot) x }
+              (UScalar.cast .Usize res.slot) = wiped { lb with lanes := t } (UScalar.cast .Usize res.slot) := by
+          intro t x; unfold wiped
           simp only [loopback.Loopback.mk.injEq, true_and, and_true]
           apply Std.Array.ext; simp only [Array.set_val_eq, List.set_set]
         rw [pm.mpr ⟨m,hm,ha.1⟩]
         simp only [h1 m hm ha.2, bind_ok, uncurry_apply_pair, ↓reduceIte]
-        refine ⟨(rr, afterCommit lb lt (UScalar.cast .Usize res.slot) { m with payload_len := w } rr), ?_,
-          fun hn => absurd ha (hn m hm), fun m' hm' _ => ?_⟩
-        · cases w <;> simp only [writtenLen, Option.getD_none, Option.getD_some] at hc <;>
-            simp only [bind_ok, hc, uncurry_apply_pair] <;> cases rr <;>
-            simp only [wipe_spec, bind_ok, hws, afterCommit]
-        · rw [hm] at hm'; simp only [Option.some.injEq] at hm'; subst hm'
-          exact ⟨rr, lt, hc, rfl⟩
+        cases rr with
+        | Ok u =>
+          cases u
+          cases hdir : (directionAllows e.setup.direction).2 with
+          | false =>
+            obtain ⟨d, lt', hd, -⟩ := discard_spec lt res.slot c.route
+            refine ⟨(.Ok (), wiped { lb with lanes := lt' } (UScalar.cast .Usize res.slot)), ?_,
+              fun hn => absurd ha (hn m hm), fun m' hm' _ => ?_⟩
+            · cases w <;> simp only [writtenLen, Option.getD_none, Option.getD_some] at hc <;>
+                simp only [bind_ok, hc, uncurry_apply_pair, Bool.false_eq_true, ↓reduceIte, hd, wipe_spec, hws]
+            · rw [hm] at hm'; simp only [Option.some.injEq] at hm'; subst hm'
+              refine ⟨.Ok (), lt, hc, ?_⟩
+              simp only [and_self, ↓reduceIte]
+              exact ⟨d, lt', hd, rfl⟩
+          | true =>
+            refine ⟨(.Ok (), afterCommit lb lt (UScalar.cast .Usize res.slot) { m with payload_len := w } (.Ok ())), ?_,
+              fun hn => absurd ha (hn m hm), fun m' hm' _ => ?_⟩
+            · cases w <;> simp only [writtenLen, Option.getD_none, Option.getD_some] at hc <;>
+                simp only [bind_ok, hc, uncurry_apply_pair, ↓reduceIte, afterCommit]
+            · rw [hm] at hm'; simp only [Option.some.injEq] at hm'; subst hm'
+              refine ⟨.Ok (), lt, hc, ?_⟩
+              simp only [Bool.true_eq_false, and_false, ↓reduceIte]
+        | Err err =>
+          refine ⟨(.Err err, afterCommit lb lt (UScalar.cast .Usize res.slot) { m with payload_len := w } (.Err err)), ?_,
+            fun hn => absurd ha (hn m hm), fun m' hm' _ => ?_⟩
+          · cases w <;> simp only [writtenLen, Option.getD_none, Option.getD_some] at hc <;>
+              simp only [bind_ok, hc, uncurry_apply_pair, wipe_spec, hws, afterCommit]
+          · rw [hm] at hm'; simp only [Option.some.injEq] at hm'; subst hm'
+            refine ⟨.Err err, lt, hc, ?_⟩
+            simp only [reduceCtorEq, false_and, ↓reduceIte]
       · push Not at ha
         have denied : loopback.Loopback.impl.seal lb (UScalar.cast .Usize res.slot) e.setup.sizing b w =
             ok (false,lb) := by

@@ -279,7 +279,7 @@ theorem actual_commit_and_submit :
   let p := poolOf ⟨1,.writer written⟩
   obtain ⟨b,hb,-,-,-,-,hs⟩ := zc_commit_and_submit (lb := busIn .Reserved opened)
     (p := p) (h := specHandle) tx (some 4#u32) .normal (cellIn .Reserved) openedRoute meta4
-    written tx_live rfl rfl ⟨meta4_matches,meta4_admitted,by simp [Admits,meta4,publish4]⟩
+    written tx_live rfl rfl rfl ⟨meta4_matches,meta4_admitted,by simp [Admits,meta4,publish4]⟩
     (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) (bound _ _) rfl ⟨by decide +kernel,rfl,rfl⟩ meta4_agrees rfl
     prepared meta4_wellformed projected_publish_valid rfl rfl rfl
   exact ⟨b,hb,congrArg Prod.fst hs⟩
@@ -336,8 +336,97 @@ theorem actual_commit :
     show (tableIn .Reserved).next_sequence.val ≠ U64.max from by
       change 1 ≠ U64.max
       simp [U64.max, U64.numBits_def], ↓reduceIte] at h
-  rw [hq,h.1] at hr
+  have hrecv : (directionAllows openedRoute.setup.direction).2 = true := rfl
+  rw [h.1, hrecv] at hq
+  simp only [Bool.true_eq_false, and_false, ↓reduceIte] at hq
+  rw [hq] at hr
   exact ⟨_,hr⟩
+
+def sendOnlySetup : frame.RouteSetup :=
+  ⟨.DirectTrustedSealed, .SendOnly, 8#u32, 8#u32, none, .Bounded⟩
+def sendOnlyRoute : loopback.Route :=
+  ⟨sendOnlySetup, 3#u16, some UpCoreAttributes.NonVacuity.topicUri, none⟩
+def openedSendOnly : loopback.RouteEntry := ⟨0#u32, some sendOnlyRoute⟩
+def dirtySlot : loopback.Slot 8#usize := ⟨Array.repeat 8#usize 0xA5#u8⟩
+def dirtySendOnlyBus : LB 2#usize 8#usize 4#usize 4#usize :=
+  { busIn .Reserved openedSendOnly with slots := Array.make 2#usize [dirtySlot, zeros] }
+
+theorem dirtySendOnlyBus_wf : Wf dirtySendOnlyBus := by
+  constructor
+  · intro k e x hk hx
+    match k with
+    | 0 => cases hk; cases hx; decide
+    | 1 => cases hk; cases hx
+    | n + 2 => cases hk
+  · intro k c mo hc hm
+    match k with
+    | 0 =>
+      cases hc; cases hm
+      exact ⟨fun _ => by decide, fun h => by simp [cellIn] at h,
+        fun _ _ he => by cases he; exact meta4_admitted⟩
+    | 1 => cases hc; simp [SlotWf, freshCell]
+    | n + 2 => cases hc
+
+/-- Concrete non-vacuous witness for `SendOnly` publication: publishing on a `SendOnly`
+route with dirty payload bytes succeeds, preserves `Wf`, immediately reclaims the slot
+to `.Free` at the next generation, wipes its payload and metadata, and restores all
+free slots. -/
+theorem actual_send_only_reclaim :
+    ∃ b, loopback.Loopback.impl.publish dirtySendOnlyBus tx (some 4#u32) = ok (.Ok (), b) ∧
+      Wf b ∧
+      b.slots.val[0]? = some zeros ∧
+      b.metas.val[0]? = some none ∧
+      (∃ c, b.lanes.cells.val[0]? = some c ∧ c.state = .Free ∧ c.generation.val = 1) ∧
+      loopback.Loopback.impl.free_slots b = ok 2#usize := by
+  obtain ⟨r, hr, hp⟩ := publish_spec dirtySendOnlyBus tx (some 4#u32)
+  have hl : liveTx dirtySendOnlyBus.lanes tx = some (cellIn .Reserved) := tx_live
+  rw [hl] at hp
+  dsimp only at hp
+  have ho : openRoute dirtySendOnlyBus (cellIn .Reserved).route = some sendOnlyRoute := rfl
+  rw [ho] at hp
+  have hmatch : Matches sendOnlyRoute meta4 := ⟨rfl, rfl, trivial⟩
+  obtain ⟨q, t, hc, hq⟩ := hp.2 meta4 rfl ⟨hmatch, meta4_admitted, by simp [Admits, meta4, publish4]⟩
+  obtain ⟨q', t', hc', hcp⟩ := commit_spec (tableIn .Reserved) tx 4#u32
+  change lease.LeaseTable.impl.commit (tableIn .Reserved) tx 4#u32 = _ at hc
+  rw [hc] at hc'
+  simp only [ok.injEq, Prod.mk.injEq] at hc'
+  obtain ⟨rfl, rfl⟩ := hc'
+  rw [tx_live] at hcp
+  simp only [show ¬ (cellIn .Reserved).capacity.val < (4#u32).val from by decide,
+    show (tableIn .Reserved).next_sequence.val ≠ U64.max from by
+      change 1 ≠ U64.max
+      simp [U64.max, U64.numBits_def], ↓reduceIte] at hcp
+  obtain ⟨rfl, hcells, -⟩ := hcp
+  have hdir : (directionAllows sendOnlyRoute.setup.direction).2 = false := rfl
+  simp only [hdir, and_self, ↓reduceIte] at hq
+  obtain ⟨d, lt', hd, hreq⟩ := hq
+  rw [hreq] at hr
+  obtain ⟨hw', hpost⟩ := publish_wf dirtySendOnlyBus_wf hr
+  obtain ⟨c0, e0, hl0, ho0, hrec⟩ := hpost rfl
+  rw [hl] at hl0; cases hl0
+  rw [ho] at ho0; cases ho0
+  simp only [hdir, Bool.false_eq_true, ↓reduceIte] at hrec
+  obtain ⟨hslots, hmetas, c', hc', hfree, hgen⟩ := hrec
+  obtain ⟨d2, lt2, hd2, -, -, hdp⟩ := discard_spec t tx.slot (cellIn .Reserved).route
+  rw [hd] at hd2; simp only [ok.injEq, Prod.mk.injEq] at hd2; obtain ⟨rfl, rfl⟩ := hd2
+  have hcell0 : t.cells.val[tx.slot.val]? =
+      some { cellIn .Reserved with state := .Ready, len := 4#u32, sequence := 1#u64 } := by
+    rw [hcells]; rfl
+  rw [hcell0] at hdp
+  simp only [and_self, ↓reduceIte] at hdp
+  obtain ⟨rfl, c1, hrc, hcells'⟩ := hdp
+  have hlt' : lt'.cells.val = [c1, freshCell] := by
+    rw [hcells', hcells]; rfl
+  obtain ⟨n, hn, hnv⟩ := loopback_free_slots_spec (wiped { dirtySendOnlyBus with lanes := lt' } (UScalar.cast .Usize tx.slot))
+  have hfree2 : n = 2#usize := by
+    apply UScalar.eq_of_val_eq
+    rw [hnv]
+    change freeCount lt'.cells.val = 2
+    rw [hlt']
+    simp [freeCount, hrc.2.2.2.2.1, freshCell]
+  subst hfree2
+  refine ⟨_, hr, hw', ?_, hmetas, ⟨c', hc', hfree, by simpa [tx, cycleSize] using hgen⟩, hn⟩
+  rw [hslots]; rfl
 
 theorem actual_receive :
     ∃ (l : lease.RxLease) (b : LB 2#usize 8#usize 4#usize 4#usize),

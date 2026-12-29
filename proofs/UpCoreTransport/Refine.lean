@@ -823,6 +823,7 @@ theorem zc_commit_and_submit {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transpor
     (slot : ZeroCopy.Slot)
     (live : liveTx lb.lanes res = some c)
     (opened : openRoute lb c.route = some e)
+    (hrecv : (directionAllows e.setup.direction).2 = true)
     (stored : lb.metas.val[res.slot.val]? = some (some m))
     (hseal : CanPublish e m len)
     (fits : (writtenLen len).val ≤ c.capacity.val)
@@ -865,7 +866,8 @@ theorem zc_commit_and_submit {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transpor
   rw [hc] at hc'; simp only [ok.injEq, Prod.mk.injEq] at hc'; obtain ⟨rfl,rfl⟩ := hc'
   rw [live] at hcpost
   simp only [Nat.not_lt.mpr fits, seq, ↓reduceIte] at hcpost
-  rw [hcpost.1] at hresult
+  rw [hcpost.1, hrecv] at hresult
+  simp only [Bool.true_eq_false, and_false, ↓reduceIte] at hresult
   obtain ⟨rfl,rfl⟩ := Prod.mk.inj hresult
   refine ⟨_, hcommit, ?_, hseal.2.recorded, agrees, ?_, ?_⟩
   · simp only [afterCommit, Array.set_val_eq, cast_u32_usize]

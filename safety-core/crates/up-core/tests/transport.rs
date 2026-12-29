@@ -1555,3 +1555,182 @@ fn fixed_checks_the_requested_length_below_the_route_ceiling() -> Outcome {
     }
     Ok(())
 }
+
+fn assert_all_slots_zeroed(bus: &mut Bus, bidi: RouteHandle) -> Outcome {
+    let full = frame(Some(32), 2)?;
+    let mut held = Vec::with_capacity(4);
+    for _ in 0..4 {
+        let tx = Z::reserve_loan(bus, bidi, &full)?;
+        assert_eq!(bus.slot_mut(&tx)?, [0; 32]);
+        held.push(tx);
+    }
+    assert_eq!(bus.free_slots(), 0);
+    for tx in held {
+        Z::abort_loan(bus, tx)?;
+    }
+    assert_eq!(bus.free_slots(), 4);
+    Ok(())
+}
+
+#[test]
+fn send_only_routes_reclaim_and_wipe_slots_across_all_cores() -> Outcome {
+    const SLOTS: usize = 4;
+    let send_only_setup = setup(RouteDirection::SendOnly, 32)?;
+    let bidi_setup = setup(RouteDirection::Bidirectional, 32)?;
+    let eight = frame(Some(8), 2)?;
+    let absent = frame(None, 2)?;
+
+    // Zero-copy core: commit_loan
+    {
+        let mut bus = Bus::new(ONE);
+        let tx_route = Z::prepare_loan_route(&mut bus, &eight, send_only_setup)?;
+        let bidi = Z::prepare_loan_route(&mut bus, &eight, bidi_setup)?;
+        for step in 0..(SLOTS + 4) {
+            let tx = Z::reserve_loan(&mut bus, tx_route, &eight)?;
+            assert_eq!(bus.free_slots(), SLOTS - 1);
+            let fill = 0xA0_u8.wrapping_add(step as u8);
+            bus.slot_mut(&tx)?.fill(fill);
+            let written = if step % 2 == 0 { 8 } else { 5 };
+            Z::commit_loan(&mut bus, tx, Some(written))?;
+            assert_eq!(bus.free_slots(), SLOTS);
+        }
+        let tx = Z::reserve_loan(&mut bus, tx_route, &absent)?;
+        assert_eq!(bus.free_slots(), SLOTS - 1);
+        Z::commit_loan(&mut bus, tx, None)?;
+        assert_eq!(bus.free_slots(), SLOTS);
+        assert_all_slots_zeroed(&mut bus, bidi)?;
+    }
+
+    // Classic core: send
+    {
+        let mut bus = Bus::new(ONE);
+        let tx_route = UTransportCore::prepare_classic_route(&mut bus, &eight, send_only_setup)?;
+        let bidi = UTransportCore::prepare_classic_route(&mut bus, &eight, bidi_setup)?;
+        for step in 0..(SLOTS + 4) {
+            let payload = [0x50_u8.wrapping_add(step as u8); 8];
+            UTransportCore::send(&mut bus, tx_route, &eight, Some(&payload))?;
+            assert_eq!(bus.free_slots(), SLOTS);
+        }
+        UTransportCore::send(&mut bus, tx_route, &absent, None)?;
+        assert_eq!(bus.free_slots(), SLOTS);
+        assert_all_slots_zeroed(&mut bus, bidi)?;
+    }
+
+    // Owned core: handoff
+    {
+        let mut bus = Bus::new(ONE);
+        let tx_route = Owned::prepare_owned_route(&mut bus, &eight, send_only_setup)?;
+        let bidi = Owned::prepare_owned_route(&mut bus, &eight, bidi_setup)?;
+        for step in 0..(SLOTS + 4) {
+            let tx = Owned::reserve_owned(&mut bus, tx_route, Some(8))?;
+            assert_eq!(bus.free_slots(), SLOTS - 1);
+            let payload = [0xC0_u8.wrapping_add(step as u8); 8];
+            Owned::handoff(&mut bus, tx, &eight, Some(&payload))?;
+            assert_eq!(bus.free_slots(), SLOTS);
+        }
+        let tx = Owned::reserve_owned(&mut bus, tx_route, None)?;
+        assert_eq!(bus.free_slots(), SLOTS - 1);
+        Owned::handoff(&mut bus, tx, &absent, None)?;
+        assert_eq!(bus.free_slots(), SLOTS);
+        assert_all_slots_zeroed(&mut bus, bidi)?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn send_only_routes_preserve_receive_and_validation_refusals() -> Outcome {
+    let mut bus = Bus::new(ONE);
+    let four = frame(Some(4), 2)?;
+    let wrong_format = frame(Some(4), 3)?;
+    let send_only = Z::prepare_loan_route(&mut bus, &four, setup(RouteDirection::SendOnly, 32)?)?;
+    let fixed_send_only = Z::prepare_loan_route(
+        &mut bus,
+        &four,
+        setup(RouteDirection::SendOnly, 32)?.with_sizing(PayloadSizing::Fixed),
+    )?;
+    let bidi = Z::prepare_loan_route(&mut bus, &four, setup(RouteDirection::Bidirectional, 32)?)?;
+
+    // Publish one valid frame first to ensure receive refusals hold after SendOnly activity.
+    UTransportCore::send(&mut bus, send_only, &four, Some(b"ping"))?;
+    assert_eq!(bus.free_slots(), 4);
+
+    // Receiving on SendOnly returns FailedPrecondition across loan and copy APIs.
+    assert_eq!(
+        Z::try_receive_loan(&mut bus, send_only, ALL),
+        refused(UCode::FailedPrecondition)
+    );
+    let mut out_meta = frame(None, 0)?;
+    let mut out_buf = [0xEE; 8];
+    assert_eq!(
+        UTransportCore::try_receive_classic(&mut bus, send_only, ALL, &mut out_meta, &mut out_buf),
+        refused(UCode::FailedPrecondition)
+    );
+    assert_eq!(
+        Owned::try_receive_owned(&mut bus, send_only, ALL, &mut out_meta, &mut out_buf),
+        refused(UCode::FailedPrecondition)
+    );
+    assert_eq!(
+        deliver_copy(&mut bus, send_only, ALL, &mut out_meta, &mut out_buf),
+        Err(DeliveryError::Poll(UCode::FailedPrecondition.into()))
+    );
+    assert_eq!(out_buf, [0xEE; 8]);
+
+    let invalid_commit = Err(CommitRefused::new(
+        UCode::InvalidArgument.into(),
+        Exposure::NotExposed,
+    )
+    .ok_or("zero refusal")?);
+
+    // Invalid written length on SendOnly fails with InvalidArgument and wipes/reclaims the slot.
+    let tx = Z::reserve_loan(&mut bus, send_only, &four)?;
+    bus.slot_mut(&tx)?.copy_from_slice(b"leak");
+    assert_eq!(Z::commit_loan(&mut bus, tx, Some(5)), invalid_commit);
+    assert_eq!(bus.free_slots(), 4);
+
+    let tx = Z::reserve_loan(&mut bus, fixed_send_only, &four)?;
+    bus.slot_mut(&tx)?.copy_from_slice(b"leak");
+    assert_eq!(Z::commit_loan(&mut bus, tx, Some(3)), invalid_commit);
+    assert_eq!(bus.free_slots(), 4);
+
+    // Missing metadata (owned reservation committed via zero-copy) fails and wipes/reclaims.
+    let tx = Owned::reserve_owned(&mut bus, send_only, Some(4))?;
+    bus.slot_mut(&tx)?.copy_from_slice(b"leak");
+    assert_eq!(Z::commit_loan(&mut bus, tx, Some(4)), invalid_commit);
+    assert_eq!(bus.free_slots(), 4);
+
+    // Invalid length and mismatched format on classic send fail with InvalidArgument.
+    assert_eq!(
+        UTransportCore::send(&mut bus, send_only, &four, Some(b"123")),
+        invalid_commit
+    );
+    assert_eq!(
+        UTransportCore::send(&mut bus, send_only, &wrong_format, Some(b"abcd")),
+        invalid_commit
+    );
+    assert_eq!(bus.free_slots(), 4);
+
+    // Mismatched format on zero-copy reserve and owned handoff fail with InvalidArgument.
+    assert_eq!(
+        Z::reserve_loan(&mut bus, send_only, &wrong_format),
+        refused(UCode::InvalidArgument)
+    );
+    let tx = Owned::reserve_owned(&mut bus, send_only, Some(4))?;
+    bus.slot_mut(&tx)?.copy_from_slice(b"leak");
+    let refusal = Owned::handoff(&mut bus, tx, &wrong_format, Some(b"abcd"))
+        .err()
+        .ok_or("mismatched format accepted")?;
+    assert_eq!(refusal.status(), UCode::InvalidArgument.into());
+    assert_eq!(refusal.exposure(), Exposure::NotExposed);
+    let tx = refusal.into_reservation().ok_or("lost reservation")?;
+    let refusal = Owned::handoff(&mut bus, tx, &frame(Some(5), 2)?, Some(b"12345"))
+        .err()
+        .ok_or("oversize handoff accepted")?;
+    assert_eq!(refusal.status(), UCode::InvalidArgument.into());
+    assert_eq!(refusal.exposure(), Exposure::NotExposed);
+    Owned::abort_owned(&mut bus, refusal.into_reservation().ok_or("lost")?)?;
+    assert_eq!(bus.free_slots(), 4);
+
+    assert_all_slots_zeroed(&mut bus, bidi)?;
+    Ok(())
+}

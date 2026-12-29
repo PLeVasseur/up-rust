@@ -495,12 +495,12 @@ structure transport.ReturnRefused where
   loan : Option lease.RxLease
 
 /-- [up_core::loopback::Slot]
-    Source: 'crates/up-core/src/loopback.rs', lines 67:0-69:1 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 69:0-71:1 -/
 structure loopback.Slot (MTU : Std.Usize) where
   bytes : Array Std.U8 MTU
 
 /-- [up_core::loopback::Route]
-    Source: 'crates/up-core/src/loopback.rs', lines 73:0-78:1 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 75:0-80:1 -/
 structure loopback.Route where
   setup : frame.RouteSetup
   format : frame.WireFormatId
@@ -508,13 +508,13 @@ structure loopback.Route where
   sink : Option uri.UUri
 
 /-- [up_core::loopback::RouteEntry]
-    Source: 'crates/up-core/src/loopback.rs', lines 114:0-117:1 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 116:0-119:1 -/
 structure loopback.RouteEntry where
   generation : Std.U32
   admitted : Option loopback.Route
 
 /-- [up_core::loopback::Loopback]
-    Source: 'crates/up-core/src/loopback.rs', lines 133:0-145:1
+    Source: 'crates/up-core/src/loopback.rs', lines 135:0-147:1
     Visibility: public -/
 structure loopback.Loopback (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP :
   Std.Usize) (TRACE_CAP : Std.Usize) where
@@ -525,21 +525,21 @@ structure loopback.Loopback (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP :
   routes : Array loopback.RouteEntry SLOTS
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#2}]
-    Source: 'crates/up-core/src/loopback.rs', lines 165:41-168:13 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 167:41-170:13 -/
 @[reducible]
 def loopback.Loopback.new.closure_2 (SLOTS : Std.Usize) (MTU : Std.Usize)
   (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) :=
 Unit
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#1}]
-    Source: 'crates/up-core/src/loopback.rs', lines 163:40-163:48 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 165:40-165:48 -/
 @[reducible]
 def loopback.Loopback.new.closure_1 (SLOTS : Std.Usize) (MTU : Std.Usize)
   (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) :=
 Unit
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure}]
-    Source: 'crates/up-core/src/loopback.rs', lines 162:40-162:68 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 164:40-164:68 -/
 @[reducible]
 def loopback.Loopback.new.closure (SLOTS : Std.Usize) (MTU : Std.Usize)
   (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) :=
