@@ -11,8 +11,8 @@ use up_binding_core::{
     SlotLayout, SlotStorage, Snapshot, StaticOnce, WriterTrust,
 };
 use up_core::{
-    CommitRefused, CompactAttributes, DeliveryError, HandoffRefused, ReturnRefused,
-    TransportOrigin, UCode, USerializedWire, USerializedWireInPlace, UStatusCode, WireFormatId,
+    CommitRefused, DeliveryError, HandoffRefused, ReturnRefused, TransportOrigin, UAttributes,
+    UAttributesRef, UCode, USerializedWire, USerializedWireInPlace, UStatusCode, WireFormatId,
 };
 
 /// Fails to compile unless each type meets every listed bound.
@@ -179,7 +179,7 @@ mod platform_contract {
             decode_err: UStatusCode,
         }
         impl USerializedWire for StatusCodec {
-            type Message = CompactAttributes;
+            type Message = UAttributes<16, 16>;
             fn wire_format(&self) -> WireFormatId {
                 WireFormatId(7)
             }
@@ -195,7 +195,9 @@ mod platform_contract {
             }
         }
         impl USerializedWireInPlace for StatusCodec {
-            fn decode_into(&self, _: &[u8], _: &mut Self::Message) -> Result<(), UStatusCode> {
+            fn decode_into(&self, _: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode> {
+                let _ =
+                    out.copy_from_raw_ref(&UAttributesRef::empty().with_token(b"partial-secret"));
                 Err(self.decode_err)
             }
         }
@@ -204,7 +206,7 @@ mod platform_contract {
             decode_err: UCode::Ok.into(),
         };
         let internal = Err(UStatusCode::from_code(UCode::Internal));
-        let mut out = CompactAttributes::empty_raw();
+        let mut out = UAttributes::<16, 16>::empty_raw();
         assert_eq!(
             read_header(&zero_codec, &[0x5A], Some(4)).err(),
             internal.err()
@@ -213,6 +215,7 @@ mod platform_contract {
             read_header_into(&zero_codec, &[0x5A], Some(4), &mut out),
             internal
         );
+        assert_eq!(out, UAttributes::<16, 16>::empty_raw());
 
         let nonzero_codec = StatusCodec {
             decode_err: UCode::DataLoss.into(),
@@ -226,5 +229,6 @@ mod platform_contract {
             read_header_into(&nonzero_codec, &[0x5A], Some(4), &mut out),
             data_loss
         );
+        assert_eq!(out, UAttributes::<16, 16>::empty_raw());
     }
 }

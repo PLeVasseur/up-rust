@@ -30,6 +30,18 @@ namespace UpCoreStatusHex
 structure core.str.traits.FromStr (Self : Type _) (Self_Err : Type _) where
   from_str : Str → Result (core.result.Result Self Self_Err)
 
+/-- [core::sync::atomic::Ordering]
+    Source: '/rustc/library/core/src/sync/atomic.rs', lines 465:0-465:17
+    Name pattern: [core::sync::atomic::Ordering]
+    Visibility: public -/
+@[discriminant isize, rust_type "core::sync::atomic::Ordering"]
+inductive core.sync.atomic.Ordering where
+| Relaxed : core.sync.atomic.Ordering
+| Release : core.sync.atomic.Ordering
+| Acquire : core.sync.atomic.Ordering
+| AcqRel : core.sync.atomic.Ordering
+| SeqCst : core.sync.atomic.Ordering
+
 /-- [up_core::attributes::encoding::EncodingId]
     Source: 'crates/up-core/src/attributes/encoding.rs', lines 11:0-11:31
     Visibility: public -/
@@ -276,7 +288,7 @@ structure attributes.trace.TraceParent (N : Std.Usize) where
   text : attributes.text.BoundedText N
 
 /-- [up_core::attributes::text::TokenBuf]
-    Source: 'crates/up-core/src/attributes/text.rs', lines 140:0-142:1
+    Source: 'crates/up-core/src/attributes/text.rs', lines 142:0-144:1
     Visibility: public -/
 structure attributes.text.TokenBuf (N : Std.Usize) where
   text : attributes.text.BoundedText N
@@ -371,7 +383,7 @@ structure frame.FrameMeta (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) where
   format : frame.WireFormatId
 
 /-- [up_core::frame::PayloadSizing]
-    Source: 'crates/up-core/src/frame.rs', lines 388:0-393:1
+    Source: 'crates/up-core/src/frame.rs', lines 395:0-400:1
     Visibility: public -/
 @[discriminant isize]
 inductive frame.PayloadSizing where
@@ -379,7 +391,7 @@ inductive frame.PayloadSizing where
 | Fixed : frame.PayloadSizing
 
 /-- [up_core::frame::AdmissionPath]
-    Source: 'crates/up-core/src/frame.rs', lines 342:0-349:1
+    Source: 'crates/up-core/src/frame.rs', lines 349:0-356:1
     Visibility: public -/
 @[discriminant isize]
 inductive frame.AdmissionPath where
@@ -387,7 +399,7 @@ inductive frame.AdmissionPath where
 | SnapshotUntrustedWriter : frame.AdmissionPath
 
 /-- [up_core::frame::RouteDirection]
-    Source: 'crates/up-core/src/frame.rs', lines 355:0-362:1
+    Source: 'crates/up-core/src/frame.rs', lines 362:0-369:1
     Visibility: public -/
 @[discriminant isize]
 inductive frame.RouteDirection where
@@ -396,7 +408,7 @@ inductive frame.RouteDirection where
 | Bidirectional : frame.RouteDirection
 
 /-- [up_core::frame::RouteSetup]
-    Source: 'crates/up-core/src/frame.rs', lines 434:0-441:1
+    Source: 'crates/up-core/src/frame.rs', lines 441:0-448:1
     Visibility: public -/
 structure frame.RouteSetup where
   path : frame.AdmissionPath
@@ -407,13 +419,13 @@ structure frame.RouteSetup where
   sizing : frame.PayloadSizing
 
 /-- [up_core::frame::TransportOrigin]
-    Source: 'crates/up-core/src/frame.rs', lines 555:0-555:36
+    Source: 'crates/up-core/src/frame.rs', lines 562:0-562:36
     Visibility: public -/
 @[reducible]
 def frame.TransportOrigin := Std.U32
 
 /-- [up_core::frame::RouteHandle]
-    Source: 'crates/up-core/src/frame.rs', lines 570:0-574:1
+    Source: 'crates/up-core/src/frame.rs', lines 577:0-581:1
     Visibility: public -/
 structure frame.RouteHandle where
   origin : frame.TransportOrigin
@@ -421,7 +433,7 @@ structure frame.RouteHandle where
   generation : Std.U32
 
 /-- [up_core::frame::DrainMark]
-    Source: 'crates/up-core/src/frame.rs', lines 627:0-627:30
+    Source: 'crates/up-core/src/frame.rs', lines 634:0-634:30
     Visibility: public -/
 @[reducible]
 def frame.DrainMark := Std.U64
@@ -988,7 +1000,7 @@ structure wire.UNativeWire (Self : Type _) (Self_Native : Type _) where
     ((core.result.Result Std.Usize status.UStatusCode) × (Slice Std.U8))
 
 /-- [up_core::wire::LayoutError]
-    Source: 'crates/up-core/src/wire.rs', lines 229:0-236:1
+    Source: 'crates/up-core/src/wire.rs', lines 233:0-240:1
     Visibility: public -/
 @[discriminant isize]
 inductive wire.LayoutError where

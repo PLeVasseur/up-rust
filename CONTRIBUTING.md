@@ -26,7 +26,8 @@
 - `up verify` covers `boundary`, `fmt`, `clippy`, `doc`, `nextest` (tests + doctests), `deny`,
   `hack`, `machete`, `miri`, `kani` (Tier 3), `proofs` (Tier 2), and `elf`. All 5 bare-metal
   ISAs pass static ELF analysis within the `4,096 B` stack budget (including IRQ reserve and
-  align-64 slack) with `0 B .data` and `0 B .bss`, plus 3-ISA QEMU smoke
+  align-64 slack) with `0 B .data` (`0 B .bss` in `up-core`; `192 B .bss` static pool in
+  `up-binding-core`), plus 3-ISA QEMU smoke
   (`thumbv7em-none-eabihf`, `riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`,
   plus static-only `armv7r-none-eabihf` and `armv8r-none-eabihf`; `QEMU_EMULATED_ONLY`):
   ```sh

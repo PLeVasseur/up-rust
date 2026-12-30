@@ -83,7 +83,16 @@ theorem set_meta_spec (lb : LB S B N M) (i : Usize) (e : Option (frame.FrameMeta
     rw [from_slice_same, array_set_out _ _ _ h']
   | some x =>
     simp only [uncurry_apply_pair, h]
-    cases e <;> simp only [Option.map_none, Option.map_some, write_slot_spec, bind_ok, from_slice_set]
+    cases e with
+    | none =>
+      cases x with
+      | none =>
+        simp only [Option.map_none, from_slice_set]
+      | some existing =>
+        obtain ⟨em, hem, -⟩ := frame_empty_raw_spec N M
+        simp only [Option.map_none, frame_clear_spec, hem, bind_ok, from_slice_set]
+    | some metadata =>
+      simp only [Option.map_some, write_slot_spec, bind_ok, from_slice_set]
 
 theorem wipe_bytes_spec (lb : LB S B N M) (i : Usize) :
     loopback.Loopback.impl.wipe_bytes lb i =

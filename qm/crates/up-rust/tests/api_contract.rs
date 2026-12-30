@@ -273,8 +273,8 @@ fn assert_same_debug<T: Debug>(left: &T, right: &T) {
 #[test]
 fn debug_reveals_neither_tokens_nor_payloads_nor_spi_keys() -> TestResult {
     let (tok_a, tok_b) = (
-        AuthToken::try_new("hunter2!")?,
-        AuthToken::try_new("Tr0ub4d0_much_longer_secret")?,
+        AuthToken::try_new(b"hunter2!")?,
+        AuthToken::try_new(b"Tr0ub4d0_much_longer_secret")?,
     );
     assert!(tok_a != tok_b && !format!("{tok_a:?}{tok_a:#?}").contains("hunter2"));
     assert_same_debug(&tok_a, &tok_b);
@@ -282,7 +282,7 @@ fn debug_reveals_neither_tokens_nor_payloads_nor_spi_keys() -> TestResult {
     let request = |secret: &str| -> Result<UAttributes, Box<dyn Error>> {
         let header = UAttributes::request(id(1), "/A/1/1/0".parse()?, "/B/1/1/7".parse()?, 1_000)?;
         Ok(header
-            .with_token(AuthToken::try_new(secret)?)
+            .with_token(AuthToken::try_new(secret.as_bytes())?)
             .with_encoding(RAW))
     };
     let (left, right) = (request("hunter2!")?, request("Tr0ub4d0")?);

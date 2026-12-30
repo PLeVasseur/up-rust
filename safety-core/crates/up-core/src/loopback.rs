@@ -437,7 +437,12 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         if let Some(target) = self.metas.get_mut(slot) {
             match entry {
                 Some(metadata) => metadata.write_slot(target),
-                None => *target = None,
+                None => {
+                    if let Some(existing) = target {
+                        existing.clear();
+                    }
+                    *target = None;
+                }
             }
         }
     }

@@ -70,6 +70,8 @@ impl<const N: usize> BoundedText<N> {
     pub(super) fn clear(&mut self) {
         self.bytes.as_mut_slice().fill(0);
         self.length = 0;
+        core::hint::black_box(&mut self.bytes);
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 
     /// Overwrite storage in place with `text` and zero every trailing byte.

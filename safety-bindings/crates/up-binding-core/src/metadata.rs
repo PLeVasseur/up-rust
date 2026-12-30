@@ -216,7 +216,8 @@ where
 /// Decodes a received header directly into caller-owned `out` without a stack temporary,
 /// validating full uProtocol header semantics (`ingress_decode` boundary) and payload shape.
 ///
-/// On post-decode validation refusal, `out` is scrubbed in place to empty before returning.
+/// On codec refusal or post-decode validation refusal, `out` is scrubbed in place to empty before
+/// returning.
 ///
 /// # Errors
 ///
@@ -234,9 +235,10 @@ pub fn read_header_into<C, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
 where
     C: USerializedWireInPlace<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
 {
-    codec
-        .decode_into(header, out)
-        .map_err(|code| CommitRefused::not_exposed(code).status())?;
+    if let Err(code) = codec.decode_into(header, out) {
+        let _ = out.copy_from_raw_ref(&UAttributesRef::empty());
+        return Err(CommitRefused::not_exposed(code).status());
+    }
     if out
         .as_attributes_ref()
         .validate(payload_len.is_some())

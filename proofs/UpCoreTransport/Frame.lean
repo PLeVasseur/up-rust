@@ -357,6 +357,11 @@ theorem write_slot_spec {N M : Usize} (m : FrameMeta N M) (old : Option (FrameMe
   | some dst =>
     simp [core.option.Option.is_none, write_to_spec]
 
+theorem frame_clear_spec {N M : Usize} (self : FrameMeta N M) :
+    frame.FrameMeta.impl.clear self = frame.FrameMeta.impl.empty_raw N M := by
+  unfold frame.FrameMeta.impl.clear frame.FrameMeta.impl.empty_raw
+  simp [clear_spec]
+
 theorem wire_format_clone_spec (f : WireFormatId) :
     frame.WireFormatId.Insts.CoreCloneClone.clone f = ok f := rfl
 

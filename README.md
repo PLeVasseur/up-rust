@@ -51,7 +51,7 @@ ECU silicon, or safety case exists yet.
 
 ## Verification
 
-Each slice is checked by `up-verify-harness` (`v2.0.1`) via `up`, the central
+Each slice is checked by `up-verify-harness` (`v2.0.2`) via `up`, the central
 `${UP_HARNESS_DIR:-../up-verify-harness}/justfile`, delta `up git-hook` (`core.hooksPath`),
 and [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 

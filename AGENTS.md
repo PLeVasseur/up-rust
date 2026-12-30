@@ -25,7 +25,8 @@ Active slices integrate on `proven-from-scratch` ahead of upstream `main`; CI ru
 
 All 5 bare-metal ISAs (`thumbv7em-none-eabihf`, `armv7r-none-eabihf`, `armv8r-none-eabihf`,
 `riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`) pass static ELF analysis
-within `4,096 B` stack (`0 B .data`/`.bss`) plus 3-ISA QEMU smoke.
+within `4,096 B` stack (`0 B .data`, `0 B .bss` in `up-core`, `192 B .bss` static pool in
+`up-binding-core`) plus 3-ISA QEMU smoke.
 
 ```sh
 # Fast inner loop (`boundary`, `fmt`, `clippy`, `nextest`, `machete`) and boundary check:

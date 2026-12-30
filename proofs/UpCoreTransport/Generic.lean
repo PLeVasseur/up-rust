@@ -506,12 +506,16 @@ theorem encode_checked_spec {W M : Type} (w : wire.USerializedWire W M) (codec :
   unfold wire.encode_checked
   rw [he, bind_ok]
   cases er with
-  | Err e => exact ⟨_, by simp [clear_eq, not_exposed_spec, commit_status_spec, notExposed], _, _, rfl, rfl⟩
+  | Err e =>
+    exact ⟨_, by simp [clear_eq, core.hint.black_box, core.sync.atomic.compiler_fence,
+      not_exposed_spec, commit_status_spec, notExposed], _, _, rfl, rfl⟩
   | Ok used =>
     have hl : (Slice.len out1).val = out1.val.length := Slice.len_val out1
     by_cases hu : used.val ≤ out1.val.length
     · exact ⟨(.Ok used, out1), by simp [hu], _, _, rfl, by simp [hu]⟩
-    · exact ⟨(.Err (codeOf .Internal), cleared out1), by simp [hu, from_code_eq, clear_eq], _, _, rfl, by simp [hu]⟩
+    · exact ⟨(.Err (codeOf .Internal), cleared out1), by
+        simp [hu, from_code_eq, clear_eq, core.hint.black_box, core.sync.atomic.compiler_fence],
+        _, _, rfl, by simp [hu]⟩
 
 theorem encode_checked_bounded {W M : Type} (w : wire.USerializedWire W M) (codec : W) (msg : M)
     (out : Slice U8) (hw : ∃ x, w.encode codec msg out = ok x) {used : Usize} {out1 : Slice U8}

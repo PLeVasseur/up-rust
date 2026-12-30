@@ -97,7 +97,8 @@ theorem bounded_clear_spec {N : Usize} (t : attributes.text.BoundedText N) :
     attributes.text.BoundedText.impl.clear t = ok (attributes.text.BoundedText.impl.ZERO N) := by
   unfold attributes.text.BoundedText.impl.clear
   rw [bounded_zero_eq]
-  simp only [lift, bind_ok, Array.to_slice_mut, slice_fill_u8_eq]
+  simp only [lift, bind_ok, Array.to_slice_mut, slice_fill_u8_eq, core.hint.black_box,
+    core.sync.atomic.compiler_fence, uncurry_apply_pair]
   have hlen : (Slice.from (List.replicate (Array.to_slice t.bytes).val.length 0#u8)
       (by simp [Array.to_slice]; scalar_tac)).val.length = N.val := by
     simp [Array.to_slice]

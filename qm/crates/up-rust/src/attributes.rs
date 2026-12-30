@@ -167,7 +167,7 @@ fn token_from_exact_vec(mut bytes: Vec<u8>) -> AuthToken {
 /// use up_rust::AuthToken;
 ///
 /// # fn main() -> Result<(), up_rust::TokenInputError> {
-/// let token = AuthToken::try_new("secret")?;
+/// let token = AuthToken::try_new(b"secret")?;
 /// let shared = token.share();
 /// assert_eq!(token.as_bytes(), b"secret");
 /// assert_eq!(token.len(), 6);
@@ -191,14 +191,22 @@ impl AuthToken {
     /// Maximum credential length in bytes (`4,096`).
     pub const MAX_LEN: usize = MAX_TOKEN_BYTES;
 
-    /// Validates `input` before allocating and returns an immutable [`AuthToken`].
+    /// Validates borrowed `bytes` before allocating and returns an immutable [`AuthToken`].
+    ///
+    /// Owned buffers (`Vec<u8>`, `String`, `Box<[u8]>`) must go through [`TryFrom`] so
+    /// excess-capacity copies and rejected inputs are zeroized before deallocation.
+    ///
+    /// ```compile_fail,E0308
+    /// use up_rust::AuthToken;
+    ///
+    /// let _ = AuthToken::try_new(Vec::from(b"secret"));
+    /// ```
     ///
     /// # Errors
     ///
-    /// [`TokenInputError`] if `input` is empty, longer than [`Self::MAX_LEN`], not valid UTF-8,
+    /// [`TokenInputError`] if `bytes` is empty, longer than [`Self::MAX_LEN`], not valid UTF-8,
     /// contains control/bidi/line-separator characters, or has leading or trailing whitespace.
-    pub fn try_new(input: impl AsRef<[u8]>) -> Result<Self, TokenInputError> {
-        let bytes = input.as_ref();
+    pub fn try_new(bytes: &[u8]) -> Result<Self, TokenInputError> {
         validate_token_bytes(bytes)?;
         Ok(AuthToken(Arc::new(ZeroizedTokenBytes(Zeroizing::new(
             Box::<[u8]>::from(bytes),
@@ -699,7 +707,7 @@ mod tests {
         assert_eq!(MAX_TOKEN_BYTES, 4096);
 
         let exact = "a".repeat(4096);
-        let tok = AuthToken::try_new(&exact)?;
+        let tok = AuthToken::try_new(exact.as_bytes())?;
         assert_eq!(tok.len(), 4096);
         assert!(!tok.is_empty());
         assert_eq!(AuthToken::try_from(exact.as_str())?, tok);
@@ -716,26 +724,29 @@ mod tests {
         assert_eq!(format!("{tok:#?}"), "AuthToken(<redacted>)");
 
         let too_long = "a".repeat(4097);
-        assert_eq!(AuthToken::try_new(&too_long), Err(TokenInputError::TooLong));
+        assert_eq!(
+            AuthToken::try_new(too_long.as_bytes()),
+            Err(TokenInputError::TooLong)
+        );
         assert_eq!(
             AuthToken::try_from(too_long.as_str()),
             Err(TokenInputError::TooLong)
         );
         assert_eq!(AuthToken::try_from(too_long), Err(TokenInputError::TooLong));
 
-        assert_eq!(AuthToken::try_new(""), Err(TokenInputError::Empty));
+        assert_eq!(AuthToken::try_new(b""), Err(TokenInputError::Empty));
         assert_eq!(AuthToken::try_from(""), Err(TokenInputError::Empty));
         assert_eq!(
             AuthToken::try_from(String::new()),
             Err(TokenInputError::Empty)
         );
         assert_eq!(
-            AuthToken::try_new([0xFF, 0xFE]),
+            AuthToken::try_new(&[0xFF, 0xFE]),
             Err(TokenInputError::InvalidUtf8)
         );
 
         // Internal single space (e.g. Bearer scheme) is allowed; surrounding whitespace is not.
-        let bearer = AuthToken::try_new("Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig")?;
+        let bearer = AuthToken::try_new(b"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig")?;
         assert_eq!(
             bearer.as_bytes(),
             b"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"
@@ -748,7 +759,7 @@ mod tests {
             "token\u{3000}",
         ] {
             assert_eq!(
-                AuthToken::try_new(bad_ws),
+                AuthToken::try_new(bad_ws.as_bytes()),
                 Err(TokenInputError::SurroundingWhitespace)
             );
         }
@@ -762,7 +773,7 @@ mod tests {
             let ch = char::from_u32(code).expect("valid scalar");
             let input = format!("tok{ch}en");
             assert_eq!(
-                AuthToken::try_new(&input),
+                AuthToken::try_new(input.as_bytes()),
                 Err(TokenInputError::ControlCharacter)
             );
         }
@@ -775,7 +786,7 @@ mod tests {
             let ch = char::from_u32(code).expect("valid scalar");
             let input = format!("tok{ch}en");
             assert_eq!(
-                AuthToken::try_new(&input),
+                AuthToken::try_new(input.as_bytes()),
                 Err(TokenInputError::BidiControl)
             );
         }
@@ -847,13 +858,24 @@ mod tests {
         let tok_spare = AuthToken::try_from(spare)?;
         assert_eq!(tok_spare.as_bytes(), b"hdr:");
 
-        // Rejected owned buffers fail cleanly after zeroizing.
+        let mut spare_str = String::with_capacity(64);
+        spare_str.push_str("hdr:SECRET_SUFFIX_BYTES");
+        spare_str.truncate(4);
+        assert_eq!(AuthToken::try_from(spare_str)?.as_bytes(), b"hdr:");
+
+        // Rejected owned buffers (including dirty spare capacity) fail cleanly after zeroizing.
+        let mut bad_vec = Vec::with_capacity(64);
+        bad_vec.extend_from_slice(b"bad\nsecret_spare");
+        bad_vec.truncate(10);
         assert_eq!(
-            AuthToken::try_from(b"bad\nsecret".to_vec()),
+            AuthToken::try_from(bad_vec),
             Err(TokenInputError::ControlCharacter)
         );
+        let mut bad_str = String::with_capacity(64);
+        bad_str.push_str(" padded secret_spare");
+        bad_str.truncate(8);
         assert_eq!(
-            AuthToken::try_from(String::from(" padded ")),
+            AuthToken::try_from(bad_str),
             Err(TokenInputError::SurroundingWhitespace)
         );
         assert_eq!(

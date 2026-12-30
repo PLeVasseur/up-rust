@@ -200,6 +200,15 @@ theorem copy_fields_from_ref_spec {N M : Usize} (self : attributes.owned.UAttrib
         (trace_put_into_spec self.traceparent (some pb)).2 pb (hp pb rfl) rfl, copy_uuri_eq,
         canonFromView]
 
+/-- `clear` zeroes stored credential and traceparent bytes in place and resets all fields to empty. -/
+theorem clear_spec {N M : Usize} (self : attributes.owned.UAttributes N M) :
+    attributes.owned.UAttributes.impl.clear self =
+      attributes.owned.UAttributes.impl.empty_raw N M := by
+  unfold attributes.owned.UAttributes.impl.clear attributes.header.UAttributesRef.impl.empty
+    attributes.owned.UAttributes.impl.copy_fields_from_ref attributes.owned.UAttributes.impl.empty_raw
+  simp [(token_put_into_spec self.token none).1 rfl,
+    (trace_put_into_spec self.traceparent none).1 rfl, copy_uuri_eq]
+
 /-- `copy_from_raw_ref` preflights both capacities before mutating `self`. On refusal `self` is
 unchanged; on success it holds the canonical zero-padded copy lending `v`. -/
 theorem copy_from_raw_ref_spec {N M : Usize} (self : attributes.owned.UAttributes N M)

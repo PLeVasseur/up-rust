@@ -154,11 +154,15 @@ pub fn encode_checked<W: USerializedWire>(
                 Ok(used)
             } else {
                 out.fill(0);
+                core::hint::black_box(&mut *out);
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
                 Err(UStatusCode::from_code(UCode::Internal))
             }
         }
         Err(refusal) => {
             out.fill(0);
+            core::hint::black_box(&mut *out);
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
             Err(CommitRefused::not_exposed(refusal).status())
         }
     }

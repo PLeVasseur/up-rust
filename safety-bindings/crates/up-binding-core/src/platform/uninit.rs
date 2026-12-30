@@ -135,6 +135,17 @@ impl UninitWriteCursor<'_> {
     }
 }
 
+/// Overwrite every byte in `bytes` with zero using volatile stores followed by a sequentially
+/// consistent compiler fence so dead-store elimination cannot elide buffer erasure.
+pub(crate) fn volatile_zero(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // SAFETY: `byte` is uniquely borrowed from the live mutable slice `bytes` and the volatile
+        // store precedes the compiler fence below.
+        unsafe { core::ptr::write_volatile(byte, 0u8) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
 impl Drop for UninitWriteCursor<'_> {
     fn drop(&mut self) {
         if !self.complete {

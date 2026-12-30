@@ -1176,7 +1176,7 @@ fn a_filter_follows_the_specification() -> TestResult {
 fn headers_and_explicit_core_profiles_round_trip_without_truncation() -> TestResult {
     let request = UAttributes::request(id(1), "/A/1/1/0".parse()?, "/B/1/1/7".parse()?, 500)?
         .with_priority(up_rust::UPriority::CS5)
-        .with_token(AuthToken::try_new("secret")?)
+        .with_token(AuthToken::try_new(b"secret")?)
         .with_permission_level(3)
         .with_traceparent("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
         .with_encoding(RAW);
@@ -1197,12 +1197,12 @@ fn headers_and_explicit_core_profiles_round_trip_without_truncation() -> TestRes
 
     let ecu_req = request
         .clone()
-        .with_token(AuthToken::try_new(vec![b'a'; 512])?);
+        .with_token(AuthToken::try_from(vec![b'a'; 512])?);
     let ecu: up_core::EcuAttributes = ecu_req.to_core()?;
     assert_eq!(UAttributes::try_from(&ecu)?, ecu_req);
     let too_big: Result<up_core::EcuAttributes, _> = request
         .clone()
-        .with_token(AuthToken::try_new(vec![b'a'; 513])?)
+        .with_token(AuthToken::try_from(vec![b'a'; 513])?)
         .to_core();
     assert_eq!(
         UStatus::from(too_big.err().ok_or("oversized")?).canonical_code(),
@@ -1210,10 +1210,10 @@ fn headers_and_explicit_core_profiles_round_trip_without_truncation() -> TestRes
     );
     let std_req = request
         .clone()
-        .with_token(AuthToken::try_new(vec![b'b'; 2048])?);
+        .with_token(AuthToken::try_from(vec![b'b'; 2048])?);
     let std_core: up_core::StandardAttributes = std_req.to_core()?;
     assert_eq!(UAttributes::try_from(&std_core)?, std_req);
-    let large_req = request.with_token(AuthToken::try_new(vec![b'c'; AuthToken::MAX_LEN])?);
+    let large_req = request.with_token(AuthToken::try_from(vec![b'c'; AuthToken::MAX_LEN])?);
     let large_core: up_core::LargeTokenAttributes = large_req.to_core()?;
     assert_eq!(UAttributes::try_from(&large_core)?, large_req);
     assert!(large_req.to_core::<2048, 55>().is_err());

@@ -958,7 +958,7 @@ fn seqlock_split_explicit_profiles_and_auth_token_interoperate() -> TestResult {
 
     let caller: UUri = "/A/1/1/0".parse()?;
     let method: UUri = "/B/1/1/7".parse()?;
-    let token = AuthToken::try_new("Bearer shm-binding-token-v02")?;
+    let token = AuthToken::try_new(b"Bearer shm-binding-token-v02")?;
     let req = UAttributes::request(id(77), caller, method, 2_000)?
         .with_token(token)
         .with_encoding(RAW);
@@ -968,9 +968,9 @@ fn seqlock_split_explicit_profiles_and_auth_token_interoperate() -> TestResult {
     assert_eq!(UAttributes::try_from(ecu_frame.attributes())?, req);
 
     let max_req = UAttributes::request(id(78), "/A/1/1/0".parse()?, "/B/1/1/7".parse()?, 2_000)?
-        .with_token(AuthToken::try_new("t".repeat(AuthToken::MAX_LEN))?);
+        .with_token(AuthToken::try_from("t".repeat(AuthToken::MAX_LEN))?);
     let large: LargeTokenAttributes = max_req.to_core()?;
     assert_eq!(UAttributes::try_from(&large)?, max_req);
-    assert!(AuthToken::try_new("t".repeat(AuthToken::MAX_LEN + 1)).is_err());
+    assert!(AuthToken::try_from("t".repeat(AuthToken::MAX_LEN + 1)).is_err());
     Ok(())
 }

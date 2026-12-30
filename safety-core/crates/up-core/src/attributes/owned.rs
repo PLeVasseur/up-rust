@@ -115,6 +115,11 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
         self.encoding = view.encoding;
     }
 
+    /// Zero stored credential and traceparent bytes in place and reset every field to empty.
+    pub(crate) fn clear(&mut self) {
+        self.copy_fields_from_ref(&UAttributesRef::empty());
+    }
+
     /// Overwrite this header in place from a borrowed view after checking both
     /// capacities. Any unused buffer tail or cleared credential is zeroed.
     ///

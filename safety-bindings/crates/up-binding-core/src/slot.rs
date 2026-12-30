@@ -277,12 +277,12 @@ struct SlotBinding {
     layout: SlotLayout,
 }
 
-/// Zeroes a caller scratch slice on every exit path, including unwind.
+/// Volatile-zeroes a caller scratch slice on every exit path, including unwind.
 struct WipeSlice<'a>(&'a mut [u8]);
 
 impl Drop for WipeSlice<'_> {
     fn drop(&mut self) {
-        self.0.fill(0);
+        crate::uninit::volatile_zero(self.0);
     }
 }
 
