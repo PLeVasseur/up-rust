@@ -20,19 +20,17 @@ permissions:
 
 jobs:
   verify:
-    # Fork CI pin to PLeVasseur/up-verify-harness v2.0.1; switch uses:/harness-repo:
+    # Fork CI pin to PLeVasseur/up-verify-harness v2.0.2; switch uses:/harness-repo:
     # to eclipse-uprotocol/up-verify-harness when opening upstream PRs.
-    uses: PLeVasseur/up-verify-harness/.github/workflows/verify-reusable.yml@d2b494647c41afb35ecd33c35a3d6b398b6ae1ea # v2.0.1
+    uses: PLeVasseur/up-verify-harness/.github/workflows/verify-reusable.yml@45709413e8ddb6e131b64d80794d24c775280d67 # v2.0.2
     with:
       harness-repo: "PLeVasseur/up-verify-harness"
-      harness-ref: "d2b494647c41afb35ecd33c35a3d6b398b6ae1ea" # v2.0.1
-      release-tag: "v2.0.1"
+      harness-ref: "45709413e8ddb6e131b64d80794d24c775280d67" # v2.0.2
+      release-tag: "v2.0.2"
       run-diagnostics: true
-      run-miri-kani: true
+      run-miri: true
+      run-kani: true
       run-elf: true
       # All 5 bare-metal ISAs pass static ELF (<= 4,096 B stack, 0 B .data) + QEMU smoke.
       elf-targets: "all"
-      # GitHub Actions sets CI=true, which triggers an upstream Aeneas lakefile.lean
-      # rebuild inside the read-only store on v2.0.1; re-enable once harness v2.0.2
-      # scrubs CI in LEAN_ENV_SCRUB.
-      run-proofs: false
+      run-proofs: true
