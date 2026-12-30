@@ -90,7 +90,7 @@ impl Slot {
         let frame = self.frame.take();
         if let Some(bytes) = &mut self.bytes {
             match Arc::get_mut(bytes) {
-                Some(buf) => buf.fill(0),
+                Some(buf) => zeroize::Zeroize::zeroize(buf.as_mut_slice()),
                 None => {
                     let len = bytes.len();
                     *bytes = Arc::new(zeroed_vec(len).unwrap_or_else(|_| vec![0; len]));

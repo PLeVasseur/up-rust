@@ -220,7 +220,7 @@ fn write_slot<E>(
     let cause = match fill(slot) {
         Ok(written) => match slot.get_mut(written..) {
             Some(rest) => {
-                rest.fill(0);
+                zeroize::Zeroize::zeroize(rest);
                 return Ok(written);
             }
             None => FillCause::TooLong {
@@ -230,7 +230,7 @@ fn write_slot<E>(
         },
         Err(error) => FillCause::Writer(error),
     };
-    slot.fill(0);
+    zeroize::Zeroize::zeroize(slot);
     Err(cause)
 }
 
@@ -324,11 +324,11 @@ impl<'a> WriteLoan<'a> {
         let lent = self.slot.transport.fill_slot(token, &mut |slot| {
             if let Some(fill) = fill.take() {
                 if tainted {
-                    slot.fill(0);
+                    zeroize::Zeroize::zeroize(slot);
                 }
                 outcome = Some(write_slot(slot, reserved, fill));
             } else {
-                slot.fill(0);
+                zeroize::Zeroize::zeroize(slot);
                 outcome = Some(Err(FillCause::Transport(UCode::Internal.into())));
             }
         });

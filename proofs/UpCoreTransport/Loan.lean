@@ -16,6 +16,13 @@ namespace UpCoreTransport
 
 /-! ## Tail zeroing (`loan::zero_tail` and `loopback::zero_slice_tail`) -/
 
+/-- `loan::wipe_slice` zeroes every byte in place across its optimization barriers. -/
+theorem wipe_slice_spec (bytes : Slice U8) :
+    loan.wipe_slice bytes = ok (Slice.from (List.replicate bytes.val.length 0#u8) (by simp)) := by
+  unfold loan.wipe_slice
+  simp only [slice_fill_u8_eq, core.hint.black_box, core.sync.atomic.compiler_fence,
+    uncurry_apply_pair, bind_ok]
+
 /-- Keep the first `k` bytes of `xs` and zero every remaining byte. -/
 def zeroTailList (xs : List U8) (k : Nat) : List U8 :=
   xs.take k ++ List.replicate (xs.length - k) 0#u8
@@ -545,12 +552,12 @@ theorem write_into_slot_spec {W : Type} (a : loan.LoanWriter W) (w : W)
       · have hn' : ¬ n.val ≤ cap.val := by scalar_tac
         let zslot : Slice U8 := Slice.from (List.replicate slot'.val.length 0#u8) (by simp)
         refine ⟨.Err (.Overclaim n cap), w', zslot,
-          by simp only [hn, ↓reduceIte, slice_fill_u8_eq, bind_ok, zslot],
+          by simp only [hn, ↓reduceIte, wipe_slice_spec, bind_ok, zslot],
           _, slot', rfl, by simp [hn', zslot]⟩
     | Err e =>
       let zslot : Slice U8 := Slice.from (List.replicate slot'.val.length 0#u8) (by simp)
       refine ⟨.Err (.Writer (refusalStatus e)), w', zslot,
-        by simp only [slice_fill_u8_eq, not_exposed_spec, commit_status_spec, notExposed, bind_ok, zslot],
+        by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed, bind_ok, zslot],
         _, slot', rfl, by simp [zslot]⟩
 
 /-- `publish_with` reserves once, bypasses `writer` on `None`, writes + tail-zeroes on `Some`,
@@ -954,7 +961,7 @@ theorem apply_rx_lt_tx_spec {X : Type} {MTU T P : Usize}
         have hf := hfinish zbytes hlen2
         have hlen2_u : zbytes.length = txCap.val := hlen2
         refine ⟨.Err (codeOf .OutOfRange), _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, slice_fill_u8_eq, status_eq, bind_ok, zbytes, hlen2_u,
+          by simp only [hw, ↓reduceIte, wipe_slice_spec, status_eq, bind_ok, zbytes, hlen2_u,
             ↓reduceDIte]; rfl,
           ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
         · simpa [hm, hoffer] using happly
@@ -967,7 +974,7 @@ theorem apply_rx_lt_tx_spec {X : Type} {MTU T P : Usize}
       have hf := hfinish zbytes hlen2
       have hlen2_u : zbytes.length = txCap.val := hlen2
       refine ⟨.Err (refusalStatus refusal), _, op', .Err refusal, bytes1,
-        by simp only [slice_fill_u8_eq, not_exposed_spec, commit_status_spec, notExposed,
+        by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed,
           bind_ok, zbytes, hlen2_u, ↓reduceDIte]; rfl,
         ?_, rfl, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
       · simpa [hm, hoffer] using happly
@@ -1019,7 +1026,7 @@ theorem apply_rx_lt_tx_spec {X : Type} {MTU T P : Usize}
         have hf := hfinish zbytes hlen2
         have hlen2_u : zbytes.length = txCap.val := hlen2
         refine ⟨.Err (codeOf .OutOfRange), _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, slice_fill_u8_eq, status_eq, bind_ok, zbytes, hlen2_u,
+          by simp only [hw, ↓reduceIte, wipe_slice_spec, status_eq, bind_ok, zbytes, hlen2_u,
             ↓reduceDIte]; rfl,
           ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
         · simpa [hm, hin, hoffer] using happly
@@ -1032,7 +1039,7 @@ theorem apply_rx_lt_tx_spec {X : Type} {MTU T P : Usize}
       have hf := hfinish zbytes hlen2
       have hlen2_u : zbytes.length = txCap.val := hlen2
       refine ⟨.Err (refusalStatus refusal), _, op', .Err refusal, bytes1,
-        by simp only [slice_fill_u8_eq, not_exposed_spec, commit_status_spec, notExposed,
+        by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed,
           bind_ok, zbytes, hlen2_u, ↓reduceDIte]; rfl,
         ?_, rfl, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
       · simpa [hm, hin, hoffer] using happly
@@ -1147,7 +1154,7 @@ theorem apply_tx_lt_rx_spec {X : Type} {MTU T P : Usize}
         have hf := hfinish zbytes hlen2
         have hlen2_u : zbytes.length = txCap.val := hlen2
         refine ⟨.Err (codeOf .OutOfRange), _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, slice_fill_u8_eq, status_eq, bind_ok, zbytes, hlen2_u,
+          by simp only [hw, ↓reduceIte, wipe_slice_spec, status_eq, bind_ok, zbytes, hlen2_u,
             ↓reduceDIte]; rfl,
           ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
         · simpa [hm, hoffer] using happly
@@ -1160,7 +1167,7 @@ theorem apply_tx_lt_rx_spec {X : Type} {MTU T P : Usize}
       have hf := hfinish zbytes hlen2
       have hlen2_u : zbytes.length = txCap.val := hlen2
       refine ⟨.Err (refusalStatus refusal), _, op', .Err refusal, bytes1,
-        by simp only [slice_fill_u8_eq, not_exposed_spec, commit_status_spec, notExposed,
+        by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed,
           bind_ok, zbytes, hlen2_u, ↓reduceDIte]; rfl,
         ?_, rfl, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
       · simpa [hm, hoffer] using happly
@@ -1212,7 +1219,7 @@ theorem apply_tx_lt_rx_spec {X : Type} {MTU T P : Usize}
         have hf := hfinish zbytes hlen2
         have hlen2_u : zbytes.length = txCap.val := hlen2
         refine ⟨.Err (codeOf .OutOfRange), _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, slice_fill_u8_eq, status_eq, bind_ok, zbytes, hlen2_u,
+          by simp only [hw, ↓reduceIte, wipe_slice_spec, status_eq, bind_ok, zbytes, hlen2_u,
             ↓reduceDIte]; rfl,
           ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
         · simpa [hm, hin, hoffer] using happly
@@ -1225,7 +1232,7 @@ theorem apply_tx_lt_rx_spec {X : Type} {MTU T P : Usize}
       have hf := hfinish zbytes hlen2
       have hlen2_u : zbytes.length = txCap.val := hlen2
       refine ⟨.Err (refusalStatus refusal), _, op', .Err refusal, bytes1,
-        by simp only [slice_fill_u8_eq, not_exposed_spec, commit_status_spec, notExposed,
+        by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed,
           bind_ok, zbytes, hlen2_u, ↓reduceDIte]; rfl,
         ?_, rfl, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
       · simpa [hm, hin, hoffer] using happly

@@ -228,7 +228,7 @@ impl<const WORDS: usize> SeqLockCopy<WORDS> {
         #[cfg(target_has_atomic = "32")]
         let result = self.read_snapshot(private, attempts);
         if result.is_err() {
-            private.fill(0);
+            crate::uninit::volatile_zero(private);
         }
         result
     }
@@ -273,7 +273,7 @@ impl<const WORDS: usize> SeqLockCopy<WORDS> {
             let Some(tail) = private.get_mut(len..) else {
                 return Err(REFUSAL_OUT_OF_RANGE);
             };
-            tail.fill(0);
+            crate::uninit::volatile_zero(tail);
             return Ok(len);
         }
         Err(refusal)

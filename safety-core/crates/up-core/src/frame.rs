@@ -238,14 +238,15 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> FrameMeta<TOKEN_CAP, TRACE_
     }
 
     /// Describe a frame from an owned header, for example one that a metadata
-    /// codec has just decoded. The header is moved, not copied.
+    /// codec has just decoded. The header is moved, not copied. On refusal the
+    /// consumed header is cleared in place before returning.
     ///
     /// # Errors
     ///
     /// As [`FrameMeta::for_len`], except that nothing can be too long.
     #[must_use = "handle a frame that cannot be described"]
     pub fn from_attributes(
-        header: UAttributes<TOKEN_CAP, TRACE_CAP>,
+        mut header: UAttributes<TOKEN_CAP, TRACE_CAP>,
         payload_len: Option<usize>,
         format: WireFormatId,
     ) -> Result<Self, UStatusCode> {
@@ -255,7 +256,10 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> FrameMeta<TOKEN_CAP, TRACE_
                 payload_len,
                 format,
             }),
-            Err(refusal) => Err(refusal),
+            Err(refusal) => {
+                header.clear();
+                Err(refusal)
+            }
         }
     }
 

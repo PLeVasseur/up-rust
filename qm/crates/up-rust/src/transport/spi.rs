@@ -541,8 +541,13 @@ impl Region<'_> {
     }
     fn clear(&mut self, start: usize) -> Option<()> {
         match self {
-            Self::Raw(v) => v.get_mut(start..)?.fill(MaybeUninit::new(0)),
-            Self::Initialized(v) => v.get_mut(start..)?.fill(0),
+            Self::Raw(v) => {
+                let tail = v.get_mut(start..)?;
+                tail.fill(MaybeUninit::new(0));
+                core::hint::black_box(&mut *tail);
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            }
+            Self::Initialized(v) => zeroize::Zeroize::zeroize(v.get_mut(start..)?),
         }
         Some(())
     }

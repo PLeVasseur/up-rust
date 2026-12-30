@@ -122,7 +122,9 @@ theorem from_attributes_spec {N M : Usize} (a : attributes.owned.UAttributes N M
   simp only [attributes.owned.UAttributes.impl.encoding, is_some_eq, hl, bind_ok]
   rw [view_encoding, show (ownedView a).encoding = a.encoding from rfl]
   cases lr with
-  | Err e => exact ⟨_, .Err e, rfl, ho, rfl⟩
+  | Err e =>
+    exact ⟨_, .Err e,
+      by simp only [clear_spec, attributes.owned.UAttributes.impl.empty_raw, bind_ok], ho, rfl⟩
   | Ok l => exact ⟨_, .Ok l, rfl, ho, rfl⟩
 
 /-- **A frame is described exactly when its body is valid.** For text that fits and a length of at
@@ -233,7 +235,7 @@ theorem check_attributes_len_spec {N M : Usize} (a : attributes.owned.UAttribute
   refine ⟨lr, hl, ho, ?_⟩
   cases lr <;> simp only [frame.FrameMeta.impl.check_attributes_len,
     frame.FrameMeta.impl.from_attributes, attributes.owned.UAttributes.impl.encoding,
-    is_some_eq, hl, bind_ok, and_self]
+    is_some_eq, hl, clear_spec, attributes.owned.UAttributes.impl.empty_raw, bind_ok, and_self]
 
 /-- Admission refers to the actual payload presence and the pinned default policy. -/
 abbrev SendOK {N M : Usize} (m : FrameMeta N M) : Prop :=

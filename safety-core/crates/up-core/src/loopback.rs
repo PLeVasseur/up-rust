@@ -53,7 +53,7 @@ use crate::frame::{
     AdmissionPath, DrainMark, FrameMeta, RouteHandle, RouteSetup, TransportOrigin, WireFormatId,
 };
 use crate::lease::{LeaseTable, RxLease, TxReservation};
-use crate::loan::{LoanTransform, UZeroCopyTransformCore};
+use crate::loan::{wipe_slice, LoanTransform, UZeroCopyTransformCore};
 use crate::status::{UCode, UStatusCode};
 use crate::transport::{
     copy_frame, copy_into, publish_copy, CommitRefused, HandoffRefused, ReturnRefused, RxCopy,
@@ -200,12 +200,12 @@ fn apply_rx_lt_tx<const MTU: usize, const T: usize, const P: usize, X: LoanTrans
                 zero_slice_tail(output, written as usize);
                 Ok(written)
             } else {
-                output.fill(0);
+                wipe_slice(output);
                 Err(status(UCode::OutOfRange))
             }
         }
         Err(refusal) => {
-            output.fill(0);
+            wipe_slice(output);
             Err(CommitRefused::not_exposed(refusal).status())
         }
     }
@@ -246,12 +246,12 @@ fn apply_tx_lt_rx<const MTU: usize, const T: usize, const P: usize, X: LoanTrans
                 zero_slice_tail(output, written as usize);
                 Ok(written)
             } else {
-                output.fill(0);
+                wipe_slice(output);
                 Err(status(UCode::OutOfRange))
             }
         }
         Err(refusal) => {
-            output.fill(0);
+            wipe_slice(output);
             Err(CommitRefused::not_exposed(refusal).status())
         }
     }

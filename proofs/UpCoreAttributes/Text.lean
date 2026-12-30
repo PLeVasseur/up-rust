@@ -323,7 +323,8 @@ theorem copy_from_bytes_loop0_spec {N : Usize} (text : Slice U8) (hfit : TextFit
       simp [Slice.length]
     obtain ⟨out, hout, hbytes⟩ := copy_from_bytes_loop1_spec text.val hfit.1 (N.val - index.val)
       index self rfl (by simp [Slice.length] at he; omega) (by have := hfit.1; omega) htake
-    simp only [h, ↓reduceIte, hout, bind_ok, lift, ok.injEq, Prod.mk.injEq]
+    simp only [h, ↓reduceIte, hout, bind_ok, lift, core.hint.black_box,
+      core.sync.atomic.compiler_fence, uncurry_apply_pair, ok.injEq, Prod.mk.injEq]
     refine ⟨rfl, ?_⟩
     apply Std.Array.ext
     rw [hbytes]

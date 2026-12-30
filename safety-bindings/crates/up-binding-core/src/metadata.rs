@@ -179,7 +179,7 @@ where
     let header_len = encode_checked(codec, frame.attributes(), slot)?;
     let layout = SlotLayout::new(setup, header_len, payload_len, slot.len())?;
     if let Some(rest) = slot.get_mut(header_len..) {
-        rest.fill(0);
+        crate::uninit::volatile_zero(rest);
     }
     Ok(layout)
 }

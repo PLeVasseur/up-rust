@@ -121,6 +121,45 @@ fn a_frame_keeps_its_length_and_presence() -> Outcome {
 }
 
 #[test]
+fn from_attributes_refuses_credentialed_payload_mismatch() -> Outcome {
+    let secret = b"SECRET_TOKEN_42!";
+    for (encoded, len) in [(true, None), (false, Some(10))] {
+        let view = UAttributesRef {
+            token: Some(secret),
+            ..header(encoded)
+        };
+        let owned = UAttributes::from_ref(&view)?;
+        assert_eq!(
+            Frame::from_attributes(owned, len, WireFormatId(1)).err(),
+            Some(UCode::InvalidArgument.into())
+        );
+    }
+    #[cfg(target_pointer_width = "64")]
+    {
+        let view = UAttributesRef {
+            token: Some(secret),
+            ..header(true)
+        };
+        let owned = UAttributes::from_ref(&view)?;
+        assert_eq!(
+            Frame::from_attributes(owned, Some(1 << 32), WireFormatId(1)).err(),
+            Some(UCode::OutOfRange.into())
+        );
+    }
+    let valid_view = UAttributesRef {
+        token: Some(secret),
+        ..header(true)
+    };
+    let valid = Frame::from_attributes(
+        UAttributes::from_ref(&valid_view)?,
+        Some(4),
+        WireFormatId(1),
+    )?;
+    assert_eq!(valid.attributes().token(), Some(secret.as_slice()));
+    Ok(())
+}
+
+#[test]
 fn a_written_length_is_checked_against_the_reservation() -> Outcome {
     use PayloadSizing::{Bounded, Fixed};
     let lengths = [None, Some(0), Some(3), Some(4), Some(5)];

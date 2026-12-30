@@ -485,7 +485,7 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
             Some(slot) => match slot.split_at_mut_checked(header_len) {
                 Some((head, rest)) => {
                     head.copy_from_slice(header_bytes);
-                    rest.fill(0);
+                    crate::uninit::volatile_zero(rest);
                     true
                 }
                 None => false,
@@ -579,7 +579,7 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
             return Err(not_exposed(broken()));
         };
         if let Some(unsent) = payload.get_mut(len.unwrap_or(0)..) {
-            unsent.fill(0);
+            crate::uninit::volatile_zero(unsent);
         }
         let outcome = self.ledger.commit(reservation, written.unwrap_or(0));
         self.finish_commit(index, outcome, layout)
@@ -858,12 +858,12 @@ impl<S: DisjointSlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
             Ok(written) => match usize::try_from(written) {
                 Ok(n) if n <= output.len() => Ok(written),
                 _ => {
-                    output.fill(0);
+                    crate::uninit::volatile_zero(output);
                     Err(broken())
                 }
             },
             Err(code) => {
-                output.fill(0);
+                crate::uninit::volatile_zero(output);
                 Err(CommitRefused::not_exposed(code).status())
             }
         }

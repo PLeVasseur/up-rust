@@ -66,7 +66,7 @@ impl<const CAP: usize> Snapshot<CAP> {
             .split_at_mut_checked(bytes.len())
             .ok_or(UCode::ResourceExhausted)?;
         front.copy_from_slice(bytes);
-        rest.fill(0);
+        crate::uninit::volatile_zero(rest);
         self.len = payload.map(<[u8]>::len);
         Ok(())
     }

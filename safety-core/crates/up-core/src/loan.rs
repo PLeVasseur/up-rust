@@ -27,6 +27,14 @@ const fn refusal_status(code: UStatusCode) -> UStatusCode {
     }
 }
 
+/// Zero every byte of `bytes` with an optimization barrier preventing DSE.
+#[inline]
+pub(crate) fn wipe_slice(bytes: &mut [u8]) {
+    bytes.fill(0);
+    core::hint::black_box(&mut *bytes);
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// Zero every byte from `start` through the end of `slot`.
 fn zero_tail(slot: &mut [u8], start: usize) {
     let mut index = start;
@@ -366,7 +374,7 @@ fn write_into_slot<W: LoanWriter>(
                 zero_tail(slot, written as usize);
                 Ok(written)
             } else {
-                slot.fill(0);
+                wipe_slice(slot);
                 Err(WriteFault::Overclaim {
                     claimed: written,
                     capacity,
@@ -374,7 +382,7 @@ fn write_into_slot<W: LoanWriter>(
             }
         }
         Err(refusal) => {
-            slot.fill(0);
+            wipe_slice(slot);
             Err(WriteFault::Writer(
                 CommitRefused::not_exposed(refusal).status(),
             ))

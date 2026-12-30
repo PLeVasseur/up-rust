@@ -97,6 +97,8 @@ impl<const N: usize> BoundedText<N> {
             index = index.wrapping_add(1);
         }
         self.length = text.len() as u32;
+        core::hint::black_box(&mut self.bytes);
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 
     /// The stored bytes.
