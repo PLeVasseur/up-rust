@@ -138,7 +138,8 @@ mod uuid;
 pub mod wire;
 
 pub use attributes::{
-    AuthToken, MAX_TOKEN_BYTES, TokenInputError, UAttributes, UAttributesImportError,
+    AuthToken, MAX_TOKEN_BYTES, MAX_TRACEPARENT_LEN, TokenInputError, UAttributes,
+    UAttributesImportError,
 };
 pub use local::{
     ClassicMetrics, InMemoryConfig, InMemoryTransport, ListenerLimit, QueueDepth, WaiterLimit,

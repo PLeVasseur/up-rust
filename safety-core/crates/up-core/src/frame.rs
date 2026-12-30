@@ -209,8 +209,8 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> FrameMeta<TOKEN_CAP, TRACE_
         }
     }
 
-    /// Clear inline header storage in place before retiring a metadata slot.
-    pub(crate) fn clear(&mut self) {
+    /// Clear inline header storage in place before retiring or discarding a frame.
+    pub fn clear(&mut self) {
         self.attributes.clear();
         self.payload_len = None;
         self.format = WireFormatId(0);

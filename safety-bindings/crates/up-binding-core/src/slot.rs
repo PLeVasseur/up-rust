@@ -6,7 +6,7 @@ use core::fmt;
 use up_core::{
     encode_checked, CommitRefused, DrainMark, FrameMeta, LeaseState, LeaseTable, PayloadSizing,
     ReturnRefused, RouteHandle, RouteSetup, RxLease, TransportOrigin, TxReservation, UAttributes,
-    UAttributesRef, UCode, USerializedWire, USerializedWireInPlace, UStatusCode, WireFormatId,
+    UCode, USerializedWire, USerializedWireInPlace, UStatusCode, WireFormatId,
 };
 
 use crate::metadata::{read_header, read_header_into, SlotLayout};
@@ -321,10 +321,12 @@ impl Drop for WipeSlice<'_> {
 /// let slots = SlotCustody::<_, 2>::new(up_core::TransportOrigin(1), AlignedSlots::<2, 64>::new());
 /// let _raw = slots.storage();
 /// ```
+/// Dropping a `SlotCustody` volatile-wipes every managed slot (`0..SLOTS`) unless storage was
+/// reclaimed cleanly via [`Self::into_storage`] after quiescence.
 #[must_use]
-pub struct SlotCustody<S, const SLOTS: usize> {
+pub struct SlotCustody<S: SlotStorage, const SLOTS: usize> {
     ledger: LeaseTable<SLOTS>,
-    storage: S,
+    storage: Option<S>,
     /// Route contract and byte layout pinned for each active slot. `None` for a free slot.
     bindings: [Option<SlotBinding>; SLOTS],
 }
@@ -351,7 +353,7 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
         }
         SlotCustody {
             ledger: LeaseTable::new(origin),
-            storage,
+            storage: Some(storage),
             bindings: [None; SLOTS],
         }
     }
@@ -366,14 +368,21 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
         if SLOTS == 0 {
             return Err(AdmissionError::ZeroSlots);
         }
-        let slot_len = self.storage.slot_len();
+        let Some(storage) = self.storage.as_ref() else {
+            return Err(AdmissionError::SlotSpanMismatch {
+                slot: 0,
+                expected: 0,
+                actual: None,
+            });
+        };
+        let slot_len = storage.slot_len();
         if !usize::try_from(setup.max_payload_len()).is_ok_and(|max_len| max_len <= slot_len) {
             return Err(AdmissionError::PayloadTooLarge {
                 max_payload_len: setup.max_payload_len(),
                 slot_len,
             });
         }
-        let advertised = self.storage.align();
+        let advertised = storage.align();
         let Some(align) = usize::try_from(setup.align()).ok() else {
             return Err(AdmissionError::InsufficientAlignment {
                 required: setup.align(),
@@ -388,7 +397,7 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
         }
         let mask = align.wrapping_sub(1);
         for slot in (0_u32..).take(SLOTS) {
-            let Some(bytes) = self.storage.slot(slot) else {
+            let Some(bytes) = storage.slot(slot) else {
                 return Err(AdmissionError::SlotSpanMismatch {
                     slot,
                     expected: slot_len,
@@ -463,12 +472,16 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
             None => None,
         };
         let header_len = encode_checked(codec, frame.attributes(), scratch.0)?;
-        let slot_len = self.storage.slot_len();
+        let slot_len = self.storage.as_ref().ok_or_else(broken)?.slot_len();
         let layout = SlotLayout::new(setup, header_len, payload_len, slot_len)?;
         let header_bytes = scratch.0.get(..header_len).ok_or_else(broken)?;
 
         let reservation = self.ledger.reserve(route, len)?;
-        let copied = match self.storage.slot_mut(reservation.slot()) {
+        let copied = match self
+            .storage
+            .as_mut()
+            .and_then(|storage| storage.slot_mut(reservation.slot()))
+        {
             Some(slot) => match slot.split_at_mut_checked(header_len) {
                 Some((head, rest)) => {
                     head.copy_from_slice(header_bytes);
@@ -517,7 +530,10 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
     pub fn payload_mut(&mut self, reservation: &TxReservation) -> Result<&mut [u8], UStatusCode> {
         let _route_and_len = self.checked_reserved(reservation)?;
         let binding = self.binding(reservation.slot())?;
-        let slot = self.storage.slot_mut(reservation.slot());
+        let slot = self
+            .storage
+            .as_mut()
+            .and_then(|storage| storage.slot_mut(reservation.slot()));
         slot.and_then(|slot| binding.layout.payload_mut(slot))
             .ok_or_else(broken)
     }
@@ -635,9 +651,10 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
             return Err(invalid());
         }
         let header = binding.layout.header(slot).ok_or_else(broken)?;
-        let frame = read_header(codec, header, binding.layout.payload_len())?;
+        let mut frame = read_header(codec, header, binding.layout.payload_len())?;
         // A stateful decoder must not change its declaration during decode.
         if frame.wire_format() != binding.wire_format {
+            frame.clear();
             return Err(invalid());
         }
         Ok(frame)
@@ -667,7 +684,7 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
         let header = binding.layout.header(slot).ok_or_else(broken)?;
         read_header_into(codec, header, binding.layout.payload_len(), out)?;
         if codec.wire_format() != binding.wire_format {
-            let _ = out.copy_from_raw_ref(&UAttributesRef::empty());
+            out.clear();
             return Err(invalid());
         }
         Ok(())
@@ -709,9 +726,12 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
     /// reserved, ready, or loaned byte slices.
     #[must_use]
     pub fn verify_free_slots_wiped(&self) -> bool {
+        let Some(storage) = self.storage.as_ref() else {
+            return false;
+        };
         for (slot_idx, index) in (0_usize..SLOTS).zip(0_u32..) {
             if self.ledger.state(slot_idx) == Some(LeaseState::Free) {
-                let Some(bytes) = self.storage.slot(index) else {
+                let Some(bytes) = storage.slot(index) else {
                     return false;
                 };
                 if !bytes.iter().all(|byte| *byte == 0) {
@@ -728,9 +748,12 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
     /// # Errors
     ///
     /// Returns `(FailedPrecondition, self)` when any slot is reserved, ready, or loaned.
-    pub fn into_storage(self) -> Result<S, (UStatusCode, Self)> {
+    pub fn into_storage(mut self) -> Result<S, (UStatusCode, Self)> {
         if self.ledger.free_slots() == SLOTS {
-            Ok(self.storage)
+            match self.storage.take() {
+                Some(storage) => Ok(storage),
+                None => Err((broken(), self)),
+            }
         } else {
             Err((stale(), self))
         }
@@ -750,7 +773,11 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
 
     fn loaned(&self, loan: &RxLease) -> Result<(&[u8], SlotBinding), UStatusCode> {
         self.ledger.ready_len(loan)?;
-        let slot = self.storage.slot(loan.slot()).ok_or_else(broken)?;
+        let slot = self
+            .storage
+            .as_ref()
+            .and_then(|storage| storage.slot(loan.slot()))
+            .ok_or_else(broken)?;
         Ok((slot, self.binding(loan.slot())?))
     }
 
@@ -769,9 +796,21 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
 
     // Local RAM only. Foreign RX release updates a separate ledger.
     fn recycle(&mut self, index: u32) {
-        wipe(&mut self.storage, index);
+        if let Some(storage) = self.storage.as_mut() {
+            wipe(storage, index);
+        }
         if let Some(entry) = self.binding_mut(index) {
             *entry = None;
+        }
+    }
+}
+
+impl<S: SlotStorage, const SLOTS: usize> Drop for SlotCustody<S, SLOTS> {
+    fn drop(&mut self) {
+        if let Some(storage) = self.storage.as_mut() {
+            for index in (0_u32..).take(SLOTS) {
+                wipe(storage, index);
+            }
         }
     }
 }
@@ -803,7 +842,11 @@ impl<S: DisjointSlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
         }
         let rx_binding = self.binding(rx_slot)?;
         let tx_binding = self.binding(tx_slot)?;
-        let Some((rx_raw, tx_raw)) = self.storage.disjoint_slots(rx_slot, tx_slot) else {
+        let Some((rx_raw, tx_raw)) = self
+            .storage
+            .as_mut()
+            .and_then(|storage| storage.disjoint_slots(rx_slot, tx_slot))
+        else {
             return Err(broken());
         };
         let input = match rx_binding.layout.payload_len() {
@@ -830,7 +873,7 @@ impl<S: DisjointSlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
 // Never wipe foreign or PROT_READ RX mappings.
 fn wipe<S: SlotStorage>(storage: &mut S, index: u32) {
     if let Some(slot) = storage.slot_mut(index) {
-        slot.fill(0);
+        crate::uninit::volatile_zero(slot);
     }
 }
 
@@ -839,7 +882,10 @@ impl<S: SlotStorage, const SLOTS: usize> fmt::Debug for SlotCustody<S, SLOTS> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SlotCustody")
             .field("ledger", &self.ledger)
-            .field("slot_len", &self.storage.slot_len())
+            .field(
+                "slot_len",
+                &self.storage.as_ref().map_or(0, SlotStorage::slot_len),
+            )
             .field("bindings", &self.bindings)
             .finish()
     }
@@ -906,71 +952,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn finish_commit_wipes_on_sequence_exhaustion_and_preserves_live_slot_on_stale() {
-        let origin = TransportOrigin(9);
-        let route = RouteHandle::new(origin, 0, 0);
-        let Ok(topic) = "/10AB/1/1/8001".parse::<UUri>() else {
-            return;
-        };
-        let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
-        let codec = OneByteCodec {
-            topic: topic.clone(),
-            id,
-        };
-        let Ok(addr) = TopicAddress::new(&topic) else {
-            return;
-        };
-        let Ok(mut header) = UAttributesRef::publish(id, addr) else {
-            return;
-        };
-        header.encoding = Some(EncodingId(1));
-        let Ok(frame) = CompactFrame::for_len(&header, Some(4), WireFormatId(1)) else {
-            return;
-        };
-        let Ok(setup) = RouteSetup::new(
-            AdmissionPath::DirectTrustedSealed,
-            RouteDirection::Bidirectional,
-            8,
-            16,
-        ) else {
-            return;
-        };
-
-        let mut custody = SlotCustody::<_, 1>::new(origin, AlignedSlots::<1, 64>::new());
-        let mut scratch = [0u8; 64];
-        let Ok(tx) = custody.grant(route, &setup, &codec, &frame, &mut scratch) else {
-            return;
-        };
-        if let Ok(payload) = custody.payload_mut(&tx) {
-            payload.copy_from_slice(b"data");
-        }
-        let Ok(binding) = custody.binding(tx.slot()) else {
-            return;
-        };
-
-        // Stale refusal leaves the live slot and binding completely intact.
-        let stale_err = custody.finish_commit(tx.slot(), Err(not_exposed(stale())), binding.layout);
-        assert_eq!(stale_err, Err(not_exposed(stale())));
-        assert!(custody.bindings[0].is_some());
-        assert_eq!(
-            custody.storage.slot(0).and_then(|s| s.get(8..12)),
-            Some(&b"data"[..])
-        );
-
-        // Non-stale late refusal (e.g. ledger sequence exhaustion ResourceExhausted) wipes slot & clears binding.
-        let exhausted = UStatusCode::from_code(UCode::ResourceExhausted);
-        let exhausted_err =
-            custody.finish_commit(tx.slot(), Err(not_exposed(exhausted)), binding.layout);
-        assert_eq!(exhausted_err, Err(not_exposed(exhausted)));
-        assert!(custody.bindings[0].is_none());
-        assert_eq!(custody.storage.slot(0), Some(&[0u8; 64][..]));
-        assert_eq!(custody.ledger.abort(tx), Ok(()));
+    struct TestFixture {
+        origin: TransportOrigin,
+        route: RouteHandle,
+        id: UUID,
+        codec: OneByteCodec,
+        frame: CompactFrame,
+        setup: RouteSetup,
     }
 
-    #[test]
-    fn header_into_and_disjoint_transform_work_without_heap() -> Result<(), UStatusCode> {
-        let origin = TransportOrigin(17);
+    fn test_fixture(origin_id: u32) -> Result<TestFixture, UStatusCode> {
+        let origin = TransportOrigin(origin_id);
         let route = RouteHandle::new(origin, 0, 0);
         let topic: UUri = "/10AB/1/1/8001".parse().map_err(|_| invalid())?;
         let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
@@ -988,20 +980,70 @@ mod tests {
             8,
             16,
         )?;
-        let mut custody = SlotCustody::<_, 2>::new(origin, AlignedSlots::<2, 64>::new());
+        Ok(TestFixture {
+            origin,
+            route,
+            id,
+            codec,
+            frame,
+            setup,
+        })
+    }
+
+    #[test]
+    fn finish_commit_wipes_on_sequence_exhaustion_and_preserves_live_slot_on_stale(
+    ) -> Result<(), UStatusCode> {
+        let fx = test_fixture(9)?;
+        let mut custody = SlotCustody::<_, 1>::new(fx.origin, AlignedSlots::<1, 64>::new());
+        let mut scratch = [0u8; 64];
+        let tx = custody.grant(fx.route, &fx.setup, &fx.codec, &fx.frame, &mut scratch)?;
+        custody.payload_mut(&tx)?.copy_from_slice(b"data");
+        let binding = custody.binding(tx.slot())?;
+
+        // Stale refusal leaves the live slot and binding completely intact.
+        let stale_err = custody.finish_commit(tx.slot(), Err(not_exposed(stale())), binding.layout);
+        assert_eq!(stale_err, Err(not_exposed(stale())));
+        assert!(custody.bindings[0].is_some());
+        assert_eq!(
+            custody
+                .storage
+                .as_ref()
+                .and_then(|storage| storage.slot(0))
+                .and_then(|s| s.get(8..12)),
+            Some(&b"data"[..])
+        );
+
+        // Non-stale late refusal (e.g. ledger sequence exhaustion ResourceExhausted) wipes slot & clears binding.
+        let exhausted = UStatusCode::from_code(UCode::ResourceExhausted);
+        let exhausted_err =
+            custody.finish_commit(tx.slot(), Err(not_exposed(exhausted)), binding.layout);
+        assert_eq!(exhausted_err, Err(not_exposed(exhausted)));
+        assert!(custody.bindings[0].is_none());
+        assert_eq!(
+            custody.storage.as_ref().and_then(|storage| storage.slot(0)),
+            Some(&[0u8; 64][..])
+        );
+        assert_eq!(custody.ledger.abort(tx), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn header_into_and_disjoint_transform_work_without_heap() -> Result<(), UStatusCode> {
+        let fx = test_fixture(17)?;
+        let mut custody = SlotCustody::<_, 2>::new(fx.origin, AlignedSlots::<2, 64>::new());
         let mut scratch = [0u8; 16];
 
         // Disjoint transform from RX slot to TX slot (both rx < tx and tx < rx) plus in-place header decode.
-        let tx1 = custody.grant(route, &setup, &codec, &frame, &mut scratch)?;
+        let tx1 = custody.grant(fx.route, &fx.setup, &fx.codec, &fx.frame, &mut scratch)?;
         custody.payload_mut(&tx1)?.copy_from_slice(b"abcd");
         custody.publish(tx1, Some(4)).map_err(|e| e.status())?;
         let rx1 = custody
-            .take(route, custody.drain_mark())
+            .take(fx.route, custody.drain_mark())
             .ok_or_else(broken)?;
         let mut decoded = CompactAttributes::empty_raw();
-        custody.header_into(&rx1, &codec, &mut decoded)?;
-        assert_eq!(decoded.id(), Some(id));
-        let tx2 = custody.grant(route, &setup, &codec, &frame, &mut scratch)?;
+        custody.header_into(&rx1, &fx.codec, &mut decoded)?;
+        assert_eq!(decoded.id(), Some(fx.id));
+        let tx2 = custody.grant(fx.route, &fx.setup, &fx.codec, &fx.frame, &mut scratch)?;
         let copied = custody.transform_payload(&rx1, &tx2, |input, out| {
             let src = input.ok_or_else(invalid)?;
             for (d, s) in out.iter_mut().zip(src) {
@@ -1013,11 +1055,11 @@ mod tests {
         custody.give_back(rx1).map_err(|e| e.status())?;
         custody.publish(tx2, Some(4)).map_err(|e| e.status())?;
         let rx2 = custody
-            .take(route, custody.drain_mark())
+            .take(fx.route, custody.drain_mark())
             .ok_or_else(broken)?;
         assert_eq!(custody.payload(&rx2)?, Some(&b"ABCD"[..]));
         // Second transform exercises tx < rx order (rx2 is slot 1, tx3 is slot 0).
-        let tx3 = custody.grant(route, &setup, &codec, &frame, &mut scratch)?;
+        let tx3 = custody.grant(fx.route, &fx.setup, &fx.codec, &fx.frame, &mut scratch)?;
         let _ = custody.transform_payload(&rx2, &tx3, |input, out| {
             let src = input.ok_or_else(invalid)?;
             out.copy_from_slice(src);
@@ -1048,5 +1090,22 @@ mod tests {
             }
         }
         assert!(backing.disjoint_slots(0, 4).is_none());
+    }
+
+    #[test]
+    fn drop_wipes_unread_published_slots_in_borrowed_storage() -> Result<(), UStatusCode> {
+        let fx = test_fixture(31)?;
+        let mut mem = AlignedSlots::<1, 64>::new();
+        let mut scratch = [0u8; 16];
+        {
+            let mut slots = SlotCustody::<_, 1>::new(fx.origin, &mut mem);
+            let tx = slots.grant(fx.route, &fx.setup, &fx.codec, &fx.frame, &mut scratch)?;
+            slots.payload_mut(&tx)?.copy_from_slice(b"sec!");
+            slots.publish(tx, Some(4)).map_err(|e| e.status())?;
+            assert_eq!(slots.free_slots(), 0);
+        }
+        assert_eq!(scratch, [0u8; 16]);
+        assert_eq!(mem.slot(0), Some(&[0u8; 64][..]));
+        Ok(())
     }
 }

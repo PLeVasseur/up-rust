@@ -3314,7 +3314,8 @@ def attributes.owned.UAttributes.impl.copy_fields_from_ref
     }
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::clear]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 119:4-121:5 -/
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 119:4-121:5
+    Visibility: public -/
 def attributes.owned.UAttributes.impl.clear
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (self : attributes.owned.UAttributes TOKEN_CAP TRACE_CAP) :
@@ -3441,7 +3442,7 @@ def attributes.text.TokenBuf.impl.from_bytes
   | some copy => ok (core.result.Result.Ok { text := copy })
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::from_ref]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 151:4-181:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 152:4-188:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.from_ref
   (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize)
@@ -3449,77 +3450,20 @@ def attributes.owned.UAttributes.impl.from_ref
   Result (core.result.Result (attributes.owned.UAttributes TOKEN_CAP TRACE_CAP)
     attributes.UAttributesError)
   := do
-  match view.token with
-  | none =>
-    match view.traceparent with
-    | none =>
-      let o ← attributes.owned.copy_uuri view.source
-      let o1 ← attributes.owned.copy_uuri view.sink
-      ok (core.result.Result.Ok
-        {
-          kind := view.kind,
-          id := view.id,
-          source := o,
-          sink := o1,
-          priority := view.priority,
-          ttl := view.ttl,
-          permission_level := view.permission_level,
-          token := none,
-          request_id := view.request_id,
-          commstatus := view.commstatus,
-          traceparent := none,
-          encoding := view.encoding
-        })
-    | some bytes =>
-      let r ← attributes.trace.TraceParent.impl.from_bytes TRACE_CAP bytes
-      match r with
-      | core.result.Result.Ok text =>
-        let o ← attributes.owned.copy_uuri view.source
-        let o1 ← attributes.owned.copy_uuri view.sink
-        ok (core.result.Result.Ok
-          {
-            kind := view.kind,
-            id := view.id,
-            source := o,
-            sink := o1,
-            priority := view.priority,
-            ttl := view.ttl,
-            permission_level := view.permission_level,
-            token := none,
-            request_id := view.request_id,
-            commstatus := view.commstatus,
-            traceparent := (some text),
-            encoding := view.encoding
-          })
-      | core.result.Result.Err error => ok (core.result.Result.Err error)
-  | some bytes =>
-    let r ← attributes.text.TokenBuf.impl.from_bytes TOKEN_CAP bytes
-    match r with
-    | core.result.Result.Ok text =>
-      match view.traceparent with
+  let b ← attributes.owned.text_too_long view.token TOKEN_CAP
+  if b
+  then ok (core.result.Result.Err attributes.UAttributesError.TokenTooLong)
+  else
+    let b1 ← attributes.owned.text_too_long view.traceparent TRACE_CAP
+    if b1
+    then
+      ok (core.result.Result.Err
+        attributes.UAttributesError.TraceParentTooLong)
+    else
+      match view.token with
       | none =>
-        let o ← attributes.owned.copy_uuri view.source
-        let o1 ← attributes.owned.copy_uuri view.sink
-        ok (core.result.Result.Ok
-          {
-            kind := view.kind,
-            id := view.id,
-            source := o,
-            sink := o1,
-            priority := view.priority,
-            ttl := view.ttl,
-            permission_level := view.permission_level,
-            token := (some text),
-            request_id := view.request_id,
-            commstatus := view.commstatus,
-            traceparent := none,
-            encoding := view.encoding
-          })
-      | some bytes1 =>
-        let r1 ←
-          attributes.trace.TraceParent.impl.from_bytes TRACE_CAP bytes1
-        match r1 with
-        | core.result.Result.Ok text1 =>
+        match view.traceparent with
+        | none =>
           let o ← attributes.owned.copy_uuri view.source
           let o1 ← attributes.owned.copy_uuri view.sink
           ok (core.result.Result.Ok
@@ -3531,14 +3475,82 @@ def attributes.owned.UAttributes.impl.from_ref
               priority := view.priority,
               ttl := view.ttl,
               permission_level := view.permission_level,
-              token := (some text),
+              token := none,
               request_id := view.request_id,
               commstatus := view.commstatus,
-              traceparent := (some text1),
+              traceparent := none,
               encoding := view.encoding
             })
+        | some bytes =>
+          let r ←
+            attributes.trace.TraceParent.impl.from_bytes TRACE_CAP bytes
+          match r with
+          | core.result.Result.Ok text =>
+            let o ← attributes.owned.copy_uuri view.source
+            let o1 ← attributes.owned.copy_uuri view.sink
+            ok (core.result.Result.Ok
+              {
+                kind := view.kind,
+                id := view.id,
+                source := o,
+                sink := o1,
+                priority := view.priority,
+                ttl := view.ttl,
+                permission_level := view.permission_level,
+                token := none,
+                request_id := view.request_id,
+                commstatus := view.commstatus,
+                traceparent := (some text),
+                encoding := view.encoding
+              })
+          | core.result.Result.Err error => ok (core.result.Result.Err error)
+      | some bytes =>
+        let r ← attributes.text.TokenBuf.impl.from_bytes TOKEN_CAP bytes
+        match r with
+        | core.result.Result.Ok text =>
+          match view.traceparent with
+          | none =>
+            let o ← attributes.owned.copy_uuri view.source
+            let o1 ← attributes.owned.copy_uuri view.sink
+            ok (core.result.Result.Ok
+              {
+                kind := view.kind,
+                id := view.id,
+                source := o,
+                sink := o1,
+                priority := view.priority,
+                ttl := view.ttl,
+                permission_level := view.permission_level,
+                token := (some text),
+                request_id := view.request_id,
+                commstatus := view.commstatus,
+                traceparent := none,
+                encoding := view.encoding
+              })
+          | some bytes1 =>
+            let r1 ←
+              attributes.trace.TraceParent.impl.from_bytes TRACE_CAP bytes1
+            match r1 with
+            | core.result.Result.Ok text1 =>
+              let o ← attributes.owned.copy_uuri view.source
+              let o1 ← attributes.owned.copy_uuri view.sink
+              ok (core.result.Result.Ok
+                {
+                  kind := view.kind,
+                  id := view.id,
+                  source := o,
+                  sink := o1,
+                  priority := view.priority,
+                  ttl := view.ttl,
+                  permission_level := view.permission_level,
+                  token := (some text),
+                  request_id := view.request_id,
+                  commstatus := view.commstatus,
+                  traceparent := (some text1),
+                  encoding := view.encoding
+                })
+            | core.result.Result.Err error => ok (core.result.Result.Err error)
         | core.result.Result.Err error => ok (core.result.Result.Err error)
-    | core.result.Result.Err error => ok (core.result.Result.Err error)
 
 /-- [up_core::attributes::text::{up_core::attributes::text::BoundedText<N>}::as_bytes]:
     Source: 'crates/up-core/src/attributes/text.rs', lines 104:4-110:5 -/
@@ -3565,7 +3577,7 @@ def attributes.trace.TraceParent.impl.as_bytes
   attributes.text.BoundedText.impl.as_bytes self.text
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::traceparent]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 280:4-285:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 287:4-292:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.traceparent
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3588,7 +3600,7 @@ def attributes.text.TokenBuf.impl.as_bytes
   attributes.text.BoundedText.impl.as_bytes self.text
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::token]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 259:4-264:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 266:4-271:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.token
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3602,7 +3614,7 @@ def attributes.owned.UAttributes.impl.token
     ok (some s)
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::sink]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 232:4-237:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 239:4-244:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.sink
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3614,7 +3626,7 @@ def attributes.owned.UAttributes.impl.sink
   | some _ => ok self.sink
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::source]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 223:4-228:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 230:4-235:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.source
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3626,7 +3638,7 @@ def attributes.owned.UAttributes.impl.source
   | some _ => ok self.source
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::as_attributes_ref]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 192:4-207:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 199:4-214:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.as_attributes_ref
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3654,7 +3666,7 @@ def attributes.owned.UAttributes.impl.as_attributes_ref
     }
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::snapshot_into]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 185:4-188:5 -/
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 192:4-195:5 -/
 def attributes.owned.UAttributes.impl.snapshot_into
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (self : attributes.owned.UAttributes TOKEN_CAP TRACE_CAP)
@@ -3665,7 +3677,7 @@ def attributes.owned.UAttributes.impl.snapshot_into
   attributes.owned.UAttributes.impl.copy_fields_from_ref dst view
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::kind]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 211:4-213:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 218:4-220:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.kind
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3675,7 +3687,7 @@ def attributes.owned.UAttributes.impl.kind
   ok self.kind
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::id]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 217:4-219:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 224:4-226:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.id
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3685,7 +3697,7 @@ def attributes.owned.UAttributes.impl.id
   ok self.id
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::priority]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 241:4-243:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 248:4-250:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.priority
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3695,7 +3707,7 @@ def attributes.owned.UAttributes.impl.priority
   ok self.priority
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::ttl]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 247:4-249:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 254:4-256:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.ttl
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3705,7 +3717,7 @@ def attributes.owned.UAttributes.impl.ttl
   ok self.ttl
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::permission_level]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 253:4-255:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 260:4-262:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.permission_level
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3715,7 +3727,7 @@ def attributes.owned.UAttributes.impl.permission_level
   ok self.permission_level
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::request_id]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 268:4-270:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 275:4-277:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.request_id
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3725,7 +3737,7 @@ def attributes.owned.UAttributes.impl.request_id
   ok self.request_id
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::commstatus]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 274:4-276:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 281:4-283:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.commstatus
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3735,7 +3747,7 @@ def attributes.owned.UAttributes.impl.commstatus
   ok self.commstatus
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::encoding]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 289:4-291:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 296:4-298:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.encoding
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3760,7 +3772,7 @@ def attributes.validate.UAttributesRef.impl.is_valid_with
   | core.result.Result.Err _ => ok false
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::is_valid_with]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 295:4-297:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 302:4-304:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.is_valid_with
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3782,7 +3794,7 @@ def attributes.validate.UAttributesRef.impl.is_valid
     attributes.trace.TraceRules.KnownPrefix has_payload
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::is_valid]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 301:4-303:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 308:4-310:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.is_valid
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3794,7 +3806,7 @@ def attributes.owned.UAttributes.impl.is_valid
   attributes.validate.UAttributesRef.impl.is_valid ur has_payload
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::validate_with]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 310:4-316:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 317:4-323:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.validate_with
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3807,7 +3819,7 @@ def attributes.owned.UAttributes.impl.validate_with
   attributes.validate.UAttributesRef.impl.validate_with ur rules has_payload
 
 /-- [up_core::attributes::owned::{up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::validate]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 323:4-325:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 330:4-332:5
     Visibility: public -/
 def attributes.owned.UAttributes.impl.validate
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3820,7 +3832,7 @@ def attributes.owned.UAttributes.impl.validate
   attributes.validate.UAttributesRef.impl.validate ur has_payload
 
 /-- [up_core::attributes::owned::{impl core::cmp::PartialEq<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>> for up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}::eq]:
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 333:4-346:5
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 340:4-353:5
     Visibility: public -/
 def attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes.eq
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -3890,7 +3902,7 @@ def attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes.eq
   else ok false
 
 /-- Trait implementation: [up_core::attributes::owned::{impl core::cmp::PartialEq<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>> for up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}]
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 330:0-347:1 -/
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 337:0-354:1 -/
 @[reducible]
 impl_def attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes
   (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) : core.cmp.PartialEq
@@ -3903,7 +3915,7 @@ impl_def attributes.owned.UAttributes.Insts.CoreCmpPartialEqUAttributes
 }
 
 /-- Trait implementation: [up_core::attributes::owned::{impl core::cmp::Eq for up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>}]
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 349:0-349:96 -/
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 356:0-356:96 -/
 @[reducible]
 def attributes.owned.UAttributes.Insts.CoreCmpEq (TOKEN_CAP : Std.Usize)
   (TRACE_CAP : Std.Usize) : core.cmp.Eq (attributes.owned.UAttributes TOKEN_CAP
@@ -4622,7 +4634,8 @@ def frame.FrameMeta.impl.write_slot
     ok (some dst1)
 
 /-- [up_core::frame::{up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>}::clear]:
-    Source: 'crates/up-core/src/frame.rs', lines 213:4-217:5 -/
+    Source: 'crates/up-core/src/frame.rs', lines 213:4-217:5
+    Visibility: public -/
 def frame.FrameMeta.impl.clear
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (self : frame.FrameMeta TOKEN_CAP TRACE_CAP) :
@@ -8232,7 +8245,7 @@ def loopback.Loopback.impl.admit_route
     ok (core.result.Result.Err uc, self)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::set_meta]:
-    Source: 'crates/up-core/src/loopback.rs', lines 436:4-448:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 438:4-450:5 -/
 def loopback.Loopback.impl.set_meta
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8268,7 +8281,7 @@ def loopback.Loopback.impl.set_meta
       ok { self with metas := a }
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::wipe_bytes]:
-    Source: 'crates/up-core/src/loopback.rs', lines 428:4-432:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 428:4-434:5 -/
 def loopback.Loopback.impl.wipe_bytes
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8284,14 +8297,19 @@ def loopback.Loopback.impl.wipe_bytes
     let s1 := get_mut_back none
     let a := to_slice_mut_back s1
     ok { self with slots := a }
-  | some _ =>
-    let a := Array.repeat MTU 0#u8
-    let s1 := get_mut_back (some { bytes := a })
-    let a1 := to_slice_mut_back s1
-    ok { self with slots := a1 }
+  | some target =>
+    let (s1, to_slice_mut_back1) ← lift (Array.to_slice_mut target.bytes)
+    let s2 ← core.slice.Slice.fill core.clone.CloneU8 s1 0#u8
+    let a := to_slice_mut_back1 s2
+    let (a1, black_box_back) ← core.hint.black_box a
+    core.sync.atomic.compiler_fence core.sync.atomic.Ordering.SeqCst
+    let a2 := black_box_back a1
+    let s3 := get_mut_back (some { bytes := a2 })
+    let a3 := to_slice_mut_back s3
+    ok { self with slots := a3 }
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::wipe]:
-    Source: 'crates/up-core/src/loopback.rs', lines 451:4-454:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 453:4-456:5 -/
 def loopback.Loopback.impl.wipe
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8411,7 +8429,7 @@ def loopback.Loopback.impl.retire_route
               ok (core.result.Result.Ok (), self2)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::claim]:
-    Source: 'crates/up-core/src/loopback.rs', lines 457:4-473:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 459:4-475:5 -/
 def loopback.Loopback.impl.claim
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8437,7 +8455,7 @@ def loopback.Loopback.impl.claim
     | core.result.Result.Err _ => ok (r, { self with lanes := lt })
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::sending]:
-    Source: 'crates/up-core/src/loopback.rs', lines 476:4-487:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 478:4-489:5 -/
 def loopback.Loopback.impl.sending
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8457,7 +8475,7 @@ def loopback.Loopback.impl.sending
   | core.result.Result.Err _ => ok r
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::reserve_frame]:
-    Source: 'crates/up-core/src/loopback.rs', lines 491:4-522:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 493:4-524:5 -/
 def loopback.Loopback.impl.reserve_frame
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8505,7 +8523,7 @@ def loopback.Loopback.impl.reserve_frame
   | core.result.Result.Err refusal => ok (core.result.Result.Err refusal, self)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::writable]:
-    Source: 'crates/up-core/src/loopback.rs', lines 525:4-537:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 527:4-539:5 -/
 def loopback.Loopback.impl.writable
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8568,7 +8586,7 @@ def loopback.Loopback.impl.writable
     ok (core.result.Result.Err refusal, back)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::give_up]:
-    Source: 'crates/up-core/src/loopback.rs', lines 540:4-549:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 542:4-551:5 -/
 def loopback.Loopback.impl.give_up
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8586,7 +8604,7 @@ def loopback.Loopback.impl.give_up
   | core.result.Result.Err _ => ok (r, { self with lanes := lt })
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::seal]:
-    Source: 'crates/up-core/src/loopback.rs', lines 553:4-567:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 555:4-569:5 -/
 def loopback.Loopback.impl.seal
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8631,7 +8649,7 @@ def loopback.Loopback.impl.seal
         ok (false, { self with metas := a })
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::matches_slot]:
-    Source: 'crates/up-core/src/loopback.rs', lines 570:4-575:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 572:4-577:5 -/
 def loopback.Loopback.impl.matches_slot
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8650,7 +8668,7 @@ def loopback.Loopback.impl.matches_slot
     | some metadata => loopback.Route.impl.matches entry metadata
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::publish]:
-    Source: 'crates/up-core/src/loopback.rs', lines 581:4-624:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 583:4-626:5 -/
 def loopback.Loopback.impl.publish
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8709,7 +8727,7 @@ def loopback.Loopback.impl.publish
     ok (core.result.Result.Err cr, self)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::take]:
-    Source: 'crates/up-core/src/loopback.rs', lines 627:4-642:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 629:4-644:5 -/
 def loopback.Loopback.impl.take
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8732,7 +8750,7 @@ def loopback.Loopback.impl.take
   | core.result.Result.Err refusal => ok (core.result.Result.Err refusal, self)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::described]:
-    Source: 'crates/up-core/src/loopback.rs', lines 645:4-654:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 647:4-656:5 -/
 def loopback.Loopback.impl.described
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8762,7 +8780,7 @@ def loopback.Loopback.impl.described
   | core.result.Result.Err refusal => ok (core.result.Result.Err refusal)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::readable]:
-    Source: 'crates/up-core/src/loopback.rs', lines 657:4-672:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 659:4-674:5 -/
 def loopback.Loopback.impl.readable
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8800,7 +8818,7 @@ def loopback.Loopback.impl.readable
   | core.result.Result.Err refusal => ok (core.result.Result.Err refusal)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::give_back]:
-    Source: 'crates/up-core/src/loopback.rs', lines 675:4-684:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 677:4-686:5 -/
 def loopback.Loopback.impl.give_back
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8882,7 +8900,7 @@ def transport.ReturnRefused.impl.status
   ok self.status
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::receive_copy]:
-    Source: 'crates/up-core/src/loopback.rs', lines 688:4-716:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 690:4-718:5 -/
 def loopback.Loopback.impl.receive_copy
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8921,7 +8939,7 @@ def loopback.Loopback.impl.receive_copy
     ok (core.result.Result.Err refusal, self1, metadata_out, payload_out)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::reserve_room]:
-    Source: 'crates/up-core/src/loopback.rs', lines 719:4-742:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 721:4-744:5 -/
 def loopback.Loopback.impl.reserve_room
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8960,7 +8978,7 @@ def loopback.Loopback.impl.reserve_room
   | core.result.Result.Err refusal => ok (core.result.Result.Err refusal, self)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::check_owned]:
-    Source: 'crates/up-core/src/loopback.rs', lines 746:4-761:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 748:4-763:5 -/
 def loopback.Loopback.impl.check_owned
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -8997,7 +9015,7 @@ def loopback.Loopback.impl.check_owned
       ok (core.result.Result.Err uc)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::accepts]:
-    Source: 'crates/up-core/src/loopback.rs', lines 765:4-785:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 767:4-787:5 -/
 def loopback.Loopback.impl.accepts
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -9038,7 +9056,7 @@ def loopback.Loopback.impl.accepts
   | core.result.Result.Err refusal => ok (core.result.Result.Err refusal)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::fill]:
-    Source: 'crates/up-core/src/loopback.rs', lines 788:4-796:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 790:4-798:5 -/
 def loopback.Loopback.impl.fill
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -9074,7 +9092,7 @@ def transport.HandoffRefused.impl.not_exposed
     }
 
 /-- [up_core::loopback::kept]:
-    Source: 'crates/up-core/src/loopback.rs', lines 829:0-831:1 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 831:0-833:1 -/
 def loopback.kept
   (status : status.UStatusCode) (reservation : lease.TxReservation) :
   Result transport.HandoffRefused
@@ -9082,7 +9100,7 @@ def loopback.kept
   transport.HandoffRefused.impl.not_exposed status (some reservation)
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::hand_off]:
-    Source: 'crates/up-core/src/loopback.rs', lines 799:4-825:5 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 801:4-827:5 -/
 def loopback.Loopback.impl.hand_off
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (self : loopback.Loopback SLOTS MTU TOKEN_CAP TRACE_CAP)
@@ -9136,7 +9154,7 @@ def loopback.Loopback.impl.hand_off
     ok (core.result.Result.Err hr, self)
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::service]:
-    Source: 'crates/up-core/src/loopback.rs', lines 907:4-913:5
+    Source: 'crates/up-core/src/loopback.rs', lines 909:4-915:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.service
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9149,7 +9167,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.service
     { completed := 0#u32, faulted := 0#u32, more_work := false }, self)
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::return_loan]:
-    Source: 'crates/up-core/src/loopback.rs', lines 903:4-905:5
+    Source: 'crates/up-core/src/loopback.rs', lines 905:4-907:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.return_loan
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9161,7 +9179,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.return_loan
   loopback.Loopback.impl.give_back self loan
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::lease_meta]:
-    Source: 'crates/up-core/src/loopback.rs', lines 899:4-901:5
+    Source: 'crates/up-core/src/loopback.rs', lines 901:4-903:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.lease_meta
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9173,7 +9191,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.lease_meta
   loopback.Loopback.impl.described self loan
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::view]:
-    Source: 'crates/up-core/src/loopback.rs', lines 895:4-897:5
+    Source: 'crates/up-core/src/loopback.rs', lines 897:4-899:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.view
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9184,7 +9202,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.view
   loopback.Loopback.impl.readable self loan
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::try_receive_loan]:
-    Source: 'crates/up-core/src/loopback.rs', lines 883:4-893:5
+    Source: 'crates/up-core/src/loopback.rs', lines 885:4-895:5
     Visibility: public -/
 def
   loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.try_receive_loan
@@ -9205,7 +9223,7 @@ def
     ok (core.result.Result.Err refusal, self1)
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::loan_drain_mark]:
-    Source: 'crates/up-core/src/loopback.rs', lines 879:4-881:5
+    Source: 'crates/up-core/src/loopback.rs', lines 881:4-883:5
     Visibility: public -/
 def
   loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.loan_drain_mark
@@ -9216,7 +9234,7 @@ def
   lease.LeaseTable.impl.drain_mark self.lanes
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::abort_loan]:
-    Source: 'crates/up-core/src/loopback.rs', lines 875:4-877:5
+    Source: 'crates/up-core/src/loopback.rs', lines 877:4-879:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.abort_loan
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9228,7 +9246,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.abort_loan
   loopback.Loopback.impl.give_up self reservation
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::commit_loan]:
-    Source: 'crates/up-core/src/loopback.rs', lines 867:4-873:5
+    Source: 'crates/up-core/src/loopback.rs', lines 869:4-875:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.commit_loan
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9240,7 +9258,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.commit_loan
   loopback.Loopback.impl.publish self reservation written
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::slot_mut]:
-    Source: 'crates/up-core/src/loopback.rs', lines 863:4-865:5
+    Source: 'crates/up-core/src/loopback.rs', lines 865:4-867:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.slot_mut
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9253,7 +9271,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.slot_mut
   loopback.Loopback.impl.writable self reservation
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::reserve_loan]:
-    Source: 'crates/up-core/src/loopback.rs', lines 855:4-861:5
+    Source: 'crates/up-core/src/loopback.rs', lines 857:4-863:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.reserve_loan
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9266,7 +9284,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.reserve_loan
   loopback.Loopback.impl.reserve_frame self route metadata
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::admission]:
-    Source: 'crates/up-core/src/loopback.rs', lines 848:4-853:5
+    Source: 'crates/up-core/src/loopback.rs', lines 850:4-855:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.admission
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9282,7 +9300,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.admission
   | core.result.Result.Err refusal => ok (core.result.Result.Err refusal)
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::close_route]:
-    Source: 'crates/up-core/src/loopback.rs', lines 844:4-846:5
+    Source: 'crates/up-core/src/loopback.rs', lines 846:4-848:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.close_route
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9294,7 +9312,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.close_route
   loopback.Loopback.impl.retire_route self route
 
 /-- [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::prepare_loan_route]:
-    Source: 'crates/up-core/src/loopback.rs', lines 836:4-842:5
+    Source: 'crates/up-core/src/loopback.rs', lines 838:4-844:5
     Visibility: public -/
 def
   loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore.prepare_loan_route
@@ -9307,7 +9325,7 @@ def
   loopback.Loopback.impl.admit_route self metadata setup
 
 /-- Trait implementation: [up_core::loopback::{impl up_core::transport::UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
-    Source: 'crates/up-core/src/loopback.rs', lines 833:0-914:1 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 835:0-916:1 -/
 @[reducible]
 def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore (SLOTS :
   Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize)
@@ -9341,7 +9359,7 @@ def loopback.Loopback.Insts.Up_coreTransportUZeroCopyTransportCore (SLOTS :
 }
 
 /-- [up_core::loopback::{impl up_core::transport::UTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::try_receive_classic]:
-    Source: 'crates/up-core/src/loopback.rs', lines 946:4-954:5
+    Source: 'crates/up-core/src/loopback.rs', lines 948:4-956:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUTransportCore.try_receive_classic
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9356,7 +9374,7 @@ def loopback.Loopback.Insts.Up_coreTransportUTransportCore.try_receive_classic
   loopback.Loopback.impl.receive_copy self route mark metadata_out payload_out
 
 /-- [up_core::loopback::{impl up_core::transport::UTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::classic_drain_mark]:
-    Source: 'crates/up-core/src/loopback.rs', lines 942:4-944:5
+    Source: 'crates/up-core/src/loopback.rs', lines 944:4-946:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUTransportCore.classic_drain_mark
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9449,7 +9467,7 @@ def transport.publish_copy
     ok (core.result.Result.Err cr, port)
 
 /-- [up_core::loopback::{impl up_core::transport::UTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::send]:
-    Source: 'crates/up-core/src/loopback.rs', lines 927:4-940:5
+    Source: 'crates/up-core/src/loopback.rs', lines 929:4-942:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUTransportCore.send
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9476,7 +9494,7 @@ def loopback.Loopback.Insts.Up_coreTransportUTransportCore.send
       ok (core.result.Result.Err sce, self1)
 
 /-- [up_core::loopback::{impl up_core::transport::UTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::prepare_classic_route]:
-    Source: 'crates/up-core/src/loopback.rs', lines 919:4-925:5
+    Source: 'crates/up-core/src/loopback.rs', lines 921:4-927:5
     Visibility: public -/
 def
   loopback.Loopback.Insts.Up_coreTransportUTransportCore.prepare_classic_route
@@ -9489,7 +9507,7 @@ def
   loopback.Loopback.impl.admit_route self metadata setup
 
 /-- Trait implementation: [up_core::loopback::{impl up_core::transport::UTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
-    Source: 'crates/up-core/src/loopback.rs', lines 916:0-955:1 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 918:0-957:1 -/
 @[reducible]
 def loopback.Loopback.Insts.Up_coreTransportUTransportCore (SLOTS : Std.Usize)
   (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) :
@@ -9505,7 +9523,7 @@ def loopback.Loopback.Insts.Up_coreTransportUTransportCore (SLOTS : Std.Usize)
 }
 
 /-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::try_receive_owned]:
-    Source: 'crates/up-core/src/loopback.rs', lines 993:4-1001:5
+    Source: 'crates/up-core/src/loopback.rs', lines 995:4-1003:5
     Visibility: public -/
 def
   loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.try_receive_owned
@@ -9521,7 +9539,7 @@ def
   loopback.Loopback.impl.receive_copy self route mark metadata_out payload_out
 
 /-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::owned_drain_mark]:
-    Source: 'crates/up-core/src/loopback.rs', lines 989:4-991:5
+    Source: 'crates/up-core/src/loopback.rs', lines 991:4-993:5
     Visibility: public -/
 def
   loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.owned_drain_mark
@@ -9532,7 +9550,7 @@ def
   lease.LeaseTable.impl.drain_mark self.lanes
 
 /-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::abort_owned]:
-    Source: 'crates/up-core/src/loopback.rs', lines 985:4-987:5
+    Source: 'crates/up-core/src/loopback.rs', lines 987:4-989:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.abort_owned
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9544,7 +9562,7 @@ def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.abort_owned
   loopback.Loopback.impl.give_up self reservation
 
 /-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::handoff]:
-    Source: 'crates/up-core/src/loopback.rs', lines 976:4-983:5
+    Source: 'crates/up-core/src/loopback.rs', lines 978:4-985:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.handoff
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9558,7 +9576,7 @@ def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.handoff
   loopback.Loopback.impl.hand_off self reservation metadata payload
 
 /-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::reserve_owned]:
-    Source: 'crates/up-core/src/loopback.rs', lines 968:4-974:5
+    Source: 'crates/up-core/src/loopback.rs', lines 970:4-976:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.reserve_owned
   {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -9570,7 +9588,7 @@ def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.reserve_owned
   loopback.Loopback.impl.reserve_room self route len
 
 /-- [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::prepare_owned_route]:
-    Source: 'crates/up-core/src/loopback.rs', lines 960:4-966:5
+    Source: 'crates/up-core/src/loopback.rs', lines 962:4-968:5
     Visibility: public -/
 def
   loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore.prepare_owned_route
@@ -9583,7 +9601,7 @@ def
   loopback.Loopback.impl.admit_route self metadata setup
 
 /-- Trait implementation: [up_core::loopback::{impl up_core::transport::UOwnedTransportCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
-    Source: 'crates/up-core/src/loopback.rs', lines 957:0-1002:1 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 959:0-1004:1 -/
 @[reducible]
 def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore (SLOTS :
   Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize)
@@ -9604,7 +9622,7 @@ def loopback.Loopback.Insts.Up_coreTransportUOwnedTransportCore (SLOTS :
 }
 
 /-- [up_core::loopback::{impl up_core::loan::UZeroCopyTransformCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::transform_into]:
-    Source: 'crates/up-core/src/loopback.rs', lines 1007:4-1052:5
+    Source: 'crates/up-core/src/loopback.rs', lines 1009:4-1054:5
     Visibility: public -/
 def loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore.transform_into
   {X : Type _} {SLOTS : Std.Usize} {MTU : Std.Usize} {TOKEN_CAP : Std.Usize}
@@ -9676,7 +9694,7 @@ def loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore.transform_into
   | core.result.Result.Err _ => ok (r, self, op)
 
 /-- Trait implementation: [up_core::loopback::{impl up_core::loan::UZeroCopyTransformCore<TOKEN_CAP, TRACE_CAP> for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}]
-    Source: 'crates/up-core/src/loopback.rs', lines 1004:0-1053:1 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 1006:0-1055:1 -/
 @[reducible]
 def loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore (SLOTS :
   Std.Usize) (MTU : Std.Usize) (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize)
@@ -14453,7 +14471,7 @@ def wire.encode_checked
     ok (core.result.Result.Err uc, out3)
 
 /-- [up_core::wire::write_checked]:
-    Source: 'crates/up-core/src/wire.rs', lines 181:0-200:1
+    Source: 'crates/up-core/src/wire.rs', lines 181:0-204:1
     Visibility: public -/
 def wire.write_checked
   {W : Type _} {Clause0_Native : Type _} (UNativeWireInst : wire.UNativeWire W
@@ -14468,16 +14486,22 @@ def wire.write_checked
     then ok (r, out1)
     else
       let out2 ← core.slice.Slice.fill core.clone.CloneU8 out1 0#u8
+      let (s, black_box_back) ← core.hint.black_box out2
+      core.sync.atomic.compiler_fence core.sync.atomic.Ordering.SeqCst
       let uc ← status.UStatusCode.impl.from_code status.UCode.Internal
-      ok (core.result.Result.Err uc, out2)
+      let out3 := black_box_back s
+      ok (core.result.Result.Err uc, out3)
   | core.result.Result.Err refusal =>
     let out2 ← core.slice.Slice.fill core.clone.CloneU8 out1 0#u8
+    let (s, black_box_back) ← core.hint.black_box out2
+    core.sync.atomic.compiler_fence core.sync.atomic.Ordering.SeqCst
     let cr ← transport.CommitRefused.impl.not_exposed refusal
     let uc ← transport.CommitRefused.impl.status cr
-    ok (core.result.Result.Err uc, out2)
+    let out3 := black_box_back s
+    ok (core.result.Result.Err uc, out3)
 
 /-- [up_core::wire::inspect_checked]:
-    Source: 'crates/up-core/src/wire.rs', lines 214:0-229:1
+    Source: 'crates/up-core/src/wire.rs', lines 218:0-233:1
     Visibility: public -/
 def wire.inspect_checked
   {W : Type _} {Clause0_Native : Type _} (UNativeWireInst : wire.UNativeWire W
@@ -14500,7 +14524,7 @@ def wire.inspect_checked
       ok (core.result.Result.Err uc)
 
 /-- [up_core::wire::validate_layout]:
-    Source: 'crates/up-core/src/wire.rs', lines 265:0-286:1
+    Source: 'crates/up-core/src/wire.rs', lines 269:0-290:1
     Visibility: public -/
 def wire.validate_layout
   {T : Type _} (UpNativeLayoutInst : wire.UpNativeLayout T)
@@ -14537,7 +14561,7 @@ def wire.validate_layout
             else ok (core.result.Result.Ok ())
 
 /-- [up_core::wire::layout_admits]:
-    Source: 'crates/up-core/src/wire.rs', lines 293:0-295:1
+    Source: 'crates/up-core/src/wire.rs', lines 297:0-299:1
     Visibility: public -/
 def wire.layout_admits
   {T : Type _} (UpNativeLayoutInst : wire.UpNativeLayout T)

@@ -427,7 +427,9 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     /// Zero a slot's bytes (no effect past the last slot).
     fn wipe_bytes(&mut self, slot: usize) {
         if let Some(target) = self.slots.get_mut(slot) {
-            target.bytes = [0; MTU];
+            target.bytes.as_mut_slice().fill(0);
+            core::hint::black_box(&mut target.bytes);
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         }
     }
 

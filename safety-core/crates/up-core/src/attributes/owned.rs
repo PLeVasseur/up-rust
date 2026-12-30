@@ -116,7 +116,7 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
     }
 
     /// Zero stored credential and traceparent bytes in place and reset every field to empty.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.copy_fields_from_ref(&UAttributesRef::empty());
     }
 
@@ -140,15 +140,22 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
         Ok(())
     }
 
-    /// Copy a borrowed header.
+    /// Copy a borrowed header after preflighting both text capacities.
     ///
     /// # Errors
     ///
     /// [`UAttributesError::TokenTooLong`] if the token exceeds `TOKEN_CAP`
     /// bytes, otherwise [`UAttributesError::TraceParentTooLong`] if the
-    /// traceparent exceeds `TRACE_CAP`. Nothing is shortened.
+    /// traceparent exceeds `TRACE_CAP`. Nothing is shortened and no credential
+    /// bytes are copied on refusal.
     #[must_use = "handle text that does not fit"]
     pub fn from_ref(view: &UAttributesRef<'_>) -> Result<Self, UAttributesError> {
+        if text_too_long(view.token, TOKEN_CAP) {
+            return Err(UAttributesError::TokenTooLong);
+        }
+        if text_too_long(view.traceparent, TRACE_CAP) {
+            return Err(UAttributesError::TraceParentTooLong);
+        }
         let (credentials, trace) = (view.token, view.traceparent);
         let token = match credentials {
             None => None,

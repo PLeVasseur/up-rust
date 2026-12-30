@@ -106,8 +106,18 @@ theorem wipe_bytes_spec (lb : LB S B N M) (i : Usize) :
     simp only [uncurry_apply_pair, h]
     rw [from_slice_same, array_set_out _ _ _ h']
   | some x =>
-    simp only [uncurry_apply_pair, h]
-    rw [from_slice_set]; rfl
+    simp only [uncurry_apply_pair, h, slice_fill_u8_eq, core.hint.black_box,
+      core.sync.atomic.compiler_fence, bind_ok]
+    have hlen : (Slice.from (List.replicate (Array.to_slice x.bytes).val.length 0#u8)
+        (by simp [Array.to_slice]; scalar_tac)).val.length = B.val := by
+      simp [Array.to_slice]
+    have hbytes : Array.from_slice x.bytes
+        (Slice.from (List.replicate (Array.to_slice x.bytes).val.length 0#u8)
+          (by simp [Array.to_slice]; scalar_tac)) = Array.repeat B 0#u8 := by
+      apply Std.Array.ext
+      rw [Array.from_slice_val _ _ hlen]
+      simp [Array.to_slice, Array.repeat]
+    rw [hbytes, from_slice_set]; rfl
 
 theorem wipe_spec (lb : LB S B N M) (i : Usize) :
     loopback.Loopback.impl.wipe lb i = ok (wiped lb i) := by

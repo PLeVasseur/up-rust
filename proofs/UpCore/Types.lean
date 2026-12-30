@@ -1000,7 +1000,7 @@ structure wire.UNativeWire (Self : Type _) (Self_Native : Type _) where
     ((core.result.Result Std.Usize status.UStatusCode) × (Slice Std.U8))
 
 /-- [up_core::wire::LayoutError]
-    Source: 'crates/up-core/src/wire.rs', lines 233:0-240:1
+    Source: 'crates/up-core/src/wire.rs', lines 237:0-244:1
     Visibility: public -/
 @[discriminant isize]
 inductive wire.LayoutError where

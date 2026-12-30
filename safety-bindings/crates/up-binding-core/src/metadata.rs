@@ -10,8 +10,8 @@
 
 use up_core::platform::PowerOfTwoAlign;
 use up_core::{
-    encode_checked, CommitRefused, FrameMeta, RouteSetup, UAttributes, UAttributesRef, UCode,
-    USerializedWire, USerializedWireInPlace, UStatusCode,
+    encode_checked, CommitRefused, FrameMeta, RouteSetup, UAttributes, UCode, USerializedWire,
+    USerializedWireInPlace, UStatusCode,
 };
 
 /// Where the two parts of a frame lie in its slot.
@@ -187,13 +187,16 @@ where
 /// Decodes a received header, validates its full uProtocol header semantics (`ingress_decode`
 /// boundary), and joins it with the length of the payload beside it.
 ///
+/// On post-decode validation or payload-length refusal, the decoded header is cleared in place
+/// before returning.
+///
 /// # Errors
 ///
 /// The codec's refusal (normalizing a malformed `UCode::Ok` / raw `0` refusal to
 /// [`UCode::Internal`]), [`UCode::InvalidArgument`] when the decoded header fails
 /// [`UAttributesRef::validate`](up_core::UAttributesRef::validate), or the refusal of
-/// [`FrameMeta::from_attributes`] when the header and the payload do not agree. The sender may be
-/// another process, so treat refusal as a bad sample and return the physical receive loan.
+/// [`FrameMeta::check_attributes_len`] when the header and the payload do not agree. The sender
+/// may be another process, so treat refusal as a bad sample and return the physical receive loan.
 #[must_use = "handle a malformed header"]
 pub fn read_header<C, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
     codec: &C,
@@ -203,14 +206,27 @@ pub fn read_header<C, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
 where
     C: USerializedWire<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
 {
-    let decoded = codec
-        .decode(header)
-        .map_err(|code| CommitRefused::not_exposed(code).status())?;
-    decoded
+    let mut result = codec.decode(header);
+    let decoded = match &mut result {
+        Ok(decoded) => decoded,
+        Err(code) => return Err(CommitRefused::not_exposed(*code).status()),
+    };
+    if decoded
         .as_attributes_ref()
         .validate(payload_len.is_some())
-        .map_err(|_| invalid())?;
-    FrameMeta::from_attributes(decoded, payload_len, codec.wire_format())
+        .is_err()
+    {
+        decoded.clear();
+        return Err(invalid());
+    }
+    if let Err(code) = FrameMeta::check_attributes_len(decoded, payload_len) {
+        decoded.clear();
+        return Err(code);
+    }
+    match result {
+        Ok(decoded) => FrameMeta::from_attributes(decoded, payload_len, codec.wire_format()),
+        Err(code) => Err(CommitRefused::not_exposed(code).status()),
+    }
 }
 
 /// Decodes a received header directly into caller-owned `out` without a stack temporary,
@@ -236,7 +252,7 @@ where
     C: USerializedWireInPlace<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
 {
     if let Err(code) = codec.decode_into(header, out) {
-        let _ = out.copy_from_raw_ref(&UAttributesRef::empty());
+        out.clear();
         return Err(CommitRefused::not_exposed(code).status());
     }
     if out
@@ -244,11 +260,11 @@ where
         .validate(payload_len.is_some())
         .is_err()
     {
-        let _ = out.copy_from_raw_ref(&UAttributesRef::empty());
+        out.clear();
         return Err(invalid());
     }
     if let Err(code) = FrameMeta::check_attributes_len(out, payload_len) {
-        let _ = out.copy_from_raw_ref(&UAttributesRef::empty());
+        out.clear();
         return Err(code);
     }
     Ok(())

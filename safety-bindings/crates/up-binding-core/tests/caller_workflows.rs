@@ -119,7 +119,7 @@ impl SlotStorage for Borrowed<'_> {
 }
 
 /// A synchronous transport with one route and no heap, over any memory.
-struct Dma<S> {
+struct Dma<S: SlotStorage> {
     origin: TransportOrigin,
     codec: FixedTopic,
     slots: SlotCustody<S, SLOTS>,
@@ -466,6 +466,7 @@ fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
             advertised: 1,
         })
     );
+    drop(honest);
     let mut dishonest = SlotCustody::<_, SLOTS>::new(origin, Borrowed::new(subslice, 8));
     assert_eq!(
         dishonest.check_admits(&setup(8)?),

@@ -13,6 +13,9 @@ use up_core::{
 /// Maximum hosted credential length in bytes (4,096 B).
 pub const MAX_TOKEN_BYTES: usize = 4096;
 
+/// Maximum hosted traceparent length in bytes (4,096 B).
+pub const MAX_TRACEPARENT_LEN: usize = 4096;
+
 /// Why raw credential input was refused when constructing an [`AuthToken`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[must_use]
@@ -60,6 +63,8 @@ pub enum UAttributesImportError {
     Validation(UAttributesValidationError),
     /// The header carried a token rejected by [`AuthToken::try_new`].
     Token(TokenInputError),
+    /// The header carried a traceparent exceeding [`MAX_TRACEPARENT_LEN`] (4,096 bytes).
+    TraceParentTooLong,
 }
 
 impl From<UAttributesValidationError> for UAttributesImportError {
@@ -79,6 +84,9 @@ impl fmt::Display for UAttributesImportError {
         match self {
             UAttributesImportError::Validation(error) => fmt::Display::fmt(error, f),
             UAttributesImportError::Token(error) => fmt::Display::fmt(error, f),
+            UAttributesImportError::TraceParentTooLong => {
+                f.write_str("traceparent exceeds maximum length of 4096 bytes")
+            }
         }
     }
 }
@@ -88,6 +96,7 @@ impl std::error::Error for UAttributesImportError {
         match self {
             UAttributesImportError::Validation(error) => Some(error),
             UAttributesImportError::Token(error) => Some(error),
+            UAttributesImportError::TraceParentTooLong => None,
         }
     }
 }
@@ -349,7 +358,7 @@ struct Fields {
     token: Option<AuthToken>,
     request_id: Option<UUID>,
     commstatus: Option<UStatusCode>,
-    traceparent: Option<Vec<u8>>,
+    traceparent: Option<Box<[u8]>>,
     encoding: Option<EncodingId>,
 }
 
@@ -401,7 +410,7 @@ impl UAttributes {
             token: None,
             request_id: view.request_id,
             commstatus: view.commstatus,
-            traceparent: view.traceparent.map(<[u8]>::to_vec),
+            traceparent: view.traceparent.map(Box::<[u8]>::from),
             encoding: view.encoding,
         })))
     }
@@ -519,10 +528,22 @@ impl UAttributes {
         self
     }
 
-    /// The same header with a W3C trace context.
-    pub fn with_traceparent(mut self, traceparent: impl Into<Vec<u8>>) -> Self {
-        self.0.traceparent = Some(traceparent.into());
-        self
+    /// The same header with a W3C trace context bounded to [`MAX_TRACEPARENT_LEN`] (4,096 bytes).
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesImportError::TraceParentTooLong`] if `traceparent` exceeds
+    /// [`MAX_TRACEPARENT_LEN`] bytes; no heap allocation occurs on refusal.
+    pub fn with_traceparent(
+        mut self,
+        traceparent: impl AsRef<[u8]>,
+    ) -> Result<Self, UAttributesImportError> {
+        let bytes = traceparent.as_ref();
+        if bytes.len() > MAX_TRACEPARENT_LEN {
+            return Err(UAttributesImportError::TraceParentTooLong);
+        }
+        self.0.traceparent = Some(Box::<[u8]>::from(bytes));
+        Ok(self)
     }
 
     /// The same header with a payload encoding. Set it exactly when the message has a payload, even an
@@ -650,13 +671,27 @@ impl UAttributes {
 }
 
 /// Copies a borrowed header, for example one that a codec has just decoded. A header that breaks a
-/// rule or carries an invalid [`AuthToken`] is refused before heap allocation.
+/// rule, carries an invalid [`AuthToken`], or carries a traceparent longer than
+/// [`MAX_TRACEPARENT_LEN`] is refused before heap allocation.
 impl TryFrom<&UAttributesRef<'_>> for UAttributes {
     type Error = UAttributesImportError;
 
     fn try_from(view: &UAttributesRef<'_>) -> Result<Self, Self::Error> {
         view.validate(view.encoding.is_some())?;
-        let token = view.token.map(AuthToken::try_from).transpose()?;
+        if let Some(bytes) = view.token {
+            validate_token_bytes(bytes)?;
+        }
+        if view
+            .traceparent
+            .is_some_and(|bytes| bytes.len() > MAX_TRACEPARENT_LEN)
+        {
+            return Err(UAttributesImportError::TraceParentTooLong);
+        }
+        let token = view.token.map(|bytes| {
+            AuthToken(Arc::new(ZeroizedTokenBytes(Zeroizing::new(
+                Box::<[u8]>::from(bytes),
+            ))))
+        });
         Ok(UAttributes(Box::new(Fields {
             kind: view
                 .kind
@@ -673,7 +708,7 @@ impl TryFrom<&UAttributesRef<'_>> for UAttributes {
             token,
             request_id: view.request_id,
             commstatus: view.commstatus,
-            traceparent: view.traceparent.map(<[u8]>::to_vec),
+            traceparent: view.traceparent.map(Box::<[u8]>::from),
             encoding: view.encoding,
         })))
     }
@@ -881,6 +916,50 @@ mod tests {
         assert_eq!(
             AuthToken::try_from(b"bad\x00box".to_vec().into_boxed_slice()),
             Err(TokenInputError::ControlCharacter)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hosted_traceparent_enforces_4096_byte_cap_at_import_and_setter()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(MAX_TRACEPARENT_LEN, 4096);
+        let id = UUID::from_words(0x0190_e4c3_1a2b_7000, 0x8000_0000_0000_0001);
+        let request = UAttributes::request(id, "/A/1/1/0".parse()?, "/B/1/1/7".parse()?, 1_000)?;
+        let prefix = b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-";
+
+        let mut exact = prefix.to_vec();
+        exact.resize(MAX_TRACEPARENT_LEN, b'x');
+        let exact_view = request.as_attributes_ref().with_traceparent(&exact);
+        assert_eq!(exact_view.validate(false), Ok(()));
+        let imported = UAttributes::try_from(&exact_view)?;
+        assert_eq!(imported.traceparent(), Some(exact.as_slice()));
+        let set = request.clone().with_traceparent(&exact)?;
+        assert_eq!(set.traceparent(), Some(exact.as_slice()));
+
+        let mut over = exact;
+        over.push(b'x');
+        assert_eq!(over.len(), MAX_TRACEPARENT_LEN + 1);
+        let over_view = request.as_attributes_ref().with_traceparent(&over);
+        // Borrowed safety-core grammar remains unchanged.
+        assert_eq!(over_view.validate(false), Ok(()));
+        assert_eq!(
+            UAttributes::try_from(&over_view),
+            Err(UAttributesImportError::TraceParentTooLong)
+        );
+        assert_eq!(
+            request.clone().with_traceparent(&over),
+            Err(UAttributesImportError::TraceParentTooLong)
+        );
+        // Token errors take precedence over traceparent length without allocating.
+        let bad_both = over_view.with_token(b"");
+        assert_eq!(
+            UAttributes::try_from(&bad_both),
+            Err(UAttributesImportError::Token(TokenInputError::Empty))
+        );
+        assert_eq!(
+            UAttributesImportError::TraceParentTooLong.to_string(),
+            "traceparent exceeds maximum length of 4096 bytes"
         );
         Ok(())
     }

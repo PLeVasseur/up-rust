@@ -1178,7 +1178,7 @@ fn headers_and_explicit_core_profiles_round_trip_without_truncation() -> TestRes
         .with_priority(up_rust::UPriority::CS5)
         .with_token(AuthToken::try_new(b"secret")?)
         .with_permission_level(3)
-        .with_traceparent("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+        .with_traceparent("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")?
         .with_encoding(RAW);
     assert_eq!(request.validate(true), Ok(()));
     let core: up_rust::up_core::UAttributes<16, 55> = request.to_core()?;
