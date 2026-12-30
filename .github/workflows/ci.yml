@@ -20,11 +20,13 @@ permissions:
 
 jobs:
   verify:
-    # PHASE-1 PRE-TAG PLACEHOLDER (intentional): replace both all-zero 0000... SHAs
-    # (`uses:` and `harness-ref:`) with the tagged up-verify-harness v2.0.0 SHA before push.
-    uses: eclipse-uprotocol/up-verify-harness/.github/workflows/verify-reusable.yml@0000000000000000000000000000000000000000 # v2.0.0
+    # Fork CI pin to PLeVasseur/up-verify-harness v2.0.0; switch uses:/harness-repo:
+    # to eclipse-uprotocol/up-verify-harness when opening upstream PRs.
+    uses: PLeVasseur/up-verify-harness/.github/workflows/verify-reusable.yml@831cf041a21fb500c890f24415b53733e2b7a7bb # v2.0.0
     with:
-      harness-ref: "0000000000000000000000000000000000000000" # v2.0.0
+      harness-repo: "PLeVasseur/up-verify-harness"
+      harness-ref: "831cf041a21fb500c890f24415b53733e2b7a7bb" # v2.0.0
+      release-tag: "v2.0.0"
       run-diagnostics: true
       run-miri-kani: true
       run-elf: true
@@ -34,6 +36,5 @@ jobs:
       # up_core leaf frames (exercise_bus/reserve_frame/set_meta/validate)
       # and remain open for the C10b/M1 follow-up.
       elf-targets: "riscv32imac-unknown-none-elf,thumbv7em-none-eabihf"
-      # Enable once up-verify-harness v2.0.0 and up-spec-lean4 release
-      # assets ship; run `up proofs` locally in the meantime.
+      # Enable once up-spec-lean4 release assets ship; run `up proofs` locally in the meantime.
       run-proofs: false
