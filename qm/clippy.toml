@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Workspace-wide Clippy configuration for Edition 2024 `qm/` crates.
+# IMPORTANT: Do NOT place a second `clippy.toml` or `.clippy.toml` under `qm/crates/<member>/` —
+# Clippy walks upward from CARGO_MANIFEST_DIR and stops at the first file without merging.
+# Verified zero-warning on BOTH Rust 1.88.0 (clippy 0.1.88) and Rust 1.100.1 (clippy 0.1.100).
+
+# Without this, Clippy skips its API-shape lints on every exported item.
+avoid-breaking-exported-api = false
+pass-by-value-size-limit = 128
+too-many-arguments-threshold = 6
+max-fn-params-bools = 1
+max-struct-bools = 2
+large-error-threshold = 128
+enum-variant-size-threshold = 128
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+# ---------------------------------------------------------------------------
+# 1. Determinism bans: Types
+# ---------------------------------------------------------------------------
+disallowed-types = [
+  # Randomized SipHash iteration & implicit OS getrandom().
+  { path = "std::collections::HashMap", reason = "default SipHash RandomState randomizes iteration order and draws OS entropy; use ordered or preallocated storage where appropriate", replacement = "std::collections::BTreeMap" },
+  { path = "std::collections::HashSet", reason = "default SipHash RandomState randomizes iteration order and draws OS entropy; use BTreeSet or inline storage where appropriate", replacement = "std::collections::BTreeSet" },
+  # Resolves to canonical DefId std::hash::random::RandomState, catching both
+  # std::collections::hash_map::RandomState and std::hash::RandomState.
+  { path = "std::collections::hash_map::RandomState", reason = "seeds hashing from OS randomness; use BTreeMap/BTreeSet or a fixed-seed deterministic BuildHasher" },
+  # OS thread identity bleeds across co-located simulated nodes in single-threaded simulation.
+  { path = "std::thread::ThreadId", reason = "OS thread identity differs between single-threaded simulation and multi-threaded runs; allowed only on audited same-thread reentrancy guards (uuid.rs)" },
+  # Forces every TLS declaration into an explicit audited opt-in verifying reentrancy-only
+  # empty-at-top-level-poll-boundary discipline (avoids std::thread_local CRATE_HIR_ID bug).
+  { path = "std::thread::LocalKey", reason = "thread-local state bleeds across co-located simulated nodes in single-threaded simulation; allowed only on audited RAII reentrancy stacks" },
+]
+
+# ---------------------------------------------------------------------------
+# 2. Determinism & formatting hygiene bans: Methods & Functions
+# ---------------------------------------------------------------------------
+disallowed-methods = [
+  # Direct OS wall & monotonic clock reads (including .elapsed() bypasses).
+  # Allowed ONLY in platform.rs (SystemWallClock, StdMonotonicClock).
+  { path = "std::time::Instant::now", reason = "direct OS monotonic clock read breaks virtual time; inject up_rust::platform::MonotonicClock" },
+  { path = "std::time::Instant::elapsed", reason = "internally calls Instant::now(); compute elapsed time via injected MonotonicClock::tick_ms()" },
+  { path = "std::time::SystemTime::now", reason = "direct OS wall clock read breaks virtual time; inject up_rust::platform::WallClock" },
+  { path = "std::time::SystemTime::elapsed", reason = "internally calls SystemTime::now() (blocks UNIX_EPOCH.elapsed() bypass); use injected WallClock::now_ms()" },
+
+  # Hidden OS threads, wall-clock sleeps, and blocking wall-clock timeouts.
+  { path = "std::thread::spawn", reason = "hidden OS thread breaks single-threaded simulation; drive work on caller's executor/driver" },
+  { path = "std::thread::Builder::spawn", reason = "hidden OS thread breaks single-threaded simulation; drive work on caller's executor/driver" },
+  { path = "std::thread::Builder::spawn_scoped", reason = "hidden scoped OS thread breaks single-threaded simulation" },
+  { path = "std::thread::scope", reason = "scoped OS thread spawning breaks single-threaded simulation (permitted only in narrow #[allow] multi-threaded contention tests)" },
+  { path = "std::thread::sleep", reason = "hardcoded wall-clock sleep breaks simulation; inject up_rust::platform::SleepProvider" },
+  { path = "std::thread::park", reason = "blocks OS thread outside executor; allowed only in rt.rs (feature = \"test-util\") or audited contention tests" },
+  { path = "std::thread::park_timeout", reason = "wall-clock sleep equivalent; inject up_rust::platform::SleepProvider" },
+  { path = "std::sync::Condvar::wait_timeout", reason = "wall-clock timeout bypasses virtual clock; inject SleepProvider or MonotonicClock" },
+  { path = "std::sync::Condvar::wait_timeout_while", reason = "wall-clock timeout bypasses virtual clock; inject SleepProvider or MonotonicClock" },
+  { path = "std::sync::mpsc::Receiver::recv_timeout", reason = "wall-clock channel timeout bypasses virtual clock (permitted only in narrow #[allow] multi-threaded deadlock-guard tests)" },
+
+  # OS thread identity acquisition.
+  { path = "std::thread::current", reason = "OS thread handle/ID bleeds across simulated nodes in single-threaded simulation; allowed only on audited reentrancy guards (uuid.rs) and rt.rs (test-util)" },
+  { path = "std::thread::Thread::id", reason = "OS ThreadId leaks thread topology into state machines; allowed only on audited reentrancy guards" },
+
+  # Avoid heap-allocating width-padding ceremony in Display/Debug impls.
+  { path = "core::fmt::Formatter::pad", reason = "use plain write!(f, ...) or f.write_str(...) instead of f.pad()/pad_fmt ceremony" },
+]

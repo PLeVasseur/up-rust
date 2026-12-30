@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Fallible platform inputs. Providers must be bounded and independent of callers awaiting issuance.
+//! A tick observation never schedules a wake. The endpoint owner supplies a periodic service task.
+use crate::{UCode, UStatus};
+use std::sync::Mutex;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// Unix time used by UUIDv7 and message TTL.
+pub trait WallClock: Send + Sync {
+    /// A real epoch sample is Some(0). None means the clock failed.
+    fn now_ms(&self) -> Option<u64>;
+}
+/// Relative time with a private origin per clock instance.
+pub trait MonotonicClock: Send + Sync {
+    /// Elapsed whole milliseconds or None if the sample is unreliable.
+    fn tick_ms(&self) -> Option<u64>;
+}
+/// Application-supplied entropy. Provide a vetted OS or hardware implementation.
+pub trait EntropySource: Send + Sync {
+    /// Supplies one complete 64-bit draw.
+    ///
+    /// # Errors
+    /// A failed or short read must be refused without padding.
+    fn fill_u64(&self) -> Result<u64, UStatus>;
+}
+/// A generator without a configured source refuses generation.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct UnavailableEntropy;
+impl EntropySource for UnavailableEntropy {
+    fn fill_u64(&self) -> Result<u64, UStatus> {
+        Err(UCode::Unavailable.into())
+    }
+}
+/// The host wall clock.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SystemWallClock;
+fn epoch_ms(now: SystemTime) -> Option<u64> {
+    u64::try_from(now.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+impl WallClock for SystemWallClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "explicit OS wall-clock provider implementation"
+    )]
+    fn now_ms(&self) -> Option<u64> {
+        epoch_ms(SystemTime::now())
+    }
+}
+/// An Instant source that detects reversals before truncation to milliseconds.
+#[derive(Debug)]
+pub struct StdMonotonicClock {
+    base: Instant,
+    last: Mutex<Instant>,
+}
+impl Default for StdMonotonicClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl StdMonotonicClock {
+    /// Starts a new time domain.
+    #[must_use]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "explicit OS monotonic-clock provider implementation"
+    )]
+    pub fn new() -> Self {
+        let base = Instant::now();
+        Self {
+            base,
+            last: Mutex::new(base),
+        }
+    }
+    fn sample(&self, read: impl FnOnce() -> Instant) -> Option<u64> {
+        let mut last = self.last.lock().ok()?;
+        let now = read();
+        let _ = now.checked_duration_since(*last)?;
+        let elapsed = u64::try_from(now.checked_duration_since(self.base)?.as_millis()).ok()?;
+        *last = now;
+        Some(elapsed)
+    }
+}
+impl MonotonicClock for StdMonotonicClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "explicit OS monotonic-clock provider implementation"
+    )]
+    fn tick_ms(&self) -> Option<u64> {
+        self.sample(Instant::now)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    #[test]
+    fn wall_epoch_and_range() {
+        assert_eq!(epoch_ms(UNIX_EPOCH), Some(0));
+        if let Some(before) = UNIX_EPOCH.checked_sub(Duration::from_millis(1)) {
+            assert_eq!(epoch_ms(before), None);
+        }
+        if let Some(end) = UNIX_EPOCH.checked_add(Duration::from_millis(u64::MAX)) {
+            assert_eq!(epoch_ms(end), Some(u64::MAX));
+            if let Some(after) = end.checked_add(Duration::from_millis(1)) {
+                assert_eq!(epoch_ms(after), None);
+            }
+        }
+    }
+    #[test]
+    fn monotone_full_precision() {
+        let clock = StdMonotonicClock::new();
+        let Some(later) = clock.base.checked_add(Duration::from_micros(500)) else {
+            return;
+        };
+        assert_eq!(clock.sample(|| later), Some(0));
+        assert_eq!(clock.sample(|| clock.base), None);
+        assert_eq!(clock.sample(|| later), Some(0));
+    }
+}

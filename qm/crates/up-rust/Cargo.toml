@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "up-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "uProtocol QM SDK with owned values, pluggable wire codecs and async transport traits over up-core"
+publish = false
+
+# `up-core` is the proved safety core; `zeroize` provides volatile secret erasure with zero
+# transitive dependencies. A wire format, a codec, an async runtime, a transport or a C ABI
+# never belongs here, not even behind a feature or in dev-dependencies.
+[dependencies]
+up-core = { path = "../../../safety-core/crates/up-core", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[features]
+default = []
+# `up_rust::rt`, a one-future executor for tests and examples. Not a production runtime.
+test-util = []
+
+# Every lint is written out, so the crate keeps them when it is built outside this workspace.
+[lints.rust]
+# Library crate enforces `#![forbid(unsafe_code)]` in `src/lib.rs`; workspace-level `deny`
+# lets the release-only `tests/zeroize_probe.rs` global allocator harness opt in narrowly.
+unsafe_code = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+unused_must_use = "deny"
+unreachable_pub = "deny"
+elided_lifetimes_in_paths = "deny"
+unexpected_cfgs = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+invalid_rust_codeblocks = "deny"
+
+[lints.clippy]
+# Panic freedom.
+arithmetic_side_effects = "deny"
+indexing_slicing = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+dbg_macro = "deny"
+# Async custody: no lock is held across a suspension.
+await_holding_lock = "deny"
+# Public API shape. `clippy.toml` makes these apply to exported items.
+must_use_candidate = "deny"
+missing_errors_doc = "deny"
+return_self_not_must_use = "deny"
+should_implement_trait = "deny"
+wrong_self_convention = "deny"
+new_ret_no_self = "deny"
+self_named_constructors = "deny"
+unnecessary_wraps = "deny"
+fn_params_excessive_bools = "deny"
+struct_excessive_bools = "deny"
+too_many_arguments = "deny"
+large_types_passed_by_value = "deny"
+result_large_err = "deny"
+large_enum_variant = "deny"
+
+[[test]]
+name = "rt_test_util"
+path = "tests/rt_test_util.rs"
+required-features = ["test-util"]

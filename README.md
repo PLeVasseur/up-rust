@@ -20,7 +20,7 @@ ECU silicon, or safety case exists yet.
   (Edition 2021, MSRV 1.88, `safety-bindings/rust-toolchain.toml`,
   `safety-bindings/clippy.toml`, zero external dependencies, own `Cargo.lock`) for
   `up-binding-core`.
-- **`qm/`** *(added by later slices)*: Depends on `safety-core` crates directly through Cargo.
+- **`qm/`**: Depends on `safety-core` crates directly through Cargo (`qm/clippy.toml`, zero wire/Protobuf dependencies, `zeroize` for volatile credential erasure).
   `qm/` is the non-safety-critical Rust Edition 2024 `std` workspace with its own `Cargo.lock` and no formal extraction. QM denotes ISO 26262 Quality Management scope and makes no certification claim.
 - **`proofs/`**: Lean 4 (`v4.36.0`) refinement proofs of the Charon/Aeneas extraction of
   `safety-core` against the pinned `up-spec-lean4` `v0.11.2` specification
@@ -28,7 +28,7 @@ ECU silicon, or safety case exists yet.
 - **`verification/elf/`**: Bare-metal ELF audit probes and QEMU smoke suites (`probe.rs`,
   `smoke.rs` for `up-core`; `binding_probe.rs`, `binding_smoke.rs` for `up-binding-core`) for
   `up elf`; standalone `verification/diagnostics/<lane>/` packages (`binding-loom/`,
-  `DIAGNOSTIC_ONLY`, zero wire/Protobuf dependencies).
+  `shm-caller/`, `DIAGNOSTIC_ONLY`, zero wire/Protobuf dependencies).
 
 ## Safety Core Design Highlights
 
@@ -60,8 +60,8 @@ and [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 - **Tier 1 fast inner loop**: `boundary`, `fmt`, `clippy`, `nextest`, and `machete`
   (`up boundary` auto-resolves the repository profile).
 - **Full `up verify` stages**: `boundary`, `fmt`, `clippy` (`-D warnings`), `doc`, `nextest`
-  (tests + doctests), `deny`, `hack`, `machete`, MSRV `+1.88.0`, smart-gated `miri` and
-  Tier-3 `kani`, `proofs` (Tier 2), and `elf` (plus `check32` once `qm/` lands; opt-in
+  (tests + doctests), `deny`, `hack`, `machete`, MSRV `+1.88.0`, 32-bit `check32` (`i686` and
+  `powerpc`), smart-gated `miri` and Tier-3 `kani`, `proofs` (Tier 2), and `elf` (plus opt-in
   `--stage asan,tsan,diagnostics`).
 - **Formal proofs (Tier 2)**: `up proofs` reads `proofs/SPEC_PIN.json` and auto-discovers the
   cached spec and Aeneas Lean backend (Charon `--cfg charon` -> Aeneas `-impl-namespace` ->

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# Standalone shared-memory integration tests depend on both product crates.
+# Neither product workspace depends on these tests.
+[workspace]
+
+[package]
+name = "up-rust-diag-shm-caller"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+description = "Shared-memory transport tests using up-rust and up-binding-core slot custody"
+
+[dev-dependencies]
+up-rust = { path = "../../../qm/crates/up-rust", features = ["test-util"] }
+up-binding-core = { path = "../../../safety-bindings/crates/up-binding-core", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+unexpected_cfgs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+await_holding_lock = "deny"
