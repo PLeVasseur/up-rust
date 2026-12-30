@@ -31,3 +31,9 @@ reason = """
 busy-wait spin loops break bounded WCET and deterministic single-threaded \
 execution in pure #![no_std] safety-core crates; return a retry/backpressure \
 status instead"""
+
+[[disallowed-methods]]
+path = "core::fmt::Formatter::pad"
+reason = """
+use plain write!(f, ...) or f.write_str(...) instead of f.pad() / stack Line buffer ceremony \
+in cold Display impls"""

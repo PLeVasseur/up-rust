@@ -24,17 +24,11 @@ open UpCoreStatusHex.lease
 
 /-! ## Scalars and slices -/
 
-theorem cast_u32_usize (x : U32) : (UScalar.cast .Usize x).val = x.val := by
-  apply UScalar.cast_val_mod_pow_greater_numBits_eq; simp
-
-theorem cast_usize_u32 (x : Usize) (h : x.val ≤ 4294967295) : (UScalar.cast .U32 x).val = x.val := by
-  rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by simp; omega)
-
-theorem slice_get_eq {α} (s : Slice α) (i : Usize) :
+@[simp] theorem slice_get_eq {α} (s : Slice α) (i : Usize) :
     core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice α) s i = ok (s.val[i.val]?) := by
   simp only [core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq]
 
-theorem array_get_eq {α} {N : Usize} (a : Std.Array α N) (i : Usize) :
+@[simp] theorem array_get_eq {α} {N : Usize} (a : Std.Array α N) (i : Usize) :
     core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice α) (Array.to_slice a) i =
       ok (a.val[i.val]?) := by
   rw [slice_get_eq]; simp [Array.to_slice]
@@ -645,13 +639,13 @@ theorem oldest_sequence_loop_spec {N : Usize} (t : LeaseTable N) (route : frame.
     by_cases hlt : sq < best
     · have hlt' : sq.val < best.val := by scalar_tac
       obtain ⟨r, hr, hp⟩ := ih sq (core.num.Usize.wrapping_add i 1#usize) (by omega) (by omega)
-      refine ⟨r, by simp [h, lift, array_get_eq, hg, hsq, hlt', hr], ?_⟩
+      refine ⟨r, by simp [h, lift, hg, hsq, hlt', hr], ?_⟩
       rw [hp, hw, hdrop]; unfold minFrom; simp only [List.foldl_cons]
       congr 1; rw [← hsqv]; have : sq.val < best.val := by scalar_tac
       omega
     · have hlt' : ¬ sq.val < best.val := by scalar_tac
       obtain ⟨r, hr, hp⟩ := ih best (core.num.Usize.wrapping_add i 1#usize) (by omega) (by omega)
-      refine ⟨r, by simp [h, lift, array_get_eq, hg, hsq, hlt', hr], ?_⟩
+      refine ⟨r, by simp [h, lift, hg, hsq, hlt', hr], ?_⟩
       rw [hp, hw, hdrop]; unfold minFrom; simp only [List.foldl_cons]
       congr 1; rw [← hsqv]; have : best.val ≤ sq.val := by scalar_tac
       omega
@@ -701,7 +695,7 @@ theorem ready_at_loop_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHa
     have hg : t.cells.val[i.val]? = some (t.cells.val[i.val]'hb) := List.getElem?_eq_getElem hb
     obtain ⟨x, hx, hxv⟩ := ready_sequence_spec (t.cells.val[i.val]'hb) route mark
     by_cases he : x = sq
-    · refine ⟨some i, by simp [h, lift, array_get_eq, hg, hx, he], le_refl _, _, hg, ?_⟩
+    · refine ⟨some i, by simp [h, lift, hg, hx, he], le_refl _, _, hg, ?_⟩
       rw [← hxv, he]
     · have hne : readySeq (t.cells.val[i.val]'hb) route mark ≠ sq.val := by
         rw [← hxv]; intro hh; apply he; scalar_tac
@@ -713,7 +707,7 @@ theorem ready_at_loop_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHa
         obtain ⟨_, hj, _⟩ := hadd
         have hj' : j.val = i.val + 1 := by simpa using hj
         obtain ⟨r, hr, hp⟩ := ih j (by omega) (by omega)
-        refine ⟨r, by simp [h, lift, array_get_eq, hg, hx, he, hr], ?_⟩
+        refine ⟨r, by simp [h, lift, hg, hx, he, hr], ?_⟩
         cases r with
         | none =>
           intro k c hk hkc
@@ -870,10 +864,10 @@ theorem free_slots_loop_spec {N : Usize} (t : LeaseTable N) :
           obtain ⟨_, hk, _⟩ := hc0
           have hk' : k.val = count.val + 1 := by simpa using hk
           obtain ⟨r, hr, hp⟩ := ih k j (by omega) (by omega) (by omega)
-          refine ⟨r, by simp [h, lift, array_get_eq, hg, lease_state_eq_eq, hf, hr], ?_⟩
+          refine ⟨r, by simp [h, lift, hg, lease_state_eq_eq, hf, hr], ?_⟩
           rw [hp, hk', hj', hfc]; simp [hf]; omega
       · obtain ⟨r, hr, hp⟩ := ih count j (by omega) (by omega) (by omega)
-        refine ⟨r, by simp [h, lift, array_get_eq, hg, lease_state_eq_eq, hf, hr], ?_⟩
+        refine ⟨r, by simp [h, lift, hg, lease_state_eq_eq, hf, hr], ?_⟩
         rw [hp, hj', hfc]; simp [hf]
 
 theorem free_slots_spec {N : Usize} (t : LeaseTable N) :

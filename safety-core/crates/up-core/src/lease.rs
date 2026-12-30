@@ -30,12 +30,12 @@
 //! let route = RouteHandle::new(origin, 7, 0);
 //! let mut table = LeaseTable::<2>::new(origin);
 //! let tx = table.reserve(route, 16)?;
-//! table.commit(tx, 10)?;
+//! assert_eq!(table.commit(tx, 10), Ok(()));
 //! let mark = table.drain_mark();
 //! if let Some(rx) = table.take_ready(route, mark) {
 //!     assert_eq!(table.ready_len(&rx), Ok(10));
 //!     assert_eq!(table.state(0), Some(LeaseState::Loaned));
-//!     table.release(rx)?;
+//!     assert_eq!(table.release(rx), Ok(()));
 //! }
 //! assert_eq!(table.free_slots(), 2);
 //! # Ok(())
@@ -307,8 +307,8 @@ fn ready_sequence(cell: &Cell, route: RouteHandle, mark: u64) -> u64 {
 }
 
 impl<const N: usize> LeaseTable<N> {
-    /// A table of `N` free slots, all at generation zero, whose tokens carry
-    /// `origin`. Give each table its own origin.
+    /// All `N` slots start free at generation zero. Give each table a unique
+    /// `origin`, including when rebuilding a table in place.
     #[must_use = "a new table"]
     pub const fn new(origin: TransportOrigin) -> LeaseTable<N> {
         LeaseTable {

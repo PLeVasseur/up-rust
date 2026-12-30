@@ -49,6 +49,9 @@ variable {S B N M : Usize}
 /-- A slot with every byte zero. -/
 def zeroSlot (B : Usize) : loopback.Slot B := ⟨Array.repeat B 0#u8⟩
 
+theorem slot_empty_eq (B : Usize) : loopback.Slot.impl.EMPTY B = zeroSlot B := by
+  simp [loopback.Slot.impl.EMPTY, zeroSlot]
+
 /-- Slot `i` with its bytes zeroed and its metadata dropped. -/
 def wiped (lb : LB S B N M) (i : Usize) : LB S B N M :=
   { lb with slots := lb.slots.set i (zeroSlot B), metas := lb.metas.set i none }
@@ -68,7 +71,8 @@ theorem set_route_spec (lb : LB S B N M) (i : Usize) (e : loopback.RouteEntry) :
     rw [from_slice_set]
 
 theorem set_meta_spec (lb : LB S B N M) (i : Usize) (e : Option (frame.FrameMeta N M)) :
-    loopback.Loopback.impl.set_meta lb i e = ok { lb with metas := lb.metas.set i e } := by
+    loopback.Loopback.impl.set_meta lb i e =
+      ok { lb with metas := lb.metas.set i (e.map canonFrame) } := by
   unfold loopback.Loopback.impl.set_meta
   simp only [lift, Array.to_slice_mut, bind_ok, core.slice.Slice.get_mut,
     core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq]
@@ -79,7 +83,7 @@ theorem set_meta_spec (lb : LB S B N M) (i : Usize) (e : Option (frame.FrameMeta
     rw [from_slice_same, array_set_out _ _ _ h']
   | some x =>
     simp only [uncurry_apply_pair, h]
-    cases e <;> simp only [write_slot_spec, bind_ok, from_slice_set]
+    cases e <;> simp only [Option.map_none, Option.map_some, write_slot_spec, bind_ok, from_slice_set]
 
 theorem wipe_bytes_spec (lb : LB S B N M) (i : Usize) :
     loopback.Loopback.impl.wipe_bytes lb i =
@@ -99,7 +103,7 @@ theorem wipe_bytes_spec (lb : LB S B N M) (i : Usize) :
 theorem wipe_spec (lb : LB S B N M) (i : Usize) :
     loopback.Loopback.impl.wipe lb i = ok (wiped lb i) := by
   unfold loopback.Loopback.impl.wipe wiped
-  simp only [wipe_bytes_spec, bind_ok, set_meta_spec]
+  simp only [wipe_bytes_spec, bind_ok, set_meta_spec, Option.map_none]
 
 /-! ## Construction and routes -/
 
@@ -115,29 +119,30 @@ theorem loopback_new_spec (S B N M : Usize) (o : frame.TransportOrigin) :
       lb.routes.val = List.replicate S.val freshEntry := by
   unfold loopback.Loopback.impl.new
   obtain ⟨t, ht, -⟩ := new_spec S o
+  let : Inhabited (loopback.Slot B) := ⟨zeroSlot B⟩
+  obtain ⟨s, hs, hsp⟩ := ok_of_spec (core.array.from_fn.spec_stateless_getElem! S
+    (loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeSlot S B N M) ()
+    (fun _ v => v = zeroSlot B) (by
+      intro i hi
+      simp [loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeSlot.call_mut,
+        slot_empty_eq]))
   obtain ⟨a, ha, hap⟩ := ok_of_spec (core.array.from_fn.spec_stateless_getElem! S
     (loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeOptionFrameMeta S B N M) ()
     (fun _ v => v = none) (by
       intro i hi
       simp [loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeOptionFrameMeta.call_mut]))
-  let : Inhabited (loopback.Slot B) := ⟨zeroSlot B⟩
   let : Inhabited loopback.RouteEntry := ⟨freshEntry⟩
-  obtain ⟨b, hb, hbp⟩ := ok_of_spec (core.array.from_fn.spec_stateless_getElem! S
-    (loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeSlot S B N M) ()
-    (fun _ v => v = zeroSlot B) (by
-      intro i hi
-      simp [loopback.Loopback.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeSlot.call_mut, zeroSlot]))
   obtain ⟨d, hd, hdp⟩ := ok_of_spec (core.array.from_fn.spec_stateless_getElem! S
     (loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry S B N M) ()
     (fun _ v => v = freshEntry) (by
       intro i hi
       simp [loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry.call_mut, freshEntry]))
-  refine ⟨⟨t, b, a, Array.repeat S false, d⟩, ?_, ht, ?_, ?_, ?_⟩
-  · simp only [ht, bind_ok, ha, hb, hd]
+  refine ⟨⟨t, s, a, Array.repeat S false, d⟩, ?_, ht, ?_, ?_, ?_⟩
+  · simp only [ht, bind_ok, hs, ha, hd]
   · apply List.ext_getElem (by simp)
     intro k h1 h2
     have hk : k < S.val := by simpa [array_len] using h1
-    have := hbp k hk
+    have := hsp k hk
     simp only [List.getElem_replicate]
     rw [← this]
     simp [List.getElem?_eq_getElem h1]
@@ -341,7 +346,7 @@ theorem admit_route_spec (lb : LB S B N M) (m : frame.FrameMeta N M) (st : frame
     refine ⟨.Ok ⟨lb.lanes.origin, UScalar.cast .U32 j, e.generation⟩,
       { lb with routes := lb.routes.set j ⟨e.generation, some ⟨st, m.format, m.attributes.source, m.attributes.sink⟩⟩ }, ?_, trivial, ha', hm', rfl,
       ?_, j, hcast.symm, ⟨e, he, hcl, rfl⟩, rfl⟩
-    · simp [hbig, array_get_eq, he, frame_wire_format_spec, set_route_spec, table_origin_spec,
+    · simp [hbig, he, frame_wire_format_spec, set_route_spec, table_origin_spec,
         handle_new_spec, copy_uuri_eq]
     · simp [openRoute, hcast, List.getElem?_set_self hjb]
 

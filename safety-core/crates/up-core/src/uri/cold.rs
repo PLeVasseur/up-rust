@@ -16,7 +16,7 @@ use core::hash::{Hash, Hasher};
 impl fmt::Display for UUriError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             UUriError::InvalidUtf8 => "input is not valid UTF-8",
             UUriError::AuthorityTooLong => "authority is longer than 128 bytes",
             UUriError::InvalidAuthority => "authority is not a valid host",
@@ -33,12 +33,14 @@ impl fmt::Display for UUriError {
 impl core::error::Error for UUriError {}
 
 impl Hash for UUriError {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.code().hash(state);
     }
 }
 
 impl Hash for EntityId {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_u32().hash(state);
     }
@@ -59,16 +61,17 @@ impl fmt::Debug for AuthorityName {
     }
 }
 
-/// Writes [`AuthorityName::as_str`], honouring width, fill and alignment.
+/// Writes [`AuthorityName::as_str`].
 impl fmt::Display for AuthorityName {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(self.as_str())
+        f.write_str(self.as_str())
     }
 }
 
 // `Hash` and `Ord` read the active bytes, as `PartialEq` does.
 impl Hash for AuthorityName {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_bytes().hash(state);
     }
@@ -81,12 +84,14 @@ impl Ord for AuthorityName {
 }
 
 impl PartialOrd for AuthorityName {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Hash for UUri {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.to_uri_ref().hash(state);
     }
@@ -100,11 +105,11 @@ impl fmt::Debug for UriTextBuf {
     }
 }
 
-/// Writes [`UriTextBuf::as_str`], honouring width, fill and alignment.
+/// Writes [`UriTextBuf::as_str`].
 impl fmt::Display for UriTextBuf {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(self.as_str())
+        f.write_str(self.as_str())
     }
 }
 
@@ -117,6 +122,7 @@ impl PartialEq for UriTextBuf {
 impl Eq for UriTextBuf {}
 
 impl Hash for UriTextBuf {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_bytes().hash(state);
     }
@@ -132,47 +138,6 @@ impl fmt::Debug for UUriRef<'_> {
             .field("major_version", &self.uentity_major_version())
             .field("resource_id", &self.resource_id())
             .finish()
-    }
-}
-
-/// Writes a [`UUri`] as URI text `up:[//authority]/T/I/V/R` with minimal
-/// uppercase hexadecimal segments (the layout of `UUri.parts`).
-///
-/// For a well-formed address the text is exactly [`UUri::to_uri_text`]
-/// (`UUri.canonical?`), and width, fill and alignment are honoured. An
-/// address that is not well formed, for example one with instance zero, is
-/// written in the same layout without padding; [`UUri::parse`] refuses that
-/// text.
-///
-/// ```
-/// use up_core::uri::{AuthorityName, EntityId, UUri, UUriError};
-///
-/// let address: UUri = "//vehicle-1/10A/2/1/8001".parse()?;
-/// assert_eq!(address.to_string(), "up://vehicle-1/10A/2/1/8001");
-///
-/// let local: UUri = "/a/1/1/0".parse()?;
-/// assert_eq!(format!("[{local:>13}]"), "[  up:/A/1/1/0]");
-///
-/// let zero = UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10A, 0), 1, 0x8001);
-/// assert_eq!(zero.to_string(), "up:/10A/0/1/8001");
-/// assert_eq!(zero.to_string().parse::<UUri>(), Err(UUriError::ZeroInstanceId));
-/// # Ok::<(), UUriError>(())
-/// ```
-impl fmt::Display for UUri {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.to_uri_text() {
-            Ok(text) => f.pad(text.as_str()),
-            Err(_) => write_parts(&self.to_uri_ref(), f),
-        }
-    }
-}
-
-/// The same text as the owned [`UUri`].
-impl fmt::Display for UUriRef<'_> {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.to_owned_uuri(), f)
     }
 }
 
@@ -192,6 +157,43 @@ fn write_parts(address: &UUriRef<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result
         address.uentity_major_version(),
         address.resource_id()
     )
+}
+
+/// Writes a [`UUri`] as URI text `up:[//authority]/T/I/V/R` with minimal
+/// uppercase hexadecimal segments (the layout of `UUri.parts`).
+///
+/// For a well-formed address the text is exactly [`UUri::to_uri_text`]
+/// (`UUri.canonical?`). An address that is not well formed, for example one
+/// with instance zero, is written in the same layout; [`UUri::parse`] refuses
+/// that text.
+///
+/// ```
+/// use up_core::uri::{AuthorityName, EntityId, UUri, UUriError};
+///
+/// let address: UUri = "//vehicle-1/10A/2/1/8001".parse()?;
+/// assert_eq!(address.to_string(), "up://vehicle-1/10A/2/1/8001");
+///
+/// let local: UUri = "/a/1/1/0".parse()?;
+/// assert_eq!(local.to_string(), "up:/A/1/1/0");
+///
+/// let zero = UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10A, 0), 1, 0x8001);
+/// assert_eq!(zero.to_string(), "up:/10A/0/1/8001");
+/// assert_eq!(zero.to_string().parse::<UUri>(), Err(UUriError::ZeroInstanceId));
+/// # Ok::<(), UUriError>(())
+/// ```
+impl fmt::Display for UUri {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_parts(&self.to_uri_ref(), f)
+    }
+}
+
+/// The same text as the owned [`UUri`].
+impl fmt::Display for UUriRef<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_parts(self, f)
+    }
 }
 
 /// The authority as text. The fallback is unreachable, because a view only

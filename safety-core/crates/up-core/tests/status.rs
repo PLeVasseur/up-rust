@@ -128,7 +128,17 @@ fn status_equality_handles_long_independent_detail_arrays() {
         assert_eq!(status, UStatus::with_details(code, None, &right));
         if let Some(last) = right.last_mut() {
             *last = b"lasX";
-            assert_ne!(status, UStatus::with_details(code, None, &right));
+            assert!(status != UStatus::with_details(code, None, &right));
         }
+    }
+}
+
+#[test]
+fn unknown_status_formatting_covers_signed_extremes() {
+    for raw in [i32::MIN, i32::MIN + 1, -100, -1, 17, 100, i32::MAX] {
+        assert_eq!(
+            UStatusCode::from_raw(raw).to_string(),
+            format!("status {raw}")
+        );
     }
 }

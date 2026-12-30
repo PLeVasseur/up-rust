@@ -261,14 +261,41 @@ def encodingCheck (a : UAttributes) (hasPayload : Bool) : Verdict :=
   | some _, false => .Err .UnexpectedEncoding
   | _, _ => .Ok ()
 
+/-- Preserve the first trace failure even when a later field is invalid. -/
+def traceCheck (rules : attributes.trace.TraceRules) : Option (Slice U8) → Verdict
+  | none => .Ok ()
+  | some t =>
+    if t.length = 0 then .Ok ()
+    else match traceVerdict (strictOf rules) (absText t) with
+      | .Ok _ => .Ok ()
+      | .Err e => .Err (.InvalidTraceparent e)
+
+theorem traceCheck_ok (rules : attributes.trace.TraceRules) (v : attributes.header.UAttributesRef) :
+    traceCheck rules v.traceparent = .Ok () ↔
+      (absView v).traceparent.all (traceValueOptional (absRules rules)) = true := by
+  have ht : (absView v).traceparent = v.traceparent.map absString := rfl
+  rw [ht]
+  cases v.traceparent with
+  | none => simp [traceCheck]
+  | some t =>
+    have h := accepts_optional_eq rules t
+    simp only [attributes.trace.TraceRules.impl.accepts_optional, core.slice.Slice.is_empty,
+      bind_ok, accepts_eq] at h
+    obtain ⟨r, hr, he, hs⟩ := rules_validate_spec rules t
+    simp only [Option.map_some, Option.all_some, traceCheck, ← he]
+    by_cases hz : t.length = 0
+    · simpa [hz] using h
+    · simp [hz] at h
+      rw [← h, ← hs]
+      cases r <;> simp [hz]
+
 /-- The first rule that a header breaks, in the documented order. -/
 def verdict (rules : attributes.trace.TraceRules) (v : attributes.header.UAttributesRef)
     (hasPayload : Bool) : Verdict :=
   next (require (priorityInDomain (absView v).priority) .PriorityOutOfRange)
     (next (shapeCheck v)
       (next (idCheck .MissingId .InvalidId (absView v).id)
-        (next (require ((absView v).traceparent.all (traceValueOptional (absRules rules)))
-            .InvalidTraceparent)
+        (next (traceCheck rules v.traceparent)
           (encodingCheck (absView v) hasPayload))))
 
 theorem noReplyCheck_ok (a : UAttributes) :
@@ -303,7 +330,7 @@ theorem verdict_ok_iff (rules : attributes.trace.TraceRules)
     (v : attributes.header.UAttributesRef) (hasPayload : Bool) :
     verdict rules v hasPayload = .Ok () ↔
       validWith (absRules rules) (absView v) hasPayload = true := by
-  simp only [verdict, next_ok, require_ok, shapeCheck_ok, idCheck_ok, encodingCheck_ok, validWith,
+  simp only [verdict, next_ok, require_ok, shapeCheck_ok, idCheck_ok, encodingCheck_ok, traceCheck_ok, validWith,
     Bool.and_eq_true]
   tauto
 
@@ -473,19 +500,26 @@ theorem check_id_eq (v : attributes.header.UAttributesRef) :
     simp only [uuid_is_uprotocol_eq, bind_ok, Option.map_some, idCheck, require]
     split_ifs <;> simp_all
 
-theorem check_traceparent_eq (v : attributes.header.UAttributesRef)
+theorem check_traceparent_exact (v : attributes.header.UAttributesRef)
     (rules : attributes.trace.TraceRules) :
     attributes.validate.UAttributesRef.impl.check_traceparent v rules =
-      ok (require ((absView v).traceparent.all (traceValueOptional (absRules rules)))
-        .InvalidTraceparent) := by
+      ok (traceCheck rules v.traceparent) := by
   unfold attributes.validate.UAttributesRef.impl.check_traceparent
-  have ht : (absView v).traceparent = v.traceparent.map absString := rfl
-  rw [ht]
   cases v.traceparent with
   | none => rfl
   | some t =>
-    simp only [accepts_optional_eq, bind_ok, Option.map_some, Option.all_some, require]
-    split_ifs <;> simp_all
+    simp only [core.slice.Slice.is_empty, rules_validate_eq, bind_ok, traceCheck]
+    by_cases h : t.length = 0 <;> simp [h]
+    cases traceVerdict (strictOf rules) (absText t) <;> rfl
+
+/-- The typed refusal and the spec's optional trace predicate agree on acceptance. -/
+theorem check_traceparent_eq (v : attributes.header.UAttributesRef)
+    (rules : attributes.trace.TraceRules) :
+    attributes.validate.UAttributesRef.impl.check_traceparent v rules =
+      ok (traceCheck rules v.traceparent) ∧
+    (traceCheck rules v.traceparent = .Ok () ↔
+      (absView v).traceparent.all (traceValueOptional (absRules rules)) = true) :=
+  ⟨check_traceparent_exact v rules, traceCheck_ok rules v⟩
 
 theorem check_encoding_eq (v : attributes.header.UAttributesRef) (p : Bool) :
     attributes.validate.UAttributesRef.impl.check_encoding v p =
@@ -500,7 +534,7 @@ theorem validate_with_eq (v : attributes.header.UAttributesRef)
     attributes.validate.UAttributesRef.impl.validate_with v rules hasPayload =
       ok (verdict rules v hasPayload) := by
   unfold attributes.validate.UAttributesRef.impl.validate_with verdict
-  simp only [check_priority_eq, check_shape_eq, check_id_eq, check_traceparent_eq,
+  simp only [check_priority_eq, check_shape_eq, check_id_eq, check_traceparent_exact,
     check_encoding_eq, bind_ok]
   cases require (priorityInDomain (absView v).priority) .PriorityOutOfRange with
   | Err e => rfl
@@ -514,8 +548,7 @@ theorem validate_with_eq (v : attributes.header.UAttributesRef)
       | Err e => rfl
       | Ok x =>
         simp only
-        cases require ((absView v).traceparent.all (traceValueOptional (absRules rules)))
-          .InvalidTraceparent <;> rfl
+        cases traceCheck rules v.traceparent <;> rfl
 
 /-- `validate_with` reports the first broken rule, and accepts exactly the specification's
 `validWith`. -/

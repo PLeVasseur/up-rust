@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! QEMU smoke for up-core C4 to C8: the crate's tests/hex.rs, tests/status.rs, tests/uuid.rs,
-//! tests/uri.rs, tests/attributes.rs and tests/transport.rs assertions, ported to a no_std check callback
-//! (`check(name, ok)`). Emulator results are classified QEMU_EMULATED_ONLY.
+//! QEMU smoke for up-core (status, hex, uuid, issuer, uri, attributes, platform, profiles,
+//! transport, scoped loans, in-place decode, and disjoint transform), ported to a no_std check
+//! callback (`check(name, ok)`). Emulator results are classified QEMU_EMULATED_ONLY.
+#![forbid(unsafe_code)]
+
 use up_core::hex::{
     decode_byte, decode_into, decode_nibble, decode_u16, decode_u32, encode_byte_lower,
     encode_byte_upper, encode_lower_into, encode_nibble_lower, encode_nibble_upper,
@@ -15,11 +17,12 @@ use up_core::{UAttributes, UAttributesError, UAttributesRef, UMessage, UMessageT
 use up_core::uri::{MAX_AUTHORITY_LEN, MAX_URI_TEXT_LEN};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
-use up_core::{deliver_copy, deliver_loan, DeliveryError, HandoffRefused, encode_checked, layout_admits, publish_copy, write_at, write_checked};
-use up_core::{AdmissionPath, CommitRefused, DrainMark, Exposure, FrameMeta, LeaseState, LeaseTable, Loopback};
+use up_core::{deliver_copy, deliver_loan, DeliveryError, HandoffRefused, SettledCommitError, encode_checked, layout_admits, publish_copy, write_at, write_checked};
+use up_core::{AdmissionPath, CommitRefused, CompactBus, CompactFrame, DrainMark, Exposure, FrameMeta, LeaseState, LeaseTable};
 use up_core::{PayloadSizing, RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, TransportOrigin};
-use up_core::{TxReservation, UNativeWire, USerializedWire, UpNativeLayout, WireFormatId};
+use up_core::{TxReservation, UNativeWire, USerializedWire, USerializedWireInPlace, UpNativeLayout, WireFormatId};
 use up_core::{UOwnedTransportCore, UTransportCore, UZeroCopyTransportCore};
+use up_core::{publish_with, receive_with, transform_with, LoanReader, LoanTransform, ReceiveOutcome, SliceWriter, SlotCursor};
 
 const NAMES: [&str; 17] = [
     "OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND",
@@ -138,6 +141,7 @@ pub fn uvh_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     uuid_smoke(check);
     uri_smoke(check);
     attributes_smoke(check);
+    platform_smoke(check);
 }
 
 /// `uuid_string_serialization.feature` scenario 2 rows: well-formed text, not a uProtocol UUID.
@@ -621,6 +625,14 @@ fn attributes_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     request.token = Some(b"token");
     request.traceparent = Some(TRACE);
     request.encoding = Some(EncodingId(1));
+    let built = request.clone().with_priority(UPriority::CS4).with_ttl(1000)
+        .with_traceparent(TRACE).with_token(b"token").with_encoding(EncodingId(1));
+    check("chained request", built == request);
+    let marked = built.with_permission_level(0).with_commstatus(UStatusCode::from_code(UCode::Ok));
+    check("explicit zero fields", marked.permission_level == Some(0)
+        && marked.commstatus == Some(UStatusCode::from_raw(0)));
+    let bad = request.clone().with_traceparent(b"ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    check("typed trace cause", bad.validate(true) == Err(Reason::InvalidTraceparent(up_core::TraceParentError::ForbiddenVersion)));
     check("request valid", request.validate(true) == Ok(()));
     check("request encoding", request.validate(false) == Err(Reason::UnexpectedEncoding));
     match UAttributesRef::response(id, &request) {
@@ -699,8 +711,8 @@ fn attributes_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     transport_smoke(check);
 }
 
-type Frame = FrameMeta<0, 0>;
-type Bus = Loopback<2, 8, 0, 0>;
+type Frame = CompactFrame;
+type Bus = CompactBus<2, 8>;
 
 fn frame(topic: &UUri, len: Option<usize>, format: u16) -> Result<Frame, UStatusCode> {
     let header = UAttributesRef {
@@ -725,6 +737,12 @@ impl USerializedWire for Boastful {
     }
     fn decode(&self, bytes: &[u8]) -> Result<u8, UStatusCode> {
         bytes.first().copied().ok_or(UCode::InvalidArgument.into())
+    }
+}
+impl USerializedWireInPlace for Boastful {
+    fn decode_into(&self, bytes: &[u8], out: &mut u8) -> Result<(), UStatusCode> {
+        *out = self.decode(bytes)?;
+        Ok(())
     }
 }
 impl UNativeWire for Boastful {
@@ -759,6 +777,7 @@ fn transport_steps(check: &mut dyn FnMut(&'static str, bool)) -> Result<(), USta
     let topic = UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10AB, 1), 1, 0x8001);
     let (one, two) = (TransportOrigin(1), TransportOrigin(2));
     let not_exposed = |code: UCode| CommitRefused::new(code.into(), Exposure::NotExposed);
+    let settled_not_exposed = |code: UCode| Some(SettledCommitError::not_exposed(code.into()));
     check("reject OK", CommitRefused::new(UCode::Ok.into(), Exposure::Uncertain).is_none());
     let unknown = UStatusCode::from_raw(-42);
     check("unknown code", HandoffRefused::new(unknown, Exposure::Uncertain, None)
@@ -814,7 +833,7 @@ fn transport_steps(check: &mut dyn FnMut(&'static str, bool)) -> Result<(), USta
     let mark = Core::loan_drain_mark(&bus);
     let credit = bus.free_slots();
     check("invalid guard", bad.validate_for_send() == Err(UCode::InvalidArgument.into()));
-    check("invalid classic", UTransportCore::send(&mut bus, route, &bad, Some(b"abcd")).err() == not_exposed(UCode::InvalidArgument));
+    check("invalid classic", UTransportCore::send(&mut bus, route, &bad, Some(b"abcd")).err() == settled_not_exposed(UCode::InvalidArgument));
     check("invalid generic", publish_copy(&mut bus, route, &bad, Some(b"abcd")).err() == not_exposed(UCode::InvalidArgument));
     check("invalid direct", Core::reserve_loan(&mut bus, route, &bad) == Err(UCode::InvalidArgument.into()));
     check("no effects", bus.free_slots() == credit && Core::loan_drain_mark(&bus) == mark);
@@ -904,6 +923,83 @@ fn transport_steps(check: &mut dyn FnMut(&'static str, bool)) -> Result<(), USta
     // wire_helpers_refuse_what_a_codec_overstates, a_layout_is_admitted_only_when_it_fits
     check("encode", encode_checked(&Boastful, &1, &mut [0; 7]) == Err(UCode::Internal.into()));
     check("write native", write_checked(&Boastful, &1, &mut [0; 8]) == Ok(8));
+    let mut decoded = 0u8;
+    check("decode_into", Boastful.decode_into(b"\x2a", &mut decoded) == Ok(()) && decoded == 0x2a);
     check("layout", layout_admits::<Boastful>(16, 8) && !layout_admits::<Boastful>(15, 8) && !layout_admits::<Boastful>(16, 4));
+    loan_and_inplace_smoke(check, &topic)?;
     Ok(())
+}
+
+struct SmokeReader(u32);
+impl LoanReader<0, 0> for SmokeReader {
+    fn read(&mut self, meta: &Frame, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
+        self.0 = meta.payload_len().unwrap_or(0) ^ bytes.and_then(|s| s.first().copied()).map_or(0, u32::from);
+        Ok(())
+    }
+}
+
+struct SmokeCopy;
+impl LoanTransform<0, 0> for SmokeCopy {
+    fn apply(&mut self, _meta: &Frame, input: Option<&[u8]>, out: &mut [u8]) -> Result<u32, UStatusCode> {
+        let mut cursor = SlotCursor::new();
+        if let Some(src) = input {
+            cursor.put_slice(out, src)?;
+        }
+        cursor.finish()
+    }
+}
+
+fn loan_and_inplace_smoke(check: &mut dyn FnMut(&'static str, bool), topic: &UUri) -> Result<(), UStatusCode> {
+    use UZeroCopyTransportCore as Core;
+    let mut slot = [0xAAu8; 8];
+    let mut cursor = SlotCursor::new();
+    check("cursor u8", cursor.put_u8(&mut slot, 1) == Ok(()));
+    check("cursor u16", cursor.put_u16(up_core::platform::Endian::Big, &mut slot, 0x0203) == Ok(()));
+    check("cursor zeros", cursor.put_zeros(&mut slot, 2) == Ok(()));
+    check("cursor finish", cursor.finish() == Ok(5) && slot[..5] == [1, 2, 3, 0, 0]);
+    check("cursor overrun", cursor.put_u32(up_core::platform::Endian::Little, &mut slot, 9) == Err(UCode::OutOfRange.into()) && cursor.is_overrun());
+    let mut raw = CompactFrame::empty_raw();
+    let header = UAttributesRef {
+        kind: Some(UMessageType::Publish),
+        id: Some(UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001)),
+        source: Some(topic),
+        encoding: Some(EncodingId(1)),
+        ..UAttributesRef::empty()
+    };
+    check("frame copy_from_raw_ref", raw.copy_from_raw_ref(&header, Some(4), WireFormatId(1)) == Ok(()) && raw.payload_len() == Some(4));
+    let mut bus = Bus::new(TransportOrigin(3));
+    let setup = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 8, 8)?;
+    let route = Core::prepare_loan_route(&mut bus, &raw, setup)?;
+    let mut w1 = SliceWriter(b"test");
+    check("publish_with", publish_with(&mut bus, route, &raw, &mut w1).is_ok());
+    let mut reader = SmokeReader(0);
+    let mark = Core::loan_drain_mark(&bus);
+    check("receive_with", receive_with(&mut bus, route, mark, &mut reader) == Ok(ReceiveOutcome::Frame) && reader.0 == (4 ^ u32::from(b't')));
+    let mut w2 = SliceWriter(b"xfer");
+    check("publish_with transform", publish_with(&mut bus, route, &raw, &mut w2).is_ok());
+    let RxPoll::Frame(rx) = Core::try_receive_loan(&mut bus, route, DrainMark(u64::MAX))? else { return Err(UCode::Internal.into()) };
+    let tx = Core::reserve_loan(&mut bus, route, &raw)?;
+    let mut xform = SmokeCopy;
+    check("transform_with", transform_with(&mut bus, rx, tx, true, &mut xform) == Ok(4));
+    let mark2 = Core::loan_drain_mark(&bus);
+    check("transformed receive", receive_with(&mut bus, route, mark2, &mut reader) == Ok(ReceiveOutcome::Frame) && reader.0 == (4 ^ u32::from(b'x')));
+    Ok(())
+}
+
+fn platform_smoke(check: &mut dyn FnMut(&'static str, bool)) {
+    use up_core::platform::{extent_fits, read_u64, write_u48, write_u64, Endian, PowerOfTwoAlign, TargetProfile, WordWidth};
+    check("ecu token cap", up_core::EcuToken::from_bytes(b"tok").is_ok_and(|t| t.capacity() == 512));
+    check("host profile", TargetProfile::HOST.width.bits() >= 32);
+    check("last 16", extent_fits(WordWidth::Bits32, 0xffff_fff0, 16)
+        && !extent_fits(WordWidth::Bits32, 0xffff_fff0, 17));
+    check("align", PowerOfTwoAlign::new(64).is_some_and(|a|
+        a.round_up_usize(65) == Some(128) && a.round_up_u64(u64::MAX).is_none()
+        && a.sum_is_aligned_u64(u64::MAX, 1)));
+    let mut word = [0x5a; 8];
+    check("speed le", write_u64(Endian::Little, &mut word, 0, 1030)
+        && word == [6, 4, 0, 0, 0, 0, 0, 0] && read_u64(Endian::Little, &word, 0) == Some(1030));
+    check("speed be", write_u64(Endian::Big, &mut word, 0, 1030)
+        && word == [0, 0, 0, 0, 0, 0, 4, 6] && read_u64(Endian::Big, &word, 0) == Some(1030));
+    check("u48 refusal", !write_u48(Endian::Big, &mut word, 0, 1 << 48)
+        && word == [0, 0, 0, 0, 0, 0, 4, 6]);
 }

@@ -559,7 +559,7 @@ def transportUri (u : UPProtocol.Basics.UUri) : Transport.Uri :=
 
 /-- The transport's numeric fields and optional body must describe this very
 header. An omitted TTL has the data-model value zero. The binding supplies the
-format separately. Transport payload content is opaque at reservation time. -/
+format separately. Reservation checks payload length without inspecting its contents. -/
 def MessageAgrees (m : frame.FrameMeta N M) (x : Transport.Message) : Prop :=
   let a := absView (ownedView m.attributes)
   a.id.map transportId = some x.id ∧ a.kind = x.kind ∧
@@ -619,7 +619,7 @@ theorem endpoint_rejection {lb : LB S B N M} {route : frame.RouteHandle} {e : lo
     Up_coreTransportUZeroCopyTransportCore.reserve_loan lb route m =
       ok (.Err (codeOf .InvalidArgument),lb) ∧
     Up_coreTransportUTransportCore.send lb route m payload =
-      ok (.Err (notExposed (codeOf .InvalidArgument)),lb) := by
+      ok (.Err (settledNotExposed (codeOf .InvalidArgument)),lb) := by
   obtain ⟨r,h,hp⟩ := reserve_frame_spec lb route m
   rw [sending] at hp
   simp only [bad, not_false_eq_true, true_or, ↓reduceIte] at hp
@@ -633,7 +633,9 @@ theorem endpoint_rejection {lb : LB S B N M} {route : frame.RouteHandle} {e : lo
     rw [h] at hres; simp only [ok.injEq, Prod.mk.injEq] at hres
     obtain ⟨rfl,rfl⟩ := hres
     rw [p]
+    simp [notExposed, settledNotExposed]
   · rw [b okm]
+    simp [notExposed, settledNotExposed]
 
 theorem owned_endpoint_rejection (lb : LB S B N M) (res : lease.TxReservation)
     (m : frame.FrameMeta N M) (p : Option (Slice U8)) (c : lease.Cell) (e : loopback.Route)
@@ -874,6 +876,99 @@ theorem zc_commit_and_submit {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transpor
     exact List.getElem?_set_self (getElem?_lt stored)
   · exact valid
   · simp [ZeroCopy.submit, openPort, bound.2, writer.1, size, accept, ready, exposed, signal]
+
+/-- **A `SendOnly` commit refines an unexposed `submit`**: when the route has no local
+receiver (`(directionAllows e.setup.direction).2 = false`) and `Transport.publish` exposes
+no recipients, `commit_loan` succeeds, reclaims the slot to `.Free`, wipes its payload and
+metadata, and refines `ZeroCopy.submit` giving the slot back with `.ok`. -/
+theorem zc_send_only_commit_refines_submit {lb : LB S B N M} {p : ZeroCopy.Pool}
+    {h : Transport.Handle}
+    (hr : PoolRel lb.lanes p)
+    (res : lease.TxReservation) (len : Option U32) (ev : Signal)
+    (c : lease.Cell) (e : loopback.Route) (m : frame.FrameMeta N M)
+    (slot : ZeroCopy.Slot)
+    (live : liveTx lb.lanes res = some c)
+    (opened : openRoute lb c.route = some e)
+    (hrecv : (directionAllows e.setup.direction).2 = false)
+    (stored : lb.metas.val[res.slot.val]? = some (some m))
+    (hseal : CanPublish e m len)
+    (fits : (writtenLen len).val ≤ c.capacity.val)
+    (seq : lb.lanes.next_sequence.val ≠ U64.max)
+    (bound : Bound h p) (openPort : p.port.closed = false)
+    (writer : CheckedWriter h p res slot)
+    (agrees : MessageAgrees { m with payload_len := len } (ZeroCopy.materialize slot))
+    (size : ZeroCopy.exactSize h.route slot = true)
+    (prepared : Prepared e h.route) (wf : EndpointsWf m.attributes.source m.attributes.sink)
+    (valid : (ZeroCopy.materialize slot).valid = true)
+    (ready : (consume h (ZeroCopy.physical slot) .send).isNone = false)
+    (signal : (Transport.publish h.route p.port (poolKey h p res.slot res.generation) ev).code = .ok)
+    (unexposed : (Transport.publish h.route p.port (poolKey h p res.slot res.generation) ev).exposed.isEmpty = true) :
+    let k := poolKey h p res.slot res.generation
+    ∃ lb', Up_coreTransportUZeroCopyTransportCore.commit_loan lb res len = ok (.Ok (), lb') ∧
+      ZeroCopy.submit h p k k.route ev = (.ok, (ZeroCopy.giveBack h p k).getD p) ∧
+      PoolRel lb'.lanes (ZeroCopy.submit h p k k.route ev).2 ∧
+      lb'.slots.val = lb.slots.val.set res.slot.val (zeroSlot B) ∧
+      lb'.metas.val = lb.metas.val.set res.slot.val none := by
+  dsimp only
+  have bytes : (ZeroCopy.materialize slot).bytes.length ≤ h.route.maxBytes := by
+    unfold ZeroCopy.exactSize at size
+    simp only [Bool.and_eq_true_iff, decide_eq_true_eq, beq_iff_eq] at size
+    have total := size.1.1.1.1.2
+    have within := size.1.1.2
+    cases he : slot.length <;> simp [ZeroCopy.materialize, Message.bytes, he] at within ⊢
+    omega
+  have accept := prepared_accepts (m := { m with payload_len := len }) prepared wf agrees hseal.1 valid bytes
+  have hsub : ZeroCopy.submit h p (poolKey h p res.slot res.generation)
+      (poolKey h p res.slot res.generation).route ev =
+      (.ok, (ZeroCopy.giveBack h p (poolKey h p res.slot res.generation)).getD p) := by
+    simp [ZeroCopy.submit, openPort, bound.2, writer.1, size, accept, ready, unexposed, signal]
+  obtain ⟨r, lb', hp, hcommit⟩ := zc_commit_spec lb res len
+  obtain ⟨r', hp', post⟩ := publish_spec lb res len
+  rw [hp] at hp'; simp only [ok.injEq] at hp'; subst hp'
+  rw [live] at post; dsimp only at post; rw [opened] at post
+  obtain ⟨rr, lt, hc, hresult⟩ := post.2 m stored hseal
+  obtain ⟨rr', lt', hc', hcpost⟩ := commit_spec lb.lanes res (writtenLen len)
+  rw [hc] at hc'; simp only [ok.injEq, Prod.mk.injEq] at hc'; obtain ⟨rfl, rfl⟩ := hc'
+  rw [live] at hcpost
+  simp only [Nat.not_lt.mpr fits, seq, ↓reduceIte] at hcpost
+  obtain ⟨rfl, hcells, -⟩ := hcpost
+  simp only [hrecv, and_self, ↓reduceIte] at hresult
+  obtain ⟨d, lt2, hd, hresult⟩ := hresult
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj hresult
+  obtain ⟨d2, lt3, hd2, -, -, hdp⟩ := discard_spec lt res.slot c.route
+  rw [hd] at hd2; simp only [ok.injEq, Prod.mk.injEq] at hd2; obtain ⟨rfl, rfl⟩ := hd2
+  obtain ⟨-, hcell, hst, hgen⟩ := liveCell_some (liveTx_some live).1
+  have hcl := getElem?_lt hcell
+  have hltcell : lt.cells.val[res.slot.val]? =
+      some { c with state := .Ready, len := writtenLen len, sequence := lb.lanes.next_sequence } := by
+    rw [hcells]; exact List.getElem?_set_self hcl
+  rw [hltcell] at hdp
+  simp only [and_self, ↓reduceIte] at hdp
+  obtain ⟨rfl, c', hrc, hcells'⟩ := hdp
+  have hcells2 : lt2.cells.val = lb.lanes.cells.val.set res.slot.val c' := by
+    rw [hcells', hcells, List.set_set]
+  have hgb : ZeroCopy.giveBack h p (poolKey h p res.slot res.generation) =
+      some { p with
+        cells := p.cells.set res.slot.val ⟨(poolKey h p res.slot res.generation).generation, .free⟩,
+        returns := p.returns + 1 } := by
+    unfold ZeroCopy.giveBack
+    rw [writer.1]
+    rfl
+  obtain ⟨z, hz, hrel⟩ := forall2_get hr hcell
+  unfold CellRel at hrel; rw [hst] at hrel
+  refine ⟨_, hcommit, hsub, ?_, ?_, ?_⟩
+  · rw [hsub, hgb, Option.getD_some]
+    unfold PoolRel
+    simp only [wiped, hcells2]
+    refine forall2_set hr _ ?_
+    obtain ⟨-, -, -, -, hs', hg2⟩ := hrc
+    unfold CellRel; rw [hs']
+    refine ⟨?_, rfl⟩
+    have ht := (tenure_eq z.generation res.generation).mpr ⟨hrel.1.1, hrel.1.2.trans (congrArg _ hgen)⟩
+    simp only [poolKey, keyOf, epoch, hz, Option.map_some, Option.getD_some, ← ht, hg2]
+    rw [← hrel.1.2, Nat.mod_add_mod, Nat.sub_add_cancel hrel.1.1]
+  · simp only [wiped, Array.set_val_eq, cast_u32_usize]
+  · simp only [wiped, Array.set_val_eq, cast_u32_usize]
 
 /-- **Closing twice succeeds**, as the specification's `close` of an unknown route does. -/
 theorem zc_close_again_refines {lb : LB S B N M} {h : frame.RouteHandle} (hc : ClosedBefore lb h)

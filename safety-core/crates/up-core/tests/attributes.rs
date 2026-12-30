@@ -9,9 +9,12 @@ use up_core::attributes::{
     EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, SendDecision,
     SendOutcomes, SendRefusal, TokenBuf, TopicAddress, TraceParent, TraceRules, UAttributes,
     UAttributesError, UAttributesRef, UAttributesValidationError as E, UMessage, UMessageType,
-    UPriority, DEFAULT_TOKEN_CAPACITY, DEFAULT_TRACEPARENT_CAPACITY,
+    UPriority,
 };
-use up_core::{AuthorityName, RefusalCode, UCode, UStatusCode, UUri, UUriError, UUID};
+use up_core::{
+    AuthorityName, EcuAttributes, EcuFrame, EcuTraceParent, LargeTokenAttributes, RefusalCode,
+    StandardAttributes, StandardFrame, UCode, UStatusCode, UUri, UUriError, WireFormatId, UUID,
+};
 
 const TRACE_00: &[u8] = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
@@ -444,10 +447,32 @@ fn traceparent_rules() {
             assert_eq!(trace.is_valid(rules), trace.validate(rules).is_ok());
             assert_eq!(rules.validate(text), Err(cause));
             assert!(!rules.accepts(text));
+            if !text.is_empty() {
+                let header = publish()
+                    .with_traceparent(text)
+                    .with_encoding(EncodingId(1));
+                assert_eq!(
+                    header.validate_with(rules, false),
+                    Err(E::InvalidTraceparent(cause))
+                );
+            }
         }
     }
     let bare: &[u8] = b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-";
     let extended: &[u8] = b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-x-y";
+    let header = publish().with_traceparent(bare);
+    assert_eq!(
+        header.validate_with(TraceRules::NonEmptyExtension, false),
+        Err(E::InvalidTraceparent(T::EmptyExtension))
+    );
+    assert_eq!(header.validate_with(TraceRules::KnownPrefix, false), Ok(()));
+    let reserved = b"ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-";
+    assert_eq!(
+        publish()
+            .with_traceparent(reserved)
+            .validate_with(TraceRules::NonEmptyExtension, false),
+        Err(E::InvalidTraceparent(T::ForbiddenVersion))
+    );
     assert!(TraceRules::KnownPrefix.accepts(bare));
     assert!(!TraceRules::NonEmptyExtension.accepts(bare));
     assert!(TraceRules::KnownPrefix.accepts(extended));
@@ -495,46 +520,54 @@ fn a_long_valid_traceparent_is_accepted_whole() {
 
 #[test]
 fn traceparent_over_capacity_is_refused_not_shortened() {
-    let text = [b'a'; DEFAULT_TRACEPARENT_CAPACITY + 1];
+    let text = [b'a'; 129];
     assert_eq!(
-        <TraceParent>::from_bytes(&text),
+        EcuTraceParent::from_bytes(&text),
         Err(UAttributesError::TraceParentTooLong)
     );
     assert_eq!(
-        <TraceParent>::from_bytes(&[b'a'; 4096]),
+        EcuTraceParent::from_bytes(&[b'a'; 4096]),
         Err(UAttributesError::TraceParentTooLong)
     );
-    for length in [0, 1, 55, 127, DEFAULT_TRACEPARENT_CAPACITY] {
+    for length in [0, 1, 55, 127, 128] {
         let part = &text[..length];
-        let Ok(owned) = <TraceParent>::from_bytes(part) else {
+        let Ok(owned) = EcuTraceParent::from_bytes(part) else {
             panic!("fits");
         };
         assert_eq!(owned.as_bytes(), part);
         assert_eq!((owned.len(), owned.is_empty()), (length, length == 0));
-        assert_eq!(owned.capacity(), DEFAULT_TRACEPARENT_CAPACITY);
+        assert_eq!(owned.capacity(), 128);
     }
 }
 
 #[test]
-fn default_token_capacity_holds_a_real_jwt() {
-    assert_eq!(DEFAULT_TOKEN_CAPACITY, 2048);
-    let jwt = [b'j'; DEFAULT_TOKEN_CAPACITY];
-    let fits = UAttributesRef {
-        token: Some(&jwt),
+fn explicit_profile_token_capacities_are_exact() {
+    let ecu_jwt = [b'j'; 512];
+    let ecu_fits = UAttributesRef {
+        token: Some(&ecu_jwt),
         ..request()
     };
-    let Ok(owned) = UAttributes::<DEFAULT_TOKEN_CAPACITY>::from_ref(&fits) else {
-        panic!("a 2048-byte token fits the default capacity");
+    let Ok(ecu_owned) = EcuAttributes::from_ref(&ecu_fits) else {
+        panic!("a 512-byte token fits the ECU profile");
     };
-    assert_eq!(owned.as_attributes_ref(), fits);
-    let too_long = [b't'; DEFAULT_TOKEN_CAPACITY + 1];
+    assert_eq!(ecu_owned.as_attributes_ref(), ecu_fits);
+    let ecu_too_long = [b't'; 513];
     assert_eq!(
-        UAttributes::<DEFAULT_TOKEN_CAPACITY>::from_ref(&UAttributesRef {
-            token: Some(&too_long),
+        EcuAttributes::from_ref(&UAttributesRef {
+            token: Some(&ecu_too_long),
             ..request()
         }),
         Err(UAttributesError::TokenTooLong)
     );
+    let std_jwt = [b's'; 2048];
+    let std_fits = request().with_token(&std_jwt);
+    let Ok(std_owned) = StandardAttributes::from_ref(&std_fits) else {
+        panic!("a 2048-byte token fits the Standard profile");
+    };
+    assert_eq!(std_owned.as_attributes_ref(), std_fits);
+    let large_jwt = [b'l'; 4096];
+    let large_fits = request().with_token(&large_jwt);
+    assert!(LargeTokenAttributes::from_ref(&large_fits).is_ok());
 }
 
 #[test]
@@ -544,17 +577,17 @@ fn token_capacity_is_generic() {
         token: Some(&text[..n]),
         ..request()
     };
-    assert!(UAttributes::<32>::from_ref(&view(32)).is_ok());
+    assert!(UAttributes::<32, 128>::from_ref(&view(32)).is_ok());
     assert_eq!(
-        UAttributes::<32>::from_ref(&view(33)),
+        UAttributes::<32, 128>::from_ref(&view(33)),
         Err(UAttributesError::TokenTooLong)
     );
-    assert!(UAttributes::<0>::from_ref(&view(0)).is_ok());
+    assert!(UAttributes::<0, 128>::from_ref(&view(0)).is_ok());
     assert_eq!(
-        UAttributes::<0>::from_ref(&view(1)),
+        UAttributes::<0, 128>::from_ref(&view(1)),
         Err(UAttributesError::TokenTooLong)
     );
-    assert!(UAttributes::<8192>::from_ref(&view(33)).is_ok());
+    assert!(UAttributes::<8192, 128>::from_ref(&view(33)).is_ok());
     let Ok(token) = TokenBuf::<4>::from_bytes(b"abcd") else {
         panic!("fits");
     };
@@ -574,16 +607,16 @@ fn token_capacity_is_generic() {
 #[test]
 fn owned_header_reports_the_first_field_that_does_not_fit() {
     let token = [b't'; 65];
-    let trace = [b'a'; DEFAULT_TRACEPARENT_CAPACITY + 1];
+    let trace = [b'a'; 129];
     assert_eq!(
-        UAttributes::<64>::from_ref(&UAttributesRef {
+        UAttributes::<64, 128>::from_ref(&UAttributesRef {
             traceparent: Some(&trace),
             ..request()
         }),
         Err(UAttributesError::TraceParentTooLong)
     );
     assert_eq!(
-        UAttributes::<64>::from_ref(&UAttributesRef {
+        UAttributes::<64, 128>::from_ref(&UAttributesRef {
             token: Some(&token),
             traceparent: Some(&trace),
             ..request()
@@ -612,7 +645,7 @@ fn owned_header_round_trips_and_has_getters() {
         },
     ];
     for view in views {
-        let Ok(owned) = UAttributes::<DEFAULT_TOKEN_CAPACITY>::from_ref(&view) else {
+        let Ok(owned) = UAttributes::<512, 128>::from_ref(&view) else {
             panic!("fits");
         };
         let back = owned.as_attributes_ref();
@@ -639,13 +672,13 @@ fn owned_header_round_trips_and_has_getters() {
         assert_eq!(owned.commstatus(), view.commstatus);
         assert_eq!(owned.encoding(), view.encoding);
     }
-    let Ok(a) = UAttributes::<16>::from_ref(&UAttributesRef {
+    let Ok(a) = UAttributes::<16, 128>::from_ref(&UAttributesRef {
         token: Some(b"a"),
         ..request()
     }) else {
         panic!("fits");
     };
-    let Ok(b) = UAttributes::<16>::from_ref(&UAttributesRef {
+    let Ok(b) = UAttributes::<16, 128>::from_ref(&UAttributesRef {
         token: Some(b"b"),
         ..request()
     }) else {
@@ -841,7 +874,9 @@ fn send_decisions_follow_the_refusal_order() {
     );
     assert_eq!(
         SendDecision::decide_with(TraceRules::NonEmptyExtension, &traced, outcomes),
-        SendDecision::Invalid(E::InvalidTraceparent)
+        SendDecision::Invalid(E::InvalidTraceparent(
+            up_core::TraceParentError::EmptyExtension
+        ))
     );
 }
 
@@ -896,7 +931,10 @@ fn validation_names_the_first_broken_rule() {
     step!(E::UnexpectedToken, token = None);
     step!(E::MissingId, id = Some(v4()));
     step!(E::InvalidId, id = Some(v7()));
-    step!(E::InvalidTraceparent, traceparent = Some(b""));
+    step!(
+        E::InvalidTraceparent(up_core::TraceParentError::BadLength),
+        traceparent = Some(b"")
+    );
     step!(E::MissingEncoding, encoding = Some(EncodingId(1)));
     assert_eq!(view.validate(true), Ok(()));
     assert_eq!(view.validate(false), Err(E::UnexpectedEncoding));
@@ -1026,4 +1064,128 @@ fn constructors_build_valid_headers() {
         UAttributesRef::response(v7(), &low),
         Err(E::PriorityBelowRpc)
     );
+}
+
+#[test]
+fn capacity_choice_never_truncates_frame_credentials() {
+    let bytes = [b'k'; 2049];
+    for n in [512, 513, 1500, 2048, 2049] {
+        let view = request().with_token(&bytes[..n]);
+        let ecu = EcuAttributes::from_ref(&view);
+        let std_hdr = StandardAttributes::from_ref(&view);
+        let ecu_frame = EcuFrame::for_len(&view, None, WireFormatId(1));
+        let std_frame = StandardFrame::for_len(&view, None, WireFormatId(1));
+        for (limit, header, frame) in [
+            (
+                512,
+                ecu.as_ref().map(|h| h.as_attributes_ref()),
+                ecu_frame
+                    .as_ref()
+                    .map(|m| m.attributes().as_attributes_ref()),
+            ),
+            (
+                2048,
+                std_hdr.as_ref().map(|h| h.as_attributes_ref()),
+                std_frame
+                    .as_ref()
+                    .map(|m| m.attributes().as_attributes_ref()),
+            ),
+        ] {
+            if n <= limit {
+                assert_eq!(header, Ok(view.clone()));
+                assert_eq!(frame, Ok(view.clone()));
+            } else {
+                assert_eq!(header, Err(&UAttributesError::TokenTooLong));
+                assert_eq!(
+                    frame,
+                    Err(&UStatusCode::from_code(UCode::ResourceExhausted))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn builders_preserve_raw_presence_and_leave_validation_explicit() {
+    const H: UAttributesRef<'static> = UAttributesRef::empty()
+        .with_priority(UPriority::CS4)
+        .with_ttl(123)
+        .with_token(b"credential")
+        .with_traceparent(b"")
+        .with_permission_level(0)
+        .with_encoding(EncodingId(5))
+        .with_commstatus(UStatusCode::from_raw(-9));
+    assert_eq!(
+        H,
+        UAttributesRef {
+            priority: 5,
+            ttl: 123,
+            token: Some(b"credential"),
+            traceparent: Some(b""),
+            permission_level: Some(0),
+            encoding: Some(EncodingId(5)),
+            commstatus: Some(UStatusCode::from_raw(-9)),
+            ..UAttributesRef::empty()
+        }
+    );
+    assert!(!format!("{H:?}").contains("credential"));
+    assert_eq!(UAttributesRef::empty().priority, 0);
+    assert_eq!(
+        UAttributesRef {
+            priority: 8,
+            ..publish()
+        }
+        .validate(false),
+        Err(E::PriorityOutOfRange)
+    );
+    assert_eq!(
+        publish().with_token(b"x").validate(false),
+        Err(E::UnexpectedToken)
+    );
+    assert_eq!(request().with_ttl(0).validate(false), Err(E::MissingTtl));
+    assert_eq!(
+        publish().with_encoding(EncodingId(1)).validate(false),
+        Err(E::UnexpectedEncoding)
+    );
+}
+
+#[test]
+fn copy_from_raw_ref_preserves_state_on_refusal_and_shrinks_cleanly() {
+    let mut owned = UAttributes::<8, 64>::empty_raw();
+    assert_eq!(owned.as_attributes_ref(), UAttributesRef::empty());
+
+    let long_view = request().with_token(b"12345678").with_traceparent(TRACE_00);
+    assert_eq!(owned.copy_from_raw_ref(&long_view), Ok(()));
+    assert_eq!(owned.as_attributes_ref(), long_view);
+
+    // Token overflow takes precedence over trace overflow and preserves `owned`.
+    let both_over = request()
+        .with_token(b"123456789")
+        .with_traceparent(&[b'x'; 65]);
+    assert_eq!(
+        owned.copy_from_raw_ref(&both_over),
+        Err(UAttributesError::TokenTooLong)
+    );
+    assert_eq!(owned.as_attributes_ref(), long_view);
+
+    // Trace overflow preserves `owned`.
+    let trace_over = request().with_token(b"ab").with_traceparent(&[b'y'; 65]);
+    assert_eq!(
+        owned.copy_from_raw_ref(&trace_over),
+        Err(UAttributesError::TraceParentTooLong)
+    );
+    assert_eq!(owned.as_attributes_ref(), long_view);
+
+    // Long -> short -> empty -> absent transitions.
+    let short_view = request().with_token(b"ab").with_traceparent(b"");
+    assert_eq!(owned.copy_from_raw_ref(&short_view), Ok(()));
+    assert_eq!(owned.as_attributes_ref(), short_view);
+
+    let empty_view = request().with_token(b"");
+    assert_eq!(owned.copy_from_raw_ref(&empty_view), Ok(()));
+    assert_eq!(owned.as_attributes_ref(), empty_view);
+
+    let absent_view = UAttributesRef::empty();
+    assert_eq!(owned.copy_from_raw_ref(&absent_view), Ok(()));
+    assert_eq!(owned.as_attributes_ref(), absent_view);
 }

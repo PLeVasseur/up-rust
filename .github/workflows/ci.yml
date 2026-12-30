@@ -20,21 +20,19 @@ permissions:
 
 jobs:
   verify:
-    # Fork CI pin to PLeVasseur/up-verify-harness v2.0.0; switch uses:/harness-repo:
+    # Fork CI pin to PLeVasseur/up-verify-harness v2.0.1; switch uses:/harness-repo:
     # to eclipse-uprotocol/up-verify-harness when opening upstream PRs.
-    uses: PLeVasseur/up-verify-harness/.github/workflows/verify-reusable.yml@24e35a5e0382fa158c73b308cbfe578dbca7ef3e # v2.0.0
+    uses: PLeVasseur/up-verify-harness/.github/workflows/verify-reusable.yml@d2b494647c41afb35ecd33c35a3d6b398b6ae1ea # v2.0.1
     with:
       harness-repo: "PLeVasseur/up-verify-harness"
-      harness-ref: "24e35a5e0382fa158c73b308cbfe578dbca7ef3e" # v2.0.0
-      release-tag: "v2.0.0"
+      harness-ref: "d2b494647c41afb35ecd33c35a3d6b398b6ae1ea" # v2.0.1
+      release-tag: "v2.0.1"
       run-diagnostics: true
       run-miri-kani: true
       run-elf: true
-      # 2 ISAs passing static ELF + QEMU on +1.100.1 (incl. align-64 slack):
-      # riscv32imac (4,000 B) and thumbv7em (4,068 B) <= 4,096 B.
-      # armv7r/armv8r/aarch64 currently exceed 4,096 B across probe.rs +
-      # up_core leaf frames (exercise_bus/reserve_frame/set_meta/validate)
-      # and remain open for the C10b/M1 follow-up.
-      elf-targets: "riscv32imac-unknown-none-elf,thumbv7em-none-eabihf"
-      # Enable once up-spec-lean4 release assets ship; run `up proofs` locally in the meantime.
+      # All 5 bare-metal ISAs pass static ELF (<= 4,096 B stack, 0 B .data) + QEMU smoke.
+      elf-targets: "all"
+      # GitHub Actions sets CI=true, which triggers an upstream Aeneas lakefile.lean
+      # rebuild inside the read-only store on v2.0.1; re-enable once harness v2.0.2
+      # scrubs CI in LEAN_ENV_SCRUB.
       run-proofs: false

@@ -422,19 +422,20 @@ theorem hand_off_spec (lb : LB S B N M) (res : lease.TxReservation) (m : frame.F
             by_contra hn
             have he := had.2 (fun h => hn h.2.2.2)
             cases he
-        have he : SameFrame m m := ⟨rfl,rfl,rfl⟩
+        have he : SameFrame (canonFrame m) m := SameFrame_canonFrame m
+        have hv' : SendOK (canonFrame m) := he.admitted hv
         obtain ⟨b, lb1, hf, -⟩ := fill_spec lb res p
         simp only [hf, bind_ok, uncurry_apply_pair]
         cases b with
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte, status_eq, kept_spec, bind_ok]
-          exact ⟨_, rfl, _, rfl, m, _, _, he, hv, rfl, rfl⟩
+          exact ⟨_, rfl, _, rfl, canonFrame m, _, _, he, hv', rfl, rfl⟩
         | true =>
           obtain ⟨⟨q, lb2⟩, hq, -⟩ := publish_spec
-            { lb1 with metas := lb1.metas.set (UScalar.cast .Usize res.slot) (some m) } res m.payload_len
-          simp only [↓reduceIte, bind_ok, set_meta_spec,
+            { lb1 with metas := lb1.metas.set (UScalar.cast .Usize res.slot) (some (canonFrame m)) } res m.payload_len
+          simp only [↓reduceIte, bind_ok, set_meta_spec, Option.map_some,
             frame_payload_len_spec, hq, uncurry_apply_pair, commit_status_spec, handoff_not_exposed_spec]
-          cases q <;> exact ⟨_, rfl, _, rfl, m, _, _, he, hv, rfl, _, _, hq, rfl⟩
+          cases q <;> exact ⟨_, rfl, _, rfl, canonFrame m, _, _, he, hv', rfl, _, _, hq, rfl⟩
 
 /-- A live ticket for an open route survives every invalid-header refusal,
 with the original metadata, payload, queue and generation untouched. -/
@@ -536,9 +537,26 @@ theorem classic_drain_mark_spec (lb : LB S B N M) :
 theorem owned_drain_mark_spec (lb : LB S B N M) :
     Up_coreTransportUOwnedTransportCore.owned_drain_mark lb = ok lb.lanes.next_sequence := rfl
 
-/-- Classic `send` is `publish_copy` through the loopback's own zero-copy core. -/
+/-- Classic `send` is `publish_copy` through the loopback's own zero-copy core, settling any
+refusal into `SettledCommitError`. -/
 theorem classic_send_eq (lb : LB S B N M) (h m p) :
-    Up_coreTransportUTransportCore.send lb h m p = transport.publish_copy (zc S B N M) lb h m p := rfl
+    Up_coreTransportUTransportCore.send lb h m p =
+      (do let (r, lb1) ← transport.publish_copy (zc S B N M) lb h m p
+          match r with
+          | .Ok _ => ok (.Ok (), lb1)
+          | .Err refusal =>
+            match refusal.reservation with
+            | none => ok (.Err ⟨refusal.status, refusal.exposure⟩, lb1)
+            | some _ => ok (.Err (settledNotExposed refusal.status), lb1)) := by
+  unfold Up_coreTransportUTransportCore.send
+  congr 1
+  funext ⟨r, lb1⟩
+  cases r with
+  | Ok _ => rfl
+  | Err refusal =>
+    simp only [commit_into_settled_spec, bind_ok]
+    rcases refusal with ⟨st, ex, res⟩
+    cases res <;> simp [commit_status_spec, settled_commit_not_exposed_spec]
 theorem classic_try_receive_eq (lb : LB S B N M) (h mark mo po) :
     Up_coreTransportUTransportCore.try_receive_classic lb h mark mo po =
       loopback.Loopback.impl.receive_copy lb h mark mo po := rfl

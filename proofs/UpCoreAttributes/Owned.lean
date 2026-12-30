@@ -4,9 +4,9 @@ import UpCoreAttributes.Validate
 /-!
 # Owned headers: a copy is exact or refused, and reads back as the header it was made from
 
-`UAttributes<TOKEN_CAP, TRACE_CAP>` has private fields, and `from_ref` is its only constructor.
-`ownedView` is the borrowed header that an owned one lends. The results quantify over both
-capacities, so they hold for the defaults of 2048 and 128 bytes and for every other choice.
+`UAttributes<TOKEN_CAP, TRACE_CAP>` has private fields, built via `from_ref` or `empty_raw` +
+`copy_from_raw_ref`. `ownedView` is the borrowed header that an owned one lends. The results
+quantify over both explicit capacities.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -20,13 +20,13 @@ set_option linter.unusedTactic false
 set_option linter.unnecessarySimpa false
 set_option linter.style.multiGoal false
 
-/-- The token of a borrowed header fits a capacity. -/
+/-- The token of a borrowed header fits a capacity and `u32::MAX`. -/
 def TokenFits (N : Usize) (v : attributes.header.UAttributesRef) : Prop :=
-  ∀ s ∈ v.token, s.length ≤ N.val
+  ∀ s ∈ v.token, TextFits N s
 
-/-- The traceparent of a borrowed header fits a capacity. -/
+/-- The traceparent of a borrowed header fits a capacity and `u32::MAX`. -/
 def TraceFits (M : Usize) (v : attributes.header.UAttributesRef) : Prop :=
-  ∀ s ∈ v.traceparent, s.length ≤ M.val
+  ∀ s ∈ v.traceparent, TextFits M s
 
 /-- The borrowed header that an owned header lends. -/
 def ownedView {N M : Usize} (a : attributes.owned.UAttributes N M) :
@@ -71,28 +71,28 @@ theorem from_ref_spec (N M : Usize) (v : attributes.header.UAttributesRef) :
   rcases v with ⟨kind, id, source, sink, priority, ttl, pl, token, rid, cs, tp, enc⟩
   unfold attributes.owned.UAttributes.impl.from_ref
   simp only [copy_uuri_eq, TokenFits, TraceFits]
-  have tokenCase : ∀ tb : Slice U8, (tb.length ≤ N.val ∧
+  have tokenCase : ∀ tb : Slice U8, (TextFits N tb ∧
         ∃ t, attributes.text.TokenBuf.impl.from_bytes N tb = ok (.Ok t) ∧ tokenBytes t = tb) ∨
-      (N.val < tb.length ∧
+      (¬ TextFits N tb ∧
         attributes.text.TokenBuf.impl.from_bytes N tb = ok (.Err .TokenTooLong)) := by
     intro tb
     obtain ⟨r, hr, hfit, hover⟩ := token_from_bytes_spec N tb
-    by_cases h : tb.length ≤ N.val
+    by_cases h : TextFits N tb
     · obtain ⟨t, rfl, _, ht⟩ := hfit h
       exact Or.inl ⟨h, t, hr, ht⟩
-    · rw [hover (by omega)] at hr
-      exact Or.inr ⟨by omega, hr⟩
-  have traceCase : ∀ tb : Slice U8, (tb.length ≤ M.val ∧
+    · rw [hover h] at hr
+      exact Or.inr ⟨h, hr⟩
+  have traceCase : ∀ tb : Slice U8, (TextFits M tb ∧
         ∃ t, attributes.trace.TraceParent.impl.from_bytes M tb = ok (.Ok t) ∧ traceBytes t = tb) ∨
-      (M.val < tb.length ∧
+      (¬ TextFits M tb ∧
         attributes.trace.TraceParent.impl.from_bytes M tb = ok (.Err .TraceParentTooLong)) := by
     intro tb
     obtain ⟨r, hr, hfit, hover⟩ := trace_from_bytes_spec M tb
-    by_cases h : tb.length ≤ M.val
+    by_cases h : TextFits M tb
     · obtain ⟨t, rfl, _, ht⟩ := hfit h
       exact Or.inl ⟨h, t, hr, ht⟩
-    · rw [hover (by omega)] at hr
-      exact Or.inr ⟨by omega, hr⟩
+    · rw [hover h] at hr
+      exact Or.inr ⟨h, hr⟩
   rcases token with _ | tb
   · rcases tp with _ | pb
     · simp only [bind_ok]
@@ -100,7 +100,7 @@ theorem from_ref_spec (N M : Usize) (v : attributes.header.UAttributesRef) :
     · rcases traceCase pb with ⟨h, t, ht, hb⟩ | ⟨h, ht⟩ <;> simp only [ht, bind_ok]
       · refine ⟨_, rfl, fun _ _ => ⟨_, rfl, ?_, ?_⟩, by simp, by simp [h]⟩ <;>
           simp [ownedView, hb]
-      · exact ⟨_, rfl, fun _ h2 => absurd (h2 pb rfl) (by omega), by simp, fun _ _ => rfl⟩
+      · exact ⟨_, rfl, fun _ h2 => absurd (h2 pb rfl) h, by simp, fun _ _ => rfl⟩
   · rcases tokenCase tb with ⟨h1, t1, ht1, hb1⟩ | ⟨h1, ht1⟩ <;> simp only [ht1, bind_ok]
     · rcases tp with _ | pb
       · refine ⟨_, rfl, fun _ _ => ⟨_, rfl, ?_, ?_⟩, by simp [h1], by simp⟩ <;>
@@ -108,10 +108,175 @@ theorem from_ref_spec (N M : Usize) (v : attributes.header.UAttributesRef) :
       · rcases traceCase pb with ⟨h, t, ht, hb⟩ | ⟨h, ht⟩ <;> simp only [ht, bind_ok]
         · refine ⟨_, rfl, fun _ _ => ⟨_, rfl, ?_, ?_⟩, by simp [h1], by simp [h]⟩ <;>
             simp [ownedView, hb, hb1]
-        · exact ⟨_, rfl, fun _ h2 => absurd (h2 pb rfl) (by omega), by simp [h1],
+        · exact ⟨_, rfl, fun _ h2 => absurd (h2 pb rfl) h, by simp [h1],
             fun _ _ => rfl⟩
-    · exact ⟨_, rfl, fun h2 _ => absurd (h2 tb rfl) (by omega), fun _ => rfl,
-        fun h2 _ => absurd (h2 tb rfl) (by omega)⟩
+    · exact ⟨_, rfl, fun h2 _ => absurd (h2 tb rfl) h1, fun _ => rfl,
+        fun h2 _ => absurd (h2 tb rfl) h1⟩
+
+/-! ## In-place construction and canonical snapshot -/
+
+theorem text_too_long_spec (bytes : Option (Slice U8)) (limit : Usize) :
+    attributes.owned.text_too_long bytes limit =
+      ok (decide (∃ s ∈ bytes, ¬ TextFits limit s)) := by
+  unfold attributes.owned.text_too_long
+  cases bytes with
+  | none => rfl
+  | some s =>
+    by_cases h1 : Slice.len s > limit
+    · have h1' : ¬ TextFits limit s := by unfold TextFits; scalar_tac
+      simp only [h1, ↓reduceIte]
+      exact congrArg ok (decide_eq_true ⟨s, rfl, h1'⟩).symm
+    · by_cases h2 : Slice.len s > attributes.text.MAX_TEXT_LEN
+      · have h2' : ¬ TextFits limit s := by have := max_text_len_val; unfold TextFits; scalar_tac
+        simp only [h1, h2, ↓reduceIte, decide_true]
+        exact congrArg ok (decide_eq_true ⟨s, rfl, h2'⟩).symm
+      · have hfit : TextFits limit s := by
+          have := max_text_len_val
+          unfold TextFits; constructor <;> scalar_tac
+        simp only [h1, h2, ↓reduceIte, decide_false]
+        exact congrArg ok (decide_eq_false (by rintro ⟨t, ht, hb⟩; cases ht; exact hb hfit)).symm
+
+/-- `empty_raw` produces an owned header whose borrowed view is `UAttributesRef::empty`. -/
+theorem empty_raw_spec (N M : Usize) :
+    ∃ a, attributes.owned.UAttributes.impl.empty_raw N M = ok a ∧
+      ownedView a = ⟨none, none, none, none, 0#i32, 0#u32, none, none, none, none, none, none⟩ ∧
+      absView (ownedView a) = { kind := .unspecified } := by
+  refine ⟨_, rfl, rfl, ?_⟩
+  simp only [absView, absKind]; rfl
+
+/-- Canonical owned representation of any fitting borrowed header (zero-padded text slots). -/
+def canonFromView {N M : Usize} (v : attributes.header.UAttributesRef)
+    (ht : TokenFits N v) (hp : TraceFits M v) : attributes.owned.UAttributes N M where
+  kind := v.kind
+  id := v.id
+  source := v.source
+  sink := v.sink
+  priority := v.priority
+  ttl := v.ttl
+  permission_level := v.permission_level
+  token := match h : v.token with
+    | none => none
+    | some s => some ⟨canonBounded s (ht s h).1⟩
+  request_id := v.request_id
+  commstatus := v.commstatus
+  traceparent := match h : v.traceparent with
+    | none => none
+    | some s => some ⟨canonBounded s (hp s h).1⟩
+  encoding := v.encoding
+
+theorem ownedView_canonFromView {N M : Usize} (v : attributes.header.UAttributesRef)
+    (ht : TokenFits N v) (hp : TraceFits M v) :
+    ownedView (canonFromView v ht hp) = v := by
+  rcases v with ⟨kind, id, source, sink, priority, ttl, pl, token, rid, cs, tp, enc⟩
+  cases token <;> cases tp <;>
+    simp [canonFromView, ownedView, tokenBytes, traceBytes]
+  · exact stored_canonBounded _ (hp _ rfl)
+  · exact stored_canonBounded _ (ht _ rfl)
+  · exact ⟨stored_canonBounded _ (ht _ rfl), stored_canonBounded _ (hp _ rfl)⟩
+
+theorem copy_fields_from_ref_spec {N M : Usize} (self : attributes.owned.UAttributes N M)
+    (v : attributes.header.UAttributesRef) (ht : TokenFits N v) (hp : TraceFits M v) :
+    attributes.owned.UAttributes.impl.copy_fields_from_ref self v =
+      ok (canonFromView v ht hp) := by
+  unfold attributes.owned.UAttributes.impl.copy_fields_from_ref
+  rcases v with ⟨kind, id, source, sink, priority, ttl, pl, token, rid, cs, tp, enc⟩
+  cases token with
+  | none =>
+    cases tp with
+    | none =>
+      simp [(token_put_into_spec self.token none).1 rfl,
+        (trace_put_into_spec self.traceparent none).1 rfl, copy_uuri_eq, canonFromView]
+    | some pb =>
+      simp [(token_put_into_spec self.token none).1 rfl,
+        (trace_put_into_spec self.traceparent (some pb)).2 pb (hp pb rfl) rfl, copy_uuri_eq,
+        canonFromView]
+  | some tb =>
+    cases tp with
+    | none =>
+      simp [(token_put_into_spec self.token (some tb)).2 tb (ht tb rfl) rfl,
+        (trace_put_into_spec self.traceparent none).1 rfl, copy_uuri_eq, canonFromView]
+    | some pb =>
+      simp [(token_put_into_spec self.token (some tb)).2 tb (ht tb rfl) rfl,
+        (trace_put_into_spec self.traceparent (some pb)).2 pb (hp pb rfl) rfl, copy_uuri_eq,
+        canonFromView]
+
+/-- `copy_from_raw_ref` preflights both capacities before mutating `self`. On refusal `self` is
+unchanged; on success it holds the canonical zero-padded copy lending `v`. -/
+theorem copy_from_raw_ref_spec {N M : Usize} (self : attributes.owned.UAttributes N M)
+    (v : attributes.header.UAttributesRef) :
+    ∃ r out, attributes.owned.UAttributes.impl.copy_from_raw_ref self v = ok (r, out) ∧
+      (∀ (ht : TokenFits N v) (hp : TraceFits M v),
+        r = .Ok () ∧ out = canonFromView v ht hp ∧ ownedView out = v ∧
+          absView (ownedView out) = absView v) ∧
+      (¬ TokenFits N v → r = .Err attributes.UAttributesError.TokenTooLong ∧ out = self) ∧
+      (TokenFits N v → ¬ TraceFits M v →
+        r = .Err attributes.UAttributesError.TraceParentTooLong ∧ out = self) := by
+  unfold attributes.owned.UAttributes.impl.copy_from_raw_ref
+  rw [text_too_long_spec, text_too_long_spec]
+  by_cases ht : TokenFits N v
+  · have hnt : ¬ ∃ s ∈ v.token, ¬ TextFits N s := by
+      rintro ⟨s, hs, hbad⟩; exact hbad (ht s hs)
+    by_cases hp : TraceFits M v
+    · have hnp : ¬ ∃ s ∈ v.traceparent, ¬ TextFits M s := by
+        rintro ⟨s, hs, hbad⟩; exact hbad (hp s hs)
+      refine ⟨.Ok (), canonFromView v ht hp, ?_, ?_, fun h => absurd ht h, fun _ h => absurd hp h⟩
+      · simp only [decide_eq_false hnt, decide_eq_false hnp, bind_ok, Bool.false_eq_true,
+          ↓reduceIte, copy_fields_from_ref_spec self v ht hp]
+      · intro _ _
+        refine ⟨rfl, rfl, ownedView_canonFromView v ht hp, ?_⟩
+        rw [ownedView_canonFromView v ht hp]
+    · have hxp : ∃ s ∈ v.traceparent, ¬ TextFits M s := by
+        by_contra hall
+        exact hp (fun s hs => by by_contra hbad; exact hall ⟨s, hs, hbad⟩)
+      exact ⟨.Err .TraceParentTooLong, self,
+        by simp only [decide_eq_false hnt, decide_eq_true hxp, bind_ok, Bool.false_eq_true,
+          ↓reduceIte],
+        fun _ h => absurd h hp, fun h => absurd ht h, fun _ _ => ⟨rfl, rfl⟩⟩
+  · have hxt : ∃ s ∈ v.token, ¬ TextFits N s := by
+      by_contra hall
+      exact ht (fun s hs => by by_contra hbad; exact hall ⟨s, hs, hbad⟩)
+    exact ⟨.Err .TokenTooLong, self,
+      by simp only [decide_eq_true hxt, bind_ok, ↓reduceIte],
+      fun h _ => absurd h ht, fun _ => ⟨rfl, rfl⟩, fun h _ => absurd h ht⟩
+
+/-- Canonical zero-padded copy of an owned header, independent of any destination buffer. -/
+def canonAttrs {N M : Usize} (a : attributes.owned.UAttributes N M) :
+    attributes.owned.UAttributes N M :=
+  canonFromView (ownedView a)
+    (fun s hs => by
+      change a.token.map tokenBytes = some s at hs
+      obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp hs
+      exact stored_fits t.text)
+    (fun s hs => by
+      change a.traceparent.map traceBytes = some s at hs
+      obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp hs
+      exact stored_fits t.text)
+
+theorem ownedView_canonAttrs {N M : Usize} (a : attributes.owned.UAttributes N M) :
+    ownedView (canonAttrs a) = ownedView a :=
+  ownedView_canonFromView (ownedView a) _ _
+
+theorem snapshot_into_spec {N M : Usize} (a dst : attributes.owned.UAttributes N M) :
+    attributes.owned.UAttributes.impl.snapshot_into a dst = ok (canonAttrs a) ∧
+      ownedView (canonAttrs a) = ownedView a := by
+  refine ⟨?_, ownedView_canonAttrs a⟩
+  unfold attributes.owned.UAttributes.impl.snapshot_into
+  have ha : attributes.owned.UAttributes.impl.as_attributes_ref a = ok (ownedView a) := by
+    unfold attributes.owned.UAttributes.impl.as_attributes_ref
+    have hs : attributes.owned.UAttributes.impl.source a = ok a.source := by
+      unfold attributes.owned.UAttributes.impl.source; cases a.source <;> rfl
+    have hk : attributes.owned.UAttributes.impl.sink a = ok a.sink := by
+      unfold attributes.owned.UAttributes.impl.sink; cases a.sink <;> rfl
+    have htok : attributes.owned.UAttributes.impl.token a = ok (a.token.map tokenBytes) := by
+      unfold attributes.owned.UAttributes.impl.token
+      cases a.token with | none => rfl | some t => simp [token_as_bytes_eq]
+    have htr : attributes.owned.UAttributes.impl.traceparent a = ok (a.traceparent.map traceBytes) := by
+      unfold attributes.owned.UAttributes.impl.traceparent
+      cases a.traceparent with | none => rfl | some t => simp [trace_as_bytes_eq]
+    simp only [hs, hk, htok, htr, bind_ok]
+    rfl
+  rw [ha, bind_ok]
+  exact copy_fields_from_ref_spec dst (ownedView a) _ _
 
 /-! ## Borrowing back -/
 

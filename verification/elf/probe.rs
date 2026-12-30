@@ -1,23 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Bare-metal `up elf` probe for up-core (status, hex, uuid, issuer, uri, attributes, and transport).
+//! Bare-metal `up elf` probe for up-core (status, hex, uuid, issuer, uri, attributes,
+//! platform, profiles, transport, scoped loans, in-place decode, and disjoint transform).
 //! Both public text accessors are reached from opaque linked-image inputs. The stack audit
 //! must account for the linked `core::str::from_utf8` leaf.
 
 use core::hint::black_box;
 use core::str::FromStr;
 use up_core::hex;
+use up_core::platform::{CapacityProfile, Endian};
+use up_core::{CompactBus, EcuAttributes, EcuBus, NarrowAttributes, StandardAttributes, TracedBus, TracedFrame};
 use up_core::{EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, TopicAddress};
 use up_core::{SendDecision, SendOutcomes, SendRefusal, TokenBuf, TraceParent, TraceRules};
 use up_core::{UAttributes, UAttributesError, UAttributesRef, UMessage, UMessageType, UPriority};
 use up_core::{RefusalCode, UCode, UStatus, UStatusCode};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
-use up_core::{deliver_copy, publish_copy, write_at, CommitRefused, Exposure, HandoffRefused, DeliveryError};
+use up_core::{deliver_copy, publish_copy, write_at, CommitRefused, DeliveryError, Exposure, HandoffRefused, SettledCommitError};
 use up_core::{encode_checked, inspect_checked, layout_admits, validate_layout, write_checked, LayoutError};
 use up_core::{AdmissionPath, DrainMark, FrameMeta, PayloadSizing, RouteDirection, RouteHandle};
 use up_core::{LeaseState, LeaseTable, Loopback, RouteSetup, RxCopy, RxLease, RxPoll, ServiceReport};
-use up_core::{TransportOrigin, TxReservation, UNativeWire, USerializedWire, UpNativeLayout, WireFormatId};
+use up_core::{TransportOrigin, TxReservation, UNativeWire, USerializedWire, USerializedWireInPlace, UpNativeLayout, WireFormatId};
 use up_core::{UOwnedTransportCore, UTransportCore, UZeroCopyTransportCore};
+use up_core::{publish_with, receive_with, transform_with, LoanReader, LoanTransform, LoanWriter, PublishFailure, ReceiveOutcome, SliceWriter, SlotCursor, UZeroCopyTransformCore};
 
 #[no_mangle]
 pub fn audit_code(raw: i32) -> i32 {
@@ -268,11 +272,9 @@ pub fn audit_uri_str(text: &str, host: &str) -> u32 {
     address ^ name << 16
 }
 
-/// The default 2048-byte token and 128-byte traceparent capacities. Only borrowed operations are
-/// probed at this size: one such header is 2.5 KiB, and `from_ref` needs that twice, which is more
-/// than the 4096-byte budget. `Small` covers the operations that make a header.
-type Header = UAttributes;
-type Small = UAttributes<512, 128>;
+/// Explicit ECU profile for owned construction; Standard (2048 B token) only exercises borrowed operations.
+type Header = EcuAttributes;
+type LargeHeader = StandardAttributes;
 
 fn rules(strict: bool) -> TraceRules {
     if strict { TraceRules::NonEmptyExtension } else { TraceRules::KnownPrefix }
@@ -311,10 +313,10 @@ pub fn audit_validate(view: &UAttributesRef<'_>, strict: bool, has_payload: bool
     acc ^ u32::from(view.traceparent.is_some_and(|t| rules.accepts(t) == rules.accepts_optional(t))) << 5
 }
 
-#[no_mangle]
-pub fn audit_owned(view: &UAttributesRef<'_>, other: &UAttributesRef<'_>, has_payload: bool) -> u32 {
+#[inline(never)]
+fn owned_from(view: &UAttributesRef<'_>, other: &UAttributesRef<'_>, has_payload: bool) -> u32 {
     // Borrow the result in place: moving the header out of it would need its size again.
-    match &Small::from_ref(black_box(view)) {
+    match &Header::from_ref(black_box(view)) {
         Ok(owned) => audit_getters(owned, has_payload) ^ audit_same(owned, other),
         Err(_) => 1,
     }
@@ -338,13 +340,30 @@ fn audit_same<const T: usize, const P: usize>(owned: &UAttributes<T, P>, other: 
     u32::from(owned.as_attributes_ref() == *other)
 }
 
-#[no_mangle]
-pub fn audit_small(view: &UAttributesRef<'_>) -> u32 {
-    let Ok(ref owned) = UAttributes::<256, 128>::from_ref(view) else { return 1 };
-    let Ok(ref fresh) = UAttributes::<256, 128>::from_ref(view) else { return 2 };
+// Both conversions use the same code path and keep their distinct results for equality.
+#[inline(never)]
+fn small_header(view: &UAttributesRef<'_>) -> Result<NarrowAttributes, UAttributesError> {
+    NarrowAttributes::from_ref(view)
+}
+
+#[inline(never)]
+fn small_from(view: &UAttributesRef<'_>) -> u32 {
+    let Ok(ref owned) = small_header(view) else { return 1 };
+    let Ok(ref fresh) = small_header(view) else { return 2 };
     u32::from(owned.as_attributes_ref() == *view)
         ^ (u32::from(fresh.as_attributes_ref() == *view) << 1)
         ^ (u32::from(owned == fresh) << 2)
+        ^ (owned.ttl() << 3)
+}
+
+#[inline(never)]
+fn audit_in_place(view: &UAttributesRef<'_>, len: Option<usize>) -> u32 {
+    let mut attrs = NarrowAttributes::empty_raw();
+    let mut acc = u32::from(attrs.copy_from_raw_ref(black_box(view)).is_ok());
+    acc ^= attrs.ttl();
+    let mut frame = TracedFrame::empty_raw();
+    acc ^= frame.copy_from_raw_ref(black_box(view), black_box(len), WireFormatId(3)).map_or_else(code, |()| 1);
+    acc ^ frame.payload_len().unwrap_or(0)
 }
 #[no_mangle]
 pub fn audit_text(text: &[u8]) -> u32 {
@@ -429,20 +448,22 @@ fn audit_attributes(id: UUID, trace: &[u8], token: &[u8]) {
         encoding: Some(EncodingId(1)),
         ..UAttributesRef::empty()
     };
+    black_box(audit_builders(black_box(view.clone()), token, trace, black_box(9)));
     black_box(audit_validate(black_box(&view), black_box(true), black_box(true)));
-    black_box(audit_owned(black_box(&view), black_box(&view), black_box(true)));
+    black_box(owned_from(black_box(&view), black_box(&view), black_box(true)));
     black_box(audit_constructors(black_box(&id), &method, &reply, black_box(9)));
-    black_box(audit_small(black_box(&view)));
-    if let Some(header) = black_box(None::<&Header>) {
+    black_box(small_from(black_box(&view)));
+    black_box(audit_in_place(black_box(&view), black_box(Some(4))));
+    if let Some(header) = black_box(None::<&LargeHeader>) {
         black_box(audit_getters(header, black_box(true)) ^ audit_same(header, &view) ^ u32::from(header == black_box(header)));
     }
     let message = UMessage { attributes: Some(view), payload: Some(token) };
     black_box(audit_send(black_box(&message), black_box(14), black_box(3), black_box(true)));
 }
 
-/// Frames of the C8 probe: no token, a full traceparent.
-type Meta = FrameMeta<0, 55>;
-type Bus = Loopback<2, 32, 0, 55>;
+/// Frames of the transport probe: no token, a full traceparent.
+type Meta = TracedFrame;
+type Bus = TracedBus<2, 32>;
 
 fn code(status: UStatusCode) -> u32 {
     status.raw_code() as u32
@@ -494,7 +515,7 @@ pub fn audit_describe(header: &UAttributesRef<'_>, payload: Option<&[u8]>, len: 
 #[no_mangle]
 pub fn audit_frame(meta: &Meta, len: Option<usize>, out: &mut Option<Meta>) -> u32 {
     let same = u32::from(*meta == *black_box(meta));
-    let Ok(owner) = UAttributes::from_ref(black_box(&meta.attributes().as_attributes_ref())) else { return 9 };
+    let Ok(owner) = UAttributes::<0, 55>::from_ref(black_box(&meta.attributes().as_attributes_ref())) else { return 9 };
     if let Err(e) = Meta::check_attributes_len(&owner, black_box(len)) { return code(e); }
     let same = same ^ u32::from(meta.validate_for_send().is_ok()) << 1;
     match Meta::from_attributes(owner, black_box(len), WireFormatId(1)) {
@@ -541,6 +562,13 @@ fn commit_code(result: Result<(), CommitRefused>) -> u32 {
     }
 }
 
+fn settled_code(result: Result<(), SettledCommitError>) -> u32 {
+    match result {
+        Ok(()) => 0,
+        Err(err) => code(err.status()) ^ u32::from(matches!(err.exposure(), Exposure::Uncertain)) << 8,
+    }
+}
+
 fn copy_code(result: Result<RxCopy, UStatusCode>) -> u32 {
     match result {
         Ok(RxCopy::Frame { payload_len }) => payload_len.unwrap_or(77),
@@ -550,14 +578,26 @@ fn copy_code(result: Result<RxCopy, UStatusCode>) -> u32 {
     }
 }
 
-/// The zero-copy core and the helpers that use only its trait.
-#[no_mangle]
-pub fn audit_zero_copy(bus: &mut Bus, meta: &mut Meta, payload: &[u8], out: &mut [u8], setup: RouteSetup) -> u32 {
+// Route construction owns a temporary route entry. Release it before any
+// send can reserve a frame, including on the classic and owned paths.
+#[inline(never)]
+fn prepare_loan(bus: &mut Bus, meta: &Meta, setup: RouteSetup) -> Result<RouteHandle, UStatusCode> {
+    UZeroCopyTransportCore::prepare_loan_route(bus, meta, setup)
+}
+
+#[inline(never)]
+fn prepare_classic(bus: &mut Bus, meta: &Meta, setup: RouteSetup) -> Result<RouteHandle, UStatusCode> {
+    UTransportCore::prepare_classic_route(bus, meta, setup)
+}
+
+#[inline(never)]
+fn prepare_owned(bus: &mut Bus, meta: &Meta, setup: RouteSetup) -> Result<RouteHandle, UStatusCode> {
+    UOwnedTransportCore::prepare_owned_route(bus, meta, setup)
+}
+
+#[inline(never)]
+fn direct_loan(bus: &mut Bus, route: RouteHandle, meta: &Meta, payload: &[u8]) -> u32 {
     use UZeroCopyTransportCore as Core;
-    let route = match Core::prepare_loan_route(bus, meta, setup) {
-        Ok(route) => route,
-        Err(e) => return code(e),
-    };
     let mut acc = bus.admission(route).map_or_else(code, |path| u32::from(matches!(path, AdmissionPath::DirectTrustedSealed)));
     if let Ok(tx) = Core::reserve_loan(bus, route, meta) {
         acc ^= bus.slot_mut(&tx).map_or_else(code, |slot| slot.len() as u32);
@@ -570,15 +610,100 @@ pub fn audit_zero_copy(bus: &mut Bus, meta: &mut Meta, payload: &[u8], out: &mut
         acc ^= bus.lease_meta(&rx).map_or_else(code, |meta| meta.payload_len().unwrap_or(6));
         acc ^= bus.return_loan(rx).map_or_else(|e| code(e.status()), |()| 1);
     }
-    acc ^= commit_code(publish_copy(bus, route, meta, Some(payload)));
-    acc ^= match deliver_copy(bus, route, black_box(DrainMark(9)), meta, out) {
+    acc
+}
+
+#[inline(never)]
+fn receive_copy(bus: &mut Bus, route: RouteHandle, meta: &mut Meta, out: &mut [u8]) -> u32 {
+    match deliver_copy(bus, route, black_box(DrainMark(9)), meta, out) {
         Ok(copied) => copy_code(Ok(copied)),
         Err(DeliveryError::Poll(e)) => code(e),
         Err(DeliveryError::Return(e)) => code(e.status()),
         Err(DeliveryError::Retained(e, loan)) => {
             code(e) ^ bus.return_loan(loan).map_or_else(|e| code(e.status()), |()| 1)
         }
+    }
+}
+
+struct CursorWriter;
+impl LoanWriter for CursorWriter {
+    fn write(&mut self, slot: &mut [u8]) -> Result<u32, UStatusCode> {
+        let mut cursor = SlotCursor::new();
+        let _ = cursor.put_u8(slot, 0x11);
+        let _ = cursor.put_u16(Endian::Little, slot, 0x2233);
+        let _ = cursor.put_zeros(slot, 1);
+        let _ = black_box((cursor.written(), cursor.remaining(slot), cursor.is_overrun()));
+        cursor.finish()
+    }
+}
+
+struct ByteSum(u32);
+impl LoanReader<0, 55> for ByteSum {
+    fn read(&mut self, meta: &Meta, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
+        self.0 ^= meta.payload_len().unwrap_or(0);
+        if let Some(slice) = bytes {
+            self.0 ^= slice.first().copied().map_or(0, u32::from);
+        }
+        Ok(())
+    }
+}
+
+struct CopyXor;
+impl LoanTransform<0, 55> for CopyXor {
+    fn apply(&mut self, _meta: &Meta, input: Option<&[u8]>, out: &mut [u8]) -> Result<u32, UStatusCode> {
+        let Some(src) = input else { return Ok(0); };
+        let mut cursor = SlotCursor::new();
+        cursor.put_slice(out, src)?;
+        cursor.finish()
+    }
+}
+
+#[inline(never)]
+fn audit_loan_helpers(bus: &mut Bus, route: RouteHandle, meta: &Meta, payload: &[u8]) -> u32 {
+    use UZeroCopyTransportCore as Core;
+    let mut writer = SliceWriter(payload);
+    let mut acc = match publish_with(bus, route, meta, &mut writer) {
+        Ok(()) => 1,
+        Err(PublishFailure::Reserve(e)) => code(e),
+        Err(PublishFailure::Write { fault, abort_refused }) => {
+            code(fault.status()) ^ abort_refused.map_or(0, |d| code(d.status()))
+        }
+        Err(PublishFailure::Commit(d)) => code(d.status()),
     };
+    let mut cursor_writer = CursorWriter;
+    acc ^= match publish_with(bus, route, meta, &mut cursor_writer) {
+        Ok(()) => 2,
+        Err(err) => err.into_settled().map_or_else(|e| code(e.status()), |s| code(s.status())),
+    };
+    let mut reader = ByteSum(0);
+    let mark = Core::loan_drain_mark(bus);
+    acc ^= match receive_with(bus, route, mark, &mut reader) {
+        Ok(ReceiveOutcome::Frame) => reader.0,
+        Ok(ReceiveOutcome::Empty) => 3,
+        Ok(ReceiveOutcome::WorkLimit) => 4,
+        Ok(ReceiveOutcome::Failed(f)) => code(f.status()),
+        Err(err) => code(err.return_refused().status()),
+    };
+    if let Ok(RxPoll::Frame(rx)) = Core::try_receive_loan(bus, route, mark) {
+        if let Ok(tx) = Core::reserve_loan(bus, route, meta) {
+            let mut xform = CopyXor;
+            acc ^= match transform_with(bus, rx, tx, meta.payload_len().is_some(), &mut xform) {
+                Ok(n) => n,
+                Err(err) => err.cause().map_or(0, code),
+            };
+        } else {
+            acc ^= bus.return_loan(rx).map_or_else(|e| code(e.status()), |()| 5);
+        }
+    }
+    let mark2 = Core::loan_drain_mark(bus);
+    let _ = receive_with(bus, route, mark2, &mut reader);
+    acc ^ reader.0
+}
+
+#[inline(never)]
+fn finish_loan(bus: &mut Bus, route: RouteHandle, meta: &Meta) -> u32 {
+    use UZeroCopyTransportCore as Core;
+    let mut acc = 0;
     if let Ok(tx) = Core::reserve_loan(bus, route, meta) {
         acc ^= Core::abort_loan(bus, tx).map_or_else(|e| code(e.status()), |()| 1);
     }
@@ -587,12 +712,27 @@ pub fn audit_zero_copy(bus: &mut Bus, meta: &mut Meta, payload: &[u8], out: &mut
     acc ^ bus.free_slots() as u32
 }
 
+/// Keep reservation and delivery temporaries off the publish path.
+#[inline(never)]
+fn zero_copy_steps(bus: &mut Bus, meta: &mut Meta, payload: &[u8], out: &mut [u8], setup: RouteSetup) -> u32 {
+    let route = match prepare_loan(bus, meta, setup) {
+        Ok(route) => route,
+        Err(e) => return code(e),
+    };
+    let mut acc = direct_loan(bus, route, meta, payload);
+    acc ^= commit_code(publish_copy(bus, route, meta, Some(payload)));
+    acc ^= receive_copy(bus, route, meta, out);
+    acc ^= audit_loan_helpers(bus, route, meta, payload);
+    acc ^ finish_loan(bus, route, meta)
+}
+
 /// Classic sends and delivery using caller-provided metadata storage.
 #[no_mangle]
+#[inline(never)]
 pub fn audit_copy_cores(bus: &mut Bus, meta: &mut Meta, payload: &[u8], out: &mut [u8], setup: RouteSetup) -> u32 {
     use UTransportCore as Classic;
-    let Ok(route) = Classic::prepare_classic_route(bus, meta, setup) else { return 7 };
-    let mut acc = commit_code(Classic::send(bus, route, meta, Some(payload)));
+    let Ok(route) = prepare_classic(bus, meta, setup) else { return 7 };
+    let mut acc = settled_code(Classic::send(bus, route, meta, Some(payload)));
     let mark = Classic::classic_drain_mark(bus);
     acc ^= copy_code(Classic::try_receive_classic(bus, route, mark, meta, out));
     acc ^ bus.close_route(route).map_or_else(code, |()| 2)
@@ -604,7 +744,7 @@ pub fn audit_copy_cores(bus: &mut Bus, meta: &mut Meta, payload: &[u8], out: &mu
 pub fn audit_owned_core(bus: &mut Bus, meta: &mut Meta, payload: &[u8], out: &mut [u8], setup: RouteSetup) -> u32 {
     use UOwnedTransportCore as Owned;
     let mut acc = 0;
-    let Ok(route) = Owned::prepare_owned_route(bus, meta, setup) else { return 8 };
+    let Ok(route) = prepare_owned(bus, meta, setup) else { return 8 };
     acc ^= audit_handoff(bus, route, meta, payload);
     let mark = Owned::owned_drain_mark(bus);
     acc ^= copy_code(Owned::try_receive_owned(bus, route, mark, meta, out));
@@ -645,6 +785,12 @@ impl USerializedWire for Word {
         self.inspect(bytes)
     }
 }
+impl USerializedWireInPlace for Word {
+    fn decode_into(&self, bytes: &[u8], out: &mut u8) -> Result<(), UStatusCode> {
+        *out = self.inspect(bytes)?;
+        Ok(())
+    }
+}
 impl UNativeWire for Word {
     type Native = u8;
     fn layout_id(&self) -> u32 {
@@ -672,6 +818,16 @@ impl UpNativeLayout for Word {
     const INITIALIZED: usize = 9;
 }
 
+struct FullWord;
+impl UpNativeLayout for FullWord {
+    const LAYOUT_ID: u32 = 4;
+    const SIZE: usize = 12;
+    const ALIGN: usize = 4;
+    const LITTLE_ENDIAN: bool = true;
+    const GENERATION: u32 = 1;
+    const INITIALIZED: usize = 12;
+}
+
 #[no_mangle]
 pub fn audit_wire(bytes: &[u8], out: &mut [u8], len: usize, align: usize) -> u32 {
     let mut acc = u32::from(layout_admits::<Word>(black_box(len), black_box(align)));
@@ -683,6 +839,8 @@ pub fn audit_wire(bytes: &[u8], out: &mut [u8], len: usize, align: usize) -> u32
     };
     acc ^= encode_checked(&Word, black_box(&5), out).map_or_else(code, |n| n as u32);
     acc ^= write_checked(&Word, black_box(&6), out).map_or_else(code, |n| n as u32) << 1;
+    let mut decoded = 0u8;
+    acc ^= Word.decode_into(black_box(bytes), &mut decoded).map_or_else(code, |()| u32::from(decoded)) << 2;
     acc ^ inspect_checked(&Word, black_box(4), bytes).map_or_else(code, u32::from)
 }
 
@@ -710,31 +868,173 @@ fn audit_transports(header: &UAttributesRef<'_>, payload: &[u8]) {
     black_box(audit_new_bus(black_box(1)));
 }
 
+// Let the constructor's temporaries go out of scope before the transport calls.
 #[inline(never)]
-fn exercise_bus(header: &UAttributesRef<'_>, payload: &[u8]) {
-    let mut input = None;
-    make_frame(header, payload.len(), &mut input);
-    let Some(meta) = &mut input else {return};
-    let mut bus = Bus::new(black_box(TransportOrigin(9)));
-    let mut out = [0; 32];
-    if let Ok(setup) = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 8, 32) {
-        black_box(audit_zero_copy(&mut bus, meta, payload, &mut out, black_box(setup)));
-        black_box((bus.free_slots(), bus.loan_drain_mark()));
-        black_box(audit_copy_cores(&mut bus, meta, payload, &mut out, black_box(setup)));
-        black_box(audit_owned_core(&mut bus, meta, payload, &mut out, black_box(setup)));
-        let _ = black_box((bus.free_slots(), UTransportCore::classic_drain_mark(&bus), out));
+fn make_bus(origin: TransportOrigin) -> Bus {
+    Bus::new(origin)
+}
+
+fn route_header(id: UUID) -> UAttributesRef<'static> {
+    static TOPIC: UUri = UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10AB, 1), 1, 0x8001);
+    UAttributesRef {
+        id: Some(id),
+        kind: Some(UMessageType::Publish),
+        source: Some(black_box(&TOPIC)),
+        traceparent: Some(black_box(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")),
+        encoding: Some(EncodingId(1)),
+        ..UAttributesRef::empty()
     }
 }
 
-/// `Loopback::new` at a small size. The value is returned through the caller's
-/// frame, so the stack it needs is about twice its size.
+// Discard the borrowed header before the bus starts using its owned frame.
+#[inline(never)]
+fn route_frame(id: UUID, len: usize, out: &mut Option<Meta>) {
+    make_frame(black_box(&route_header(id)), len, out);
+}
+
+#[inline(never)]
+fn exercise_bus(high: u64, low: u64, payload: &[u8]) -> u32 {
+    let mut input = None;
+    route_frame(UUID::from_words(high, low), payload.len(), &mut input);
+    let Some(meta) = &mut input else { return 9 };
+    let mut bus = make_bus(black_box(TransportOrigin(9)));
+    let mut out = [0; 32];
+    let Ok(setup) = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 8, 32)
+        else { return 10 };
+    let mut acc = black_box(zero_copy_steps(&mut bus, meta, payload, &mut out, black_box(setup)));
+    acc ^= black_box(bus.free_slots() as u32) ^ black_box(bus.loan_drain_mark().0 as u32);
+    acc = acc.rotate_left(5) ^ black_box(audit_copy_cores(&mut bus, meta, payload, &mut out, black_box(setup)));
+    acc = acc.rotate_left(5) ^ black_box(audit_owned_core(&mut bus, meta, payload, &mut out, black_box(setup)));
+    acc ^= bus.free_slots() as u32 ^ UTransportCore::classic_drain_mark(&bus).0 as u32;
+    acc ^ u32::from(black_box(&out)[0]) ^ meta.attributes().id().map_or(0, |id| id.lsb() as u32)
+}
+
+/// `Loopback::new` at a small compact profile.
 #[no_mangle]
+#[inline(never)]
 pub fn audit_new_bus(origin: u32) -> usize {
-    black_box(Loopback::<1, 8, 0, 0>::new(TransportOrigin(origin))).free_slots()
+    black_box(CompactBus::<1, 8>::new(TransportOrigin(origin))).free_slots()
+}
+
+/// Entry points taking an opaque u32 seed keep distinct stack paths in the linked image.
+#[no_mangle]
+#[inline(never)]
+pub fn audit_owned(seed: u32) -> u32 {
+    let view = UAttributesRef::empty().with_ttl(seed).with_token(black_box(b"bearer"));
+    owned_from(black_box(&view), black_box(&view), black_box(false))
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_small(seed: u32) -> u32 {
+    let view = UAttributesRef::empty().with_ttl(seed).with_token(black_box(b"short"));
+    small_from(black_box(&view))
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_zero_copy(seed: u32) -> u32 {
+    let low = 0x8000_0000_0000_0000 | u64::from(seed);
+    exercise_bus(black_box(0x0189_c7a6_8a3c_7123), low, black_box(b"dma!"))
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_builders<'a>(view: UAttributesRef<'a>, token: &'a [u8], trace: &'a [u8], raw: u32) -> u32 {
+    let built = view
+        .with_priority(black_box(UPriority::CS4))
+        .with_ttl(black_box(raw))
+        .with_encoding(black_box(EncodingId(raw as u16)))
+        .with_traceparent(black_box(trace))
+        .with_token(black_box(token))
+        .with_permission_level(black_box(raw))
+        .with_commstatus(black_box(UStatusCode::from_raw(raw as i32)));
+    audit_validate(black_box(&built), black_box(true), black_box(false))
+}
+
+fn dimensions<const S: usize, const M: usize, const T: usize, const P: usize>(
+    _: Option<&Loopback<S, M, T, P>>,
+) -> CapacityProfile {
+    CapacityProfile {
+        token: T as u32, trace: P as u32, slots: S as u32, slot_bytes: M as u32,
+        listeners: 0, waiters: 0, stack_bytes: 4096,
+    }
+}
+
+#[inline(never)]
+fn platform_ops(seed: u32) -> u64 {
+    use up_core::platform as pal;
+    let target = black_box(pal::TargetProfile::HOST);
+    let width = target.width;
+    let order = pal::Endian::from_little_endian(black_box(target.endian.is_little()));
+    let mut acc = width.address_max() ^ width.object_max() ^ width.alignment_max() ^ u64::from(width.bits());
+    let at = pal::u32_to_usize(black_box(seed));
+    let n = black_box(pal::usize_to_u64(at));
+    acc ^= u64::from(pal::extent_fits(width, n, black_box(16)));
+    acc ^= u64::from(pal::usize_to_u32(black_box(at)).unwrap_or(0));
+    acc ^= pal::u64_to_usize(n).unwrap_or(0) as u64;
+    let mut buf = [0u8; 16];
+    acc ^= u64::from(pal::write_u16(order, black_box(&mut buf), at, seed as u16));
+    acc ^= u64::from(pal::read_u16(order, black_box(&buf), at).unwrap_or(0));
+    acc ^= u64::from(pal::write_u32(order, black_box(&mut buf), at, seed));
+    acc ^= u64::from(pal::read_u32(order, black_box(&buf), at).unwrap_or(0));
+    acc ^= u64::from(pal::write_u48(order, black_box(&mut buf), at, n));
+    acc ^= pal::read_u48(order, black_box(&buf), at).unwrap_or(0);
+    acc ^= u64::from(pal::write_u64(order, black_box(&mut buf), at, n));
+    acc ^= pal::read_u64(order, black_box(&buf), at).unwrap_or(0);
+    if let Some(a) = pal::PowerOfTwoAlign::new(black_box(seed)) {
+        acc ^= u64::from(a.bytes()) ^ u64::from(a.sum_is_aligned_u64(n, black_box(3)));
+        acc ^= a.round_up_u64(n).unwrap_or(0) ^ a.round_up_usize(at).unwrap_or(0) as u64;
+        if let Ok(d) = pal::NativeAbiDescriptor::try_from_layout::<FullWord>(target, black_box(Some(n))) {
+            let local = black_box(d);
+            acc ^= u64::from(local.check_admits_on(target, n, a, black_box(a)).is_ok());
+            acc ^= u64::from(local.admits_on(target, n, a, black_box(a)));
+            acc ^= u64::from(local.agrees(black_box(&d)));
+        }
+        acc ^= u64::from(pal::NativeAbiDescriptor::from_layout::<FullWord>(target, black_box(Some(n))).is_some());
+    }
+    acc
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_platform(seed: u32) -> u32 {
+    let target = black_box(up_core::platform::TargetProfile::HOST);
+    let profile = dimensions(None::<&EcuBus<2, 32>>);
+    let mut bad = profile;
+    bad.stack_bytes = 0;
+    let fit = match black_box(profile).check_fits_on(target) {
+        Ok(()) => 1u32,
+        Err(err) => u32::from(err as u8) + 2,
+    } ^ match black_box(bad).check_fits_on(target) {
+        Ok(()) => 0u32,
+        Err(err) => u32::from(err as u8) + 1,
+    } ^ u32::from(black_box(profile).fits_on(target));
+    let observed = platform_ops(seed);
+    observed as u32 ^ (observed >> 32) as u32 ^ fit
 }
 
 /// Entry driven by the harness runtime; black_box keeps every probe live.
 pub fn uvh_audit_entry() {
+    black_box(audit_owned(black_box(1)));
+    black_box(audit_small(black_box(1)));
+    black_box(audit_zero_copy(black_box(1)));
+    black_box(audit_platform(black_box(1)));
+    audit_primitives();
+    audit_attributes(
+        UUID::from_words(black_box(0x0189_c7a6_8a3c_7123), black_box(0xb456_789a_bcde_f012)),
+        black_box(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        black_box(b"bearer"),
+    );
+    audit_routes();
+    let low = black_box(0xb456_789a_bcde_f012);
+    black_box(exercise_bus(black_box(0x0189_c7a6_8a3c_7123), low, black_box(b"dma!")));
+    black_box(exercise_bus(black_box(0x16000), low, black_box(b"dma!")));
+}
+
+// Keep scratch buffers for scalar probes out of the transport call paths.
+#[inline(never)]
+fn audit_primitives() {
     let mut out = [0u8; 16];
     let d: &[&[u8]] = &[b"a", b"", b"end"];
     let changed: &[&[u8]] = &[b"a", b"", b"enX"];
@@ -756,23 +1056,13 @@ pub fn uvh_audit_entry() {
     black_box(audit_authority(black_box(b"[2001:db8::7]"), black_box(0xAA), black_box(1), black_box(2), black_box(0x8001)));
     black_box(audit_kinds(black_box(5), black_box(0xF000)));
     black_box(audit_text(black_box(b"bearer")));
-    audit_attributes(
-        UUID::from_words(black_box(words[0]), black_box(words[1])),
-        black_box(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        black_box(b"bearer"),
-    );
-    static TOPIC: UUri = UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10AB, 1), 1, 0x8001);
-    let mut header = UAttributesRef {
-        id: Some(UUID::from_words(black_box(words[0]), black_box(words[1]))),
-        kind: Some(UMessageType::Publish),
-        source: Some(black_box(&TOPIC)),
-        traceparent: Some(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        encoding: Some(EncodingId(1)),
-        ..UAttributesRef::empty()
-    };
+}
+
+#[inline(never)]
+fn audit_routes() {
+    let low = black_box(0xb456_789a_bcde_f012);
+    let mut header = route_header(UUID::from_words(black_box(0x0189_c7a6_8a3c_7123), low));
     audit_transports(black_box(&header), black_box(b"dma!"));
-    exercise_bus(black_box(&header), black_box(b"dma!"));
-    header.id = Some(UUID::from_words(black_box(0x16000), black_box(words[1])));
+    header.id = Some(UUID::from_words(black_box(0x16000), low));
     audit_transports(black_box(&header), black_box(b"dma!"));
-    exercise_bus(black_box(&header), black_box(b"dma!"));
 }

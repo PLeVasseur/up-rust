@@ -207,7 +207,7 @@ theorem publish_spec (i : uuid.UUID) (source : attributes.endpoint.TopicAddress)
     simp only [verdict, shapeCheck, publishRef, emptyRef, absView, sourceRole, sinkCheck,
       addressCheck_holds hs, publishSinkCheck, fieldsCheck, noReplyCheck, noAuthCheck, h0, require,
       next, idCheck, encodingCheck, Option.map_none, Option.map_some, Option.isNone_none,
-      Option.all_none, ↓reduceIte]
+      ↓reduceIte]
     split_ifs <;> rfl
   rw [e]
   refine ⟨_, rfl, ?_, ?_⟩
@@ -242,7 +242,7 @@ theorem notification_spec (i : uuid.UUID) (source : attributes.endpoint.TopicAdd
     simp only [verdict, shapeCheck, notificationRef, emptyRef, absView, sourceRole, sinkCheck,
       addressCheck_holds hs, addressCheck_holds hk, fieldsCheck, noReplyCheck, noAuthCheck, h0,
       require, next, idCheck, encodingCheck, Option.map_none, Option.map_some,
-      Option.isNone_none, Option.all_none, ↓reduceIte]
+      Option.isNone_none, ↓reduceIte]
     split_ifs <;> rfl
   rw [e]
   refine ⟨_, rfl, ?_, ?_⟩
@@ -289,7 +289,7 @@ theorem request_spec (i : uuid.UUID) (source : attributes.endpoint.ReplyAddress)
     simp only [verdict, shapeCheck, requestRef, emptyRef, absView, sourceRole, sinkCheck,
       addressCheck_holds hs, addressCheck_holds hk, fieldsCheck, noReplyCheck, h0, h1, h2,
       require, next, idCheck, encodingCheck, Option.map_none, Option.map_some,
-      Option.isNone_none, Option.all_none, ↓reduceIte]
+      Option.isNone_none, ↓reduceIte]
     by_cases hz : ttl.val = 0
     · simp [hz]
     · have : ttl.val > 0 := by omega
@@ -341,7 +341,7 @@ theorem response_verdict (i : uuid.UUID) (q : attributes.header.UAttributesRef)
       .Ok () := hp
   simp only [verdict, shapeCheck, responseRef, emptyRef, absView, sourceRole, sinkCheck,
     fieldsCheck, noAuthCheck, hp', hs', ht', hid', next, encodingCheck,
-    Option.map_none, Option.map_some, Option.isNone_none, Option.all_none]
+    Option.map_none, Option.map_some, Option.isNone_none]
   simp only [require, ↓reduceIte, idCheck]
   split_ifs <;> rfl
 

@@ -22,17 +22,15 @@
 //! let mut header = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?;
 //! header.encoding = Some(EncodingId(1));
 //!
-//! let frame = FrameMeta::<64>::for_len(&header, Some(1500), WireFormatId(2))?;
+//! let frame = FrameMeta::<64, 128>::for_len(&header, Some(1500), WireFormatId(2))?;
 //! assert_eq!(frame.payload_len(), Some(1500));
 //! // A payload needs an encoding, and an encoding needs a payload.
-//! assert!(FrameMeta::<64>::for_len(&header, None, WireFormatId(2)).is_err());
+//! assert!(FrameMeta::<64, 128>::for_len(&header, None, WireFormatId(2)).is_err());
 //! # Ok(())
 //! # }
 //! ```
 
-use crate::attributes::{
-    UAttributes, UAttributesRef, DEFAULT_TOKEN_CAPACITY, DEFAULT_TRACEPARENT_CAPACITY,
-};
+use crate::attributes::{UAttributes, UAttributesRef};
 use crate::status::{UCode, UStatusCode};
 
 /// Largest payload length that a frame can describe.
@@ -63,26 +61,23 @@ impl Eq for WireFormatId {}
 /// payload and `Some(0)` a present empty one, and the header has an encoding
 /// exactly when there is a payload.
 ///
-/// It owns potentially sensitive token bytes inline (about 2.5 KiB total by
-/// default). Borrow the frame or move it into the next custody boundary.
+/// It owns potentially sensitive token bytes inline with explicit capacity
+/// bounds (or via [`crate::profiles`]). Borrow the frame or move it into the
+/// next custody boundary.
 ///
 /// ```compile_fail,E0277
 /// fn duplicable<T: Clone>() {}
-/// duplicable::<up_core::FrameMeta>();
+/// duplicable::<up_core::EcuFrame>();
 /// ```
 ///
-///
 /// ```compile_fail,E0382
-/// fn duplicate(frame: up_core::FrameMeta) -> [up_core::FrameMeta; 2] {
+/// fn duplicate(frame: up_core::EcuFrame) -> [up_core::EcuFrame; 2] {
 ///     [frame, frame]
 /// }
 /// ```
 #[must_use]
 #[cfg_attr(not(charon), derive(Debug))]
-pub struct FrameMeta<
-    const TOKEN_CAP: usize = DEFAULT_TOKEN_CAPACITY,
-    const TRACE_CAP: usize = DEFAULT_TRACEPARENT_CAPACITY,
-> {
+pub struct FrameMeta<const TOKEN_CAP: usize, const TRACE_CAP: usize> {
     attributes: UAttributes<TOKEN_CAP, TRACE_CAP>,
     payload_len: Option<u32>,
     format: WireFormatId,
@@ -111,6 +106,46 @@ fn checked_len(payload_len: Option<usize>, encoded: bool) -> Result<Option<u32>,
 }
 
 impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> FrameMeta<TOKEN_CAP, TRACE_CAP> {
+    /// An empty raw frame destination with an empty header, absent payload, and format `0`.
+    ///
+    /// Initialize storage once, then populate it in place with
+    /// [`Self::copy_from_raw_ref`].
+    #[must_use = "an empty frame destination"]
+    pub const fn empty_raw() -> Self {
+        Self {
+            attributes: UAttributes::empty_raw(),
+            payload_len: None,
+            format: WireFormatId(0),
+        }
+    }
+
+    /// Overwrite this frame in place from a borrowed header, payload length and
+    /// wire format after checking body shape and text capacities.
+    ///
+    /// # Errors
+    ///
+    /// The same check order as [`Self::for_len`]. On refusal `self` is unchanged.
+    #[must_use = "handle a frame that cannot be described"]
+    pub fn copy_from_raw_ref(
+        &mut self,
+        header: &UAttributesRef<'_>,
+        payload_len: Option<usize>,
+        format: WireFormatId,
+    ) -> Result<(), UStatusCode> {
+        let checked = match checked_len(payload_len, header.encoding.is_some()) {
+            Ok(len) => len,
+            Err(refusal) => return Err(refusal),
+        };
+        match self.attributes.copy_from_raw_ref(header) {
+            Ok(()) => {
+                self.payload_len = checked;
+                self.format = format;
+                Ok(())
+            }
+            Err(_) => Err(UStatusCode::from_code(UCode::ResourceExhausted)),
+        }
+    }
+
     /// Describe a frame whose payload is not written yet. `None` is an absent
     /// payload and `Some(0)` a present empty one.
     ///
@@ -163,21 +198,20 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> FrameMeta<TOKEN_CAP, TRACE_
         }
     }
 
-    /// Initialize the final slot directly from an equally bounded frame.
+    /// Initialize the final slot field-wise from an equally bounded frame.
     /// No conversion or fallible revalidation intervenes after admission.
-    #[inline(always)]
     pub(crate) fn write_slot(&self, slot: &mut Option<Self>) {
-        *slot = Some(Self {
-            attributes: self.attributes.snapshot(),
-            payload_len: self.payload_len,
-            format: self.format,
-        });
+        if slot.is_none() {
+            *slot = Some(Self::empty_raw());
+        }
+        if let Some(dst) = slot {
+            self.write_to(dst);
+        }
     }
 
     /// Copy to caller storage only after the payload has been accepted.
-    #[inline(always)]
     pub(crate) fn write_to(&self, out: &mut Self) {
-        out.attributes = self.attributes.snapshot();
+        self.attributes.snapshot_into(&mut out.attributes);
         out.payload_len = self.payload_len;
         out.format = self.format;
     }
@@ -599,18 +633,21 @@ mod cold {
     use core::hash::{Hash, Hasher};
 
     impl Hash for WireFormatId {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             self.0.hash(state);
         }
     }
 
     impl Hash for TransportOrigin {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             self.0.hash(state);
         }
     }
 
     impl Hash for RouteHandle {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             self.origin.hash(state);
             self.index.hash(state);

@@ -23,7 +23,7 @@ open UpCoreUri.Witness (bsHost bsV6)
 
 /-- `vcu` in a buffer of four bytes. -/
 def text4 : attributes.text.BoundedText 4#usize :=
-  ⟨3#usize, Array.make 4#usize [118#u8, 99#u8, 117#u8, 0#u8]⟩
+  ⟨3#u32, Array.make 4#usize [118#u8, 99#u8, 117#u8, 0#u8]⟩
 def token4 : attributes.text.TokenBuf 4#usize := ⟨text4⟩
 def trace4 : attributes.trace.TraceParent 4#usize := ⟨text4⟩
 /-- A Request with a token and an encoding. -/
@@ -212,7 +212,7 @@ theorem trace_capacity_spec_w : type_of% (trace_capacity_spec trace4) :=
 
 /-- A later version with exactly a bare extension separator. -/
 def bareTrace : attributes.trace.TraceParent 56#usize :=
-  ⟨⟨56#usize, Array.make 56#usize
+  ⟨⟨56#u32, Array.make 56#usize
     ([98#u8, 55#u8, 45#u8] ++ List.replicate 31 48#u8 ++ [50#u8, 45#u8, 54#u8] ++
       List.replicate 15 48#u8 ++ [45#u8, 55#u8, 102#u8, 45#u8])⟩⟩
 

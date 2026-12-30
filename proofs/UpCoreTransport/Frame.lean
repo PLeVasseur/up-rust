@@ -287,37 +287,75 @@ theorem owned_fits {N M : Usize} (a : attributes.owned.UAttributes N M) :
   · intro s hs
     change a.token.map tokenBytes = some s at hs
     obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp hs
-    exact active_fits t.text
+    exact stored_fits t.text
   · intro s hs
     change a.traceparent.map traceBytes = some s at hs
     obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp hs
-    exact active_fits t.text
+    exact stored_fits t.text
 
-/-- An explicit boundary copy has the same bounded storage and active length. -/
-theorem token_snapshot_spec {N : Usize} (t : attributes.text.TokenBuf N) :
-    attributes.text.TokenBuf.impl.snapshot t = ok t := by
-  obtain ⟨r, hr, rfl⟩ := bounded_clone_spec t.text
-  simp [attributes.text.TokenBuf.impl.snapshot,hr]
+/-- Canonical zero-padded copy of a frame header. -/
+def canonFrame {N M : Usize} (m : FrameMeta N M) : FrameMeta N M :=
+  { m with attributes := canonAttrs m.attributes }
 
-theorem header_snapshot_spec {N M : Usize} (a : attributes.owned.UAttributes N M) :
-    attributes.owned.UAttributes.impl.snapshot a = ok a := by
-  have ht : ∀ t : attributes.trace.TraceParent M,
-      attributes.trace.TraceParent.Insts.CoreCloneClone.clone t = ok t := by
-    intro t
-    obtain ⟨r, hr, rfl⟩ := trace_clone_spec t
-    exact hr
-  rcases a with ⟨kind,id,src,sink,prio,ttl,permission,token,request,status,trace,encoding⟩
-  cases token <;> cases trace <;>
-    simp [attributes.owned.UAttributes.impl.snapshot, source_eq, sink_eq,
-      copy_uuri_eq, token_snapshot_spec, ht]
+theorem SameFrame_canonFrame {N M : Usize} (m : FrameMeta N M) :
+    SameFrame (canonFrame m) m :=
+  ⟨ownedView_canonAttrs m.attributes, rfl, rfl⟩
 
-theorem write_slot_spec {N M : Usize} (m : FrameMeta N M) (old : Option (FrameMeta N M)) :
-    frame.FrameMeta.impl.write_slot m old = ok (some m) := by
-  simp [frame.FrameMeta.impl.write_slot, header_snapshot_spec]
+theorem frame_empty_raw_spec (N M : Usize) :
+    ∃ m, frame.FrameMeta.impl.empty_raw N M = ok m ∧
+      ownedView m.attributes =
+        ⟨none, none, none, none, 0#i32, 0#u32, none, none, none, none, none, none⟩ ∧
+      m.payload_len = none ∧ m.format = 0#u16 := by
+  obtain ⟨a, ha, hv, -⟩ := empty_raw_spec N M
+  exact ⟨⟨a, none, 0#u16⟩, by simp [frame.FrameMeta.impl.empty_raw, ha], hv, rfl, rfl⟩
+
+theorem frame_copy_from_raw_ref_spec {N M : Usize} (self : FrameMeta N M)
+    (h : attributes.header.UAttributesRef) (len : Option Usize) (fmt : WireFormatId) :
+    ∃ r out lr, frame.FrameMeta.impl.copy_from_raw_ref self h len fmt = ok (r, out) ∧
+      LenOut (absView h).encoding len lr ∧
+      match lr with
+      | .Err e => r = .Err e ∧ out = self
+      | .Ok l =>
+          (TokenFits N h ∧ TraceFits M h →
+            r = .Ok () ∧ ownedView out.attributes = h ∧ out.payload_len = l ∧ out.format = fmt) ∧
+          (¬ (TokenFits N h ∧ TraceFits M h) →
+            r = .Err (codeOf .ResourceExhausted) ∧ out = self) := by
+  unfold frame.FrameMeta.impl.copy_from_raw_ref
+  obtain ⟨lr, hl, ho⟩ := checked_len_spec len (h.encoding.map absU16)
+  rw [Option.isSome_map] at hl
+  simp only [is_some_eq, hl, bind_ok]
+  rw [view_encoding]
+  cases lr with
+  | Err e => exact ⟨_, self, .Err e, rfl, ho, rfl, rfl⟩
+  | Ok l =>
+    obtain ⟨r1, u, hcopy, hok, htok, htr⟩ := copy_from_raw_ref_spec self.attributes h
+    simp only [hcopy, bind_ok]
+    by_cases ht : TokenFits N h
+    · by_cases hc : TraceFits M h
+      · obtain ⟨rfl, _, huv, -⟩ := hok ht hc
+        exact ⟨.Ok (), ⟨u, l, fmt⟩, .Ok l, rfl, ho,
+          fun _ => ⟨rfl, huv, rfl, rfl⟩, fun hn => absurd ⟨ht, hc⟩ hn⟩
+      · obtain ⟨rfl, rfl⟩ := htr ht hc
+        exact ⟨.Err (codeOf .ResourceExhausted), self, .Ok l, by simp [from_code_eq], ho,
+          fun hh => absurd hh.2 hc, fun _ => ⟨rfl, rfl⟩⟩
+    · obtain ⟨rfl, rfl⟩ := htok ht
+      exact ⟨.Err (codeOf .ResourceExhausted), self, .Ok l, by simp [from_code_eq], ho,
+        fun hh => absurd hh.1 ht, fun _ => ⟨rfl, rfl⟩⟩
 
 theorem write_to_spec {N M : Usize} (m out : FrameMeta N M) :
-    frame.FrameMeta.impl.write_to m out = ok m := by
-  simp [frame.FrameMeta.impl.write_to, header_snapshot_spec]
+    frame.FrameMeta.impl.write_to m out = ok (canonFrame m) := by
+  simp [frame.FrameMeta.impl.write_to, (snapshot_into_spec m.attributes out.attributes).1,
+    canonFrame]
+
+theorem write_slot_spec {N M : Usize} (m : FrameMeta N M) (old : Option (FrameMeta N M)) :
+    frame.FrameMeta.impl.write_slot m old = ok (some (canonFrame m)) := by
+  unfold frame.FrameMeta.impl.write_slot
+  cases old with
+  | none =>
+    obtain ⟨e, he, -⟩ := frame_empty_raw_spec N M
+    simp [core.option.Option.is_none, he, write_to_spec]
+  | some dst =>
+    simp [core.option.Option.is_none, write_to_spec]
 
 theorem wire_format_clone_spec (f : WireFormatId) :
     frame.WireFormatId.Insts.CoreCloneClone.clone f = ok f := rfl

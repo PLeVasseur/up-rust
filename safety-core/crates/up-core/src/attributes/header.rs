@@ -2,7 +2,7 @@
 //! Borrowed headers and messages.
 
 use super::text::bytes_equal;
-use super::{EncodingId, UMessageType};
+use super::{EncodingId, UMessageType, UPriority};
 use crate::status::UStatusCode;
 use crate::uri::UUri;
 use crate::uuid::UUID;
@@ -198,3 +198,54 @@ impl PartialEq for UMessage<'_> {
 }
 
 impl Eq for UMessage<'_> {}
+
+impl<'a> UAttributesRef<'a> {
+    /// Set the priority class (`UPriority::CS4.to_i32() == 5`; raw `0` is unset).
+    #[must_use = "use the updated header"]
+    pub const fn with_priority(mut self, priority: UPriority) -> Self {
+        self.priority = priority.to_i32();
+        self
+    }
+
+    /// Set the time to live in milliseconds (`0` denotes absent).
+    #[must_use = "use the updated header"]
+    pub const fn with_ttl(mut self, ttl: u32) -> Self {
+        self.ttl = ttl;
+        self
+    }
+
+    /// Set the payload encoding identifier.
+    #[must_use = "use the updated header"]
+    pub const fn with_encoding(mut self, encoding: EncodingId) -> Self {
+        self.encoding = Some(encoding);
+        self
+    }
+
+    /// Set the borrowed W3C traceparent bytes.
+    #[must_use = "use the updated header"]
+    pub const fn with_traceparent(mut self, traceparent: &'a [u8]) -> Self {
+        self.traceparent = Some(traceparent);
+        self
+    }
+
+    /// Set the borrowed request credential token bytes (redacted in `Debug`).
+    #[must_use = "use the updated header"]
+    pub const fn with_token(mut self, token: &'a [u8]) -> Self {
+        self.token = Some(token);
+        self
+    }
+
+    /// Set the permission level (`Some(0)` is distinct from `None`).
+    #[must_use = "use the updated header"]
+    pub const fn with_permission_level(mut self, level: u32) -> Self {
+        self.permission_level = Some(level);
+        self
+    }
+
+    /// Set the response communication status code (including unrecognized numbers).
+    #[must_use = "use the updated header"]
+    pub const fn with_commstatus(mut self, code: UStatusCode) -> Self {
+        self.commstatus = Some(code);
+        self
+    }
+}

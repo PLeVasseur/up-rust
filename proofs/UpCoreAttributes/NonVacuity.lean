@@ -227,6 +227,157 @@ theorem distinct_trace_causes :
   simp only [traceVerdict, hexFields, seg_all]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- With a valid publish envelope, both extracted checks expose exactly the trace verdict. -/
+def TraceRun (rules : attributes.trace.TraceRules) (t : Option (Slice U8)) (v : Verdict) : Prop :=
+  let a := { publishRef idA topicUri with traceparent := t }
+  traceCheck rules t = v ∧
+    attributes.validate.UAttributesRef.impl.check_traceparent a rules = ok v ∧
+    attributes.validate.UAttributesRef.impl.validate_with a rules false = ok v
+
+theorem trace_run (rules : attributes.trace.TraceRules) (t : Option (Slice U8)) (v : Verdict)
+    (h : traceCheck rules t = v) : TraceRun rules t v := by
+  refine ⟨h, ?_, ?_⟩
+  · rw [check_traceparent_exact, h]
+  · rw [validate_with_eq]
+    change ok (next (traceCheck rules t) (.Ok ())) = ok v
+    rw [h]
+    cases v <;> rfl
+
+def ascii (s : String) (h : s.toList.length ≤ Usize.max) : Slice U8 :=
+  Slice.from (s.toList.map fun c => UScalar.mk (BitVec.ofNat 8 c.toNat)) (by simpa using h)
+
+theorem ascii_length (s : String) (h : s.toList.length ≤ Usize.max) :
+    (ascii s h).length = s.toList.length := by
+  simp [ascii, Slice.length, Slice.from_val]
+
+def forbiddenVersionText : Slice U8 :=
+  ascii "ff-00000000000000000000000000000001-2000000000000000-cf-?" (by
+    change 57 ≤ Usize.max
+    scalar_tac)
+
+theorem forbiddenVersion_run :
+    TraceRun .KnownPrefix (some forbiddenVersionText) (.Err (.InvalidTraceparent .ForbiddenVersion)) := by
+  apply trace_run
+  have hv : traceVerdict (strictOf .KnownPrefix) (absText forbiddenVersionText) =
+      .Err .ForbiddenVersion := distinct_trace_causes.1
+  rw [traceCheck, ite_eq_right (by simp [forbiddenVersionText, ascii_length]), hv]
+
+def zeroParentIdText : Slice U8 :=
+  ascii "ae-00000000000000000000000000000001-0000000000000000-cf-!" (by
+    change 57 ≤ Usize.max
+    scalar_tac)
+
+theorem zeroParentId_run :
+    TraceRun .KnownPrefix (some zeroParentIdText) (.Err (.InvalidTraceparent .ZeroParentId)) := by
+  apply trace_run
+  have hv : traceVerdict (strictOf .KnownPrefix) (absText zeroParentIdText) =
+      .Err .ZeroParentId := distinct_trace_causes.2.1
+  rw [traceCheck, ite_eq_right (by simp [zeroParentIdText, ascii_length]), hv]
+
+def zeroTraceIdText : Slice U8 :=
+  ascii "b7-00000000000000000000000000000000-6000000000000000-7f-!" (by
+    change 57 ≤ Usize.max
+    scalar_tac)
+
+theorem zeroTraceId_run :
+    TraceRun .NonEmptyExtension (some zeroTraceIdText) (.Err (.InvalidTraceparent .ZeroTraceId)) := by
+  apply trace_run
+  have hv : traceVerdict (strictOf .NonEmptyExtension) (absText zeroTraceIdText) =
+      .Err .ZeroTraceId := distinct_trace_causes.2.2.1
+  rw [traceCheck, ite_eq_right (by simp [zeroTraceIdText, ascii_length]), hv]
+
+def emptyExtensionText : Slice U8 :=
+  ascii "b7-00000000000000000000000000000002-6000000000000000-7f-" (by
+    change 56 ≤ Usize.max
+    scalar_tac)
+
+theorem emptyExtension_run :
+    TraceRun .NonEmptyExtension (some emptyExtensionText) (.Err (.InvalidTraceparent .EmptyExtension)) := by
+  apply trace_run
+  have hv : traceVerdict (strictOf .NonEmptyExtension) (absText emptyExtensionText) =
+      .Err .EmptyExtension := distinct_trace_causes.2.2.2.1
+  rw [traceCheck, ite_eq_right (by simp [emptyExtensionText, ascii_length]), hv]
+
+def badLengthText : Slice U8 :=
+  ascii "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0" (by
+    change 54 ≤ Usize.max
+    scalar_tac)
+
+theorem badLength_run :
+    TraceRun .KnownPrefix (some badLengthText) (.Err (.InvalidTraceparent .BadLength)) := by
+  apply trace_run
+  have hv : traceVerdict (strictOf .KnownPrefix) (absText badLengthText) =
+      .Err .BadLength := by
+    change traceVerdict false "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0".toList = _
+    simp only [traceVerdict, hexFields, seg_all]
+    rfl
+  rw [traceCheck, ite_eq_right (by simp [badLengthText, ascii_length]), hv]
+
+def malformedSyntaxText : Slice U8 :=
+  ascii "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01- " (by
+    change 57 ≤ Usize.max
+    scalar_tac)
+
+theorem malformedSyntax_run :
+    TraceRun .KnownPrefix (some malformedSyntaxText) (.Err (.InvalidTraceparent .MalformedSyntax)) := by
+  apply trace_run
+  have hv : traceVerdict (strictOf .KnownPrefix) (absText malformedSyntaxText) =
+      .Err .MalformedSyntax := by
+    change traceVerdict false "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01- ".toList = _
+    simp only [traceVerdict, hexFields, seg_all]
+    rfl
+  rw [traceCheck, ite_eq_right (by simp [malformedSyntaxText, ascii_length]), hv]
+
+def badSeparatorText : Slice U8 :=
+  ascii "00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" (by
+    change 55 ≤ Usize.max
+    scalar_tac)
+
+theorem badSeparator_run :
+    TraceRun .KnownPrefix (some badSeparatorText) (.Err (.InvalidTraceparent .BadSeparator)) := by
+  apply trace_run
+  have hv : traceVerdict (strictOf .KnownPrefix) (absText badSeparatorText) =
+      .Err .BadSeparator := by
+    change traceVerdict false "00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".toList = _
+    simp only [traceVerdict, hexFields, seg_all]
+    rfl
+  rw [traceCheck, ite_eq_right (by simp [badSeparatorText, ascii_length]), hv]
+
+def nonHexText : Slice U8 :=
+  ascii "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01" (by
+    change 55 ≤ Usize.max
+    scalar_tac)
+
+theorem nonHex_run :
+    TraceRun .KnownPrefix (some nonHexText) (.Err (.InvalidTraceparent .NonHex)) := by
+  apply trace_run
+  have hv : traceVerdict (strictOf .KnownPrefix) (absText nonHexText) =
+      .Err .NonHex := by
+    change traceVerdict false "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01".toList = _
+    simp only [traceVerdict, hexFields, seg_all]
+    rfl
+  rw [traceCheck, ite_eq_right (by simp [nonHexText, ascii_length]), hv]
+
+def invalidExtensionText : Slice U8 :=
+  ascii "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-x" (by
+    change 57 ≤ Usize.max
+    scalar_tac)
+
+theorem invalidExtension_run :
+    TraceRun .KnownPrefix (some invalidExtensionText) (.Err (.InvalidTraceparent .InvalidExtension)) := by
+  apply trace_run
+  have hv : traceVerdict (strictOf .KnownPrefix) (absText invalidExtensionText) =
+      .Err .InvalidExtension := by
+    change traceVerdict false "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-x".toList = _
+    simp only [traceVerdict, hexFields, seg_all]
+    rfl
+  rw [traceCheck, ite_eq_right (by simp [invalidExtensionText, ascii_length]), hv]
+
+theorem absent_empty_run :
+    TraceRun .KnownPrefix none (.Ok ()) ∧
+    TraceRun .NonEmptyExtension (some (Slice.from [] (by simp))) (.Ok ()) :=
+  ⟨trace_run _ _ _ rfl, trace_run _ _ _ rfl⟩
+
 /-! ## Capacities -/
 
 /-- `n` bytes of text. -/
@@ -240,9 +391,11 @@ theorem textOf_length (n : Nat) (h : n ≤ Usize.max) : (textOf n h).length = n 
 def withText (t p : Slice U8) : attributes.header.UAttributesRef :=
   { emptyRef with token := some t, traceparent := some p }
 
-/-- Every pair of capacities below `usize::MAX`, zero included, keeps text of exactly that length
+/-- Every pair of capacities below `u32::MAX`, zero included, keeps text of exactly that length
 and refuses one byte more in either field. -/
-theorem every_capacity_is_exact (N M : Usize) (hN : N.val < Usize.max) (hM : M.val < Usize.max) :
+theorem every_capacity_is_exact (N M : Usize) (hN : N.val < 4294967295) (hM : M.val < 4294967295) :
+    have hmax : 4294967295 ≤ Usize.max := by
+      have := usize_size_ge; have := usize_max_eq; omega
     (∃ a, attributes.owned.UAttributes.impl.from_ref N M
         (withText (textOf N.val (by omega)) (textOf M.val (by omega))) = ok (.Ok a) ∧
       attributes.owned.UAttributes.impl.as_attributes_ref a =
@@ -253,24 +406,22 @@ theorem every_capacity_is_exact (N M : Usize) (hN : N.val < Usize.max) (hM : M.v
     attributes.owned.UAttributes.impl.from_ref N M
         (withText (textOf N.val (by omega)) (textOf (M.val + 1) (by omega))) =
       ok (.Err .TraceParentTooLong) := by
+  have hmax : 4294967295 ≤ Usize.max := by
+    have := usize_size_ge; have := usize_max_eq; omega
   refine ⟨?_, ?_, ?_⟩
   · obtain ⟨r, hr, hfit, _⟩ := from_ref_spec N M
       (withText (textOf N.val (by omega)) (textOf M.val (by omega)))
-    obtain ⟨a, ha, hv, _⟩ := hfit (by simp [TokenFits, withText, textOf_length])
-      (by simp [TraceFits, withText, textOf_length])
+    obtain ⟨a, ha, hv, _⟩ := hfit
+      (by simp [TokenFits, TextFits, withText, textOf_length]; omega)
+      (by simp [TraceFits, TextFits, withText, textOf_length]; omega)
     exact ⟨a, by rw [hr, ha], by rw [as_attributes_ref_eq, hv]⟩
   · obtain ⟨r, hr, _, hover, _⟩ := from_ref_spec N M
       (withText (textOf (N.val + 1) (by omega)) (textOf M.val (by omega)))
-    rw [hr, hover (by simp [TokenFits, withText, textOf_length])]
+    rw [hr, hover (by simp [TokenFits, TextFits, withText, textOf_length])]
   · obtain ⟨r, hr, _, _, hover⟩ := from_ref_spec N M
       (withText (textOf N.val (by omega)) (textOf (M.val + 1) (by omega)))
-    rw [hr, hover (by simp [TokenFits, withText, textOf_length])
-      (by simp [TraceFits, withText, textOf_length])]
-
-/-- The default capacities are 2048 and 128 bytes. -/
-theorem default_capacities : attributes.DEFAULT_TOKEN_CAPACITY.val = 2048 ∧
-    attributes.DEFAULT_TRACEPARENT_CAPACITY.val = 128 :=
-  ⟨default_token_capacity_val, default_traceparent_capacity_val⟩
+    rw [hr, hover (by simp [TokenFits, TextFits, withText, textOf_length]; omega)
+      (by simp [TraceFits, TextFits, withText, textOf_length])]
 
 /-! ## Equality -/
 

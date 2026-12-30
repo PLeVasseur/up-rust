@@ -17,8 +17,8 @@
 //!
 //! ```
 //! use up_core::{
-//!     deliver_copy, publish_copy, AdmissionPath, EncodingId, FrameMeta, Loopback, RouteDirection,
-//!     RouteSetup, RxCopy, TopicAddress, TransportOrigin, UAttributesRef, UUri,
+//!     deliver_copy, publish_copy, AdmissionPath, CompactBus, CompactFrame, EncodingId,
+//!     RouteDirection, RouteSetup, RxCopy, TopicAddress, TransportOrigin, UAttributesRef, UUri,
 //!     UZeroCopyTransportCore, WireFormatId, UUID,
 //! };
 //!
@@ -27,15 +27,15 @@
 //! let topic: UUri = "/10AB/1/1/8001".parse()?;
 //! let mut header = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?;
 //! header.encoding = Some(EncodingId(1));
-//! let frame = FrameMeta::<0>::for_len(&header, Some(5), WireFormatId(0))?;
+//! let frame = CompactFrame::for_len(&header, Some(5), WireFormatId(0))?;
 //!
-//! let mut bus = Loopback::<2, 64, 0>::new(TransportOrigin(1));
+//! let mut bus = CompactBus::<2, 64>::new(TransportOrigin(1));
 //! let (path, both) = (AdmissionPath::SnapshotUntrustedWriter, RouteDirection::Bidirectional);
 //! let setup = RouteSetup::new(path, both, 8, 64)?;
 //! let route = UZeroCopyTransportCore::prepare_loan_route(&mut bus, &frame, setup)?;
-//! publish_copy(&mut bus, route, &frame, Some(b"hello"))?;
+//! assert_eq!(publish_copy(&mut bus, route, &frame, Some(b"hello")), Ok(()));
 //!
-//! let (mut received, mut payload) = (FrameMeta::<0>::describe(&header, Some(b"hello"), WireFormatId(0))?, [0; 64]);
+//! let (mut received, mut payload) = (CompactFrame::describe(&header, Some(b"hello"), WireFormatId(0))?, [0; 64]);
 //! let mark = UZeroCopyTransportCore::loan_drain_mark(&bus);
 //! let copied = deliver_copy(&mut bus, route, mark, &mut received, &mut payload);
 //! assert_eq!(copied, Ok(RxCopy::Frame { payload_len: Some(5) }));
@@ -46,7 +46,6 @@
 //! # }
 //! ```
 
-use crate::attributes::{DEFAULT_TOKEN_CAPACITY, DEFAULT_TRACEPARENT_CAPACITY};
 use crate::frame::{AdmissionPath, DrainMark, FrameMeta, RouteHandle, RouteSetup};
 use crate::lease::{RxLease, TxReservation};
 use crate::status::{UCode, UStatusCode};
@@ -62,8 +61,63 @@ pub enum Exposure {
     Uncertain,
 }
 
+/// A settled send or commit refusal with no remaining reservation custody.
+///
+/// Retains both the nonzero [`UStatusCode`] and whether receivers may have
+/// seen the frame ([`Exposure`]). Implements [`core::error::Error`] without
+/// any lossy conversion into [`crate::UStatus`].
+#[must_use = "handle the settled commit refusal"]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub struct SettledCommitError {
+    status: UStatusCode,
+    exposure: Exposure,
+}
+
+impl SettledCommitError {
+    /// Reject success. Preserve every nonzero signed status and exposure.
+    #[must_use]
+    pub const fn new(code: UStatusCode, exposure: Exposure) -> Option<Self> {
+        if code.is_ok() {
+            None
+        } else {
+            Some(Self {
+                status: code,
+                exposure,
+            })
+        }
+    }
+
+    /// Build a settled pre-exposure refusal, failing closed to [`UCode::Internal`]
+    /// when `code` is [`UCode::Ok`].
+    #[must_use = "handle the settled pre-exposure refusal"]
+    pub const fn not_exposed(code: UStatusCode) -> Self {
+        match Self::new(code, Exposure::NotExposed) {
+            Some(error) => error,
+            None => Self {
+                status: UStatusCode::from_code(UCode::Internal),
+                exposure: Exposure::NotExposed,
+            },
+        }
+    }
+
+    /// The nonzero status reported by the transport.
+    pub const fn status(self) -> UStatusCode {
+        self.status
+    }
+
+    /// Whether a receiver may have seen the frame.
+    pub const fn exposure(self) -> Exposure {
+        self.exposure
+    }
+}
+
 /// Refusal of a publication or cancellation. Only a pre-transition refusal
 /// by a foreign issuer returns a reservation. Local commits are final.
+///
+/// Move-only live-custody carrier (`!Copy`, `!Clone`, `!Error`): convert via
+/// [`Self::into_settled`] once no reservation remains, or recover custody with
+/// [`Self::into_parts`] / [`Self::into_reservation`].
 #[must_use = "recover a foreign reservation at its issuer"]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct CommitRefused {
@@ -92,6 +146,28 @@ impl CommitRefused {
     #[must_use]
     pub fn into_reservation(self) -> Option<TxReservation> {
         self.reservation
+    }
+
+    /// Decompose into status, exposure, and any returned foreign reservation.
+    #[must_use = "recover any returned reservation"]
+    pub fn into_parts(self) -> (UStatusCode, Exposure, Option<TxReservation>) {
+        (self.status, self.exposure, self.reservation)
+    }
+
+    /// Convert into [`SettledCommitError`] only when no reservation remains.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)` intact when a foreign reservation is still held.
+    #[must_use = "recover any held reservation on Err"]
+    pub fn into_settled(self) -> Result<SettledCommitError, Self> {
+        match self.reservation {
+            None => Ok(SettledCommitError {
+                status: self.status,
+                exposure: self.exposure,
+            }),
+            Some(_) => Err(self),
+        }
     }
 
     /// Reject success. Preserve every nonzero signed status exactly.
@@ -191,6 +267,25 @@ impl ReturnRefused {
     pub fn into_loan(self) -> Option<RxLease> {
         self.loan
     }
+
+    /// Decompose into the refusal status and any returned foreign loan.
+    #[must_use = "recover any returned loan"]
+    pub fn into_parts(self) -> (UStatusCode, Option<RxLease>) {
+        (self.status, self.loan)
+    }
+
+    /// Return the nonzero status only when no loan remains.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)` intact when a foreign loan is still held.
+    #[must_use = "recover any held loan on Err"]
+    pub fn into_settled(self) -> Result<UStatusCode, Self> {
+        match self.loan {
+            None => Ok(self.status),
+            Some(_) => Err(self),
+        }
+    }
 }
 
 /// Why an owned handoff was refused.
@@ -244,6 +339,28 @@ impl HandoffRefused {
     #[must_use]
     pub fn into_reservation(self) -> Option<TxReservation> {
         self.reservation
+    }
+
+    /// Decompose into status, exposure, and any returned reservation.
+    #[must_use = "recover any returned reservation"]
+    pub fn into_parts(self) -> (UStatusCode, Exposure, Option<TxReservation>) {
+        (self.status, self.exposure, self.reservation)
+    }
+
+    /// Convert into [`SettledCommitError`] only when no reservation remains.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)` intact when a reservation is still held.
+    #[must_use = "recover any held reservation on Err"]
+    pub fn into_settled(self) -> Result<SettledCommitError, Self> {
+        match self.reservation {
+            None => Ok(SettledCommitError {
+                status: self.status,
+                exposure: self.exposure,
+            }),
+            Some(_) => Err(self),
+        }
     }
 
     /// Build a pre-exposure handoff refusal, preserving `reservation` and
@@ -324,11 +441,7 @@ pub struct ServiceReport {
 ///
 /// Implementers must check the payload description and [`FrameMeta::validate_for_send`]
 /// before any transport effect. Either failure is InvalidArgument and NotExposed.
-pub trait UTransportCore<
-    const TOKEN_CAP: usize = DEFAULT_TOKEN_CAPACITY,
-    const TRACE_CAP: usize = DEFAULT_TRACEPARENT_CAPACITY,
->
-{
+pub trait UTransportCore<const TOKEN_CAP: usize, const TRACE_CAP: usize> {
     /// Prepare a route for frames like `metadata`.
     ///
     /// # Errors
@@ -345,14 +458,13 @@ pub trait UTransportCore<
     ///
     /// # Errors
     ///
-    /// As [`UZeroCopyTransportCore::reserve_loan`] and
-    /// [`UZeroCopyTransportCore::commit_loan`].
+    /// [`SettledCommitError`] carrying the nonzero status and [`Exposure`].
     fn send(
         &mut self,
         route: RouteHandle,
         metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
         payload: Option<&[u8]>,
-    ) -> Result<(), CommitRefused>;
+    ) -> Result<(), SettledCommitError>;
 
     /// The mark for a drain that starts now. See [`DrainMark`].
     fn classic_drain_mark(&self) -> DrainMark;
@@ -378,11 +490,7 @@ pub trait UTransportCore<
 /// Handoff must check the live Owned ticket, capacity, presence, route, size, format, payload and
 /// [`FrameMeta::validate_for_send`] before filling the slot. Pre-fill refusal
 /// returns the original ticket with NotExposed. A consumed ticket cannot be retried.
-pub trait UOwnedTransportCore<
-    const TOKEN_CAP: usize = DEFAULT_TOKEN_CAPACITY,
-    const TRACE_CAP: usize = DEFAULT_TRACEPARENT_CAPACITY,
->
-{
+pub trait UOwnedTransportCore<const TOKEN_CAP: usize, const TRACE_CAP: usize> {
     /// Prepare a route for frames like `metadata`.
     ///
     /// # Errors
@@ -468,11 +576,7 @@ pub trait UOwnedTransportCore<
 /// a slot. Commit rechecks the stored header, presence and sizing and consumes a
 /// live ticket on either outcome. Validate decoded headers before exposing a loan.
 /// Never automatically resend after [`Exposure::Uncertain`].
-pub trait UZeroCopyTransportCore<
-    const TOKEN_CAP: usize = DEFAULT_TOKEN_CAPACITY,
-    const TRACE_CAP: usize = DEFAULT_TRACEPARENT_CAPACITY,
->
-{
+pub trait UZeroCopyTransportCore<const TOKEN_CAP: usize, const TRACE_CAP: usize> {
     /// Prepare a route for frames like `metadata`.
     ///
     /// # Errors
@@ -781,7 +885,9 @@ where
         Ok(RxPoll::Frame(loan)) => deliver_loan(port, loan, metadata_out, payload_out),
         Ok(RxPoll::Empty) => Ok(RxCopy::Empty),
         Ok(RxPoll::WorkLimit) => Ok(RxCopy::WorkLimit),
-        Err(refusal) => Err(DeliveryError::Poll(refusal)),
+        Err(refusal) => Err(DeliveryError::Poll(
+            CommitRefused::not_exposed(refusal).status(),
+        )),
     }
 }
 
@@ -808,7 +914,10 @@ where
         metadata_out,
         payload_out,
     ) {
-        Err(status) => Err(DeliveryError::Retained(status, loan)),
+        Err(status) => Err(DeliveryError::Retained(
+            CommitRefused::not_exposed(status).status(),
+            loan,
+        )),
         Ok(copied) => match port.return_loan(loan) {
             Ok(()) => Ok(copied),
             Err(status) => Err(DeliveryError::Return(status)),
@@ -816,80 +925,67 @@ where
     }
 }
 
-/// Formatting and error traits for transport refusals.
+/// Formatting, hashing, and settled error traits for transport refusals.
+/// Live custody carriers (`CommitRefused`, `HandoffRefused`, `ReturnRefused`,
+/// `DeliveryError`) intentionally do NOT implement `core::error::Error`.
 #[cfg(not(charon))]
 mod cold {
-    use super::{CommitRefused, DeliveryError, Exposure, HandoffRefused, ReturnRefused};
+    use super::{
+        CommitRefused, DeliveryError, Exposure, HandoffRefused, ReturnRefused, SettledCommitError,
+    };
+    use core::fmt;
 
     impl fmt::Display for ReturnRefused {
+        #[inline]
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             self.status.fmt(f)
         }
     }
 
-    impl core::error::Error for ReturnRefused {}
-
     impl fmt::Display for DeliveryError {
+        #[inline]
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             match self {
-                Self::Poll(e) => pad(f, format_args!("poll failed: {e}")),
-                Self::Retained(e, _) => pad(f, format_args!("loan retained: {e}")),
-                Self::Return(e) => pad(f, format_args!("frame copied, return failed: {e}")),
+                Self::Poll(e) => {
+                    let status = SettledCommitError::not_exposed(*e).status();
+                    write!(f, "poll failed: {status}")
+                }
+                Self::Retained(e, _) => {
+                    let status = SettledCommitError::not_exposed(*e).status();
+                    write!(f, "loan retained: {status}")
+                }
+                Self::Return(e) => write!(f, "frame copied, return failed: {e}"),
             }
         }
-    }
-
-    impl core::error::Error for DeliveryError {}
-
-    use core::fmt;
-
-    /// One line of text, collected so that `pad` can honour the caller's width.
-    struct Line {
-        bytes: [u8; 128],
-        len: usize,
-    }
-
-    impl fmt::Write for Line {
-        #[inline]
-        fn write_str(&mut self, text: &str) -> fmt::Result {
-            let end = self.len.checked_add(text.len()).ok_or(fmt::Error)?;
-            let room = self.bytes.get_mut(self.len..end).ok_or(fmt::Error)?;
-            room.copy_from_slice(text.as_bytes());
-            self.len = end;
-            Ok(())
-        }
-    }
-
-    #[inline]
-    fn pad(f: &mut fmt::Formatter<'_>, text: fmt::Arguments<'_>) -> fmt::Result {
-        let mut line = Line {
-            bytes: [0; 128],
-            len: 0,
-        };
-        fmt::write(&mut line, text)?;
-        let bytes = line.bytes.get(..line.len).ok_or(fmt::Error)?;
-        f.pad(core::str::from_utf8(bytes).map_err(|_| fmt::Error)?)
     }
 
     impl fmt::Display for Exposure {
         #[inline]
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.pad(match self {
+            f.write_str(match self {
                 Exposure::NotExposed => "no receiver has seen the frame",
                 Exposure::Uncertain => "a receiver may have seen the frame",
             })
         }
     }
 
+    impl fmt::Display for SettledCommitError {
+        #[inline]
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let (reason, exposure) = (self.status, self.exposure);
+            write!(f, "commit refused with {reason}: {exposure}")
+        }
+    }
+
+    impl core::error::Error for SettledCommitError {}
+
     impl fmt::Display for CommitRefused {
         #[inline]
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             let (reason, exposure) = (self.status, self.exposure);
-            pad(f, format_args!("commit refused with {reason}: {exposure}"))
+            write!(f, "commit refused with {reason}: {exposure}")
         }
     }
-
-    impl core::error::Error for CommitRefused {}
 
     impl fmt::Display for HandoffRefused {
         #[inline]
@@ -899,12 +995,7 @@ mod cold {
                 None => "the reservation is consumed",
             };
             let (reason, exposure) = (self.status, self.exposure);
-            pad(
-                f,
-                format_args!("handoff refused with {reason}: {exposure}, {custody}"),
-            )
+            write!(f, "handoff refused with {reason}: {exposure}, {custody}")
         }
     }
-
-    impl core::error::Error for HandoffRefused {}
 }

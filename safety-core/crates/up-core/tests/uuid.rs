@@ -312,10 +312,6 @@ fn issuer_counter_exhaustion_and_resume() {
 fn debug_and_display() {
     let id = UUID::from_words(0x0189_c7a6_8a3c_7123, 0xb456_789a_bcde_f012);
     assert_eq!(id.to_string(), "0189c7a6-8a3c-7123-b456-789abcdef012");
-    assert_eq!(
-        format!("{id:<37}|"),
-        "0189c7a6-8a3c-7123-b456-789abcdef012 |"
-    );
     assert_eq!(id.to_string().parse::<UUID>(), Ok(id));
     assert_eq!(
         UUID::parse_hyphenated(b"0189c7a6-8a3c-7123-b456-789abcdef01"),

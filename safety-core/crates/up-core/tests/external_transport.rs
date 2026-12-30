@@ -19,12 +19,16 @@ use up_core::{
 };
 
 type Outcome = Result<(), Box<dyn Error>>;
-type Header = UAttributes<TOKEN>;
-type Frame = FrameMeta<TOKEN>;
+type Header = UAttributes<TOKEN, 128>;
+type Frame = FrameMeta<TOKEN, 128>;
 
 const TOKEN: usize = 16;
 const SLOT_LEN: usize = 256;
 const SLOTS: usize = 3;
+
+fn ok<T, E: core::fmt::Display>(result: Result<T, E>) -> Result<T, Box<dyn Error>> {
+    result.map_err(|error| error.to_string().into())
+}
 
 // A zero status here would be a bug in the test transport itself.
 #[expect(
@@ -147,6 +151,9 @@ enum Link {
     Up,
     Down,
     AckLost,
+    BadPoll,
+    BadView,
+    BadMetadata,
 }
 
 enum State {
@@ -168,13 +175,15 @@ enum State {
     Returned,
 }
 
+// The first field starts at offset zero and every vector element has this alignment.
+#[repr(C, align(64))]
 struct Slot {
+    bytes: [u8; SLOT_LEN],
     generation: u64,
     state: State,
     /// Where the payload starts, fixed when the slot is loaned.
     offset: usize,
     metadata_len: usize,
-    bytes: [u8; SLOT_LEN],
 }
 
 /// The message ID and payload length may change between uses of a route.
@@ -202,7 +211,8 @@ struct Pool<C> {
     codec: C,
     slots: Vec<Slot>,
     /// Slot indexes in commit order, each with its route.
-    queue: VecDeque<(RouteHandle, usize)>,
+    queue: VecDeque<(RouteHandle, usize, u64)>,
+    next_sequence: u64,
     /// An open route's setup, or `None` once it is closed.
     routes: Vec<Option<Prepared>>,
     max_loans: usize,
@@ -224,6 +234,7 @@ impl<C: USerializedWire<Message = Header>> Pool<C> {
             codec,
             slots: (0..SLOTS).map(|_| slot()).collect(),
             queue: VecDeque::new(),
+            next_sequence: 0,
             routes: Vec::new(),
             max_loans: 2,
             max_bad_samples: 2,
@@ -261,7 +272,7 @@ impl<C: USerializedWire<Message = Header>> Pool<C> {
 
     /// Damage the encoded metadata of everything in the queue.
     fn corrupt_queued(&mut self) {
-        for (_, index) in &self.queue {
+        for (_, index, _) in &self.queue {
             if let Some(slot) = self.slots.get_mut(*index) {
                 slot.bytes = [0xFF; SLOT_LEN];
             }
@@ -274,7 +285,7 @@ impl<C: USerializedWire<Message = Header>> Pool<C> {
     }
 }
 
-impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN> for Pool<C> {
+impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN, 128> for Pool<C> {
     fn prepare_loan_route(
         &mut self,
         metadata: &Frame,
@@ -292,7 +303,7 @@ impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN> for Poo
         {
             return refused(UCode::InvalidArgument);
         }
-        if setup.align() as usize > SLOT_LEN || setup.max_payload_len() as usize > SLOT_LEN / 2 {
+        if setup.align() > 64 || setup.max_payload_len() as usize > SLOT_LEN / 2 {
             return refused(UCode::ResourceExhausted);
         }
         let index = u32::try_from(self.routes.len()).map_err(|_| UCode::ResourceExhausted)?;
@@ -311,12 +322,12 @@ impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN> for Poo
             Some(entry) if known => *entry = None,
             _ => return refused(UCode::NotFound),
         }
-        for (_, index) in self.queue.iter().filter(|(queued, _)| *queued == route) {
+        for (_, index, _) in self.queue.iter().filter(|(queued, _, _)| *queued == route) {
             if let Some(slot) = self.slots.get_mut(*index) {
                 slot.state = State::Returned;
             }
         }
-        self.queue.retain(|(queued, _)| *queued != route);
+        self.queue.retain(|(queued, _, _)| *queued != route);
         Ok(())
     }
 
@@ -435,10 +446,15 @@ impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN> for Poo
             Self::reclaim(slot);
             return Err(not_exposed(UCode::Unavailable));
         }
+        let Some(next) = self.next_sequence.checked_add(1) else {
+            Self::reclaim(slot);
+            return Err(not_exposed(UCode::ResourceExhausted));
+        };
         slot.state = State::Queued {
             payload_len: written,
         };
-        self.queue.push_back((route, index));
+        self.queue.push_back((route, index, self.next_sequence));
+        self.next_sequence = next;
         match link {
             Link::AckLost => Err(checked_error(UCode::Unknown.into(), Exposure::Uncertain)),
             _ => Ok(()),
@@ -454,17 +470,19 @@ impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN> for Poo
         Ok(())
     }
 
-    /// The writer may be another process, so commits cannot be numbered here.
-    /// Each poll takes from a bounded queue, so a drain still ends.
+    /// Commits at or after this exclusive frontier belong to the next drain.
     fn loan_drain_mark(&self) -> DrainMark {
-        DrainMark(0)
+        DrainMark(self.next_sequence)
     }
 
     fn try_receive_loan(
         &mut self,
         route: RouteHandle,
-        _: DrainMark,
+        mark: DrainMark,
     ) -> Result<RxPoll, UStatusCode> {
+        if matches!(self.link, Link::BadPoll) {
+            return Err(UCode::Ok.into());
+        }
         if !self.prepared(route)?.setup.direction().allows_receive() {
             return refused(UCode::FailedPrecondition);
         }
@@ -472,10 +490,14 @@ impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN> for Poo
             return refused(UCode::ResourceExhausted);
         }
         for _ in 0..self.max_bad_samples {
-            let Some(at) = self.queue.iter().position(|(queued, _)| *queued == route) else {
+            let Some(at) = self
+                .queue
+                .iter()
+                .position(|(queued, _, seq)| *queued == route && *seq < mark.0)
+            else {
                 return Ok(RxPoll::Empty);
             };
-            let (_, index) = self.queue.remove(at).ok_or(UCode::Internal)?;
+            let (_, index, _) = self.queue.remove(at).ok_or(UCode::Internal)?;
             let slot = self.slots.get(index).ok_or(UCode::Internal)?;
             let State::Queued { payload_len } = slot.state else {
                 return refused(UCode::Internal);
@@ -507,6 +529,9 @@ impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN> for Poo
     }
 
     fn view(&self, loan: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+        if matches!(self.link, Link::BadView) {
+            return Err(UCode::Ok.into());
+        }
         let frame = self.lease_meta(loan)?;
         let slot = self.slot(loan.origin(), loan.slot(), loan.generation());
         let slot = slot.ok_or(UCode::FailedPrecondition)?;
@@ -520,6 +545,9 @@ impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN> for Poo
     }
 
     fn lease_meta(&self, loan: &RxLease) -> Result<&Frame, UStatusCode> {
+        if matches!(self.link, Link::BadMetadata) {
+            return Err(UCode::Ok.into());
+        }
         match self.slot(loan.origin(), loan.slot(), loan.generation()) {
             Some(Slot {
                 state: State::Reading { frame },
@@ -579,7 +607,7 @@ fn both_ways(max_payload_len: u32) -> Result<RouteSetup, UStatusCode> {
     RouteSetup::new(path, RouteDirection::Bidirectional, 8, max_payload_len)
 }
 
-fn loan<T: UZeroCopyTransportCore<TOKEN>>(
+fn loan<T: UZeroCopyTransportCore<TOKEN, 128>>(
     bus: &mut T,
     route: RouteHandle,
 ) -> Result<RxLease, Box<dyn Error>> {
@@ -591,7 +619,7 @@ fn loan<T: UZeroCopyTransportCore<TOKEN>>(
 }
 
 /// Free every slot that can be freed, knowing only the trait.
-fn settle<T: UZeroCopyTransportCore<TOKEN>>(bus: &mut T) -> Result<(), UStatusCode> {
+fn settle<T: UZeroCopyTransportCore<TOKEN, 128>>(bus: &mut T) -> Result<(), UStatusCode> {
     while bus.service(1)?.more_work {}
     Ok(())
 }
@@ -611,7 +639,7 @@ fn addressed(
 }
 
 /// Measure credit through the trait. All writers must remain live at saturation.
-fn endpoint_contract<T: UZeroCopyTransportCore<TOKEN>>(
+fn endpoint_contract<T: UZeroCopyTransportCore<TOKEN, 128>>(
     bus: &mut T,
     format: WireFormatId,
 ) -> Outcome {
@@ -665,14 +693,14 @@ fn endpoint_contract<T: UZeroCopyTransportCore<TOKEN>>(
             );
             for tx in held.drain(..) {
                 assert_eq!(bus.slot_mut(&tx)?, b"held");
-                bus.abort_loan(tx)?;
+                ok(bus.abort_loan(tx))?;
             }
             let retry = addressed(&source, bound, format, serial)?;
-            publish_copy(bus, route, &retry, Some(b"lane"))?;
+            ok(publish_copy(bus, route, &retry, Some(b"lane")))?;
             let rx = loan(bus, route)?;
             assert_eq!(bus.lease_meta(&rx)?, &retry);
             assert_eq!(bus.view(&rx)?, Some(&b"lane"[..]));
-            bus.return_loan(rx)?;
+            ok(bus.return_loan(rx))?;
             assert_eq!(
                 bus.try_receive_loan(route, bus.loan_drain_mark())?,
                 RxPoll::Empty
@@ -697,8 +725,8 @@ fn a_valid_but_misrouted_decoded_frame_is_discarded() -> Outcome {
             addressed(&other, None, codec.format, 1)?,
             addressed(&source, Some(&sink), codec.format, 1)?,
         ] {
-            publish_copy(&mut bus, route, &template, Some(b"lane"))?;
-            let (_, i) = *bus.queue.front().ok_or("missing publication")?;
+            ok(publish_copy(&mut bus, route, &template, Some(b"lane")))?;
+            let (_, i, _) = *bus.queue.front().ok_or("missing publication")?;
             let slot = bus.slots.get_mut(i).ok_or("missing slot")?;
             slot.metadata_len = codec.encode(wrong.attributes(), &mut slot.bytes)?;
             let decoded = codec.decode(slot.bytes.get(..slot.metadata_len).ok_or("length")?)?;
@@ -716,7 +744,7 @@ fn a_valid_but_misrouted_decoded_frame_is_discarded() -> Outcome {
 }
 
 /// The rules of the trait, for two fresh instances with different origins.
-fn contract<T: UZeroCopyTransportCore<TOKEN>>(
+fn contract<T: UZeroCopyTransportCore<TOKEN, 128>>(
     bus: &mut T,
     other: &mut T,
     format: WireFormatId,
@@ -759,18 +787,18 @@ fn contract<T: UZeroCopyTransportCore<TOKEN>>(
     assert_eq!(bus.reserve_loan(foreign, &four), refused(UCode::NotFound));
     let mine = refused_abort.into_reservation().ok_or("lost writer")?;
     let theirs = refused_commit.into_reservation().ok_or("lost writer")?;
-    bus.commit_loan(mine, Some(4))?;
-    other.abort_loan(theirs)?;
+    ok(bus.commit_loan(mine, Some(4)))?;
+    ok(other.abort_loan(theirs))?;
     let held = loan(bus, a)?;
     let refused_return = other.return_loan(held).err().ok_or("foreign return")?;
     assert_eq!(refused_return.status(), stale);
-    bus.return_loan(refused_return.into_loan().ok_or("lost reader")?)?;
+    ok(bus.return_loan(refused_return.into_loan().ok_or("lost reader")?))?;
     settle(bus)?;
     settle(other)?;
     for (issuer, handle) in [(&mut *bus, a), (&mut *other, foreign)] {
         let fresh = issuer.reserve_loan(handle, &four)?;
         assert_eq!((fresh.slot(), fresh.generation()), (0, 1));
-        issuer.abort_loan(fresh)?;
+        ok(issuer.abort_loan(fresh))?;
     }
 
     // No byte of an earlier frame is visible, on any route or after an abort.
@@ -779,22 +807,22 @@ fn contract<T: UZeroCopyTransportCore<TOKEN>>(
         let tx = bus.reserve_loan(a, &full)?;
         bus.slot_mut(&tx)?.fill(0xA5);
         if committed {
-            bus.commit_loan(tx, Some(32))?;
+            ok(bus.commit_loan(tx, Some(32)))?;
             let rx = loan(bus, a)?;
             assert_eq!(bus.view(&rx)?, Some(&[0xA5; 32][..]));
-            bus.return_loan(rx)?;
+            ok(bus.return_loan(rx))?;
         } else {
-            bus.abort_loan(tx)?;
+            ok(bus.abort_loan(tx))?;
         }
         settle(bus)?;
         for _ in 0..SLOTS {
             let tx = bus.reserve_loan(b, &four)?;
             assert_eq!(tx.capacity(), 4);
             assert_eq!(bus.slot_mut(&tx)?, [0; 4]);
-            bus.commit_loan(tx, Some(4))?;
+            ok(bus.commit_loan(tx, Some(4)))?;
             let rx = loan(bus, b)?;
             assert_eq!(bus.view(&rx)?, Some(&[0; 4][..]));
-            bus.return_loan(rx)?;
+            ok(bus.return_loan(rx))?;
             settle(bus)?;
         }
     }
@@ -803,15 +831,15 @@ fn contract<T: UZeroCopyTransportCore<TOKEN>>(
     for payload in [None, Some(&[][..]), Some(&[0][..])] {
         let sent = frame(payload.map(<[u8]>::len))?;
         let expected = sent.payload_len();
-        publish_copy(bus, a, &sent, payload)?;
+        ok(publish_copy(bus, a, &sent, payload))?;
         let rx = loan(bus, a)?;
         assert_eq!(bus.view(&rx)?, payload);
         assert_eq!(bus.lease_meta(&rx)?, &sent);
-        bus.return_loan(rx)?;
+        ok(bus.return_loan(rx))?;
 
-        publish_copy(bus, a, &sent, payload)?;
+        ok(publish_copy(bus, a, &sent, payload))?;
         let (mut received, mut out, mark) = (frame(Some(32))?, [0xEE; 32], bus.loan_drain_mark());
-        let copied = deliver_copy(bus, a, mark, &mut received, &mut out)?;
+        let copied = ok(deliver_copy(bus, a, mark, &mut received, &mut out))?;
         assert_eq!(
             copied,
             RxCopy::Frame {
@@ -827,11 +855,11 @@ fn contract<T: UZeroCopyTransportCore<TOKEN>>(
     let tx = bus.reserve_loan(a, &four)?;
     write_at(bus, &tx, 0, b"ab")?;
     assert_eq!(write_at(bus, &tx, 3, b"cd"), refused(UCode::OutOfRange));
-    bus.commit_loan(tx, Some(2))?;
+    ok(bus.commit_loan(tx, Some(2)))?;
     let rx = loan(bus, a)?;
     assert_eq!(bus.view(&rx)?, Some(&b"ab"[..]));
     assert_eq!(bus.lease_meta(&rx)?.payload_len(), Some(2));
-    bus.return_loan(rx)?;
+    ok(bus.return_loan(rx))?;
     settle(bus)?;
     let bad = || pre_fill(UCode::InvalidArgument.into());
     for written in [Some(5), None] {
@@ -866,12 +894,12 @@ fn contract<T: UZeroCopyTransportCore<TOKEN>>(
         refused(UCode::ResourceExhausted)
     );
     for tx in held {
-        bus.abort_loan(tx)?;
+        ok(bus.abort_loan(tx))?;
     }
     settle(bus)?;
 
     // A closed route refuses its reservations and drops what was queued.
-    publish_copy(bus, a, &four, Some(b"gone"))?;
+    ok(publish_copy(bus, a, &four, Some(b"gone")))?;
     let tx = bus.reserve_loan(a, &four)?;
     bus.close_route(a)?;
     let closed = pre_fill(UCode::NotFound.into());
@@ -884,10 +912,10 @@ fn contract<T: UZeroCopyTransportCore<TOKEN>>(
     // More frames than slots, on a transport that this code knows nothing about.
     for round in 0..4 * SLOTS {
         let byte = u8::try_from(round)?;
-        publish_copy(bus, b, &four, Some(&[byte; 4]))?;
+        ok(publish_copy(bus, b, &four, Some(&[byte; 4])))?;
         let rx = loan(bus, b)?;
         assert_eq!(bus.view(&rx)?, Some(&[byte; 4][..]));
-        bus.return_loan(rx)?;
+        ok(bus.return_loan(rx))?;
         settle(bus)?;
     }
     bus.close_route(b)?;
@@ -909,14 +937,14 @@ fn an_external_transport_keeps_the_contract() -> Outcome {
 
 #[test]
 fn the_loopback_keeps_the_same_contract() -> Outcome {
-    let mut bus = Loopback::<SLOTS, 32, TOKEN>::new(ONE);
-    let mut other = Loopback::<SLOTS, 32, TOKEN>::new(TWO);
+    let mut bus = Loopback::<SLOTS, 32, TOKEN, 128>::new(ONE);
+    let mut other = Loopback::<SLOTS, 32, TOKEN, 128>::new(TWO);
     contract(&mut bus, &mut other, WireFormatId(9))
 }
 
 /// Polls until a frame arrives, and sleeps only when the queue is empty. Returns
 /// the loan and the number of polls that hit the work limit.
-fn receive_or_sleep<T: UZeroCopyTransportCore<TOKEN>>(
+fn receive_or_sleep<T: UZeroCopyTransportCore<TOKEN, 128>>(
     bus: &mut T,
     route: RouteHandle,
 ) -> Result<Option<(RxLease, u32)>, UStatusCode> {
@@ -955,10 +983,10 @@ fn a_receiver_never_sleeps_while_frames_are_queued() -> Outcome {
             refused(UCode::InvalidArgument)
         );
         assert_eq!(bytes, [0x55; SLOT_LEN]);
-        publish_copy(&mut bus, route, &frame, Some(b"bad1"))?;
+        ok(publish_copy(&mut bus, route, &frame, Some(b"bad1")))?;
         bus.corrupt_queued();
-        publish_copy(&mut bus, route, &frame, Some(b"bad2"))?;
-        let (_, i) = *bus.queue.back().ok_or("missing second frame")?;
+        ok(publish_copy(&mut bus, route, &frame, Some(b"bad2")))?;
+        let (_, i, _) = *bus.queue.back().ok_or("missing second frame")?;
         let s = bus.slots.get_mut(i).ok_or("missing slot")?;
         *s.bytes.get_mut(7).ok_or("missing version")? ^= 0x10;
         let decoded = codec.decode(s.bytes.get(..s.metadata_len).ok_or("bad length")?)?;
@@ -967,11 +995,11 @@ fn a_receiver_never_sleeps_while_frames_are_queued() -> Outcome {
             decoded.validate(true),
             Err(up_core::UAttributesValidationError::InvalidId)
         );
-        publish_copy(&mut bus, route, &frame, Some(b"good"))?;
+        ok(publish_copy(&mut bus, route, &frame, Some(b"good")))?;
         let (rx, retries) = receive_or_sleep(&mut bus, route)?.ok_or("slept on a queued frame")?;
         assert_eq!((bus.view(&rx)?, retries), (Some(&b"good"[..]), 1));
         assert_eq!(bus.loans(), 1);
-        bus.return_loan(rx)?;
+        ok(bus.return_loan(rx))?;
         assert!(receive_or_sleep(&mut bus, route)?.is_none());
     }
     Ok(())
@@ -999,7 +1027,7 @@ fn a_failed_commit_says_whether_a_resend_is_safe() -> Outcome {
     assert!(refusal.into_reservation().is_none());
     let rx = loan(&mut bus, route)?;
     assert_eq!(bus.view(&rx)?, Some(&b"data"[..]));
-    Ok(bus.return_loan(rx)?)
+    ok(bus.return_loan(rx))
 }
 
 #[test]
@@ -1009,7 +1037,7 @@ fn returned_slots_stay_charged_until_service() -> Outcome {
     let mut bus = Pool::new(ONE, PLAIN);
     let route = bus.prepare_loan_route(&frame, both_ways(4)?)?;
     for _ in 0..SLOTS {
-        publish_copy(&mut bus, route, &frame, Some(b"data"))?;
+        ok(publish_copy(&mut bus, route, &frame, Some(b"data")))?;
     }
     let (first, second) = (loan(&mut bus, route)?, loan(&mut bus, route)?);
     // An exhausted loan budget is a refusal, not an empty queue.
@@ -1018,8 +1046,8 @@ fn returned_slots_stay_charged_until_service() -> Outcome {
         bus.try_receive_loan(route, mark),
         refused(UCode::ResourceExhausted)
     );
-    bus.return_loan(first)?;
-    bus.return_loan(second)?;
+    ok(bus.return_loan(first))?;
+    ok(bus.return_loan(second))?;
     assert_eq!(
         bus.reserve_loan(route, &frame),
         refused(UCode::ResourceExhausted)
@@ -1030,7 +1058,7 @@ fn returned_slots_stay_charged_until_service() -> Outcome {
     let report = bus.service(8)?;
     assert_eq!((report.completed, report.more_work), (1, false));
     let tx = bus.reserve_loan(route, &frame)?;
-    Ok(bus.abort_loan(tx)?)
+    ok(bus.abort_loan(tx))
 }
 
 #[test]
@@ -1123,7 +1151,10 @@ impl UNativeWire for SampleWire {
 }
 
 /// Safe code writes a native value into a loaned slot, and its padding is zero.
-fn write_native<T: UZeroCopyTransportCore<TOKEN>>(bus: &mut T, format: WireFormatId) -> Outcome {
+fn write_native<T: UZeroCopyTransportCore<TOKEN, 128>>(
+    bus: &mut T,
+    format: WireFormatId,
+) -> Outcome {
     let topic = topic()?;
     let frame = frame(&topic, Some(8), format)?;
     let route = bus.prepare_loan_route(&frame, both_ways(8)?.with_sizing(PayloadSizing::Fixed))?;
@@ -1132,14 +1163,14 @@ fn write_native<T: UZeroCopyTransportCore<TOKEN>>(bus: &mut T, format: WireForma
         flag: 7,
     };
     // Leave other bytes in the slot first.
-    publish_copy(bus, route, &frame, Some(&[0xFF; 8]))?;
+    ok(publish_copy(bus, route, &frame, Some(&[0xFF; 8])))?;
     let rx = loan(bus, route)?;
-    bus.return_loan(rx)?;
+    ok(bus.return_loan(rx))?;
     settle(bus)?;
 
     let tx = bus.reserve_loan(route, &frame)?;
     let used = write_checked(&SampleWire, &sample, bus.slot_mut(&tx)?)?;
-    bus.commit_loan(tx, Some(u32::try_from(used)?))?;
+    ok(bus.commit_loan(tx, Some(u32::try_from(used)?)))?;
     let rx = loan(bus, route)?;
     let bytes = bus.view(&rx)?.ok_or("payload")?;
     assert_eq!(bytes, [4, 3, 2, 1, 7, 0, 0, 0]);
@@ -1151,11 +1182,97 @@ fn write_native<T: UZeroCopyTransportCore<TOKEN>>(bus: &mut T, format: WireForma
     assert_eq!((refusal, short), (refused(UCode::OutOfRange), [0xA5; 7]));
     let refusal = write_checked(&SampleWire, &sample, &mut short);
     assert_eq!((refusal, short), (refused(UCode::OutOfRange), [0; 7]));
-    Ok(bus.return_loan(rx)?)
+    ok(bus.return_loan(rx))
 }
 
 #[test]
 fn native_values_are_written_without_unsafe_code() -> Outcome {
     write_native(&mut Pool::new(ONE, PLAIN), PLAIN.format)?;
-    write_native(&mut Loopback::<SLOTS, 8, TOKEN>::new(ONE), WireFormatId(0))
+    write_native(
+        &mut Loopback::<SLOTS, 8, TOKEN, 128>::new(ONE),
+        WireFormatId(0),
+    )
+}
+
+#[test]
+fn fixed_mark_excludes_replenishment_and_slots_keep_alignment() -> Outcome {
+    let topic = topic()?;
+    let frame = frame(&topic, Some(4), PLAIN.format)?;
+    let mut bus = Pool::new(ONE, PLAIN);
+    let setup = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        64,
+        4,
+    )?;
+    let route = bus.prepare_loan_route(&frame, setup)?;
+    for _ in 0..SLOTS {
+        ok(publish_copy(&mut bus, route, &frame, Some(b"old!")))?;
+    }
+    let mark = bus.loan_drain_mark();
+    for _ in 0..SLOTS {
+        let RxPoll::Frame(rx) = bus.try_receive_loan(route, mark)? else {
+            return Err("old frame missing".into());
+        };
+        let data = bus.view(&rx)?.ok_or("missing payload")?;
+        assert_eq!(data.as_ptr().align_offset(64), 0);
+        assert_eq!(data, b"old!");
+        ok(bus.return_loan(rx))?;
+        settle(&mut bus)?;
+        ok(publish_copy(&mut bus, route, &frame, Some(b"new!")))?;
+    }
+    assert_eq!(bus.try_receive_loan(route, mark)?, RxPoll::Empty);
+    let next = bus.loan_drain_mark();
+    for _ in 0..SLOTS {
+        let RxPoll::Frame(rx) = bus.try_receive_loan(route, next)? else {
+            return Err("new frame missing".into());
+        };
+        assert_eq!(bus.view(&rx)?, Some(&b"new!"[..]));
+        ok(bus.return_loan(rx))?;
+        settle(&mut bus)?;
+    }
+    assert_eq!(bus.try_receive_loan(route, next)?, RxPoll::Empty);
+    Ok(())
+}
+
+#[test]
+fn malformed_success_on_error_preserves_the_loan_and_outputs() -> Outcome {
+    use up_core::{deliver_loan, DeliveryError};
+    let topic = topic()?;
+    let f = frame(&topic, Some(4), PLAIN.format)?;
+    let mut out = frame(&topic, None, PLAIN.format)?;
+    let mut buf = [0xaa; 4];
+    let mut bus = Pool::new(ONE, PLAIN);
+    let route = bus.prepare_loan_route(&f, both_ways(4)?)?;
+    ok(publish_copy(&mut bus, route, &f, Some(b"data")))?;
+    let mark = bus.loan_drain_mark();
+    bus.link = Link::BadPoll;
+    assert_eq!(
+        deliver_copy(&mut bus, route, mark, &mut out, &mut buf),
+        Err(DeliveryError::Poll(UCode::Internal.into()))
+    );
+    bus.link = Link::BadView;
+    let Err(DeliveryError::Retained(e, rx)) =
+        deliver_copy(&mut bus, route, mark, &mut out, &mut buf)
+    else {
+        return Err("lost loan".into());
+    };
+    assert_eq!(e, UCode::Internal.into());
+    bus.link = Link::BadMetadata;
+    let Err(DeliveryError::Retained(e, rx)) = deliver_loan(&mut bus, rx, &mut out, &mut buf) else {
+        return Err("lost retry".into());
+    };
+    assert_eq!(e, UCode::Internal.into());
+    assert_eq!(out.payload_len(), None);
+    assert_eq!(buf, [0xaa; 4]);
+    bus.link = Link::Up;
+    assert_eq!(
+        ok(deliver_loan(&mut bus, rx, &mut out, &mut buf))?,
+        RxCopy::Frame {
+            payload_len: Some(4)
+        }
+    );
+    assert_eq!(&buf, b"data");
+    assert_eq!(bus.loans(), 0);
+    Ok(())
 }

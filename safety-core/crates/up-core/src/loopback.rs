@@ -16,7 +16,7 @@
 //!
 //! ```
 //! use up_core::{
-//!     AdmissionPath, EncodingId, FrameMeta, Loopback, RouteDirection, RouteSetup, RxPoll,
+//!     AdmissionPath, CompactBus, CompactFrame, EncodingId, RouteDirection, RouteSetup, RxPoll,
 //!     TopicAddress, TransportOrigin, UAttributesRef, UUri, UZeroCopyTransportCore, WireFormatId,
 //!     UUID,
 //! };
@@ -26,9 +26,9 @@
 //! let topic: UUri = "/10AB/1/1/8001".parse()?;
 //! let mut header = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?;
 //! header.encoding = Some(EncodingId(1));
-//! let frame = FrameMeta::<0>::for_len(&header, Some(8), WireFormatId(1))?;
+//! let frame = CompactFrame::for_len(&header, Some(8), WireFormatId(1))?;
 //!
-//! let mut bus = Loopback::<4, 32, 0>::new(TransportOrigin(1));
+//! let mut bus = CompactBus::<4, 32>::new(TransportOrigin(1));
 //! let (path, both) = (AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional);
 //! let setup = RouteSetup::new(path, both, 64, 32)?;
 //! let route = bus.prepare_loan_route(&frame, setup)?;
@@ -37,7 +37,7 @@
 //! let slot = bus.slot_mut(&tx)?;
 //! assert_eq!(slot, [0; 8]);
 //! slot[..4].copy_from_slice(b"dma!");
-//! bus.commit_loan(tx, Some(4))?;
+//! assert_eq!(bus.commit_loan(tx, Some(4)), Ok(()));
 //!
 //! let mark = bus.loan_drain_mark();
 //! if let Ok(RxPoll::Frame(loan)) = bus.try_receive_loan(route, mark) {
@@ -49,15 +49,16 @@
 //! # }
 //! ```
 
-use crate::attributes::{DEFAULT_TOKEN_CAPACITY, DEFAULT_TRACEPARENT_CAPACITY};
 use crate::frame::{
     AdmissionPath, DrainMark, FrameMeta, RouteHandle, RouteSetup, TransportOrigin, WireFormatId,
 };
 use crate::lease::{LeaseTable, RxLease, TxReservation};
+use crate::loan::{LoanTransform, UZeroCopyTransformCore};
 use crate::status::{UCode, UStatusCode};
 use crate::transport::{
     copy_frame, copy_into, publish_copy, CommitRefused, HandoffRefused, ReturnRefused, RxCopy,
-    RxPoll, ServiceReport, UOwnedTransportCore, UTransportCore, UZeroCopyTransportCore,
+    RxPoll, ServiceReport, SettledCommitError, UOwnedTransportCore, UTransportCore,
+    UZeroCopyTransportCore,
 };
 use crate::UUri;
 
@@ -68,6 +69,10 @@ pub const LOOPBACK_ALIGN: u32 = 64;
 #[repr(C, align(64))]
 struct Slot<const MTU: usize> {
     bytes: [u8; MTU],
+}
+
+impl<const MTU: usize> Slot<MTU> {
+    const EMPTY: Self = Self { bytes: [0; MTU] };
 }
 
 /// The route admitted by any capability.
@@ -127,7 +132,7 @@ const LAST_GENERATION: u32 = 0xFFFF_FFFF;
 /// neither payload bytes nor tokens.
 ///
 /// ```compile_fail,E0599
-/// let bus = up_core::Loopback::<2, 8>::new(up_core::TransportOrigin(1));
+/// let bus = up_core::CompactBus::<2, 8>::new(up_core::TransportOrigin(1));
 /// let fork = bus.clone();
 /// ```
 #[must_use]
@@ -135,8 +140,8 @@ const LAST_GENERATION: u32 = 0xFFFF_FFFF;
 pub struct Loopback<
     const SLOTS: usize,
     const MTU: usize,
-    const TOKEN_CAP: usize = DEFAULT_TOKEN_CAPACITY,
-    const TRACE_CAP: usize = DEFAULT_TRACEPARENT_CAPACITY,
+    const TOKEN_CAP: usize,
+    const TRACE_CAP: usize,
 > {
     lanes: LeaseTable<SLOTS>,
     slots: [Slot<MTU>; SLOTS],
@@ -150,6 +155,108 @@ fn status(code: UCode) -> UStatusCode {
     UStatusCode::from_code(code)
 }
 
+fn zero_slice_tail(bytes: &mut [u8], start: usize) {
+    let mut index = start;
+    while index < bytes.len() {
+        if let Some(byte) = bytes.get_mut(index) {
+            *byte = 0;
+        }
+        // `index < bytes.len() <= usize::MAX`, so this never wraps.
+        index = index.wrapping_add(1);
+    }
+}
+
+fn apply_rx_lt_tx<const MTU: usize, const T: usize, const P: usize, X: LoanTransform<T, P>>(
+    slots: &mut [Slot<MTU>],
+    rx_idx: usize,
+    rx_meta: &FrameMeta<T, P>,
+    tx_idx: usize,
+    tx_cap: u32,
+    op: &mut X,
+) -> Result<u32, UStatusCode> {
+    let (lo, hi) = slots.split_at_mut(tx_idx);
+    let rx_slot = match lo.get(rx_idx) {
+        Some(slot) => slot,
+        None => return Err(status(UCode::Internal)),
+    };
+    let tx_slot = match hi.get_mut(0) {
+        Some(slot) => slot,
+        None => return Err(status(UCode::Internal)),
+    };
+    let input = match rx_meta.payload_len() {
+        Some(len) => match rx_slot.bytes.get(..len as usize) {
+            Some(bytes) => Some(bytes),
+            None => return Err(status(UCode::Internal)),
+        },
+        None => None,
+    };
+    let output = match tx_slot.bytes.get_mut(..tx_cap as usize) {
+        Some(bytes) => bytes,
+        None => return Err(status(UCode::Internal)),
+    };
+    match op.apply(rx_meta, input, output) {
+        Ok(written) => {
+            if written <= tx_cap {
+                zero_slice_tail(output, written as usize);
+                Ok(written)
+            } else {
+                output.fill(0);
+                Err(status(UCode::OutOfRange))
+            }
+        }
+        Err(refusal) => {
+            output.fill(0);
+            Err(CommitRefused::not_exposed(refusal).status())
+        }
+    }
+}
+
+fn apply_tx_lt_rx<const MTU: usize, const T: usize, const P: usize, X: LoanTransform<T, P>>(
+    slots: &mut [Slot<MTU>],
+    rx_idx: usize,
+    rx_meta: &FrameMeta<T, P>,
+    tx_idx: usize,
+    tx_cap: u32,
+    op: &mut X,
+) -> Result<u32, UStatusCode> {
+    let (lo, hi) = slots.split_at_mut(rx_idx);
+    let tx_slot = match lo.get_mut(tx_idx) {
+        Some(slot) => slot,
+        None => return Err(status(UCode::Internal)),
+    };
+    #[allow(clippy::get_first)]
+    let rx_slot = match hi.get(0) {
+        Some(slot) => slot,
+        None => return Err(status(UCode::Internal)),
+    };
+    let input = match rx_meta.payload_len() {
+        Some(len) => match rx_slot.bytes.get(..len as usize) {
+            Some(bytes) => Some(bytes),
+            None => return Err(status(UCode::Internal)),
+        },
+        None => None,
+    };
+    let output = match tx_slot.bytes.get_mut(..tx_cap as usize) {
+        Some(bytes) => bytes,
+        None => return Err(status(UCode::Internal)),
+    };
+    match op.apply(rx_meta, input, output) {
+        Ok(written) => {
+            if written <= tx_cap {
+                zero_slice_tail(output, written as usize);
+                Ok(written)
+            } else {
+                output.fill(0);
+                Err(status(UCode::OutOfRange))
+            }
+        }
+        Err(refusal) => {
+            output.fill(0);
+            Err(CommitRefused::not_exposed(refusal).status())
+        }
+    }
+}
+
 impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
     Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>
 {
@@ -161,7 +268,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     pub fn new(origin: TransportOrigin) -> Self {
         Loopback {
             lanes: LeaseTable::new(origin),
-            slots: core::array::from_fn(|_| Slot { bytes: [0; MTU] }),
+            slots: core::array::from_fn(|_| Slot::<MTU>::EMPTY),
             metas: core::array::from_fn(|_| None),
             owned_present: [false; SLOTS],
             routes: core::array::from_fn(|_| RouteEntry {
@@ -325,6 +432,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     }
 
     /// Store a slot's metadata (no effect past the last slot).
+    #[inline(never)]
     fn set_meta(&mut self, slot: usize, entry: Option<&FrameMeta<TOKEN_CAP, TRACE_CAP>>) {
         if let Some(target) = self.metas.get_mut(slot) {
             match entry {
@@ -816,8 +924,14 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         route: RouteHandle,
         metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
         payload: Option<&[u8]>,
-    ) -> Result<(), CommitRefused> {
-        publish_copy(self, route, metadata, payload)
+    ) -> Result<(), SettledCommitError> {
+        match publish_copy(self, route, metadata, payload) {
+            Ok(()) => Ok(()),
+            Err(refusal) => match refusal.into_settled() {
+                Ok(settled) => Err(settled),
+                Err(debt) => Err(SettledCommitError::not_exposed(debt.status())),
+            },
+        }
     }
 
     fn classic_drain_mark(&self) -> DrainMark {
@@ -882,6 +996,57 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     }
 }
 
+impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
+    UZeroCopyTransformCore<TOKEN_CAP, TRACE_CAP> for Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>
+{
+    fn transform_into<X: LoanTransform<TOKEN_CAP, TRACE_CAP>>(
+        &mut self,
+        rx: &RxLease,
+        tx: &TxReservation,
+        op: &mut X,
+    ) -> Result<u32, UStatusCode> {
+        match self.lanes.ready_len(rx) {
+            Ok(_) => {}
+            Err(refusal) => return Err(refusal),
+        }
+        let tx_cap = match self.lanes.reserved(tx) {
+            Ok(found) => found.1,
+            Err(refusal) => return Err(refusal),
+        };
+        let rx_idx = rx.slot() as usize;
+        let tx_idx = tx.slot() as usize;
+        if rx_idx == tx_idx {
+            return Err(status(UCode::FailedPrecondition));
+        }
+        if rx_idx >= SLOTS || tx_idx >= SLOTS {
+            return Err(status(UCode::Internal));
+        }
+        let rx_meta = match self.metas.get(rx_idx) {
+            Some(Some(meta)) => meta,
+            _ => return Err(status(UCode::Internal)),
+        };
+        if rx_idx < tx_idx {
+            apply_rx_lt_tx(
+                self.slots.as_mut_slice(),
+                rx_idx,
+                rx_meta,
+                tx_idx,
+                tx_cap,
+                op,
+            )
+        } else {
+            apply_tx_lt_rx(
+                self.slots.as_mut_slice(),
+                rx_idx,
+                rx_meta,
+                tx_idx,
+                tx_cap,
+                op,
+            )
+        }
+    }
+}
+
 /// Prints the size of the slot instead of its bytes.
 #[cfg(not(charon))]
 impl<const MTU: usize> core::fmt::Debug for Slot<MTU> {
@@ -893,7 +1058,7 @@ impl<const MTU: usize> core::fmt::Debug for Slot<MTU> {
 
 #[cfg(test)]
 mod tests {
-    use super::Slot;
+    use super::{FrameMeta, Loopback, Slot};
 
     macro_rules! nonduplicable {
         ($bound:path) => {
@@ -904,10 +1069,20 @@ mod tests {
                 struct Implemented;
                 impl<T: ?Sized> Ambiguous<()> for T {}
                 impl<T: ?Sized + $bound> Ambiguous<Implemented> for T {}
+                let _ = <FrameMeta<512, 128> as Ambiguous<_>>::check;
+                let _ = <Loopback<2, 32, 512, 128> as Ambiguous<_>>::check;
                 let _ = <Slot<1500> as Ambiguous<_>>::check;
             };
         };
     }
+
+    #[test]
+    fn private_slot_bytes_not_copy_and_zero_initialized() {
+        let slots: [Slot<1500>; 2] = [Slot::<1500>::EMPTY; 2];
+        assert_eq!(slots[0].bytes, [0; 1500]);
+        assert_eq!(slots[1].bytes, [0; 1500]);
+    }
+
     nonduplicable!(Copy);
     nonduplicable!(Clone);
     const _: () = assert!(core::mem::size_of::<Slot<1500>>() == 1536);

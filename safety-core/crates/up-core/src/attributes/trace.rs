@@ -5,23 +5,23 @@
 //! visible ASCII is refused, so reading bytes agrees with reading UTF-8 characters.
 
 use super::text::{bytes_equal, BoundedText};
-use super::{UAttributesError, DEFAULT_TRACEPARENT_CAPACITY};
+use super::UAttributesError;
 
 /// An owned traceparent of at most `N` bytes. Holding one does not mean it is valid: check it
 /// with [`TraceParent::validate`].
 ///
 /// ```
-/// use up_core::{TraceParent, TraceRules, UAttributesError};
+/// use up_core::{EcuTraceParent, TraceParent, TraceRules, UAttributesError};
 ///
 /// let text = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-/// let trace: TraceParent = TraceParent::from_bytes(text)?;
+/// let trace = EcuTraceParent::from_bytes(text)?;
 /// assert_eq!(trace.validate(TraceRules::KnownPrefix), Ok(()));
 /// assert_eq!(TraceParent::<54>::from_bytes(text), Err(UAttributesError::TraceParentTooLong));
 /// # Ok::<(), UAttributesError>(())
 /// ```
 #[must_use]
 #[derive(Clone)]
-pub struct TraceParent<const N: usize = DEFAULT_TRACEPARENT_CAPACITY> {
+pub struct TraceParent<const N: usize> {
     text: BoundedText<N>,
 }
 
@@ -36,6 +36,29 @@ impl<const N: usize> TraceParent<N> {
         match BoundedText::from_bytes(text) {
             Some(copy) => Ok(TraceParent { text: copy }),
             None => Err(UAttributesError::TraceParentTooLong),
+        }
+    }
+
+    /// Overwrite an optional traceparent slot in place, zeroing cleared storage and unused tails.
+    /// Callers must preflight `bytes` length against `N` and `MAX_TEXT_LEN`.
+    pub(super) fn put_into(dst: &mut Option<Self>, bytes: Option<&[u8]>) {
+        match bytes {
+            None => {
+                if let Some(stored) = dst {
+                    stored.text.clear();
+                }
+                *dst = None;
+            }
+            Some(text) => {
+                if dst.is_none() {
+                    *dst = Some(Self {
+                        text: BoundedText::ZERO,
+                    });
+                }
+                if let Some(stored) = dst {
+                    stored.text.copy_from_bytes(text);
+                }
+            }
         }
     }
 

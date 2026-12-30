@@ -4,51 +4,50 @@
 use super::header::{
     same_encoding, same_kind, same_status, same_text, same_u32, same_uuid, same_uuri,
 };
+use super::text::MAX_TEXT_LEN;
 use super::{
     EncodingId, TokenBuf, TraceParent, TraceRules, UAttributesError, UAttributesRef,
-    UAttributesValidationError, UMessageType, DEFAULT_TOKEN_CAPACITY, DEFAULT_TRACEPARENT_CAPACITY,
+    UAttributesValidationError, UMessageType,
 };
 use crate::status::UStatusCode;
 use crate::uri::UUri;
 use crate::uuid::UUID;
 
 /// An owned header. The token is stored in a [`TokenBuf<TOKEN_CAP>`](TokenBuf)
-/// and the traceparent in a [`TraceParent<TRACE_CAP>`](TraceParent). The fields
-/// are private, so a value can only be built by [`UAttributes::from_ref`],
-/// which refuses text that does not fit.
+/// and the traceparent in a [`TraceParent<TRACE_CAP>`](TraceParent). Both
+/// capacities are explicit (or selected via [`crate::profiles`]).
 ///
 /// ```
-/// use up_core::{UAttributes, UAttributesError, UAttributesRef};
+/// use up_core::{EcuAttributes, StandardAttributes, UAttributesError, UAttributesRef};
 ///
 /// # fn main() -> Result<(), UAttributesError> {
 /// let jwt = [b'j'; 1500];
-/// let view = UAttributesRef { token: Some(&jwt), ..UAttributesRef::empty() };
-/// let owned: UAttributes = UAttributes::from_ref(&view)?;
-/// assert!(owned.as_attributes_ref() == view);
+/// let view = UAttributesRef::empty().with_token(&jwt[..512]);
+/// let owned = EcuAttributes::from_ref(&view)?;
+/// assert_eq!(owned.as_attributes_ref(), view);
 ///
-/// let refused = UAttributes::<1024>::from_ref(&view).err();
-/// assert_eq!(refused, Some(UAttributesError::TokenTooLong));
+/// let larger = UAttributesRef::empty().with_token(&jwt[..513]);
+/// assert_eq!(EcuAttributes::from_ref(&larger).err(), Some(UAttributesError::TokenTooLong));
+///
+/// let full = UAttributesRef::empty().with_token(&jwt);
+/// let standard = StandardAttributes::from_ref(&full)?;
+/// assert_eq!(standard.as_attributes_ref(), full);
 /// # Ok(())
 /// # }
 /// ```
 ///
-/// The default `UAttributes<2048, 128>` stores about 2.5 KiB inline.
-/// [`Self::from_ref`] can need roughly twice the header size on the stack
-/// while constructing the result. The 4096-byte ELF budget covers only the
-/// linked probe specializations, which borrow the default header and build
-/// smaller ones. Measure the chosen capacities in the target caller.
-/// The header is move-only and can be read through a borrow:
+/// [`Self::from_ref`] returns the owned header by value; for constrained
+/// stacks, initialize storage once with [`Self::empty_raw`] and populate it in
+/// place with [`Self::copy_from_raw_ref`]. The header is move-only and can be
+/// read through a borrow:
 ///
 /// ```compile_fail,E0382
-/// fn duplicate(header: up_core::UAttributes) -> [up_core::UAttributes; 2] {
+/// fn duplicate(header: up_core::EcuAttributes) -> [up_core::EcuAttributes; 2] {
 ///     [header, header]
 /// }
 /// ```
 #[must_use]
-pub struct UAttributes<
-    const TOKEN_CAP: usize = DEFAULT_TOKEN_CAPACITY,
-    const TRACE_CAP: usize = DEFAULT_TRACEPARENT_CAPACITY,
-> {
+pub struct UAttributes<const TOKEN_CAP: usize, const TRACE_CAP: usize> {
     kind: Option<UMessageType>,
     id: Option<UUID>,
     source: Option<UUri>,
@@ -70,7 +69,72 @@ pub(crate) fn copy_uuri(address: Option<&UUri>) -> Option<UUri> {
     }
 }
 
+fn text_too_long(bytes: Option<&[u8]>, limit: usize) -> bool {
+    match bytes {
+        Some(text) => text.len() > limit || text.len() > MAX_TEXT_LEN,
+        None => false,
+    }
+}
+
 impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRACE_CAP> {
+    /// An empty raw header matching [`UAttributesRef::empty`].
+    ///
+    /// Use this to initialize destination storage before calling
+    /// [`Self::copy_from_raw_ref`] or
+    /// [`USerializedWireInPlace::decode_into`](crate::USerializedWireInPlace::decode_into).
+    #[must_use = "an empty header destination"]
+    pub const fn empty_raw() -> Self {
+        Self {
+            kind: None,
+            id: None,
+            source: None,
+            sink: None,
+            priority: 0,
+            ttl: 0,
+            permission_level: None,
+            token: None,
+            request_id: None,
+            commstatus: None,
+            traceparent: None,
+            encoding: None,
+        }
+    }
+
+    fn copy_fields_from_ref(&mut self, view: &UAttributesRef<'_>) {
+        TokenBuf::put_into(&mut self.token, view.token);
+        TraceParent::put_into(&mut self.traceparent, view.traceparent);
+        self.kind = view.kind;
+        self.id = view.id;
+        self.source = copy_uuri(view.source);
+        self.sink = copy_uuri(view.sink);
+        self.priority = view.priority;
+        self.ttl = view.ttl;
+        self.permission_level = view.permission_level;
+        self.request_id = view.request_id;
+        self.commstatus = view.commstatus;
+        self.encoding = view.encoding;
+    }
+
+    /// Overwrite this header in place from a borrowed view after checking both
+    /// capacities. Any unused buffer tail or cleared credential is zeroed.
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesError::TokenTooLong`] if the token exceeds `TOKEN_CAP`
+    /// bytes, otherwise [`UAttributesError::TraceParentTooLong`] if the
+    /// traceparent exceeds `TRACE_CAP`. On refusal `self` is unchanged.
+    #[must_use = "handle text that does not fit"]
+    pub fn copy_from_raw_ref(&mut self, view: &UAttributesRef<'_>) -> Result<(), UAttributesError> {
+        if text_too_long(view.token, TOKEN_CAP) {
+            return Err(UAttributesError::TokenTooLong);
+        }
+        if text_too_long(view.traceparent, TRACE_CAP) {
+            return Err(UAttributesError::TraceParentTooLong);
+        }
+        self.copy_fields_from_ref(view);
+        Ok(())
+    }
+
     /// Copy a borrowed header.
     ///
     /// # Errors
@@ -111,30 +175,11 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
         })
     }
 
-    /// Same-capacity storage for a transport slot. Every inline byte comes
-    /// from the original bounded buffer, including its zeroed unused tail.
-    #[inline(always)]
-    pub(crate) fn snapshot(&self) -> Self {
-        Self {
-            kind: self.kind,
-            id: self.id,
-            source: copy_uuri(self.source()),
-            sink: copy_uuri(self.sink()),
-            priority: self.priority,
-            ttl: self.ttl,
-            permission_level: self.permission_level,
-            token: match &self.token {
-                Some(t) => Some(t.snapshot()),
-                None => None,
-            },
-            request_id: self.request_id,
-            commstatus: self.commstatus,
-            traceparent: match &self.traceparent {
-                Some(t) => Some(t.clone()),
-                None => None,
-            },
-            encoding: self.encoding,
-        }
+    /// Same-capacity field-wise snapshot directly into destination storage.
+    #[inline(never)]
+    pub(crate) fn snapshot_into(&self, dst: &mut Self) {
+        let view = self.as_attributes_ref();
+        dst.copy_fields_from_ref(&view);
     }
 
     /// Borrow as the header that was copied.

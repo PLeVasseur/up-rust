@@ -6,57 +6,53 @@
 
 ## Branches
 
-Active proven-from-scratch slices integrate on `proven-from-scratch` ahead of upstream `main`
-promotion; CI runs on both `main` and `proven-from-scratch`.
+Active slices integrate on `proven-from-scratch` ahead of upstream `main`; CI runs on both.
 
 ## Layout
 
 - `safety-core/`: Edition 2021, MSRV 1.88, `#![no_std]`, `#![forbid(unsafe_code)]`, zero
-  external dependencies, wire-format-agnostic.
-- `safety-bindings/`: Future audited `#![no_std]` workspace.
-- `qm/`: Future Edition 2024 `std` workspace.
+  external deps, wire-format-agnostic.
+- `safety-bindings/`: Audited `#![no_std]` workspace (Edition 2021, MSRV 1.88, zero external
+  deps) for `up-binding-core` and `#[cfg(kani)]` harnesses.
+- `qm/`: Non-safety-critical Edition 2024 `std` workspace (`up-rust`, zero wire/Protobuf deps,
+  no formal extraction; ISO 26262 QM scope, no certification claim).
 - `proofs/`: Lean 4.36 Aeneas refinement proofs and `proofs/SPEC_PIN.json`.
-- `verification/elf/`: Bare-metal ELF probe and QEMU smoke suite.
+- `verification/elf/`: Bare-metal ELF probes and QEMU smoke suites.
 - `verification/diagnostics/<lane>/`: Optional standalone diagnostic packages
-  (`DIAGNOSTIC_ONLY`, zero wire/Protobuf dependencies).
+  (`DIAGNOSTIC_ONLY`, zero wire/Protobuf deps).
 
 ## Verification Commands
 
-On `+1.100.1` today, two bare-metal ISAs pass static ELF + QEMU within the `4,096 B` stack
-budget (including align-64 slack): `riscv32imac` (`4,000 B`) and `thumbv7em` (`4,068 B`).
-Targets `armv7r`, `armv8r`, and `aarch64` currently exceed `4,096 B` across `probe.rs` +
-`up_core` leaf frames (`exercise_bus`, `reserve_frame`, `set_meta`, `validate`) and remain open
-for the `C10b`/`M1` follow-up.
+All 5 bare-metal ISAs (`thumbv7em-none-eabihf`, `armv7r-none-eabihf`, `armv8r-none-eabihf`,
+`riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`) pass static ELF analysis
+within `4,096 B` stack (`0 B .data`/`.bss`) plus 3-ISA QEMU smoke.
 
 ```sh
 # Fast inner loop (`boundary`, `fmt`, `clippy`, `nextest`, `machete`) and boundary check:
 up verify --fast
 up boundary
 
-# Tier 1 Rust + Miri (no Lean/QEMU required; `kani` is Tier 3):
+# Tier 1 Rust + Miri (no Lean/QEMU; `kani` is Tier 3):
 up verify --stage boundary,fmt,clippy,doc,nextest,deny,hack,machete,miri
 
-# Full Tier 2 (`proofs` + the two passing +1.100.1 bare-metal ISAs):
-up verify --elf-targets riscv32imac-unknown-none-elf,thumbv7em-none-eabihf
-
-# Standalone Tier 2 proofs (auto-discovers pinned spec cache and Aeneas Lean backend):
+# Full Tier 2 (`proofs` + 5 bare-metal ISAs) and standalone proofs:
+up verify
 up proofs
 
-# Standalone bare-metal ELF/QEMU smoke:
-up elf audit \
-  --crate-dir safety-core/crates/up-core \
-  --target riscv32imac-unknown-none-elf,thumbv7em-none-eabihf \
-  --qemu
+# Standalone 5-ISA bare-metal ELF + QEMU smoke:
+up elf audit --crate-dir safety-core/crates/up-core --target all --stack-budget 4096 --qemu
 
 # Git hooks:
 up git-hook pre-commit
 up git-hook commit-msg .git/COMMIT_EDITMSG
 ```
 
-## CLI, Recipes & Docs
+## CLI, Docs & Trust Boundary
 
 - **Live CLI & recipes**: `up --help` and
   `just -f "${UP_HARNESS_DIR:-../up-verify-harness}/justfile" --list`.
-- **Repository docs**: [`README.md`](README.md), [`CONTRIBUTING.md`](CONTRIBUTING.md),
-  [`NOTICE`](NOTICE), and [`REUSE.toml`](REUSE.toml).
-- **Developer skill**: `${UP_HARNESS_DIR:-../up-verify-harness}/.agents/skills/up-dev/SKILL.md`.
+- **Docs**: [`README.md`](README.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`NOTICE`](NOTICE),
+  [`REUSE.toml`](REUSE.toml), and `../up-verify-harness/.agents/skills/up-dev/SKILL.md`.
+- **Threat model & hygiene**: `../up-verify-harness/THREAT_MODEL.md` (honest-but-buggy scope:
+  zero hand-rolled parsers or same-UID CTF checks; keep credentials zeroized across `0..capacity`
+  within `<= 4,096 B` hosted heap).

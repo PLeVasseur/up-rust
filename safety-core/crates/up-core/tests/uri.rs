@@ -691,7 +691,6 @@ fn debug_and_display() {
     let a = uri(b"//vehicle-1/10A/2/1/8001");
     assert_eq!(a, uri(b"up://vehicle-1/010a/0002/01/8001"));
     assert_eq!(format!("{a}"), "up://vehicle-1/10A/2/1/8001");
-    assert_eq!(format!("<{a:-^29}>"), "<-up://vehicle-1/10A/2/1/8001->");
     for text in [
         b"/AA/1/1/A1FB".as_slice(),
         b"//*/FFFF/FFFF/FF/FFFF",
@@ -722,15 +721,20 @@ fn debug_and_display() {
     );
     assert_eq!(format!("{:?}", UUriError::ZeroInstanceId), "ZeroInstanceId");
 
-    // Ill-formed addresses keep the `UUri.parts` layout, unpadded.
+    // Ill-formed addresses keep the `UUri.parts` layout.
     let local = AuthorityName::empty();
     let zero = UUri::from_packed_fields(local, EntityId::from_parts(0x10A, 0), 1, 0x8001);
-    assert_eq!(format!("{zero:>40}"), "up:/10A/0/1/8001");
+    assert_eq!(zero.to_string(), "up:/10A/0/1/8001");
     let upper =
         AuthorityName::from_utf8_bytes("V\u{e9}h".as_bytes()).unwrap_or(AuthorityName::empty());
     let raw = UUri::from_packed_fields(upper, EntityId::from_parts(1, 2), 3, 4);
     assert_eq!(raw.to_string(), "up://V\u{e9}h/1/2/3/4");
     assert_eq!(raw.to_uri_ref().to_string(), raw.to_string());
+    let name = AuthorityName::from_utf8_bytes(&[b'a'; 128]).unwrap_or(AuthorityName::empty());
+    let longest =
+        UUri::from_packed_fields(name, EntityId::from_parts(0xffff, 0xffff), 0xff, 0xffff);
+    assert_eq!(longest.to_string().len(), 151);
+    assert_eq!(longest.to_uri_ref().to_string(), longest.to_string());
 }
 
 #[test]
@@ -750,7 +754,6 @@ fn borrowed_and_owned_display_agree_at_the_authority_limit() -> Result<(), UUriE
         let view = UUriRef::try_from_parts(host, EntityId::from_parts(1, 2), 3, 4)?;
         let owned = view.to_owned_uuri();
         assert_eq!(view.to_string(), owned.to_string());
-        assert_eq!(format!("{view:>160}"), format!("{owned:>160}"));
     }
     Ok(())
 }

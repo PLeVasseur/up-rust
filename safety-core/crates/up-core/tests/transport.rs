@@ -6,21 +6,25 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use core::error::Error;
-use up_core::attributes::DEFAULT_TOKEN_CAPACITY;
 use up_core::loopback::LOOPBACK_ALIGN;
 use up_core::{
     deliver_copy, deliver_loan, encode_checked, inspect_checked, layout_admits, publish_copy,
     validate_layout, write_at, write_checked, AdmissionPath, CommitRefused, DeliveryError,
     DrainMark, EncodingId, Exposure, FrameMeta, HandoffRefused, LayoutError, LeaseState,
     LeaseTable, Loopback, PayloadSizing, ReturnRefused, RouteDirection, RouteHandle, RouteSetup,
-    RxCopy, RxLease, RxPoll, ServiceReport, TransportOrigin, TxReservation, UAttributes,
-    UAttributesRef, UCode, UMessageType, UNativeWire, UOwnedTransportCore, USerializedWire,
-    UStatusCode, UTransportCore, UZeroCopyTransportCore, UpNativeLayout, WireFormatId,
+    RxCopy, RxLease, RxPoll, ServiceReport, SettledCommitError, StandardBus, StandardFrame,
+    TransportOrigin, TxReservation, UAttributes, UAttributesRef, UCode, UMessageType, UNativeWire,
+    UOwnedTransportCore, USerializedWire, UStatusCode, UTransportCore, UZeroCopyTransportCore,
+    UpNativeLayout, WireFormatId,
 };
 
 type Outcome = Result<(), Box<dyn Error>>;
-type Frame = FrameMeta<16>;
-type Bus = Loopback<4, 32, 16>;
+type Frame = FrameMeta<16, 128>;
+type Bus = Loopback<4, 32, 16, 128>;
+
+fn ok<T, E: core::fmt::Display>(result: Result<T, E>) -> Result<T, Box<dyn Error>> {
+    result.map_err(|error| error.to_string().into())
+}
 
 const ONE: TransportOrigin = TransportOrigin(1);
 const ALL: DrainMark = DrainMark(u64::MAX);
@@ -107,7 +111,7 @@ fn a_frame_keeps_its_length_and_presence() -> Outcome {
     };
     let refusal = Frame::for_len(&long, None, WireFormatId(0)).err();
     assert_eq!(refusal, Some(UCode::ResourceExhausted.into()));
-    assert!(FrameMeta::<17>::for_len(&long, None, WireFormatId(0)).is_ok());
+    assert!(FrameMeta::<17, 128>::for_len(&long, None, WireFormatId(0)).is_ok());
     #[cfg(target_pointer_width = "64")]
     assert_eq!(
         Frame::for_len(&header(true), Some(1 << 32), WireFormatId(0)).err(),
@@ -220,9 +224,9 @@ fn a_lease_table_follows_each_slot() -> Outcome {
     assert_eq!(table.reserve(r1, 1), refused(UCode::ResourceExhausted));
 
     // Receivers see commit order and only their own route.
-    table.commit(b, 4)?;
-    table.commit(a, 8)?;
-    table.commit(c, 1)?;
+    ok(table.commit(b, 4))?;
+    ok(table.commit(a, 8))?;
+    ok(table.commit(c, 1))?;
     let other_route = RouteHandle::new(ONE, 1, 1);
     assert_eq!(table.take_ready(other_route, ALL), None);
     let first = table.take_ready(r1, ALL).ok_or("frame")?;
@@ -234,13 +238,13 @@ fn a_lease_table_follows_each_slot() -> Outcome {
     );
     assert_eq!(table.take_ready(r1, ALL), None);
     assert_eq!(table.state(1), Some(LeaseState::Loaned));
-    table.release(first)?;
-    table.release(second)?;
+    ok(table.release(first))?;
+    ok(table.release(second))?;
     // Free slots come back at the next generation.
     for generation in [1, 2] {
         let again = table.reserve(r2, 0)?;
         assert_eq!((again.slot(), again.generation()), (0, generation));
-        table.abort(again)?;
+        ok(table.abort(again))?;
     }
     // A frame can be dropped from the queue, but not from under a holder.
     assert!(!table.discard(2, r1) && !table.discard(0, r2) && !table.discard(9, r2));
@@ -267,10 +271,10 @@ fn foreign_and_stale_tokens_change_nothing() -> Outcome {
     assert_eq!(table.reserved(&theirs), refused(UCode::FailedPrecondition));
     let refusal = table.commit(theirs, 1).err().ok_or("foreign commit")?;
     assert_eq!(refusal.status(), UCode::FailedPrecondition.into());
-    other.abort(refusal.into_reservation().ok_or("lost writer")?)?;
+    ok(other.abort(refusal.into_reservation().ok_or("lost writer")?))?;
     assert_eq!(other.free_slots(), 2);
     assert_eq!(table.reserved(&mine), Ok((route, 4)));
-    table.commit(mine, 2)?;
+    ok(table.commit(mine, 2))?;
     let mark = table.drain_mark();
 
     for (origin, slot, generation) in [
@@ -306,7 +310,7 @@ fn foreign_and_stale_tokens_change_nothing() -> Outcome {
     // A token that was used once is stale, even when it is issued again.
     let rx = table.take_ready(route, mark).ok_or("frame")?;
     let copy = RxLease::issue(rx.origin(), rx.slot(), rx.generation());
-    table.release(rx)?;
+    ok(table.release(rx))?;
     assert_eq!(
         table.release(copy).map_err(|e| e.status()),
         refused(UCode::FailedPrecondition)
@@ -326,18 +330,18 @@ fn refused_commits_and_unloans_keep_the_order() -> Outcome {
     assert_eq!((table.free_slots(), table.drain_mark()), (4, DrainMark(0)));
     for len in [1, 2] {
         let tx = table.reserve(route, 8)?;
-        table.commit(tx, len)?;
+        ok(table.commit(tx, len))?;
     }
     let mark = table.drain_mark();
     let late = table.reserve(route, 8)?;
-    table.commit(late, 3)?;
+    ok(table.commit(late, 3))?;
 
     let head = table.take_ready(route, mark).ok_or("frame")?;
-    table.unloan(head)?;
+    ok(table.unloan(head))?;
     let mut seen = Vec::new();
     while let Some(rx) = table.take_ready(route, mark) {
         seen.push(table.ready_len(&rx)?);
-        table.release(rx)?;
+        ok(table.release(rx))?;
     }
     assert_eq!(seen, [1, 2]); // the late frame waits for the next drain
     let rest = table.take_ready(route, table.drain_mark()).ok_or("frame")?;
@@ -347,7 +351,7 @@ fn refused_commits_and_unloans_keep_the_order() -> Outcome {
 
 #[test]
 fn loopback_routes_are_admitted_once_and_reused_after_closing() -> Outcome {
-    let mut bus = Loopback::<2, 32, 16>::new(ONE);
+    let mut bus = Loopback::<2, 32, 16, 128>::new(ONE);
     let none = frame(None, 1)?;
     let (path, both) = (
         AdmissionPath::SnapshotUntrustedWriter,
@@ -443,7 +447,7 @@ fn loopback_slots_are_aligned_and_loans_outlive_a_closed_route() -> Outcome {
         assert_eq!(slot.len(), 3);
         assert_eq!(slot.as_ptr().addr() % LOOPBACK_ALIGN as usize, 0);
         slot.copy_from_slice(b"abc");
-        UZeroCopyTransportCore::commit_loan(&mut bus, tx, Some(3))?;
+        ok(UZeroCopyTransportCore::commit_loan(&mut bus, tx, Some(3)))?;
     }
     let RxPoll::Frame(rx) = UZeroCopyTransportCore::try_receive_loan(&mut bus, route, ALL)? else {
         return Err("no frame".into());
@@ -451,7 +455,7 @@ fn loopback_slots_are_aligned_and_loans_outlive_a_closed_route() -> Outcome {
     bus.close_route(route)?;
     assert_eq!(bus.free_slots(), 3); // the queued frame is gone, the loan is not
     assert_eq!(bus.view(&rx), Ok(Some(&b"abc"[..])));
-    bus.return_loan(rx)?;
+    ok(bus.return_loan(rx))?;
     assert_eq!(bus.free_slots(), 4);
     Ok(())
 }
@@ -462,7 +466,7 @@ fn classic_receive_keeps_a_frame_that_does_not_fit() -> Outcome {
     let five = frame(Some(5), 2)?;
     UTransportCore::send(&mut bus, route, &five, Some(b"hello"))?;
     let invalid = Err(
-        CommitRefused::new(UCode::InvalidArgument.into(), Exposure::NotExposed)
+        SettledCommitError::new(UCode::InvalidArgument.into(), Exposure::NotExposed)
             .ok_or("zero refusal")?,
     );
     assert_eq!(
@@ -513,7 +517,12 @@ fn a_refused_handoff_returns_the_reservation() -> Outcome {
         assert_eq!(refusal.exposure(), Exposure::NotExposed);
         tx = refusal.into_reservation().ok_or("lost the reservation")?;
     }
-    UOwnedTransportCore::handoff(&mut bus, tx, &five, Some(b"hello"))?;
+    ok(UOwnedTransportCore::handoff(
+        &mut bus,
+        tx,
+        &five,
+        Some(b"hello"),
+    ))?;
     let (mut meta, mut out) = (frame(None, 0)?, [0; 8]);
     let mark = UOwnedTransportCore::owned_drain_mark(&bus);
     let copied =
@@ -541,7 +550,10 @@ fn a_refused_handoff_returns_the_reservation() -> Outcome {
     let refusal = UOwnedTransportCore::handoff(&mut bus, tx, &five, Some(b"hello"));
     let refusal = refusal.err().ok_or("accepted")?;
     assert_eq!(refusal.status(), UCode::NotFound.into());
-    UOwnedTransportCore::abort_owned(&mut bus, refusal.into_reservation().ok_or("lost")?)?;
+    ok(UOwnedTransportCore::abort_owned(
+        &mut bus,
+        refusal.into_reservation().ok_or("lost")?,
+    ))?;
     assert_eq!(bus.free_slots(), 4);
 
     // The zero-copy commit needs the metadata that only its own reserve stores.
@@ -564,7 +576,7 @@ fn a_refused_handoff_returns_the_reservation() -> Outcome {
 // 1 gives a mismatched view and 2 reports a late return failure.
 struct Flaky(Bus, [usize; 4], u8);
 
-impl UZeroCopyTransportCore<16> for Flaky {
+impl UZeroCopyTransportCore<16, 128> for Flaky {
     fn prepare_loan_route(
         &mut self,
         meta: &Frame,
@@ -664,8 +676,8 @@ fn copy_helpers_abort_a_failed_write_and_retry_the_same_loan() -> Outcome {
 
     let mut bus = flaky.0;
     let three = frame(Some(3), 2)?;
-    publish_copy(&mut bus, route, &three, Some(b"abc"))?;
-    publish_copy(&mut bus, route, &one, Some(b"z"))?;
+    ok(publish_copy(&mut bus, route, &three, Some(b"abc")))?;
+    ok(publish_copy(&mut bus, route, &one, Some(b"z")))?;
     let mark = bus.loan_drain_mark();
     let mut result = deliver_copy(&mut bus, route, mark, &mut meta, &mut out);
     for _ in 0..2 {
@@ -684,14 +696,14 @@ fn copy_helpers_abort_a_failed_write_and_retry_the_same_loan() -> Outcome {
     };
     let mut room = [0xEE; 4];
     assert_eq!(
-        deliver_loan(&mut bus, loan, &mut meta, &mut room)?,
+        ok(deliver_loan(&mut bus, loan, &mut meta, &mut room))?,
         RxCopy::Frame {
             payload_len: Some(3)
         }
     );
     assert!(meta == three && room == *b"abc\xEE");
     assert_eq!(
-        deliver_copy(&mut bus, route, mark, &mut meta, &mut out)?,
+        ok(deliver_copy(&mut bus, route, mark, &mut meta, &mut out))?,
         RxCopy::Frame {
             payload_len: Some(1)
         }
@@ -699,7 +711,7 @@ fn copy_helpers_abort_a_failed_write_and_retry_the_same_loan() -> Outcome {
     assert!(meta == one && out == [b'z', 0xEE]);
     assert_eq!(bus.free_slots(), 4);
     assert_eq!(
-        deliver_copy(&mut bus, route, mark, &mut meta, &mut out)?,
+        ok(deliver_copy(&mut bus, route, mark, &mut meta, &mut out))?,
         RxCopy::Empty
     );
 
@@ -713,11 +725,11 @@ fn copy_helpers_abort_a_failed_write_and_retry_the_same_loan() -> Outcome {
     Ok(())
 }
 
-/// The default capacities hold a full token. The box keeps it off the test stack.
+/// The standard profile holds a full 2048-byte token. The box keeps it off the test stack.
 #[test]
-fn default_capacities_work_end_to_end() -> Outcome {
-    let mut bus = Box::new(Loopback::<1, 4>::new(ONE));
-    let token = [b'j'; DEFAULT_TOKEN_CAPACITY];
+fn standard_profile_capacities_work_end_to_end() -> Outcome {
+    let mut bus = Box::new(StandardBus::<1, 4>::new(ONE));
+    let token = [b'j'; 2048];
     let reply: up_core::UUri = "/BB/1/1/0".parse()?;
     let method: up_core::UUri = "/AA/1/1/7".parse()?;
     let id = up_core::UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
@@ -731,15 +743,15 @@ fn default_capacities_work_end_to_end() -> Outcome {
     header.token = Some(&token);
     header.validate(true)?;
     let view = header;
-    let meta: FrameMeta = FrameMeta::for_len(&view, Some(4), WireFormatId(1))?;
+    let meta: StandardFrame = StandardFrame::for_len(&view, Some(4), WireFormatId(1))?;
     let setup = setup(RouteDirection::Bidirectional, 4)?;
     let route = UZeroCopyTransportCore::prepare_loan_route(&mut *bus, &meta, setup)?;
-    publish_copy(&mut *bus, route, &meta, Some(b"data"))?;
+    ok(publish_copy(&mut *bus, route, &meta, Some(b"data")))?;
     let RxPoll::Frame(rx) = UZeroCopyTransportCore::try_receive_loan(&mut *bus, route, ALL)? else {
         return Err("no frame".into());
     };
     assert!(bus.lease_meta(&rx)?.attributes().token() == Some(&token[..]));
-    Ok(bus.return_loan(rx)?)
+    ok(bus.return_loan(rx))
 }
 
 /// A codec that claims one byte more than there is room for.
@@ -844,13 +856,13 @@ fn zero_on_an_error_channel_means_internal() -> Outcome {
         refused(UCode::Internal)
     );
     assert_eq!(broken.0.slot_mut(&tx)?, [0; 4]);
-    broken.abort_loan(tx)?;
+    ok(broken.abort_loan(tx))?;
     Ok(())
 }
 
 #[test]
 fn preparation_checks_addresses_without_requiring_a_message_id() -> Outcome {
-    let mut pool = Loopback::<1, 8, 16>::new(ONE);
+    let mut pool = Loopback::<1, 8, 16, 128>::new(ONE);
     let setup = setup(RouteDirection::ReceiveOnly, 4)?;
     let wildcard = up_core::UUri::any();
     let bad = up_core::UUri::from_packed_fields(
@@ -1054,17 +1066,29 @@ fn exercise_path(
     let credit = bus.free_slots();
     let invalid = UStatusCode::from(UCode::InvalidArgument);
     for m in [meta, good] {
-        let sending = match path {
+        let sending: Result<(), SettledCommitError> = match path {
             0 => UTransportCore::send(&mut bus, route, m, payload),
-            1 => publish_copy(&mut bus, route, m, payload),
+            1 => match publish_copy(&mut bus, route, m, payload) {
+                Ok(()) => Ok(()),
+                Err(err) => Err(err
+                    .into_settled()
+                    .map_err(|_| "unexpected retained ticket")?),
+            },
             2 => match Z::reserve_loan(&mut bus, route, m) {
-                Err(e) => Err(CommitRefused::new(e, Exposure::NotExposed).ok_or("zero refusal")?),
+                Err(e) => {
+                    Err(SettledCommitError::new(e, Exposure::NotExposed).ok_or("zero refusal")?)
+                }
                 Ok(tx) => {
                     assert_eq!(tx.generation(), 0);
                     if let Some(bytes) = payload {
                         write_at(&mut bus, &tx, 0, bytes)?;
                     }
-                    Z::commit_loan(&mut bus, tx, m.payload_len())
+                    match Z::commit_loan(&mut bus, tx, m.payload_len()) {
+                        Ok(()) => Ok(()),
+                        Err(err) => Err(err
+                            .into_settled()
+                            .map_err(|_| "unexpected retained ticket")?),
+                    }
                 }
             },
             _ => {
@@ -1073,8 +1097,8 @@ fn exercise_path(
                 match Owned::handoff(&mut bus, tx, m, payload) {
                     Ok(()) => Ok(()),
                     Err(r) => {
-                        let error =
-                            CommitRefused::new(r.status(), r.exposure()).ok_or("zero refusal")?;
+                        let error = SettledCommitError::new(r.status(), r.exposure())
+                            .ok_or("zero refusal")?;
                         let tx = r.into_reservation().ok_or("ticket lost")?;
                         assert_eq!(
                             identity,
@@ -1093,7 +1117,7 @@ fn exercise_path(
         }
         assert_eq!(
             sending,
-            Err(CommitRefused::new(invalid, Exposure::NotExposed).ok_or("zero refusal")?)
+            Err(SettledCommitError::new(invalid, Exposure::NotExposed).ok_or("zero refusal")?)
         );
         assert_eq!((Z::loan_drain_mark(&bus), bus.free_slots()), (mark, credit));
         let fresh = Z::loan_drain_mark(&bus);
@@ -1106,7 +1130,7 @@ fn exercise_path(
     };
     assert_eq!(bus.view(&rx)?, payload);
     assert_eq!(bus.lease_meta(&rx)?, good);
-    bus.return_loan(rx)?;
+    ok(bus.return_loan(rx))?;
     assert_eq!(Z::try_receive_loan(&mut bus, route, after)?, RxPoll::Empty);
     let _report = bus.service(1)?;
     assert_eq!(bus.free_slots(), 4);
@@ -1180,7 +1204,7 @@ fn faults_precede_capacity_and_do_not_consume_owned_custody() -> Outcome {
         );
         let tx = r.into_reservation().ok_or("lost custody")?;
         assert_eq!(pool.slot_mut(&tx)?, b"Z");
-        Owned::abort_owned(&mut pool, tx)?;
+        ok(Owned::abort_owned(&mut pool, tx))?;
     }
     assert_eq!(spy.1, [0; 4]);
     let invalid = Frame::for_len(
@@ -1241,7 +1265,7 @@ fn delivery_validates_before_writing_and_late_return_preserves_outputs() -> Outc
     let (mut pool, route) = bus()?;
     let good = frame(Some(3), 2)?;
     for mode in [1, 2] {
-        publish_copy(&mut pool, route, &good, Some(b"abc"))?;
+        ok(publish_copy(&mut pool, route, &good, Some(b"abc")))?;
         let mut port = Flaky(pool, [0; 4], mode);
         let mut out = frame(None, 1)?;
         let mut buf = [0xAA; 3];
@@ -1251,7 +1275,7 @@ fn delivery_validates_before_writing_and_late_return_preserves_outputs() -> Outc
                 return Err("expected retained invalid view".into());
             };
             assert_eq!(status, UCode::InvalidArgument.into());
-            port.return_loan(rx)?;
+            ok(port.return_loan(rx))?;
             assert_eq!(out, frame(None, 1)?);
             assert_eq!(buf, [0xAA; 3]);
         } else {
@@ -1277,7 +1301,7 @@ fn delivery_validates_before_writing_and_late_return_preserves_outputs() -> Outc
     );
     assert_eq!(pool.free_slots(), 4);
     let tx = Owned::reserve_owned(&mut pool, route, Some(3))?;
-    Owned::handoff(&mut pool, tx, &good, Some(b"abc"))?;
+    ok(Owned::handoff(&mut pool, tx, &good, Some(b"abc")))?;
     let mut out = frame(None, 1)?;
     let mut buf = [0xAA; 2];
     assert_eq!(
@@ -1319,10 +1343,10 @@ fn capacity_is_part_of_every_writer_lookup() -> Outcome {
         );
         assert_eq!(table.reserved(&tx)?, (route, 8));
         assert_eq!((table.free_slots(), table.drain_mark()), (0, DrainMark(0)));
-        table.commit(tx, 8)?;
+        ok(table.commit(tx, 8))?;
         assert_eq!(table.drain_mark(), DrainMark(1));
         let rx = table.take_ready(route, ALL).ok_or("missing frame")?;
-        table.release(rx)?;
+        ok(table.release(rx))?;
         assert_eq!(table.free_slots(), 1);
 
         let (mut bus, route) = bus()?;
@@ -1343,13 +1367,13 @@ fn capacity_is_part_of_every_writer_lookup() -> Outcome {
         );
         assert_eq!((bus.free_slots(), bus.loan_drain_mark()), (3, DrainMark(0)));
         assert_eq!(bus.slot_mut(&tx)?, b"original");
-        bus.commit_loan(tx, Some(8))?;
+        ok(bus.commit_loan(tx, Some(8)))?;
         let RxPoll::Frame(rx) = bus.try_receive_loan(route, ALL)? else {
             return Err("missing frame".into());
         };
         assert_eq!(bus.lease_meta(&rx)?, &original);
         assert_eq!(bus.view(&rx)?, Some(&b"original"[..]));
-        bus.return_loan(rx)?;
+        ok(bus.return_loan(rx))?;
         assert_eq!((bus.free_slots(), bus.loan_drain_mark()), (4, DrainMark(1)));
 
         let (mut bus, route) = self::bus()?;
@@ -1371,7 +1395,7 @@ fn capacity_is_part_of_every_writer_lookup() -> Outcome {
             (bus.free_slots(), bus.owned_drain_mark()),
             (3, DrainMark(0))
         );
-        bus.handoff(tx, &original, Some(b"original"))?;
+        ok(bus.handoff(tx, &original, Some(b"original")))?;
         assert_eq!(bus.owned_drain_mark(), DrainMark(1));
     }
     Ok(())
@@ -1408,13 +1432,13 @@ fn handoff_cannot_replace_a_loan_header() -> Outcome {
     );
     assert_ne!(tx, TxReservation::issue(ONE, 0, 0, 8));
     assert_eq!(bus.slot_mut(&tx)?, b"original");
-    bus.commit_loan(tx, Some(8))?;
+    ok(bus.commit_loan(tx, Some(8)))?;
     let RxPoll::Frame(rx) = bus.try_receive_loan(route, ALL)? else {
         return Err("missing frame".into());
     };
     assert_eq!(bus.lease_meta(&rx)?, &a);
     assert_eq!(bus.view(&rx)?, Some(&b"original"[..]));
-    bus.return_loan(rx)?;
+    ok(bus.return_loan(rx))?;
     assert_eq!(bus.try_receive_loan(route, ALL)?, RxPoll::Empty);
     assert_eq!((bus.free_slots(), bus.loan_drain_mark()), (4, DrainMark(1)));
     Ok(())
@@ -1435,17 +1459,17 @@ fn owned_reservations_bind_presence_even_at_zero() -> Outcome {
         assert_eq!((bus.free_slots(), bus.owned_drain_mark()), (3, mark));
         let actual = len.map(|_| 0);
         let meta = frame(actual, 2)?;
-        bus.handoff(
+        ok(bus.handoff(
             refusal.into_reservation().ok_or("lost")?,
             &meta,
             actual.map(|_| &b""[..]),
-        )?;
+        ))?;
         let RxPoll::Frame(rx) = bus.try_receive_loan(route, ALL)? else {
             return Err("missing frame".into());
         };
         assert_eq!(bus.lease_meta(&rx)?, &meta);
         assert_eq!(bus.view(&rx)?, actual.map(|_| &b""[..]));
-        bus.return_loan(rx)?;
+        ok(bus.return_loan(rx))?;
     }
     Ok(())
 }
@@ -1527,7 +1551,7 @@ fn refusal_construction_preserves_signed_status_and_ticket_custody() -> Outcome 
 
 #[test]
 fn fixed_checks_the_requested_length_below_the_route_ceiling() -> Outcome {
-    let mut bus = Loopback::<1, 64, 16>::new(ONE);
+    let mut bus = Loopback::<1, 64, 16, 128>::new(ONE);
     let meta = frame(Some(48), 2)?;
     let route = bus.prepare_loan_route(
         &meta,
@@ -1539,12 +1563,12 @@ fn fixed_checks_the_requested_length_below_the_route_ceiling() -> Outcome {
         assert_eq!(bus.slot_mut(&tx)?.len(), 48);
         let result = bus.commit_loan(tx, Some(written));
         if written == 48 {
-            result?;
+            ok(result)?;
             let RxPoll::Frame(loan) = bus.try_receive_loan(route, ALL)? else {
                 return Err("no fixed frame".into());
             };
             assert_eq!(bus.view(&loan)?.map(<[u8]>::len), Some(48));
-            bus.return_loan(loan)?;
+            ok(bus.return_loan(loan))?;
         } else {
             let error = result.err().ok_or("wrong length admitted")?;
             assert_eq!(error.status(), UCode::InvalidArgument.into());
@@ -1566,7 +1590,7 @@ fn assert_all_slots_zeroed(bus: &mut Bus, bidi: RouteHandle) -> Outcome {
     }
     assert_eq!(bus.free_slots(), 0);
     for tx in held {
-        Z::abort_loan(bus, tx)?;
+        ok(Z::abort_loan(bus, tx))?;
     }
     assert_eq!(bus.free_slots(), 4);
     Ok(())
@@ -1591,12 +1615,12 @@ fn send_only_routes_reclaim_and_wipe_slots_across_all_cores() -> Outcome {
             let fill = 0xA0_u8.wrapping_add(step as u8);
             bus.slot_mut(&tx)?.fill(fill);
             let written = if step % 2 == 0 { 8 } else { 5 };
-            Z::commit_loan(&mut bus, tx, Some(written))?;
+            ok(Z::commit_loan(&mut bus, tx, Some(written)))?;
             assert_eq!(bus.free_slots(), SLOTS);
         }
         let tx = Z::reserve_loan(&mut bus, tx_route, &absent)?;
         assert_eq!(bus.free_slots(), SLOTS - 1);
-        Z::commit_loan(&mut bus, tx, None)?;
+        ok(Z::commit_loan(&mut bus, tx, None))?;
         assert_eq!(bus.free_slots(), SLOTS);
         assert_all_slots_zeroed(&mut bus, bidi)?;
     }
@@ -1625,12 +1649,12 @@ fn send_only_routes_reclaim_and_wipe_slots_across_all_cores() -> Outcome {
             let tx = Owned::reserve_owned(&mut bus, tx_route, Some(8))?;
             assert_eq!(bus.free_slots(), SLOTS - 1);
             let payload = [0xC0_u8.wrapping_add(step as u8); 8];
-            Owned::handoff(&mut bus, tx, &eight, Some(&payload))?;
+            ok(Owned::handoff(&mut bus, tx, &eight, Some(&payload)))?;
             assert_eq!(bus.free_slots(), SLOTS);
         }
         let tx = Owned::reserve_owned(&mut bus, tx_route, None)?;
         assert_eq!(bus.free_slots(), SLOTS - 1);
-        Owned::handoff(&mut bus, tx, &absent, None)?;
+        ok(Owned::handoff(&mut bus, tx, &absent, None))?;
         assert_eq!(bus.free_slots(), SLOTS);
         assert_all_slots_zeroed(&mut bus, bidi)?;
     }
@@ -1699,14 +1723,20 @@ fn send_only_routes_preserve_receive_and_validation_refusals() -> Outcome {
     assert_eq!(Z::commit_loan(&mut bus, tx, Some(4)), invalid_commit);
     assert_eq!(bus.free_slots(), 4);
 
+    let invalid_settled = Err(SettledCommitError::new(
+        UCode::InvalidArgument.into(),
+        Exposure::NotExposed,
+    )
+    .ok_or("zero refusal")?);
+
     // Invalid length and mismatched format on classic send fail with InvalidArgument.
     assert_eq!(
         UTransportCore::send(&mut bus, send_only, &four, Some(b"123")),
-        invalid_commit
+        invalid_settled
     );
     assert_eq!(
         UTransportCore::send(&mut bus, send_only, &wrong_format, Some(b"abcd")),
-        invalid_commit
+        invalid_settled
     );
     assert_eq!(bus.free_slots(), 4);
 
@@ -1728,7 +1758,10 @@ fn send_only_routes_preserve_receive_and_validation_refusals() -> Outcome {
         .ok_or("oversize handoff accepted")?;
     assert_eq!(refusal.status(), UCode::InvalidArgument.into());
     assert_eq!(refusal.exposure(), Exposure::NotExposed);
-    Owned::abort_owned(&mut bus, refusal.into_reservation().ok_or("lost")?)?;
+    ok(Owned::abort_owned(
+        &mut bus,
+        refusal.into_reservation().ok_or("lost")?,
+    ))?;
     assert_eq!(bus.free_slots(), 4);
 
     assert_all_slots_zeroed(&mut bus, bidi)?;

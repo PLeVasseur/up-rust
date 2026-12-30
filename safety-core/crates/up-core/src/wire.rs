@@ -66,6 +66,22 @@ pub trait USerializedWire {
     fn decode(&self, bytes: &[u8]) -> Result<Self::Message, UStatusCode>;
 }
 
+/// A serialized wire format that decodes directly into caller-owned storage.
+///
+/// Requiring `decode_into` on this subtrait keeps the base [`USerializedWire`]
+/// trait free of a generic replacement assignment (`*out = self.decode(bytes)?`),
+/// avoiding generic destructor glue in the extracted core and cutting stack
+/// temporaries for large owned headers.
+pub trait USerializedWireInPlace: USerializedWire {
+    /// Decode one message from `bytes` directly into `out`.
+    ///
+    /// # Errors
+    ///
+    /// A refusal for malformed, truncated, or over-capacity bytes.
+    /// Implementations must leave `out` valid and unchanged on preflight refusal.
+    fn decode_into(&self, bytes: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode>;
+}
+
 /// A native in-place layout.
 ///
 /// Values are read with [`inspect`](Self::inspect) and written field by field
@@ -221,8 +237,9 @@ pub enum LayoutError {
 
 #[cfg(not(charon))]
 impl core::fmt::Display for LayoutError {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             Self::IncoherentDeclaration => "incoherent native layout declaration",
             Self::ShortRegion => "region too short for native layout",
             Self::IncompatibleAlignment => "region alignment incompatible with native layout",
@@ -233,8 +250,7 @@ impl core::fmt::Display for LayoutError {
 #[cfg(not(charon))]
 impl core::error::Error for LayoutError {}
 
-/// Check the declaration of `T` and whether a region can hold it.
-/// This checks the supplied numbers only. It grants no access to memory.
+/// Check region geometry for `T` without granting access to memory.
 ///
 /// # Errors
 ///
@@ -265,7 +281,10 @@ pub const fn validate_layout<T: UpNativeLayout>(
     Ok(())
 }
 
-/// Whether [`validate_layout`] accepts this declaration and region.
+/// Whether [`validate_layout`] accepts the geometry of this declaration and region.
+/// For native I/O use [`crate::platform::NativeAbiDescriptor::from_layout`],
+/// [`crate::platform::NativeAbiDescriptor::admits_on`] and
+/// [`crate::platform::NativeAbiDescriptor::agrees`] to check both participants.
 #[must_use]
 pub const fn layout_admits<T: UpNativeLayout>(region_len: usize, alignment: usize) -> bool {
     validate_layout::<T>(region_len, alignment).is_ok()

@@ -103,7 +103,7 @@ impl Eq for UuidError {}
 impl core::fmt::Display for UuidError {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             UuidError::InvalidLength => "invalid UUID length",
             UuidError::MisplacedHyphen => "misplaced UUID hyphen",
             UuidError::InvalidDigit => "invalid UUID digit",
@@ -398,8 +398,7 @@ impl core::str::FromStr for UUID {
     }
 }
 
-/// Hyphenated lowercase text ([`UUID::to_hyphenated`], `UUID.text`). Width,
-/// fill and alignment are honoured.
+/// Hyphenated lowercase text ([`UUID::to_hyphenated`], `UUID.text`).
 ///
 /// Not compiled under `--cfg charon`, so `core::fmt` stays out of the proof
 /// model; the text itself is the proved [`UUID::to_hyphenated`].
@@ -409,7 +408,6 @@ impl core::str::FromStr for UUID {
 ///
 /// let id = UUID::from_words(0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210);
 /// assert_eq!(id.to_string(), "01234567-89ab-cdef-fedc-ba9876543210");
-/// assert_eq!(format!("[{id:>38}]"), "[  01234567-89ab-cdef-fedc-ba9876543210]");
 /// ```
 #[cfg(not(charon))]
 impl core::fmt::Display for UUID {
@@ -419,7 +417,7 @@ impl core::fmt::Display for UUID {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let text = self.to_hyphenated();
         match core::str::from_utf8(&text) {
-            Ok(text) => f.pad(text),
+            Ok(text) => f.write_str(text),
             // Unreachable: `to_hyphenated` writes only ASCII.
             Err(_) => Err(core::fmt::Error),
         }

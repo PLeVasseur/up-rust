@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCore.Funs
+import UPProtocol.Proof.Platform.AeneasBridge
 
 /-!
 # Shared refinement vocabulary
@@ -75,24 +76,65 @@ theorem u32_size : U32.size = 2 ^ 32 := by rw [U32.size_def, U32.numBits_def]; r
 theorem u16_size : U16.size = 2 ^ 16 := by rw [U16.size_def, U16.numBits_def]; rfl
 theorem u8_size : U8.size = 2 ^ 8 := by rw [U8.size_def, U8.numBits_def]; rfl
 
+open UPProtocol.Platform
+
+/-- Select a width from the extracted scalar parameter, without assuming the build host. -/
+theorem realized_width : ∃ w : WordWidth, UScalarTy.Usize.numBits = w.bits := by
+  rw [UScalarTy.Usize_numBits_eq]
+  rcases System.Platform.numBits_eq with h | h
+  · exact ⟨.bits32, h⟩
+  · exact ⟨.bits64, h⟩
+
 theorem usize_size_ge : 2 ^ 32 ≤ UScalar.size .Usize := by
-  rw [UScalar.size_def]
-  cases System.Platform.numBits_eq <;> simp [*]
+  obtain ⟨w, hw⟩ := realized_width
+  rw [UScalar.size_def, hw]
+  exact UPProtocol.Proof.Platform.AeneasBridge.usize_size_ge w
 
 theorem usize_max_eq : Usize.max + 1 = UScalar.size .Usize := by
-  rw [Usize.max_def, Usize.numBits_def, UScalar.size_def]
-  have : 0 < 2 ^ UScalarTy.Usize.numBits := by simp
-  omega
+  obtain ⟨w, hw⟩ := realized_width
+  rw [Usize.max_def, Usize.numBits_def, UScalar.size_def, hw]
+  exact UPProtocol.Proof.Platform.AeneasBridge.usize_max_eq w
 
-/-- A `usize` wrapping addition that provably stays in range is an exact addition. -/
+/-- A bounded wrapping sum agrees with its mathematical value. -/
 theorem usize_wadd (a b : Usize) (h : a.val + b.val ≤ Usize.max) :
     (core.num.Usize.wrapping_add a b).val = a.val + b.val := by
-  rw [core.num.Usize.wrapping_add_val_eq]
-  apply Nat.mod_eq_of_lt
-  have := usize_max_eq
-  omega
+  obtain ⟨w, hw⟩ := realized_width
+  rw [core.num.Usize.wrapping_add_val_eq, UScalar.size_def, hw]
+  rw [Usize.max_def, Usize.numBits_def, hw] at h
+  exact UPProtocol.Proof.Platform.AeneasBridge.usize_wadd w h
 
-theorem slice_len_le_max {α} (s : Slice α) : s.length ≤ Usize.max := by
-  have := s.property; simp [Slice.length] at *
+theorem slice_len_le_max {α : Type} (s : Slice α) : s.length ≤ Usize.max := by
+  obtain ⟨w, hw⟩ := realized_width
+  have h : s.val.length < UScalar.size .Usize := by
+    rw [← usize_max_eq]
+    exact Nat.lt_succ_of_le s.property
+  rw [UScalar.size_def, hw] at h
+  rw [Usize.max_def, Usize.numBits_def, hw]
+  exact UPProtocol.Proof.Platform.AeneasBridge.slice_len_le_max w s.val h
+
+@[simp] theorem cast_u32_usize (x : U32) : (UScalar.cast .Usize x).val = x.val := by
+  apply UScalar.cast_val_mod_pow_greater_numBits_eq; simp
+
+theorem cast_usize_u32 (x : Usize) (h : x.val ≤ 4294967295) :
+    (UScalar.cast .U32 x).val = x.val := by
+  rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by simp; omega)
+
+/-- Filling a byte slice with a constant `b` replaces every element with `b`. -/
+theorem slice_fill_u8_eq (out : Slice U8) (b : U8) :
+    core.slice.Slice.fill core.clone.CloneU8 out b =
+      ok (Slice.from (List.replicate out.val.length b) (by simp)) := by
+  obtain ⟨s, hs, _, hv⟩ := ok_of_spec (core.slice.Slice.fill.spec core.clone.CloneU8 out b
+    (by change WP.spec (ok b) _; exact (WP.spec_ok _).mpr rfl))
+  rw [hs]
+  congr 1
+  apply Slice.ext
+  simpa using hv
+
+theorem usize_sat_sub_val (a b : Usize) :
+    (core.num.Usize.saturating_sub a b).val = a.val - b.val := by
+  simp only [core.num.Usize.saturating_sub, UScalar.saturating_sub, UScalar.val,
+    BitVec.toNat_ofNat, Nat.zero_max]
+  apply Nat.mod_eq_of_lt
+  exact Nat.lt_of_le_of_lt (Nat.sub_le a.bv.toNat b.bv.toNat) a.hBounds
 
 end UpCoreStatusHex

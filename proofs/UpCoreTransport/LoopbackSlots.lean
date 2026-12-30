@@ -103,7 +103,8 @@ theorem reserve_frame_spec (lb : LB S B N M) (h : frame.RouteHandle) (m : frame.
     by_cases hv : SendOK m
     swap
     · exact ⟨(.Err (codeOf .InvalidArgument), lb), by simp [hv], by simp [hv]⟩
-    have he : SameFrame m m := ⟨rfl,rfl,rfl⟩
+    have he : SameFrame (canonFrame m) m := SameFrame_canonFrame m
+    have hv' : SendOK (canonFrame m) := he.admitted hv
     obtain ⟨⟨rr,lb1⟩,hc,hp⟩ := claim_spec lb h e (frameLen m)
     simp only [ite_eq_right (show ¬ (¬ Matches e m ∨ ¬ SendOK m) by simp [hf,hv]), ite_eq_left hv,
       ↓reduceIte]
@@ -112,12 +113,13 @@ theorem reserve_frame_spec (lb : LB S B N M) (h : frame.RouteHandle) (m : frame.
     · have hlt : e.setup.max_payload_len.val < (frameLen m).val := by scalar_tac
       rw [ite_eq_left hlt] at hp
       obtain ⟨rfl,rfl⟩ := Prod.mk.inj hp
-      refine ⟨_, ?_, m, _, _, he, hv, hc, rfl⟩
+      refine ⟨_, ?_, canonFrame m, _, _, he, hv', hc, rfl⟩
       cases hpm : m.payload_len <;> simp only [frameLen,hpm] at hl <;>
         simp only [bind_ok,hl,↓reduceIte,status_eq]
-    · cases rr <;> refine ⟨_, ?_, m, _, _, he, hv, hc, rfl⟩ <;>
+    · cases rr <;> refine ⟨_, ?_, canonFrame m, _, _, he, hv', hc, rfl⟩ <;>
         cases hpm : m.payload_len <;> simp only [frameLen,hpm] at hl hc <;>
-        simp only [bind_ok,hl,↓reduceIte,hc,uncurry_apply_pair,tx_slot_spec,set_meta_spec]
+        simp only [bind_ok,hl,↓reduceIte,hc,uncurry_apply_pair,tx_slot_spec,set_meta_spec,
+          Option.map_some]
 
 /-- This law requires no well-formedness or admission premise on the submitted frame. -/
 theorem reserve_rejected (lb : LB S B N M) (h : frame.RouteHandle) (m : frame.FrameMeta N M)

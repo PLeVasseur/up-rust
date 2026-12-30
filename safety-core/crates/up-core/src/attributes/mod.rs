@@ -15,16 +15,16 @@
 //! A token is a credential: `Debug` shows that one is present and nothing else,
 //! not even its length, in every type that holds or borrows it.
 //!
-//! The unset message type and priority class are `None`. No wire format is
+//! An unset message type is `None` and an unset priority is raw `0`. No wire format is
 //! defined here: reading or writing a header in Protobuf or any other encoding
 //! belongs to a wire crate.
 //!
 //! ```
 //! use up_core::attributes::{
-//!     EncodingId, SendDecision, SendOutcomes, TopicAddress, UAttributes, UAttributesRef,
+//!     EncodingId, SendDecision, SendOutcomes, TopicAddress, UAttributesRef,
 //!     UAttributesValidationError, UMessage,
 //! };
-//! use up_core::{UUri, UUID};
+//! use up_core::{EcuAttributes, UUri, UUID};
 //!
 //! # fn main() -> Result<(), Box<dyn core::error::Error>> {
 //! let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
@@ -35,7 +35,7 @@
 //! assert_eq!(header.validate(true), Err(UAttributesValidationError::MissingEncoding));
 //! header.encoding = Some(EncodingId(1));
 //!
-//! let owned: UAttributes = UAttributes::from_ref(&header)?;
+//! let owned = EcuAttributes::from_ref(&header)?;
 //! assert_eq!(owned.source(), Some(&topic));
 //!
 //! let message = UMessage { attributes: Some(header), payload: Some(b"21.5") };
@@ -68,14 +68,6 @@ pub use send::{SendDecision, SendOutcomes, SendRefusal};
 pub use text::TokenBuf;
 pub use trace::{TraceParent, TraceParentError, TraceRules};
 pub use validate::UAttributesValidationError;
-
-/// Default token capacity of [`UAttributes`] in bytes: room for a typical
-/// signed JWT bearer token.
-pub const DEFAULT_TOKEN_CAPACITY: usize = 2048;
-
-/// Default traceparent capacity of [`UAttributes`] and [`TraceParent`] in
-/// bytes. A version `00` traceparent has 55.
-pub const DEFAULT_TRACEPARENT_CAPACITY: usize = 128;
 
 /// Why a value cannot be represented.
 #[must_use]

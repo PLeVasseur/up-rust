@@ -257,6 +257,7 @@ impl PartialEq for UStatusCode {
 impl Eq for UStatusCode {}
 
 #[cfg(not(charon))]
+#[inline]
 fn format_unknown_status(raw: i32, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     let mut bytes = [0u8; 19];
     for (dst, src) in bytes.iter_mut().zip(b"status ".iter()) {
@@ -265,11 +266,7 @@ fn format_unknown_status(raw: i32, f: &mut core::fmt::Formatter<'_>) -> core::fm
     let start = 7usize;
     let mut len = start;
     let negative = raw < 0;
-    let mut magnitude = if negative {
-        (0i64.wrapping_sub(raw as i64)) as u64
-    } else {
-        raw as u64
-    };
+    let mut magnitude: u32 = raw.unsigned_abs();
     if magnitude == 0 {
         *bytes.get_mut(start).ok_or(core::fmt::Error)? = b'0';
         len = start.wrapping_add(1);
@@ -291,7 +288,7 @@ fn format_unknown_status(raw: i32, f: &mut core::fmt::Formatter<'_>) -> core::fm
         return Err(core::fmt::Error);
     }
     match core::str::from_utf8(bytes.get(..len).ok_or(core::fmt::Error)?) {
-        Ok(text) => f.pad(text),
+        Ok(text) => f.write_str(text),
         Err(_) => Err(core::fmt::Error),
     }
 }
@@ -301,7 +298,7 @@ impl core::fmt::Display for UStatusCode {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self.canonical_code() {
-            Some(code) => f.pad(code.as_str()),
+            Some(code) => f.write_str(code.as_str()),
             None => format_unknown_status(self.raw, f),
         }
     }
@@ -579,4 +576,20 @@ fn bytes_eq(left: &[u8], right: &[u8]) -> bool {
         index = index.wrapping_add(1);
     }
     true
+}
+
+#[cfg(not(charon))]
+impl core::fmt::Display for UCode {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(not(charon))]
+impl core::fmt::Display for RefusalCode {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.code(), f)
+    }
 }

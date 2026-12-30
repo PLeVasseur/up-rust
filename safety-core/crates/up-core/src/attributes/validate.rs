@@ -3,7 +3,7 @@
 
 use super::endpoint::{check_endpoint, EndpointRole};
 use super::kind::{is_known_priority, is_rpc_priority};
-use super::{EndpointError, TraceRules, UAttributesRef, UMessage, UMessageType};
+use super::{EndpointError, TraceParentError, TraceRules, UAttributesRef, UMessage, UMessageType};
 use crate::uri::UUri;
 
 /// The first rule that a header or message breaks.
@@ -51,7 +51,7 @@ pub enum UAttributesValidationError {
     /// The message identifier is not a uProtocol UUID.
     InvalidId,
     /// The traceparent is neither empty nor accepted by the rules.
-    InvalidTraceparent,
+    InvalidTraceparent(TraceParentError),
     /// There is a payload but no encoding.
     MissingEncoding,
     /// There is an encoding but no payload.
@@ -243,10 +243,12 @@ impl UAttributesRef<'_> {
         match traceparent {
             None => Ok(()),
             Some(text) => {
-                if rules.accepts_optional(text) {
-                    Ok(())
-                } else {
-                    Err(UAttributesValidationError::InvalidTraceparent)
+                if text.is_empty() {
+                    return Ok(());
+                }
+                match rules.validate(text) {
+                    Ok(()) => Ok(()),
+                    Err(error) => Err(UAttributesValidationError::InvalidTraceparent(error)),
                 }
             }
         }

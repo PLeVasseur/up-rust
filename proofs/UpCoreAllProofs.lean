@@ -7,11 +7,15 @@ import UpCoreAttributes.Scalars
 import UpCoreAttributes.Text
 import UpCoreAttributes.Trace
 import UpCoreAttributes.Validate
+import UpCoreAttributes.Header
 import UpCoreAttributes.Owned
 import UpCoreAttributes.Send
 import UpCoreAttributes.Eq
 import UpCoreTransport.Refine
+import UpCoreTransport.Loan
 import UpCoreTransport.Witness
+import UpCorePlatform.Headline
+import UpCorePlatform.NonVacuity
 
 /-! # `up-core` release root
 
@@ -25,5 +29,7 @@ ordering.
 `UpCoreStatusHexAllProofs`, `UpCoreUuid.Headline`, `UpCoreUri.Headline` and the
 `UpCoreAttributes.*` modules provide the proof roots. `UpCoreTransport.Refine`
 relates the lease and admitted reservation operations to the pinned transport model,
-and `UpCoreTransport.Witness` aggregates the concrete non-vacuity witnesses across
-all slices into this root. -/
+`UpCoreTransport.Loan` covers scoped zero-copy helpers and disjoint transforms,
+`UpCorePlatform.Headline` covers geometry, native descriptors, capacity and byte order,
+and `UpCoreTransport.Witness` / `UpCorePlatform.NonVacuity` aggregate the concrete
+non-vacuity witnesses across all slices into this root. -/

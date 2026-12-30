@@ -18,21 +18,37 @@
 //!   parsing and canonical rendering into a [`UriTextBuf`], the
 //!   [`UUriError`] refusal type and wildcard pattern matching
 //!   ([`UUri::matches`], [`UUri::checked_match`]).
-//!
 //! * [`attributes`]: the message header, borrowed ([`UAttributesRef`]) and
 //!   owned ([`UAttributes`]), its fail-closed validation with the reason for a
 //!   refusal ([`UAttributesValidationError`]), and checked submission of a
 //!   [`UMessage`] ([`SendDecision`]).
+//! * [`profiles`]: explicit `#![no_std]` capacity profile aliases
+//!   ([`CompactAttributes`], [`TracedAttributes`], [`EcuAttributes`],
+//!   [`StandardAttributes`], [`LargeTokenAttributes`] and matching frame/bus
+//!   aliases).
+//! * [`platform`]: pure target geometry, checked width/endian helpers, native
+//!   ABI descriptors ([`NativeLayoutError`], [`NativeAdmissionError`]) and
+//!   capacity profiles ([`CapacityFitError`]).
 //! * [`frame`]: [`FrameMeta`], the metadata of one frame, and the routes that
 //!   frames travel on ([`RouteSetup`], [`RouteHandle`]).
 //! * [`transport`]: the synchronous transport cores [`UTransportCore`],
-//!   [`UOwnedTransportCore`] and [`UZeroCopyTransportCore`], which other crates
-//!   can implement, and helpers that work on every zero-copy transport.
+//!   [`UOwnedTransportCore`] and [`UZeroCopyTransportCore`], settled vs.
+//!   live-custody refusal types, and helpers that work on every zero-copy
+//!   transport.
+//! * [`loan`]: scoped zero-copy helpers ([`publish_with`], [`receive_with`],
+//!   [`transform_with`]), checked slot writers ([`LoanWriter`], [`SliceWriter`],
+//!   [`SlotCursor`]), and the opt-in [`UZeroCopyTransformCore`] capability.
 //! * [`lease`]: the tokens of a slot ([`TxReservation`], [`RxLease`]) and a
 //!   table that tracks them ([`LeaseTable`]).
 //! * [`wire`]: the traits of a wire format ([`USerializedWire`],
-//!   [`UNativeWire`]). No format is defined here.
+//!   [`USerializedWireInPlace`], [`UNativeWire`]). No format is defined here.
 //! * [`loopback`]: [`Loopback`], an in-process transport without a heap.
+//!
+//! Use [`UUriRef::validate`] before [`UUri::checked_match`] and
+//! [`UuidIssuer::issue`] for monotonic identifiers. [`TokenBuf::from_bytes`],
+//! [`TraceParent::from_bytes`] and [`UAttributes::from_ref`] check storage.
+//! Check protocol rules separately with [`TraceRules::validate`],
+//! [`TraceParent::validate`] or [`UAttributes::validate_with`].
 //!
 //! Charon and Aeneas extract the core operations for Lean 4. The refinement
 //! proofs under `proofs/` distinguish refinements of the pinned
@@ -80,12 +96,18 @@ pub mod attributes;
 pub mod frame;
 pub mod hex;
 pub mod lease;
+pub mod loan;
 pub mod loopback;
+pub mod platform;
+pub mod profiles;
 pub mod status;
 pub mod transport;
 pub mod uri;
 pub mod uuid;
 pub mod wire;
+
+#[cfg(not(charon))]
+mod cold;
 
 pub use attributes::{
     EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, SendDecision,
@@ -99,16 +121,29 @@ pub use frame::{
 };
 pub use hex::HexError;
 pub use lease::{LeaseState, LeaseTable, RxLease, TxReservation};
+pub use loan::{
+    publish_with, receive_with, transform_with, AcquiredOutcome, LoanReader, LoanTransform,
+    LoanWriter, PublishFailure, ReceiveFailure, ReceiveFault, ReceiveOutcome, SliceWriter,
+    SlotCursor, TransformFailure, UZeroCopyTransformCore, WriteFault,
+};
 pub use loopback::Loopback;
+pub use platform::{CapacityFitError, NativeAdmissionError, NativeLayoutError};
+pub use profiles::{
+    AuthTokenBuf, CompactAttributes, CompactBus, CompactFrame, EcuAttributes, EcuBus,
+    EcuEthernetBus, EcuFrame, EcuToken, EcuTraceParent, LargeToken, LargeTokenAttributes,
+    LargeTokenBus, LargeTokenFrame, NarrowAttributes, NarrowBus, NarrowFrame, NarrowToken,
+    StandardAttributes, StandardBus, StandardEthernetBus, StandardFrame, StandardToken,
+    StandardTraceParent, TracedAttributes, TracedBus, TracedFrame, TracedTraceParent,
+};
 pub use status::{RefusalCode, UCode, UStatus, UStatusCode};
 pub use transport::{
     deliver_copy, deliver_loan, publish_copy, write_at, CommitRefused, DeliveryError, Exposure,
-    HandoffRefused, ReturnRefused, RxCopy, RxPoll, ServiceReport, UOwnedTransportCore,
-    UTransportCore, UZeroCopyTransportCore,
+    HandoffRefused, ReturnRefused, RxCopy, RxPoll, ServiceReport, SettledCommitError,
+    UOwnedTransportCore, UTransportCore, UZeroCopyTransportCore,
 };
 pub use uri::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 pub use uuid::{UuidError, UuidIssuer, UuidV7State, UUID};
 pub use wire::{
     encode_checked, inspect_checked, layout_admits, validate_layout, write_checked, LayoutError,
-    UNativeWire, USerializedWire, UpNativeLayout,
+    UNativeWire, USerializedWire, USerializedWireInPlace, UpNativeLayout,
 };

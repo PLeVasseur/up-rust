@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreTransport.NonVacuity
+import UpCoreTransport.Loan
 
 /-!
 # Non-vacuity witnesses for `up-core`
@@ -513,6 +514,22 @@ theorem zc_slot_mut_eq_w : type_of% (zc_slot_mut_eq (busIn .Reserved opened) tx)
 theorem zc_commit_closed_refines_submit_w : type_of% (zc_commit_closed_refines_submit (lb := busIn .Reserved closed) (rel_reserved true) (bound _ _) rfl tx (some 4#u32) tx_live (route_closed _) 7 .normal) :=
   zc_commit_closed_refines_submit (lb := busIn .Reserved closed) (rel_reserved true) (bound _ _) rfl tx (some 4#u32) tx_live (route_closed _) 7 .normal
 
+theorem zc_send_only_commit_refines_submit_w :
+    type_of% (zc_send_only_commit_refines_submit (lb := dirtySendOnlyBus) (p := sendOnlyPool)
+      (h := specSendOnlyHandle) sendOnlyPool_rel tx (some 4#u32) .normal (cellIn .Reserved)
+      sendOnlyRoute meta4 NonVacuity.written tx_live rfl rfl rfl
+      ⟨⟨rfl, rfl, trivial⟩, meta4_admitted, by simp [Admits, meta4, publish4]⟩
+      (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def])
+      ⟨rfl, rfl⟩ rfl sendOnlyPool_writer meta4_agrees rfl sendOnly_prepared
+      meta4_wellformed projected_publish_valid rfl sendOnly_publish_code sendOnly_publish_unexposed) :=
+  zc_send_only_commit_refines_submit (lb := dirtySendOnlyBus) (p := sendOnlyPool)
+    (h := specSendOnlyHandle) sendOnlyPool_rel tx (some 4#u32) .normal (cellIn .Reserved)
+    sendOnlyRoute meta4 NonVacuity.written tx_live rfl rfl rfl
+    ⟨⟨rfl, rfl, trivial⟩, meta4_admitted, by simp [Admits, meta4, publish4]⟩
+    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def])
+    ⟨rfl, rfl⟩ rfl sendOnlyPool_writer meta4_agrees rfl sendOnly_prepared
+    meta4_wellformed projected_publish_valid rfl sendOnly_publish_code sendOnly_publish_unexposed
+
 theorem zc_abort_refines_giveBack_w : type_of% (zc_abort_refines_giveBack (lb := (busIn .Reserved opened)) (rel_reserved false) (bound _ _) tx rfl) :=
   zc_abort_refines_giveBack (lb := (busIn .Reserved opened)) (rel_reserved false) (bound _ _) tx rfl
 
@@ -564,10 +581,76 @@ theorem owned_drain_mark_spec_w : type_of% (owned_drain_mark_spec (busIn .Free o
 theorem owned_try_receive_eq_w : type_of% (owned_try_receive_eq (busIn .Ready opened) route 5#u64 meta4 body4) :=
   owned_try_receive_eq (busIn .Ready opened) route 5#u64 meta4 body4
 
-theorem token_snapshot_spec_w : type_of% (token_snapshot_spec UpCoreAttributes.Witness.token4) :=
-  token_snapshot_spec UpCoreAttributes.Witness.token4
+def noopReader : loan.LoanReader Unit 4#usize 4#usize where
+  read _ _ _ := ok (.Ok (), ())
 
-theorem header_snapshot_spec_w : type_of% (header_snapshot_spec UpCoreAttributes.Witness.ownedHeader) :=
-  header_snapshot_spec UpCoreAttributes.Witness.ownedHeader
+theorem write_into_slot_spec_w :
+    type_of% (write_into_slot_spec loan.SliceWriter.Insts.Up_coreLoanLoanWriter body4 body4 4#u32
+      (by obtain ⟨r, out, h, -⟩ := slice_writer_spec body4 body4; exact ⟨r, body4, out, h⟩)) :=
+  write_into_slot_spec loan.SliceWriter.Insts.Up_coreLoanLoanWriter body4 body4 4#u32
+    (by obtain ⟨r, out, h, -⟩ := slice_writer_spec body4 body4; exact ⟨r, body4, out, h⟩)
+
+theorem publish_with_spec_w :
+    type_of% (publish_with_spec (zc 2#usize 8#usize 4#usize 4#usize)
+      (loopback_zc_total 2#usize 8#usize 4#usize 4#usize)
+      loan.SliceWriter.Insts.Up_coreLoanLoanWriter
+      (fun w s => by obtain ⟨r, out, h, -⟩ := slice_writer_spec w s; exact ⟨r, w, out, h⟩)
+      (busIn .Free opened) route meta4 body4) :=
+  publish_with_spec (zc 2#usize 8#usize 4#usize 4#usize)
+    (loopback_zc_total 2#usize 8#usize 4#usize 4#usize)
+    loan.SliceWriter.Insts.Up_coreLoanLoanWriter
+    (fun w s => by obtain ⟨r, out, h, -⟩ := slice_writer_spec w s; exact ⟨r, w, out, h⟩)
+    (busIn .Free opened) route meta4 body4
+
+theorem inspect_loan_spec_w :
+    type_of% (inspect_loan_spec noopReader (fun _ _ _ => ⟨.Ok (), (), rfl⟩) () (.Ok meta4) (.Ok (some body4))) :=
+  inspect_loan_spec noopReader (fun _ _ _ => ⟨.Ok (), (), rfl⟩) () (.Ok meta4) (.Ok (some body4))
+
+theorem receive_with_spec_w :
+    type_of% (receive_with_spec (zc 2#usize 8#usize 4#usize 4#usize)
+      (loopback_zc_total 2#usize 8#usize 4#usize 4#usize)
+      noopReader (fun _ _ _ => ⟨.Ok (), (), rfl⟩) (busIn .Ready opened) route 5#u64 ()) :=
+  receive_with_spec (zc 2#usize 8#usize 4#usize 4#usize)
+    (loopback_zc_total 2#usize 8#usize 4#usize 4#usize)
+    noopReader (fun _ _ _ => ⟨.Ok (), (), rfl⟩) (busIn .Ready opened) route 5#u64 ()
+
+theorem apply_rx_lt_tx_spec_w :
+    type_of% (apply_rx_lt_tx_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
+      (Array.to_slice busRxTx.slots) 0#usize 1#usize meta4 4#u32 ()
+      (by decide) (by decide) (by decide) (fun l hl => by cases hl; decide)) :=
+  apply_rx_lt_tx_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
+    (Array.to_slice busRxTx.slots) 0#usize 1#usize meta4 4#u32 ()
+    (by decide) (by decide) (by decide) (fun l hl => by cases hl; decide)
+
+theorem apply_tx_lt_rx_spec_w :
+    type_of% (apply_tx_lt_rx_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
+      (Array.to_slice busTxRx.slots) 1#usize 0#usize meta4 4#u32 ()
+      (by decide) (by decide) (by decide) (fun l hl => by cases hl; decide)) :=
+  apply_tx_lt_rx_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
+    (Array.to_slice busTxRx.slots) 1#usize 0#usize meta4 4#u32 ()
+    (by decide) (by decide) (by decide) (fun l hl => by cases hl; decide)
+
+theorem loopback_transform_into_spec_w :
+    type_of% (loopback_transform_into_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
+      busRxTx loan tx1 () busRxTx_wf) :=
+  loopback_transform_into_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
+    busRxTx loan tx1 () busRxTx_wf
+
+private theorem liveTransform_ok :
+    ∃ out p' op',
+      (loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore 2#usize 8#usize 4#usize 4#usize).transform_into
+        passTransform busRxTx loan tx1 () = ok (out, p', op') := by
+  obtain ⟨lb', h⟩ := actual_transform_rx_lt_tx
+  exact ⟨.Ok 4#u32, lb', (), h⟩
+
+theorem transform_with_spec_w :
+    type_of% (transform_with_spec
+      (loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore 2#usize 8#usize 4#usize 4#usize)
+      (loopback_zc_total 2#usize 8#usize 4#usize 4#usize)
+      passTransform busRxTx loan tx1 true () liveTransform_ok) :=
+  transform_with_spec
+    (loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore 2#usize 8#usize 4#usize 4#usize)
+    (loopback_zc_total 2#usize 8#usize 4#usize 4#usize)
+    passTransform busRxTx loan tx1 true () liveTransform_ok
 
 end UpCoreTransport.Witness

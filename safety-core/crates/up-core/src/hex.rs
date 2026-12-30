@@ -58,7 +58,7 @@ impl Eq for HexError {}
 impl core::fmt::Display for HexError {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             HexError::InvalidDigit => "invalid hexadecimal digit",
             HexError::InvalidLength => "invalid hexadecimal length",
             HexError::NibbleOutOfRange => "nibble out of range",
@@ -73,13 +73,10 @@ impl core::error::Error for HexError {}
 /// The ASCII digit of `nibble`, which must be at most `15` (`Hex.digit`).
 const fn digit(lower: bool, nibble: u8) -> u8 {
     if nibble < 10 {
-        // `nibble + b'0'`: the digit range `0x30..=0x39` has clear low bits.
         nibble | b'0'
     } else if lower {
-        // Cannot wrap: `nibble <= 15`.
         nibble.wrapping_add(b'a' - 10)
     } else {
-        // Cannot wrap: `nibble <= 15`.
         nibble.wrapping_add(b'A' - 10)
     }
 }

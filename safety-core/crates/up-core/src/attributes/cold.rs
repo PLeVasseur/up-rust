@@ -3,8 +3,8 @@
 //! `Error`, `Hash` and `Default`.
 //!
 //! This module is not compiled under `--cfg charon`, so `core::fmt` and
-//! `core::hash` stay out of the proof model. Each `fmt` is `#[inline]`, so the `up-core` object code
-//! itself references no `core::fmt` routine.
+//! `core::hash` stay out of the proof model. Each `fmt` is `#[inline]`, so the
+//! `up-core` object code itself references no `core::fmt` routine.
 
 use super::{
     EncodingId, EndpointError, TokenBuf, TraceParent, TraceParentError, UAttributes,
@@ -121,18 +121,21 @@ impl<const N: usize> fmt::Debug for TraceParent<N> {
 }
 
 impl Hash for UMessageType {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.to_i32().hash(state);
     }
 }
 
 impl Hash for UPriority {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.rank().hash(state);
     }
 }
 
 impl Hash for EncodingId {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.hash(state);
     }
@@ -148,7 +151,7 @@ impl Default for UAttributesRef<'_> {
 impl fmt::Display for TraceParentError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             Self::BadLength => "traceparent needs at least 55 bytes",
             Self::MalformedSyntax => "traceparent contains a byte outside visible ASCII",
             Self::BadSeparator => "traceparent fields must be separated by hyphens",
@@ -167,7 +170,7 @@ impl core::error::Error for TraceParentError {}
 impl fmt::Display for UAttributesError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             UAttributesError::UnknownMessageType => "message type number is not in 0..=4",
             UAttributesError::UnknownPriority => "priority number is not in 0..=7",
             UAttributesError::EncodingTooWide => "encoding number exceeds 16 bits",
@@ -184,7 +187,7 @@ impl core::error::Error for UAttributesError {}
 impl fmt::Display for EndpointError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             EndpointError::Malformed(_) => "address is not well formed",
             EndpointError::Wildcard => "address has a wildcard field",
             EndpointError::NotTopic => "resource is not a topic",
@@ -195,6 +198,7 @@ impl fmt::Display for EndpointError {
 }
 
 impl core::error::Error for EndpointError {
+    #[inline]
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             EndpointError::Malformed(error) => Some(error),
@@ -203,13 +207,13 @@ impl core::error::Error for EndpointError {
     }
 }
 
-/// Names the broken rule. For an invalid address,
+/// Names the broken rule. For an invalid address or traceparent,
 /// [`source`](core::error::Error::source) has the details.
 impl fmt::Display for UAttributesValidationError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use UAttributesValidationError as E;
-        f.pad(match self {
+        f.write_str(match self {
             E::MissingAttributes => "message has no attributes",
             E::MissingMessageType => "message type is unset",
             E::NotRequest => "header is not a request",
@@ -229,7 +233,7 @@ impl fmt::Display for UAttributesValidationError {
             E::InvalidRequestId => "request identifier is not a uProtocol UUID",
             E::MissingId => "message identifier is missing",
             E::InvalidId => "message identifier is not a uProtocol UUID",
-            E::InvalidTraceparent => "traceparent is malformed",
+            E::InvalidTraceparent(_) => "traceparent is malformed",
             E::MissingEncoding => "payload has no encoding",
             E::UnexpectedEncoding => "encoding is set but there is no payload",
         })
@@ -237,11 +241,42 @@ impl fmt::Display for UAttributesValidationError {
 }
 
 impl core::error::Error for UAttributesValidationError {
+    #[inline]
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             UAttributesValidationError::InvalidSource(error)
             | UAttributesValidationError::InvalidSink(error) => Some(error),
+            UAttributesValidationError::InvalidTraceparent(error) => Some(error),
             _ => None,
         }
+    }
+}
+
+impl core::fmt::Display for UPriority {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::CS0 => "CS0",
+            Self::CS1 => "CS1",
+            Self::CS2 => "CS2",
+            Self::CS3 => "CS3",
+            Self::CS4 => "CS4",
+            Self::CS5 => "CS5",
+            Self::CS6 => "CS6",
+        })
+    }
+}
+
+impl core::fmt::Display for UMessageType {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_cloud_event_str())
+    }
+}
+
+impl core::fmt::Display for EncodingId {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.0, f)
     }
 }

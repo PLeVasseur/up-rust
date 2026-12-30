@@ -68,7 +68,7 @@ theorem copy_into_loop_spec (offset : Usize) (bytes dst0 : Slice U8)
     intro i d hm hle hd
     rw [copy_into_loop_unfold]; unfold transport.copy_into_loop.body
     have hn : bytes.val[i.val]? = none := List.getElem?_eq_none (by omega)
-    refine ⟨d, by simp [slice_get_eq, hn], ?_⟩
+    refine ⟨d, by simp [hn], ?_⟩
     rw [hd, List.take_of_length_le (by omega)]
   | succ m ih =>
     intro i d hm hle hd
@@ -164,12 +164,59 @@ theorem commit_status_spec (e : transport.CommitRefused) :
     transport.CommitRefused.impl.status e = ok e.status := rfl
 theorem commit_exposure_spec (e : transport.CommitRefused) :
     transport.CommitRefused.impl.exposure e = ok e.exposure := rfl
+theorem commit_into_parts_spec (e : transport.CommitRefused) :
+    transport.CommitRefused.impl.into_parts e = ok (e.status, e.exposure, e.reservation) := rfl
+theorem commit_into_settled_spec (e : transport.CommitRefused) :
+    transport.CommitRefused.impl.into_settled e =
+      ok (match e.reservation with
+        | none => .Ok ⟨e.status, e.exposure⟩
+        | some _ => .Err e) := by
+  cases h : e.reservation <;> simp [transport.CommitRefused.impl.into_settled, h]
+
+/-- A settled pre-exposure refusal, failing closed to `Internal` on `Ok`. -/
+def settledNotExposed (e : status.UStatusCode) : transport.SettledCommitError :=
+  ⟨refusalStatus e, .NotExposed⟩
+
+theorem settled_commit_status_spec (e : transport.SettledCommitError) :
+    transport.SettledCommitError.impl.status e = ok e.status := rfl
+theorem settled_commit_exposure_spec (e : transport.SettledCommitError) :
+    transport.SettledCommitError.impl.exposure e = ok e.exposure := rfl
+
+theorem settled_commit_new_spec (e : status.UStatusCode) (x : transport.Exposure) :
+    transport.SettledCommitError.impl.new e x =
+      ok (if e.raw = 0#i32 then none else some ⟨e, x⟩) := by
+  by_cases h : e.raw = 0#i32 <;>
+    simp [transport.SettledCommitError.impl.new, status.UStatusCode.impl.is_ok, h]
+
+theorem settled_commit_not_exposed_spec (e : status.UStatusCode) :
+    transport.SettledCommitError.impl.not_exposed e = ok (settledNotExposed e) := by
+  unfold transport.SettledCommitError.impl.not_exposed settledNotExposed refusalStatus
+  rw [settled_commit_new_spec]
+  by_cases h : e.raw = 0#i32 <;> simp [h, from_code_eq]
+
+theorem return_into_parts_spec (e : transport.ReturnRefused) :
+    transport.ReturnRefused.impl.into_parts e = ok (e.status, e.loan) := rfl
+theorem return_into_settled_spec (e : transport.ReturnRefused) :
+    transport.ReturnRefused.impl.into_settled e =
+      ok (match e.loan with
+        | none => .Ok e.status
+        | some _ => .Err e) := by
+  cases h : e.loan <;> simp [transport.ReturnRefused.impl.into_settled, h]
+
 theorem handoff_status_spec (e : transport.HandoffRefused) :
     transport.HandoffRefused.impl.status e = ok e.status := rfl
 theorem handoff_exposure_spec (e : transport.HandoffRefused) :
     transport.HandoffRefused.impl.exposure e = ok e.exposure := rfl
 theorem into_reservation_spec (e : transport.HandoffRefused) :
     transport.HandoffRefused.impl.into_reservation e = ok e.reservation := rfl
+theorem handoff_into_parts_spec (e : transport.HandoffRefused) :
+    transport.HandoffRefused.impl.into_parts e = ok (e.status, e.exposure, e.reservation) := rfl
+theorem handoff_into_settled_spec (e : transport.HandoffRefused) :
+    transport.HandoffRefused.impl.into_settled e =
+      ok (match e.reservation with
+        | none => .Ok ⟨e.status, e.exposure⟩
+        | some _ => .Err e) := by
+  cases h : e.reservation <;> simp [transport.HandoffRefused.impl.into_settled, h]
 
 theorem handoff_not_exposed_spec (e : status.UStatusCode) (t : Option lease.TxReservation) :
     transport.HandoffRefused.impl.not_exposed e t = ok ⟨refusalStatus e, .NotExposed, t⟩ := by
@@ -197,7 +244,8 @@ theorem copy_frame_spec {N M : Usize}
       | .Ok p, .Ok d =>
         (¬ Describes d p → r = (.Err (codeOf .InvalidArgument), mo, po)) ∧
         (Describes d p → if bytesLen p ≤ po.val.length then
-            r.1 = .Ok (.Frame d.payload_len) ∧ r.2.1 = d ∧ r.2.2.val = written p po.val
+            r.1 = .Ok (.Frame d.payload_len) ∧ r.2.1 = canonFrame d ∧
+              SameFrame r.2.1 d ∧ r.2.2.val = written p po.val
           else r = (.Err (codeOf .ResourceExhausted), mo, po)) := by
   unfold transport.copy_frame
   rcases v with p | e
@@ -216,8 +264,8 @@ theorem copy_frame_spec {N M : Usize}
     simp only [hb, bind_ok, ↓reduceIte, frame_payload_len_spec]
     cases p with
     | none =>
-      exact ⟨(.Ok (.Frame d.payload_len),d,po), by simp [write_to_spec],
-        by simp [hd,bytesLen,written]⟩
+      exact ⟨(.Ok (.Frame d.payload_len), canonFrame d, po), by simp [write_to_spec],
+        by simp [hd, bytesLen, written, SameFrame_canonFrame]⟩
     | some bytes =>
       by_cases large : Slice.len bytes > Slice.len po
       · have hn : ¬ bytes.val.length ≤ po.val.length := by
@@ -228,8 +276,8 @@ theorem copy_frame_spec {N M : Usize}
         obtain ⟨⟨c,o⟩,hc,hp⟩ := copy_into_spec po 0#usize bytes
         simp only [show (0#usize).val = 0 from rfl, Nat.zero_add, hf, ↓reduceIte] at hp
         obtain ⟨rfl,ho⟩ := hp
-        exact ⟨(.Ok (.Frame d.payload_len),d,o), by simp [large,hc,write_to_spec],
-          by simp [hd,bytesLen,hf,written,ho]⟩
+        exact ⟨(.Ok (.Frame d.payload_len), canonFrame d, o), by simp [large, hc, write_to_spec],
+          by simp [hd, bytesLen, hf, written, ho, SameFrame_canonFrame]⟩
 
 /-- `write_at`: through the core's in-place `slot_mut`, copy `bytes` at `offset`; a range that
 does not fit is refused with `OutOfRange` and the slot unchanged. -/
@@ -343,7 +391,7 @@ theorem deliver_loan_spec {T : Type} {N M : Usize} (z : transport.UZeroCopyTrans
       ∃ v d c m p, z.view port loan = ok v ∧ z.lease_meta port loan = ok d ∧
         transport.copy_frame v d mo po = ok (c, m, p) ∧
         match c with
-        | .Err e => r = (.Err (.Retained e loan), port, m, p)
+        | .Err e => r = (.Err (.Retained (refusalStatus e) loan), port, m, p)
         | .Ok copied => ∃ rl port2, z.return_loan port loan = ok (rl, port2) ∧
             r = ((match rl with | .Ok _ => .Ok copied | .Err e => .Err (.Return e)), port2, m, p) := by
   obtain ⟨v, hv⟩ := hz.view port loan
@@ -352,7 +400,7 @@ theorem deliver_loan_spec {T : Type} {N M : Usize} (z : transport.UZeroCopyTrans
   unfold transport.deliver_loan
   simp only [hv, hd, hc, bind_ok, uncurry_apply_pair]
   cases c with
-  | Err e => exact ⟨_, rfl, v, d, _, _, _, rfl, rfl, hc, rfl⟩
+  | Err e => exact ⟨_, by simp [not_exposed_spec, commit_status_spec, notExposed], v, d, _, _, _, rfl, rfl, hc, rfl⟩
   | Ok copied =>
     obtain ⟨⟨rl, port2⟩, hl⟩ := hz.return_loan port loan
     cases rl <;>
@@ -365,7 +413,7 @@ theorem deliver_copy_spec {T : Type} {N M : Usize} (z : transport.UZeroCopyTrans
     ∃ r, transport.deliver_copy z port route mark mo po = ok r ∧
       ∃ rr port1, z.try_receive_loan port route mark = ok (rr, port1) ∧
         match rr with
-        | .Err e => r = (.Err (.Poll e), port1, mo, po)
+        | .Err e => r = (.Err (.Poll (refusalStatus e)), port1, mo, po)
         | .Ok .Empty => r = (.Ok .Empty, port1, mo, po)
         | .Ok .WorkLimit => r = (.Ok .WorkLimit, port1, mo, po)
         | .Ok (.Frame loan) => transport.deliver_loan z port1 loan mo po = ok r := by
@@ -374,7 +422,7 @@ theorem deliver_copy_spec {T : Type} {N M : Usize} (z : transport.UZeroCopyTrans
   rw [hr, bind_ok]
   rcases rr with o | e
   swap
-  · exact ⟨_, rfl, _, _, rfl, rfl⟩
+  · exact ⟨_, by simp [not_exposed_spec, commit_status_spec, notExposed], _, _, rfl, rfl⟩
   rcases o with loan | _ | _
   · obtain ⟨r, h, -⟩ := deliver_loan_spec z hz port1 loan mo po
     exact ⟨r, h, _, _, rfl, h⟩
@@ -401,7 +449,8 @@ theorem short_delivery_preserves_frame {T : Type} {N M : Usize}
   have hn : ¬ bytesLen (some bytes) ≤ po.val.length := Nat.not_le.mpr short
   rw [ite_eq_right hn] at he
   rw [he] at hc
-  simp [transport.deliver_copy, poll, transport.deliver_loan, view, hm, hc]
+  simp [transport.deliver_copy, poll, transport.deliver_loan, view, hm, hc, not_exposed_spec,
+    commit_status_spec, notExposed, refusalStatus, codeOf]
 
 /-! ## Copies of the outcome types -/
 
