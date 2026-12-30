@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "up-binding-core"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "Physical slot custody shared by the shared-memory and DMA transports of uProtocol"
+publish = false
+
+[package.metadata.up-verify-harness]
+classification = "audited-binding"
+
+[dependencies]
+up-core = { path = "../../../safety-core/crates/up-core", default-features = false }
+
+# Only the four audited platform implementation files opt in.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+unused_must_use = "deny"
+unreachable_pub = "deny"
+elided_lifetimes_in_paths = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)"] }
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+invalid_rust_codeblocks = "deny"
+
+[lints.clippy]
+# Ban `#[allow]`/`#[expect]` bypasses of workspace `clippy.toml` disallowed lists.
+disallowed_methods = "forbid"
+disallowed_types = "forbid"
+disallowed_macros = "forbid"
+# Each audited operation needs an adjacent rationale.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+missing_safety_doc = "deny"
+# Panic freedom and `no_std` hygiene.
+arithmetic_side_effects = "deny"
+indexing_slicing = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+std_instead_of_core = "deny"
+alloc_instead_of_core = "deny"
+# Public API shape. `clippy.toml` makes these apply to exported items.
+must_use_candidate = "deny"
+missing_errors_doc = "deny"
+return_self_not_must_use = "deny"
+should_implement_trait = "deny"
+wrong_self_convention = "deny"
+new_ret_no_self = "deny"
+self_named_constructors = "deny"
+unnecessary_wraps = "deny"
+fn_params_excessive_bools = "deny"
+struct_excessive_bools = "deny"
+too_many_arguments = "deny"
+large_types_passed_by_value = "deny"
+result_large_err = "deny"
+large_enum_variant = "deny"

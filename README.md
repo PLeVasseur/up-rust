@@ -16,16 +16,19 @@ ECU silicon, or safety case exists yet.
   (`safety-core/rust-toolchain.toml`, `safety-core/clippy.toml`), `#![no_std]`,
   `#![forbid(unsafe_code)]`, no external dependencies, and its own `Cargo.lock`.
   Wire-format-agnostic.
-- **`safety-bindings/`** *(added by later slices)*: Nested audited-binding `#![no_std]` Cargo
-  workspace (Edition 2021, MSRV 1.88, own `Cargo.lock`) for `up-binding-core`.
+- **`safety-bindings/`**: Nested audited-binding `#![no_std]` Cargo workspace
+  (Edition 2021, MSRV 1.88, `safety-bindings/rust-toolchain.toml`,
+  `safety-bindings/clippy.toml`, zero external dependencies, own `Cargo.lock`) for
+  `up-binding-core`.
 - **`qm/`** *(added by later slices)*: Depends on `safety-core` crates directly through Cargo.
   `qm/` is the non-safety-critical Rust Edition 2024 `std` workspace with its own `Cargo.lock` and no formal extraction. QM denotes ISO 26262 Quality Management scope and makes no certification claim.
 - **`proofs/`**: Lean 4 (`v4.36.0`) refinement proofs of the Charon/Aeneas extraction of
   `safety-core` against the pinned `up-spec-lean4` `v0.11.2` specification
   (`48d926dffa352b774c95b6035fc1cbd4b9ff7722`, recorded in `proofs/SPEC_PIN.json`).
-- **`verification/elf/`**: Bare-metal ELF audit probe and QEMU smoke suite (`probe.rs`,
-  `smoke.rs`) for `up elf`; optional standalone `verification/diagnostics/<lane>/` packages
-  (`DIAGNOSTIC_ONLY`, zero wire/Protobuf dependencies).
+- **`verification/elf/`**: Bare-metal ELF audit probes and QEMU smoke suites (`probe.rs`,
+  `smoke.rs` for `up-core`; `binding_probe.rs`, `binding_smoke.rs` for `up-binding-core`) for
+  `up elf`; standalone `verification/diagnostics/<lane>/` packages (`binding-loom/`,
+  `DIAGNOSTIC_ONLY`, zero wire/Protobuf dependencies).
 
 ## Safety Core Design Highlights
 
@@ -64,10 +67,11 @@ and [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
   cached spec and Aeneas Lean backend (Charon `--cfg charon` -> Aeneas `-impl-namespace` ->
   Lake -> `up-lean-check` + `nanoda_bin`).
 - **Bare-metal ELF & QEMU smoke (Tier 2)**: All 5 bare-metal ISAs pass static ELF stack analysis
-  within the `4,096 B` budget (including IRQ reserve and align-64 slack) with `0 B .data` and
-  `0 B .bss`, plus 3-ISA QEMU smoke (`thumbv7em-none-eabihf`, `riscv32imac-unknown-none-elf`,
-  `aarch64-unknown-none-softfloat`, plus static-only `armv7r-none-eabihf` and
-  `armv8r-none-eabihf`; `QEMU_EMULATED_ONLY`, `PRODUCT_QUALIFICATION_PASS = false`).
+  within the `4,096 B` budget (including IRQ reserve and align-64 slack) with `0 B .data` (`0 B .bss`
+  in `up-core`; static slot pool in `.bss` for `up-binding-core`), plus 3-ISA QEMU smoke
+  (`thumbv7em-none-eabihf`, `riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`, plus
+  static-only `armv7r-none-eabihf` and `armv8r-none-eabihf`; `QEMU_EMULATED_ONLY`,
+  `PRODUCT_QUALIFICATION_PASS = false`).
 
 ### Common Commands
 

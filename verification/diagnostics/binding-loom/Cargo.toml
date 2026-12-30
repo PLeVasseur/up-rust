@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Standalone Option-B diagnostic lane: exhaustive Loom 0.7.3 interleavings for up-binding-core.
+[workspace]
+
+[package]
+name = "up-rust-diag-binding-loom"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+description = "Exhaustive Loom 0.7.3 concurrency models (14 models) for up-binding-core"
+
+[dev-dependencies]
+loom = "=0.7.3"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+unexpected_cfgs = "deny"
