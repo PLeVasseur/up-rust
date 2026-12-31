@@ -1368,6 +1368,77 @@ where
     }
 }
 
+fn envelope_pair(align: PowerOfTwoAlign) -> (MockEnvelope, MockVerifier) {
+    let tx = MockEnvelope {
+        tag: 0xE1,
+        header: 6,
+        align,
+        counter: 0,
+        fail_seal: None,
+    };
+    let rx = MockVerifier {
+        tag: tx.tag,
+        header: tx.header,
+        align,
+        last_counter: 0,
+        header_only_reply: None,
+        overclaim: false,
+    };
+    (tx, rx)
+}
+
+#[test]
+fn enveloped_publish_checks_format_before_reserving() -> Outcome {
+    let mut msg = UAttributes::empty_raw();
+    InPlaceCodec.decode_into(b"hello", &mut msg)?;
+    let align = PowerOfTwoAlign::new(8).ok_or("align 8")?;
+    for method in 0..3 {
+        let (mut tx, mut rx) = envelope_pair(align);
+        assert_eq!(wire_outer_extent(&tx, 5)?, 13);
+        for (meta, refuse) in [
+            (frame(Some(13), 0x42)?, false),
+            (frame(Some(13), 0x43)?, true),
+            (frame(Some(0), 0x43)?, true),
+            (frame(None, 0x43)?, false),
+            (frame(None, 0x42)?, false),
+        ] {
+            let mut bus = Bus::new(ONE);
+            let m = meta.as_frame_ref();
+            let route = prepare_bidi_route(&mut bus, &m, bidi(32)?)?;
+            let before = tx.counter;
+            let mut writer = EnvelopedWriter::new(&mut tx, &InPlaceCodec, &msg);
+            let result = match method {
+                0 => writer.publish_on(&mut bus, route.handle(), &meta),
+                1 => writer.publish_ref_on(&mut bus, route.handle(), &m),
+                _ => writer.publish_tx_on(&mut bus, route.tx(), &m),
+            };
+            if refuse {
+                let err = PublishFailure::Reserve(UStatusCode::INVALID_ARGUMENT);
+                assert_eq!(result, Err(err));
+                assert_eq!((bus.snapshot().peak_in_use, tx.counter), (0, before));
+            } else if meta.payload_len().is_none() {
+                ok(result)?;
+                let loan = recv_frame(&mut bus, route.handle())?;
+                assert_eq!(bus.view(&loan)?, None);
+                ok(bus.return_loan(loan))?;
+                assert_eq!(tx.counter, before);
+            } else {
+                ok(result)?;
+                assert_eq!(tx.counter, 1);
+                let mut out = UAttributes::empty_raw();
+                let mut reader = EnvelopedInPlaceReader::new(&mut rx, &InPlaceCodec, &mut out);
+                let received = ok(reader.receive_on(&mut bus, route.handle(), ALL))?;
+                assert_eq!(received, ReceiveOutcome::Frame);
+                let span = VerifiedSpan::Payload { offset: 8, len: 5 };
+                assert_eq!(reader.last_verified(), Some(span));
+                assert_eq!(reader.header_only_status(), None);
+                assert_eq!(out.token(), Some(&b"hello"[..]));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> Outcome {
     let align_4 = PowerOfTwoAlign::new(4).ok_or("align 4")?;
@@ -1436,44 +1507,8 @@ fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> 
     );
     assert_eq!(rx_out.token(), Some(&b"hello"[..]));
 
-    // 3. EnvelopedWriter + EnvelopedInPlaceReader over Loopback
-    let mut env_tx = MockEnvelope {
-        tag: 0xE1,
-        header: 6,
-        align: align_8,
-        counter: 0,
-        fail_seal: None,
-    };
-    let mut env_rx = MockVerifier {
-        tag: 0xE1,
-        header: 6,
-        align: align_8,
-        last_counter: 0,
-        header_only_reply: None,
-        overclaim: false,
-    };
-    let exact_outer = wire_outer_extent(&env_tx, 5)?;
-    assert_eq!(exact_outer, 13);
-    let tx_meta =
-        FrameMeta::<8, 55>::for_len(&header(true), Some(exact_outer), WireFormatId(0x42))?;
-    let mut ew = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &msg);
-    ok(ew.publish_on(&mut bus, route, &tx_meta))?;
-    assert_eq!(env_tx.counter, 1);
-
-    let mut dec_out = UAttributes::<8, 55>::empty_raw();
-    let mut eir_ser = EnvelopedInPlaceReader::new(&mut env_rx, &InPlaceCodec, &mut dec_out);
-    assert_eq!(
-        ok(eir_ser.receive_on(&mut bus, route, ALL))?,
-        ReceiveOutcome::Frame
-    );
-    assert_eq!(
-        eir_ser.last_verified(),
-        Some(VerifiedSpan::Payload { offset: 8, len: 5 })
-    );
-    assert_eq!(eir_ser.header_only_status(), None);
-    assert_eq!(dec_out.token(), Some(&b"hello"[..]));
-
     // 4. EnvelopedNativeWriter + VerifiedReader + EnvelopedNativeReader + concrete closure
+    let (mut env_tx, mut env_rx) = envelope_pair(align_8);
     let val = 0xCAFE_BABEu32;
     let mut enw = EnvelopedNativeWriter::new(&mut env_tx, &NativeU32Wire, &val);
     ok(enw.publish_on(&mut bus, route, &route_meta))?;

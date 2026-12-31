@@ -6,7 +6,7 @@ use super::cursor::{
     EnvelopedPayload, NativeTail, SerializedTail,
 };
 use super::{PublishFailure, SlotCursor, WriteFault};
-use crate::frame::{FrameMeta, FrameMetaRef, RouteHandle, TxRoute};
+use crate::frame::{FrameMeta, FrameMetaRef, RouteHandle, TxRoute, WireFormatId};
 use crate::lease::TxReservation;
 use crate::status::{UCode, UStatusCode};
 use crate::transport::{CommitRefused, UZeroCopyRefSubmit, UZeroCopyTransportCore, UZeroCopyTx};
@@ -156,6 +156,17 @@ fn enveloped_publish_tx_on<P: UZeroCopyTx, E: WireEnvelope, B: EnvelopedPayload>
     settle_tx_publish_outcome(port, tx, outcome)
 }
 
+fn check_format<W: USerializedWireCore>(
+    codec: &W,
+    payload_len: Option<u32>,
+    format: WireFormatId,
+) -> Result<(), PublishFailure> {
+    if payload_len.is_some() && codec.wire_format() != format {
+        return Err(PublishFailure::Reserve(UStatusCode::INVALID_ARGUMENT));
+    }
+    Ok(())
+}
+
 /// Scoped writer composing an outer [`WireEnvelope`] with an inner
 /// [`USerializedWireCore`] directly inside the transport slot (zero staging
 /// buffer, zero extra payload copy).
@@ -196,7 +207,8 @@ impl<'a, E: WireEnvelope, W: USerializedWireCore> EnvelopedWriter<'a, E, W> {
     ///
     /// # Errors
     ///
-    /// As [`super::publish_with`].
+    /// [`PublishFailure::Reserve`] with [`UCode::InvalidArgument`] before reservation if a
+    /// present payload's wire format differs from the codec's, otherwise as [`super::publish_with`].
     #[must_use = "handle publication failure and recover any retained reservation"]
     pub fn publish_on<P, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
         &mut self,
@@ -207,6 +219,9 @@ impl<'a, E: WireEnvelope, W: USerializedWireCore> EnvelopedWriter<'a, E, W> {
     where
         P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>,
     {
+        if let Err(err) = check_format(self.codec, metadata.payload_len(), metadata.wire_format()) {
+            return Err(err);
+        }
         let body = SerializedTail {
             codec: self.codec,
             message: self.message,
@@ -218,7 +233,7 @@ impl<'a, E: WireEnvelope, W: USerializedWireCore> EnvelopedWriter<'a, E, W> {
     ///
     /// # Errors
     ///
-    /// As [`super::publish_ref_with`].
+    /// As [`Self::publish_on`] and [`super::publish_ref_with`].
     #[must_use = "handle publication failure and recover any retained reservation"]
     pub fn publish_ref_on<P, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
         &mut self,
@@ -229,6 +244,9 @@ impl<'a, E: WireEnvelope, W: USerializedWireCore> EnvelopedWriter<'a, E, W> {
     where
         P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> + UZeroCopyRefSubmit,
     {
+        if let Err(err) = check_format(self.codec, metadata.payload_len(), metadata.wire_format()) {
+            return Err(err);
+        }
         let body = SerializedTail {
             codec: self.codec,
             message: self.message,
@@ -240,7 +258,7 @@ impl<'a, E: WireEnvelope, W: USerializedWireCore> EnvelopedWriter<'a, E, W> {
     ///
     /// # Errors
     ///
-    /// As [`super::publish_tx_with`].
+    /// As [`Self::publish_on`] and [`super::publish_tx_with`].
     #[must_use = "handle publication failure and recover any retained reservation"]
     pub fn publish_tx_on<P: UZeroCopyTx>(
         &mut self,
@@ -248,6 +266,9 @@ impl<'a, E: WireEnvelope, W: USerializedWireCore> EnvelopedWriter<'a, E, W> {
         route: TxRoute,
         metadata: &FrameMetaRef<'_>,
     ) -> Result<(), PublishFailure> {
+        if let Err(err) = check_format(self.codec, metadata.payload_len(), metadata.wire_format()) {
+            return Err(err);
+        }
         let body = SerializedTail {
             codec: self.codec,
             message: self.message,

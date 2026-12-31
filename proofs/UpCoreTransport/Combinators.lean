@@ -1414,20 +1414,44 @@ theorem enveloped_writer_write_slot_spec {E W M : Type} (ei : wire.WireEnvelope 
       self.envelope { codec := self.codec, message := self.message } slot
   exact ⟨r, { self with envelope := env' }, out, by simp [hws], rfl, rfl, hws⟩
 
+theorem check_format_spec {W M : Type} (w : wire.USerializedWireCore W M)
+    (codec : W) (len : Option U32) (fmt cfmt : frame.WireFormatId)
+    (hfmt : w.wire_format codec = ok cfmt) :
+    loan.writers.check_format w codec len fmt =
+      ok (if len.isSome ∧ cfmt ≠ fmt then .Err (.Reserve (codeOf .InvalidArgument)) else .Ok ()) := by
+  cases len with
+  | none => rfl
+  | some _ =>
+    simp only [loan.writers.check_format, is_some_eq, Option.isSome_some, ↓reduceIte, hfmt,
+      bind_ok, wire_format_ne_eq, decide_eq_true_eq, true_and,
+      status.UStatusCode.impl.INVALID_ARGUMENT, from_code_eq]
+    split <;> rfl
+
 theorem enveloped_writer_publish_on_spec {E W M P : Type} {N T : Usize}
     (ei : wire.WireEnvelope E) (he : EnvTotal ei) (w : wire.USerializedWireCore W M)
     (hw : WireCoreTotal w) (z : transport.UZeroCopyTransportCore P N T) (hz : ZcTotal z)
     (self : loan.writers.EnvelopedWriter E W M) (port : P) (route : frame.RouteHandle)
     (m : frame.FrameMeta N T) :
-    ∃ r self1 port',
+    ∃ fmt, w.wire_format self.codec = ok fmt ∧ ∃ r self1 port',
       loan.writers.EnvelopedWriter.impl.publish_on ei w z self port route m =
         ok (r, self1, fun s => { self with envelope := s.envelope }, port') ∧
       self1.codec = self.codec ∧ self1.message = self.message ∧
-      loan.writers.enveloped_publish_on z ei
-        (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
-        port route m self.envelope { codec := self.codec, message := self.message } =
-        ok (r, port', self1.envelope) := by
+      if m.payload_len.isSome ∧ fmt ≠ m.format then
+        r = .Err (.Reserve (codeOf .InvalidArgument)) ∧ self1 = self ∧ port' = port
+      else
+        loan.writers.enveloped_publish_on z ei
+          (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
+          port route m self.envelope { codec := self.codec, message := self.message } =
+          ok (r, port', self1.envelope) := by
+  obtain ⟨fmt, hfmt⟩ := hw.wire_format self.codec
+  refine ⟨fmt, hfmt, ?_⟩
   unfold loan.writers.EnvelopedWriter.impl.publish_on
+  rw [frame_payload_len_spec, bind_ok, frame_wire_format_spec, bind_ok,
+    check_format_spec w self.codec _ _ fmt hfmt, bind_ok]
+  by_cases h : m.payload_len.isSome ∧ fmt ≠ m.format
+  · simp only [ite_eq_left h]
+    exact ⟨_, self, port, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  simp only [ite_eq_right h]
   obtain ⟨r, port', env', hpub, -⟩ :=
     enveloped_publish_on_spec z hz ei he
       (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
@@ -1444,15 +1468,26 @@ theorem enveloped_writer_publish_ref_on_spec {E W M P : Type} {N T : Usize}
     (hrs : ∀ p h m, ∃ rr p1, rs.reserve_loan_ref p h m = ok (rr, p1))
     (self : loan.writers.EnvelopedWriter E W M) (port : P) (route : frame.RouteHandle)
     (m : frame.FrameMetaRef) :
-    ∃ r self1 port',
+    ∃ fmt, w.wire_format self.codec = ok fmt ∧ ∃ r self1 port',
       loan.writers.EnvelopedWriter.impl.publish_ref_on ei w z rs self port route m =
         ok (r, self1, fun s => { self with envelope := s.envelope }, port') ∧
       self1.codec = self.codec ∧ self1.message = self.message ∧
-      loan.writers.enveloped_publish_ref_on z rs ei
-        (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
-        port route m self.envelope { codec := self.codec, message := self.message } =
-        ok (r, port', self1.envelope) := by
+      if m.payload_len.isSome ∧ fmt ≠ m.format then
+        r = .Err (.Reserve (codeOf .InvalidArgument)) ∧ self1 = self ∧ port' = port
+      else
+        loan.writers.enveloped_publish_ref_on z rs ei
+          (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
+          port route m self.envelope { codec := self.codec, message := self.message } =
+          ok (r, port', self1.envelope) := by
+  obtain ⟨fmt, hfmt⟩ := hw.wire_format self.codec
+  refine ⟨fmt, hfmt, ?_⟩
   unfold loan.writers.EnvelopedWriter.impl.publish_ref_on
+  rw [frame_ref_payload_len_spec, bind_ok, frame_ref_wire_format_spec, bind_ok,
+    check_format_spec w self.codec _ _ fmt hfmt, bind_ok]
+  by_cases h : m.payload_len.isSome ∧ fmt ≠ m.format
+  · simp only [ite_eq_left h]
+    exact ⟨_, self, port, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  simp only [ite_eq_right h]
   obtain ⟨r, port', env', hpub, -⟩ :=
     enveloped_publish_ref_on_spec z hz rs hrs ei he
       (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
@@ -1467,15 +1502,26 @@ theorem enveloped_writer_publish_tx_on_spec {E W M P : Type}
     (hw : WireCoreTotal w) (t : transport.UZeroCopyTx P) (ht : TxTotal t)
     (self : loan.writers.EnvelopedWriter E W M) (port : P) (route : frame.TxRoute)
     (m : frame.FrameMetaRef) :
-    ∃ r self1 port',
+    ∃ fmt, w.wire_format self.codec = ok fmt ∧ ∃ r self1 port',
       loan.writers.EnvelopedWriter.impl.publish_tx_on ei w t self port route m =
         ok (r, self1, fun s => { self with envelope := s.envelope }, port') ∧
       self1.codec = self.codec ∧ self1.message = self.message ∧
-      loan.writers.enveloped_publish_tx_on t ei
-        (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
-        port route m self.envelope { codec := self.codec, message := self.message } =
-        ok (r, port', self1.envelope) := by
+      if m.payload_len.isSome ∧ fmt ≠ m.format then
+        r = .Err (.Reserve (codeOf .InvalidArgument)) ∧ self1 = self ∧ port' = port
+      else
+        loan.writers.enveloped_publish_tx_on t ei
+          (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
+          port route m self.envelope { codec := self.codec, message := self.message } =
+          ok (r, port', self1.envelope) := by
+  obtain ⟨fmt, hfmt⟩ := hw.wire_format self.codec
+  refine ⟨fmt, hfmt, ?_⟩
   unfold loan.writers.EnvelopedWriter.impl.publish_tx_on
+  rw [frame_ref_payload_len_spec, bind_ok, frame_ref_wire_format_spec, bind_ok,
+    check_format_spec w self.codec _ _ fmt hfmt, bind_ok]
+  by_cases h : m.payload_len.isSome ∧ fmt ≠ m.format
+  · simp only [ite_eq_left h]
+    exact ⟨_, self, port, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  simp only [ite_eq_right h]
   obtain ⟨r, port', env', hpub, -⟩ :=
     enveloped_publish_tx_on_spec t ht ei he
       (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload w)

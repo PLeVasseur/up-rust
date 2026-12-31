@@ -14929,8 +14929,37 @@ def loan.writers.enveloped_publish_tx_on
     ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1,
       envelope)
 
+/-- [up_core::status::{up_core::status::UStatusCode}::INVALID_ARGUMENT]
+    Source: 'crates/up-core/src/status.rs', lines 390:4-390:79
+    Visibility: public -/
+@[global_simps, irreducible]
+def status.UStatusCode.impl.INVALID_ARGUMENT : Result status.UStatusCode :=
+  status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+
+/-- [up_core::loan::writers::check_format]:
+    Source: 'crates/up-core/src/loan/writers.rs', lines 159:0-168:1 -/
+def loan.writers.check_format
+  {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
+  wire.USerializedWireCore W Clause0_Message) (codec : W)
+  (payload_len : Option Std.U32) (format : frame.WireFormatId) :
+  Result (core.result.Result Unit loan.PublishFailure)
+  := do
+  let b := core.option.Option.is_some payload_len
+  if b
+  then
+    let wfi ← wireUSerializedWireCoreInst.wire_format codec
+    let b1 ←
+      core.cmp.PartialEq.ne.trait_default
+        frame.WireFormatId.Insts.CoreCmpPartialEqWireFormatId wfi format
+    if b1
+    then
+      let uc ← status.UStatusCode.impl.INVALID_ARGUMENT
+      ok (core.result.Result.Err (loan.PublishFailure.Reserve uc))
+    else ok (core.result.Result.Ok ())
+  else ok (core.result.Result.Ok ())
+
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedWriter<'a, E, W, Clause1_Message>}::new]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 171:4-177:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 182:4-188:5
     Visibility: public -/
 def loan.writers.EnvelopedWriter.impl.new
   {E : Type _} {W : Type _} {Clause1_Message : Type _} (wireWireEnvelopeInst :
@@ -14943,7 +14972,7 @@ def loan.writers.EnvelopedWriter.impl.new
   ok ({ envelope, codec, message }, back)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedWriter<'a, E, W, Clause1_Message>}::write_slot]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 187:4-193:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 198:4-204:5
     Visibility: public -/
 def loan.writers.EnvelopedWriter.impl.write_slot
   {E : Type _} {W : Type _} {Clause1_Message : Type _} (wireWireEnvelopeInst :
@@ -14964,7 +14993,7 @@ def loan.writers.EnvelopedWriter.impl.write_slot
   ok (r, { self with envelope := t }, back'a, slot1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedWriter<'a, E, W, Clause1_Message>}::publish_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 201:4-215:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 213:4-230:5
     Visibility: public -/
 def loan.writers.EnvelopedWriter.impl.publish_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Message : Type _} {TOKEN_CAP
@@ -14980,17 +15009,26 @@ def loan.writers.EnvelopedWriter.impl.publish_on
     (loan.writers.EnvelopedWriter E W Clause1_Message →
     loan.writers.EnvelopedWriter E W Clause1_Message) × P)
   := do
-  let (r, port1, t) ←
-    loan.writers.enveloped_publish_on transportUZeroCopyTransportCoreInst
-      wireWireEnvelopeInst
-      (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload
-      wireUSerializedWireCoreInst) port route metadata self.envelope
-      { codec := self.codec, message := self.message }
-  let back'a := fun self1 => { self with envelope := self1.envelope }
-  ok (r, { self with envelope := t }, back'a, port1)
+  let o ← frame.FrameMeta.impl.payload_len metadata
+  let wfi ← frame.FrameMeta.impl.wire_format metadata
+  let r ←
+    loan.writers.check_format wireUSerializedWireCoreInst self.codec o wfi
+  match r with
+  | core.result.Result.Ok _ =>
+    let (r1, port1, t) ←
+      loan.writers.enveloped_publish_on transportUZeroCopyTransportCoreInst
+        wireWireEnvelopeInst
+        (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload
+        wireUSerializedWireCoreInst) port route metadata self.envelope
+        { codec := self.codec, message := self.message }
+    let back'a := fun self1 => { self with envelope := self1.envelope }
+    ok (r1, { self with envelope := t }, back'a, port1)
+  | core.result.Result.Err _ =>
+    let back'a := fun self1 => { self with envelope := self1.envelope }
+    ok (r, self, back'a, port)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedWriter<'a, E, W, Clause1_Message>}::publish_ref_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 223:4-237:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 238:4-255:5
     Visibility: public -/
 def loan.writers.EnvelopedWriter.impl.publish_ref_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Message : Type _} {TOKEN_CAP
@@ -15006,17 +15044,26 @@ def loan.writers.EnvelopedWriter.impl.publish_ref_on
     (loan.writers.EnvelopedWriter E W Clause1_Message →
     loan.writers.EnvelopedWriter E W Clause1_Message) × P)
   := do
-  let (r, port1, t) ←
-    loan.writers.enveloped_publish_ref_on transportUZeroCopyTransportCoreInst
-      transportUZeroCopyRefSubmitInst wireWireEnvelopeInst
-      (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload
-      wireUSerializedWireCoreInst) port route metadata self.envelope
-      { codec := self.codec, message := self.message }
-  let back'a := fun self1 => { self with envelope := self1.envelope }
-  ok (r, { self with envelope := t }, back'a, port1)
+  let o ← frame.FrameMetaRef.impl.payload_len metadata
+  let wfi ← frame.FrameMetaRef.impl.wire_format metadata
+  let r ←
+    loan.writers.check_format wireUSerializedWireCoreInst self.codec o wfi
+  match r with
+  | core.result.Result.Ok _ =>
+    let (r1, port1, t) ←
+      loan.writers.enveloped_publish_ref_on transportUZeroCopyTransportCoreInst
+        transportUZeroCopyRefSubmitInst wireWireEnvelopeInst
+        (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload
+        wireUSerializedWireCoreInst) port route metadata self.envelope
+        { codec := self.codec, message := self.message }
+    let back'a := fun self1 => { self with envelope := self1.envelope }
+    ok (r1, { self with envelope := t }, back'a, port1)
+  | core.result.Result.Err _ =>
+    let back'a := fun self1 => { self with envelope := self1.envelope }
+    ok (r, self, back'a, port)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedWriter<'a, E, W, Clause1_Message>}::publish_tx_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 245:4-256:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 263:4-277:5
     Visibility: public -/
 def loan.writers.EnvelopedWriter.impl.publish_tx_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Message : Type _}
@@ -15030,17 +15077,26 @@ def loan.writers.EnvelopedWriter.impl.publish_tx_on
     (loan.writers.EnvelopedWriter E W Clause1_Message →
     loan.writers.EnvelopedWriter E W Clause1_Message) × P)
   := do
-  let (r, port1, t) ←
-    loan.writers.enveloped_publish_tx_on transportUZeroCopyTxInst
-      wireWireEnvelopeInst
-      (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload
-      wireUSerializedWireCoreInst) port route metadata self.envelope
-      { codec := self.codec, message := self.message }
-  let back'a := fun self1 => { self with envelope := self1.envelope }
-  ok (r, { self with envelope := t }, back'a, port1)
+  let o ← frame.FrameMetaRef.impl.payload_len metadata
+  let wfi ← frame.FrameMetaRef.impl.wire_format metadata
+  let r ←
+    loan.writers.check_format wireUSerializedWireCoreInst self.codec o wfi
+  match r with
+  | core.result.Result.Ok _ =>
+    let (r1, port1, t) ←
+      loan.writers.enveloped_publish_tx_on transportUZeroCopyTxInst
+        wireWireEnvelopeInst
+        (loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload
+        wireUSerializedWireCoreInst) port route metadata self.envelope
+        { codec := self.codec, message := self.message }
+    let back'a := fun self1 => { self with envelope := self1.envelope }
+    ok (r1, { self with envelope := t }, back'a, port1)
+  | core.result.Result.Err _ =>
+    let back'a := fun self1 => { self with envelope := self1.envelope }
+    ok (r, self, back'a, port)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedNativeWriter<'a, E, W, Clause1_Native>}::new]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 271:4-277:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 292:4-298:5
     Visibility: public -/
 def loan.writers.EnvelopedNativeWriter.impl.new
   {E : Type _} {W : Type _} {Clause1_Native : Type _} (wireWireEnvelopeInst :
@@ -15053,7 +15109,7 @@ def loan.writers.EnvelopedNativeWriter.impl.new
   ok ({ envelope, codec, value }, back)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedNativeWriter<'a, E, W, Clause1_Native>}::write_slot]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 287:4-293:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 308:4-314:5
     Visibility: public -/
 def loan.writers.EnvelopedNativeWriter.impl.write_slot
   {E : Type _} {W : Type _} {Clause1_Native : Type _} (wireWireEnvelopeInst :
@@ -15075,7 +15131,7 @@ def loan.writers.EnvelopedNativeWriter.impl.write_slot
   ok (r, { self with envelope := t }, back'a, slot1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedNativeWriter<'a, E, W, Clause1_Native>}::publish_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 301:4-315:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 322:4-336:5
     Visibility: public -/
 def loan.writers.EnvelopedNativeWriter.impl.publish_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Native : Type _} {TOKEN_CAP :
@@ -15101,7 +15157,7 @@ def loan.writers.EnvelopedNativeWriter.impl.publish_on
   ok (r, { self with envelope := t }, back'a, port1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedNativeWriter<'a, E, W, Clause1_Native>}::publish_ref_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 323:4-337:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 344:4-358:5
     Visibility: public -/
 def loan.writers.EnvelopedNativeWriter.impl.publish_ref_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Native : Type _} {TOKEN_CAP :
@@ -15127,7 +15183,7 @@ def loan.writers.EnvelopedNativeWriter.impl.publish_ref_on
   ok (r, { self with envelope := t }, back'a, port1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedNativeWriter<'a, E, W, Clause1_Native>}::publish_tx_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 345:4-356:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 366:4-377:5
     Visibility: public -/
 def loan.writers.EnvelopedNativeWriter.impl.publish_tx_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Native : Type _}
@@ -19316,13 +19372,6 @@ def messaging.RpcClient.impl.resp_route
 @[global_simps, irreducible]
 def status.UStatusCode.impl.UNAVAILABLE : Result status.UStatusCode :=
   status.UStatusCode.impl.from_code status.UCode.Unavailable
-
-/-- [up_core::status::{up_core::status::UStatusCode}::INVALID_ARGUMENT]
-    Source: 'crates/up-core/src/status.rs', lines 390:4-390:79
-    Visibility: public -/
-@[global_simps, irreducible]
-def status.UStatusCode.impl.INVALID_ARGUMENT : Result status.UStatusCode :=
-  status.UStatusCode.impl.from_code status.UCode.InvalidArgument
 
 /-- [up_core::messaging::{up_core::messaging::MessagingError}::status]:
     Source: 'crates/up-core/src/messaging.rs', lines 396:4-403:5

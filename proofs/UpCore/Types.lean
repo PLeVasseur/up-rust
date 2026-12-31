@@ -1191,7 +1191,7 @@ structure loan.transform.EnvelopedTransform (V : Type _) (E : Type _) where
   last_verified : Option wire.VerifiedSpan
 
 /-- [up_core::loan::writers::EnvelopedWriter]
-    Source: 'crates/up-core/src/loan/writers.rs', lines 163:0-167:1
+    Source: 'crates/up-core/src/loan/writers.rs', lines 174:0-178:1
     Visibility: public -/
 structure loan.writers.EnvelopedWriter (E : Type _) (W : Type _)
   (Clause1_Message : Type _) where
@@ -1200,7 +1200,7 @@ structure loan.writers.EnvelopedWriter (E : Type _) (W : Type _)
   message : Clause1_Message
 
 /-- [up_core::loan::writers::EnvelopedNativeWriter]
-    Source: 'crates/up-core/src/loan/writers.rs', lines 263:0-267:1
+    Source: 'crates/up-core/src/loan/writers.rs', lines 284:0-288:1
     Visibility: public -/
 structure loan.writers.EnvelopedNativeWriter (E : Type _) (W : Type _)
   (Clause1_Native : Type _) where
