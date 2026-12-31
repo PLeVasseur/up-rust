@@ -20,6 +20,33 @@
 //! constructing multi-KiB owned [`crate::FrameMeta`] values on the caller stack,
 //! and inbound metadata projects into a `60`-byte `Copy` [`RxHeader`] so RPC
 //! handlers can reply on the same endpoint without borrow conflicts.
+//!
+//! ```
+//! use up_core::prelude::*;
+//! use up_core::profiles::compact::*;
+//!
+//! const URI: UUri = local_uuri!(0x10AB, 1, 1, 0x8001);
+//! const TOPIC: TopicAddress<'static> = local_topic!(&URI);
+//! const SETUP: RouteSetup = route_setup!(DirectTrustedSealed, Bidirectional, 8, 32);
+//!
+//! let mut ep = McuEndpoint {
+//!     transport: Loopback::<2, 32>::new(TransportOrigin(1)),
+//!     issuer: UuidIssuer::EMPTY,
+//! };
+//! let pub_h = ep.open_publisher(TOPIC, EncodingId(1), WireFormatId(1), SETUP)?;
+//! let sub_h = Subscriber::from_route(pub_h.route(), Some(EncodingId(1)), WireFormatId(1));
+//! ep.send_bytes(
+//!     pub_h,
+//!     (EpochMs::from_millis(1_700_000_000_000), Entropy62::from_u64_masked(1)),
+//!     b"ok",
+//! )
+//! .abandon_err()?;
+//! let mut rx = [0u8; 8];
+//! let mark = ep.drain_mark();
+//! let outcome = ep.receive_into(sub_h, mark, &mut rx).abandon_err()?;
+//! assert!(matches!(outcome, RxBytesOutcome::Frame(h) if h.payload_len() == Some(2)));
+//! # Ok::<(), UStatusCode>(())
+//! ```
 
 use crate::attributes::{
     AuthoritySink, EncodingId, MethodAddress, ReplyAddress, RpcPriority, TopicAddress,
@@ -670,6 +697,10 @@ where
     }
 
     /// Receive using a custom zero-copy [`LoanReader`] on `sub`.
+    ///
+    /// Rejects frames failing [`Subscriber::wire_format`] or
+    /// [`Subscriber::expected_encoding`] with [`ReceiveFault::Reader`]
+    /// (`INVALID_ARGUMENT`) before invoking `reader`.
     ///
     /// # Errors
     ///

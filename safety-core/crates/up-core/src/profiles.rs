@@ -70,6 +70,10 @@ pub struct Custom<const TOKEN_CAP: usize, const TRACE_CAP: usize>;
 /// Every method borrows or mutates existing storage in place (never returning
 /// an abstract associated type by value) so generic callers incur zero stack
 /// copies and zero generic destructor paths.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a `HeaderProfile` capacity marker",
+    note = "use a profile marker from `up_core::profiles` (`Compact`, `Traced`, `Narrow`, `Ecu`, `Standard`, `LargeTokenProfile`, or `Custom<TOKEN_CAP, TRACE_CAP>`)"
+)]
 pub trait HeaderProfile: Copy {
     /// Inline credential token buffer capacity in bytes.
     const TOKEN_CAP: usize;
@@ -229,6 +233,10 @@ pub type LargeTokenProfile = Custom<4096, 128>;
 ///     dst.widen_from(src);
 /// }
 /// ```
+#[diagnostic::on_unimplemented(
+    message = "profile `{Self}` cannot infallibly widen into narrower profile `{Dst}`",
+    note = "widen only from a smaller or equal profile (`Compact <= Traced <= Narrow <= Ecu <= Standard <= LargeTokenProfile`), or use fallible `copy_from_ref_budget` / `copy_from_meta_ref`"
+)]
 pub trait WidensTo<Dst> {}
 
 macro_rules! impl_widens_to {

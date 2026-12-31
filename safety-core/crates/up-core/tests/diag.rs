@@ -227,7 +227,7 @@ fn bare_metal_question_mark_lattice_across_all_12_settled_errors() {
     );
 
     let rf = ReceiveFault::Reader(UStatusCode::from_raw(77));
-    let nz77 = NonZeroStatusCode::from_raw(77).expect("77");
+    let nz77 = NonZeroStatusCode::from_raw(77).expect("nonzero raw status code 77");
     assert_eq!(q_nz(rf), Err(nz77));
     assert_eq!(q_sc(rf), Err(nz77.as_status_code()));
     assert_eq!(
@@ -446,22 +446,17 @@ fn fault_counters_generic_ring_telemetry_and_observers() {
     for code in sample_faults {
         counters.record(code);
     }
-    assert_eq!(
-        (
-            counters.transient(),
-            counters.capacity(),
-            counters.protocol_violation(),
-            counters.security(),
-            counters.unsupported(),
-            counters.integrity(),
-            counters.exposure_uncertain(),
-            counters.ttl_expired(),
-            counters.e2e_corrupt(),
-            counters.e2e_replay(),
-            counters.last_fault,
-        ),
-        (3, 1, 1, 1, 1, 2, 1, 1, 1, 1, c_e2e_replay)
-    );
+    assert_eq!(counters.transient(), 3);
+    assert_eq!(counters.capacity(), 1);
+    assert_eq!(counters.protocol_violation(), 1);
+    assert_eq!(counters.security(), 1);
+    assert_eq!(counters.unsupported(), 1);
+    assert_eq!(counters.integrity(), 2);
+    assert_eq!(counters.exposure_uncertain(), 1);
+    assert_eq!(counters.ttl_expired(), 1);
+    assert_eq!(counters.e2e_corrupt(), 1);
+    assert_eq!(counters.e2e_replay(), 1);
+    assert_eq!(counters.last_fault, c_e2e_replay);
     assert!(!counters.has_saturated());
     assert_eq!(
         FaultCounters::from_le_bytes(counters.to_le_bytes()),

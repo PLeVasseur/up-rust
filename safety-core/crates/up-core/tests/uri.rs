@@ -408,8 +408,11 @@ fn predicates_roles_wildcards_and_regression_m05_m08_m09() {
     assert!(!any.is_notification_destination());
 
     let reply = uri(b"/1/1/1/0");
-    assert!(reply.is_concrete() && reply.is_rpc_response() && reply.is_notification_destination());
-    assert!(!reply.is_rpc_method() && !reply.is_event());
+    assert!(reply.is_concrete());
+    assert!(reply.is_rpc_response());
+    assert!(reply.is_notification_destination());
+    assert!(!reply.is_rpc_method());
+    assert!(!reply.is_event());
 
     // Regression M05: instance_id == 0 must fail is_valid()
     let zero_inst =
@@ -423,10 +426,14 @@ fn predicates_roles_wildcards_and_regression_m05_m08_m09() {
     );
 
     let method = uri(b"/1/1/1/7FFF");
-    assert!(method.is_rpc_method() && !method.is_event() && !method.is_rpc_response());
+    assert!(method.is_rpc_method());
+    assert!(!method.is_event());
+    assert!(!method.is_rpc_response());
 
     let topic = uri(b"/1/1/1/8000");
-    assert!(topic.is_event() && !topic.is_rpc_method() && !topic.is_rpc_response());
+    assert!(topic.is_event());
+    assert!(!topic.is_rpc_method());
+    assert!(!topic.is_rpc_response());
     assert!(uri(b"/1/1/1/FFFE").is_event());
 
     // Regression M09: local 3-digit major version must be rejected

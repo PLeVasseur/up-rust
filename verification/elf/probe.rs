@@ -2462,13 +2462,11 @@ pub fn audit_realistic_ecu_loop(seed: u32) -> u32 {
         0x8000_0000_0000_0000 | u64::from(seed),
     );
     let trace = black_box(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
-    let token = black_box(b"ecu-sess-01");
     if let Ok(tx_view) = UAttributesRef::publish(msg_id, topic) {
         let tx_view = tx_view
             .with_priority(UPriority::CS3)
             .with_ttl_ms(TtlMs::MS_100)
             .with_encoding(EncodingId(1))
-            .with_token(token)
             .with_traceparent(trace);
         if let Err(err) =
             decoded_header.init_validated(&tx_view, TraceRules::NonEmptyExtension, true)

@@ -806,6 +806,10 @@ pub trait UZeroCopyTransportCore<const TOKEN_CAP: usize, const TRACE_CAP: usize>
 /// Carries zero const-generic parameters so heterogeneous transports and
 /// callers on `Standard` / `LargeToken` profiles avoid `2.5–4.6 KiB` caller
 /// stack allocations.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not implement `UZeroCopyRefSubmit`",
+    note = "implement `UZeroCopyRefSubmit` to submit borrowed `&FrameMetaRef` headers without allocating an owned `FrameMeta` on the stack, or call `UZeroCopyTransportCore::reserve_loan`"
+)]
 pub trait UZeroCopyRefSubmit {
     /// Prepare a route for frames like `metadata` without allocating an owned [`FrameMeta`].
     ///
@@ -1397,7 +1401,7 @@ mod cold {
     impl fmt::Display for ReturnRefused {
         #[inline]
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            self.status.fmt(f)
+            write!(f, "return refused: {}", self.status)
         }
     }
 
@@ -1413,7 +1417,7 @@ mod cold {
                     let status = SettledCommitError::not_exposed(*e).status();
                     write!(f, "loan retained: {status}")
                 }
-                Self::Return(e) => write!(f, "frame copied, return failed: {e}"),
+                Self::Return(e) => write!(f, "frame copied, return failed: {}", e.status),
             }
         }
     }

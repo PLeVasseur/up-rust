@@ -93,3 +93,6 @@ pub use crate::wire::{
     USerializedWireLen, USerializedWireOwned, USerializedWireView, UpNativeLayout, VerifiedSpan,
     VerifiedView, WireEnvelope, WireEnvelopeVerify,
 };
+pub use crate::{
+    local_method, local_reply, local_topic, local_uuri, local_uuri_ref, route_setup, uuid_v7,
+};

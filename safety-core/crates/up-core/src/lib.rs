@@ -100,7 +100,36 @@
 //!   ([`wire::USerializedWireCore`], [`wire::UNativeWire`],
 //!   [`wire::WireEnvelope`], [`wire::WireEnvelopeVerify`]).
 //!
+//! # Compile-Time Literal Macros
+//!
+//! Root and [`prelude`] export [`local_uuri!`], [`local_uuri_ref!`], [`local_topic!`],
+//! [`local_method!`], [`local_reply!`], [`uuid_v7!`], and [`route_setup!`] (`E0080` on bad input).
+//!
 //! # Examples
+//!
+//! Publish on a stack-safe [`profiles::compact`] [`messaging::McuEndpoint`]:
+//!
+//! ```
+//! use up_core::prelude::*;
+//! use up_core::profiles::compact::*;
+//!
+//! const URI: UUri = local_uuri!(0x10AB, 1, 1, 0x8001);
+//! const TOPIC: TopicAddress<'static> = local_topic!(&URI);
+//! const SETUP: RouteSetup = route_setup!(DirectTrustedSealed, Bidirectional, 8, 32);
+//!
+//! let mut ep = McuEndpoint {
+//!     transport: Loopback::<2, 32>::new(TransportOrigin(1)),
+//!     issuer: UuidIssuer::EMPTY,
+//! };
+//! let pub_h = ep.open_publisher(TOPIC, EncodingId(1), WireFormatId(1), SETUP)?;
+//! ep.send_bytes(
+//!     pub_h,
+//!     (EpochMs::from_millis(1_700_000_000_000), Entropy62::from_u64_masked(1)),
+//!     b"hi",
+//! )
+//! .abandon_err()?;
+//! # Ok::<(), UStatusCode>(())
+//! ```
 //!
 //! Address a topic, render it without heap allocation, and filter it:
 //!

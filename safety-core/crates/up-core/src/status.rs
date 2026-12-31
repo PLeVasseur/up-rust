@@ -1316,6 +1316,14 @@ mod cold {
         }
     }
 
+    impl UStatus<'_> {
+        /// True iff the status code is non-success (`!self.is_ok()`).
+        #[must_use]
+        pub const fn is_err(self) -> bool {
+            !self.is_ok()
+        }
+    }
+
     impl fmt::Display for FaultClass {
         #[inline]
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

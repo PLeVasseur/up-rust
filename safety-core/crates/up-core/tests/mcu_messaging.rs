@@ -466,7 +466,8 @@ fn receive_with_filters_before_calling_the_reader() -> common::Outcome {
                 let got = common::ok(ep.receive_with(sub, ep.drain_mark(), &mut called))?;
                 let expected = if accept { Frame } else { reject };
                 assert_eq!(got, expected);
-                assert_eq!((called.0, ep.transport.free_slots()), (accept, 4));
+                assert_eq!(called.0, accept);
+                assert_eq!(ep.transport.free_slots(), 4);
             }
         }
     }

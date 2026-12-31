@@ -4374,7 +4374,7 @@ def uri.UUri.impl.from_packed_fields
     }
 
 /-- [up_core::transport::copy_into]: loop body 0:
-    Source: 'crates/up-core/src/transport.rs', lines 1021:4-1026:5 -/
+    Source: 'crates/up-core/src/transport.rs', lines 1025:4-1030:5 -/
 @[rust_loop_body]
 def transport.copy_into_loop.body
   (offset : Std.Usize) (bytes : Slice Std.U8) (index : Std.Usize)
@@ -4399,7 +4399,7 @@ def transport.copy_into_loop.body
     ok (cont (index1, dst1))
 
 /-- [up_core::transport::copy_into]: loop 0:
-    Source: 'crates/up-core/src/transport.rs', lines 1021:4-1026:5 -/
+    Source: 'crates/up-core/src/transport.rs', lines 1025:4-1030:5 -/
 @[rust_loop]
 def transport.copy_into_loop
   (index : Std.Usize) (dst : Slice Std.U8) (offset : Std.Usize)
@@ -4412,7 +4412,7 @@ def transport.copy_into_loop
     (index, dst)
 
 /-- [up_core::transport::copy_into]:
-    Source: 'crates/up-core/src/transport.rs', lines 1011:0-1028:1 -/
+    Source: 'crates/up-core/src/transport.rs', lines 1015:0-1032:1 -/
 def transport.copy_into
   (dst : Slice Std.U8) (offset : Std.Usize) (bytes : Slice Std.U8) :
   Result (Bool × (Slice Std.U8))
@@ -11556,7 +11556,7 @@ def loan.cursor.WriteFault.impl.fault_code
   diag.FaultCode.impl.for_domain_nonzero diag.DOMAIN_TRANSPORT detail nzsc
 
 /-- [up_core::loan::{up_core::loan::ReceiveFault}::status]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 584:4-590:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 585:4-591:5
     Visibility: public -/
 def loan.ReceiveFault.impl.status
   (self : loan.ReceiveFault) : Result status.UStatusCode := do
@@ -12130,7 +12130,7 @@ def loan.cursor.RoutePort.impl.publish_with
   ok (r, { self with port := t }, back'p, writer1)
 
 /-- [up_core::loan::inspect_loan]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 707:0-733:1 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 709:0-735:1 -/
 def loan.inspect_loan
   {R : Type _} {F : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (ReadPolicyInst : loan.ReadPolicy F R) (policy : F) (reader : R)
@@ -12167,7 +12167,7 @@ def loan.inspect_loan
     ok (loan.AcquiredOutcome.AccessFailed uc, reader)
 
 /-- [up_core::loan::receive_with_policy]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 757:0-780:1 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 759:0-782:1 -/
 def loan.receive_with_policy
   {P : Type _} {R : Type _} {F : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (transportUZeroCopyTransportCoreInst :
@@ -12202,7 +12202,7 @@ def loan.receive_with_policy
       (loan.ReceiveFault.Poll uc)), port1, reader)
 
 /-- [up_core::loan::{impl up_core::loan::ReadPolicy<R> for ()}::read]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 696:4-703:5 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 698:4-705:5 -/
 def Tuple.Insts.Up_coreLoanReadPolicy.read
   {R : Type _} (LoanReaderInst : loan.LoanReader R) (_ : Unit) (reader : R)
   («meta» : frame.FrameMetaRef) (bytes : Option (Slice Std.U8)) :
@@ -12211,7 +12211,7 @@ def Tuple.Insts.Up_coreLoanReadPolicy.read
   LoanReaderInst.read reader «meta» bytes
 
 /-- Trait implementation: [up_core::loan::{impl up_core::loan::ReadPolicy<R> for ()}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 695:0-704:1 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 697:0-706:1 -/
 @[reducible]
 def Tuple.Insts.Up_coreLoanReadPolicy {R : Type _} (LoanReaderInst :
   loan.LoanReader R) : loan.ReadPolicy Unit R := {
@@ -12219,7 +12219,7 @@ def Tuple.Insts.Up_coreLoanReadPolicy {R : Type _} (LoanReaderInst :
 }
 
 /-- [up_core::loan::receive_with]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 744:0-755:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 746:0-757:1
     Visibility: public -/
 def loan.receive_with
   {P : Type _} {R : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12639,14 +12639,14 @@ def loan.ReceiveFault.Insts.CoreMarkerCopy : core.marker.Copy loan.ReceiveFault
 }
 
 /-- [up_core::loan::{impl core::clone::Clone for up_core::loan::ReceiveOutcome}::clone]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 595:15-595:20
+    Source: 'crates/up-core/src/loan/mod.rs', lines 596:15-596:20
     Visibility: public -/
 def loan.ReceiveOutcome.Insts.CoreCloneClone.clone
   (self : loan.ReceiveOutcome) : Result loan.ReceiveOutcome := do
   ok self
 
 /-- Trait implementation: [up_core::loan::{impl core::clone::Clone for up_core::loan::ReceiveOutcome}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 595:15-595:20 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 596:15-596:20 -/
 @[reducible]
 def loan.ReceiveOutcome.Insts.CoreCloneClone : core.clone.Clone
   loan.ReceiveOutcome := {
@@ -12654,7 +12654,7 @@ def loan.ReceiveOutcome.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::loan::{impl core::marker::Copy for up_core::loan::ReceiveOutcome}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 595:9-595:13 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 596:9-596:13 -/
 @[reducible]
 def loan.ReceiveOutcome.Insts.CoreMarkerCopy : core.marker.Copy
   loan.ReceiveOutcome := {
@@ -12662,14 +12662,14 @@ def loan.ReceiveOutcome.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::loan::{impl core::clone::Clone for up_core::loan::AcquiredOutcome}::clone]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 610:15-610:20
+    Source: 'crates/up-core/src/loan/mod.rs', lines 611:15-611:20
     Visibility: public -/
 def loan.AcquiredOutcome.Insts.CoreCloneClone.clone
   (self : loan.AcquiredOutcome) : Result loan.AcquiredOutcome := do
   ok self
 
 /-- Trait implementation: [up_core::loan::{impl core::clone::Clone for up_core::loan::AcquiredOutcome}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 610:15-610:20 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 611:15-611:20 -/
 @[reducible]
 def loan.AcquiredOutcome.Insts.CoreCloneClone : core.clone.Clone
   loan.AcquiredOutcome := {
@@ -12677,7 +12677,7 @@ def loan.AcquiredOutcome.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::loan::{impl core::marker::Copy for up_core::loan::AcquiredOutcome}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 610:9-610:13 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 611:9-611:13 -/
 @[reducible]
 def loan.AcquiredOutcome.Insts.CoreMarkerCopy : core.marker.Copy
   loan.AcquiredOutcome := {
@@ -12685,7 +12685,7 @@ def loan.AcquiredOutcome.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::new]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 634:4-639:5 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 636:4-641:5 -/
 def loan.ReceiveFailure.impl.new
   (outcome : loan.AcquiredOutcome) (return_refused : transport.ReturnRefused) :
   Result loan.ReceiveFailure
@@ -12693,14 +12693,14 @@ def loan.ReceiveFailure.impl.new
   ok { outcome, return_refused }
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::outcome]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 642:4-644:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 644:4-646:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.outcome
   (self : loan.ReceiveFailure) : Result loan.AcquiredOutcome := do
   ok self.outcome
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::return_refused]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 648:4-650:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 650:4-652:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.return_refused
   (self : loan.ReceiveFailure) : Result transport.ReturnRefused := do
@@ -12714,7 +12714,7 @@ def transport.ReturnRefused.impl.status
   ok self.status
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::status]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 656:4-658:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 658:4-660:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.status
   (self : loan.ReceiveFailure) : Result status.UStatusCode := do
@@ -12728,14 +12728,14 @@ def transport.ReturnRefused.impl.into_loan
   ok self.loan
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::into_loan]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 662:4-664:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 664:4-666:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.into_loan
   (self : loan.ReceiveFailure) : Result (Option lease.RxLease) := do
   transport.ReturnRefused.impl.into_loan self.return_refused
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::into_parts]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 668:4-670:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 670:4-672:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.into_parts
   (self : loan.ReceiveFailure) :
@@ -12751,7 +12751,7 @@ def transport.ReturnRefused.impl.has_loan
   ok (core.option.Option.is_some self.loan)
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::into_settled]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 678:4-683:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 680:4-685:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.into_settled
   (self : loan.ReceiveFailure) :
@@ -12765,14 +12765,14 @@ def loan.ReceiveFailure.impl.into_settled
     ok (core.result.Result.Ok uc)
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::cause]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 859:4-861:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 861:4-863:5
     Visibility: public -/
 def loan.TransformFailure.impl.cause
   (self : loan.TransformFailure) : Result (Option status.UStatusCode) := do
   ok self.cause
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::tx_refused]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 865:4-870:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 867:4-872:5
     Visibility: public -/
 def loan.TransformFailure.impl.tx_refused
   (self : loan.TransformFailure) :
@@ -12783,7 +12783,7 @@ def loan.TransformFailure.impl.tx_refused
   | some _ => ok self.tx_refused
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::rx_refused]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 874:4-879:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 876:4-881:5
     Visibility: public -/
 def loan.TransformFailure.impl.rx_refused
   (self : loan.TransformFailure) :
@@ -12794,7 +12794,7 @@ def loan.TransformFailure.impl.rx_refused
   | some _ => ok self.rx_refused
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::status]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 885:4-892:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 887:4-894:5
     Visibility: public -/
 def loan.TransformFailure.impl.status
   (self : loan.TransformFailure) : Result status.UStatusCode := do
@@ -12809,7 +12809,7 @@ def loan.TransformFailure.impl.status
   | some tx => transport.CommitRefused.impl.status tx
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::exposure]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 898:4-906:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 900:4-908:5
     Visibility: public -/
 def loan.TransformFailure.impl.exposure
   (self : loan.TransformFailure) : Result transport.Exposure := do
@@ -12821,7 +12821,7 @@ def loan.TransformFailure.impl.exposure
   | some tx => transport.CommitRefused.impl.exposure tx
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::into_parts]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 910:4-918:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 912:4-920:5
     Visibility: public -/
 def loan.TransformFailure.impl.into_parts
   (self : loan.TransformFailure) :
@@ -12850,7 +12850,7 @@ def transport.SettledCommitError.impl.new
   | some status => ok (some { status, exposure })
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::into_settled]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 928:4-946:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 930:4-948:5
     Visibility: public -/
 def loan.TransformFailure.impl.into_settled
   (self : loan.TransformFailure) :
@@ -12946,7 +12946,7 @@ def loan.transform.settle_transform_loans
   else ok (core.result.Result.Err { cause, tx_refused, rx_refused }, port2)
 
 /-- [up_core::loan::transform_with]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 961:0-974:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 963:0-976:1
     Visibility: public -/
 def loan.transform_with
   {P : Type _} {X : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -17567,7 +17567,7 @@ def loopback.Loopback.impl.give_back
   | core.result.Result.Err _ => ok (r, { self with lanes := lt })
 
 /-- [up_core::transport::copy_frame]:
-    Source: 'crates/up-core/src/transport.rs', lines 1033:0-1069:1 -/
+    Source: 'crates/up-core/src/transport.rs', lines 1037:0-1073:1 -/
 def transport.copy_frame
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (view : core.result.Result (Option (Slice Std.U8)) status.UStatusCode)
@@ -18107,7 +18107,7 @@ def loopback.Loopback.Insts.Up_coreTransportUTransportCore.classic_drain_mark
   lease.LeaseTable.impl.drain_mark self.lanes
 
 /-- [up_core::transport::write_at]:
-    Source: 'crates/up-core/src/transport.rs', lines 1079:0-1098:1
+    Source: 'crates/up-core/src/transport.rs', lines 1083:0-1102:1
     Visibility: public -/
 def transport.write_at
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -18136,7 +18136,7 @@ def transport.write_at
     ok (core.result.Result.Err uc, port1)
 
 /-- [up_core::transport::publish_copy]:
-    Source: 'crates/up-core/src/transport.rs', lines 1109:0-1141:1
+    Source: 'crates/up-core/src/transport.rs', lines 1113:0-1145:1
     Visibility: public -/
 def transport.publish_copy
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19016,14 +19016,14 @@ def loopback.Loopback8MTUTOKEN_CAPTRACE_CAP.impl.EMPTY (MTU : Std.Usize)
     }
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::SendOpts<'a>}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 51:15-51:20
+    Source: 'crates/up-core/src/messaging.rs', lines 78:15-78:20
     Visibility: public -/
 def messaging.SendOpts.Insts.CoreCloneClone.clone
   (self : messaging.SendOpts) : Result messaging.SendOpts := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::SendOpts<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 51:15-51:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 78:15-78:20 -/
 @[reducible]
 def messaging.SendOpts.Insts.CoreCloneClone : core.clone.Clone
   messaging.SendOpts := {
@@ -19031,7 +19031,7 @@ def messaging.SendOpts.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::SendOpts<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 51:9-51:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 78:9-78:13 -/
 @[reducible]
 def messaging.SendOpts.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.SendOpts := {
@@ -19039,13 +19039,13 @@ def messaging.SendOpts.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{up_core::messaging::SendOpts<'a>}::new]:
-    Source: 'crates/up-core/src/messaging.rs', lines 61:4-67:5
+    Source: 'crates/up-core/src/messaging.rs', lines 88:4-94:5
     Visibility: public -/
 def messaging.SendOpts.impl.new : Result messaging.SendOpts := do
   ok { ttl := none, priority := none, traceparent := none }
 
 /-- [up_core::messaging::{up_core::messaging::SendOpts<'a>}::with_ttl]:
-    Source: 'crates/up-core/src/messaging.rs', lines 71:4-74:5
+    Source: 'crates/up-core/src/messaging.rs', lines 98:4-101:5
     Visibility: public -/
 def messaging.SendOpts.impl.with_ttl
   (self : messaging.SendOpts) (ttl : time.TtlMs) :
@@ -19054,7 +19054,7 @@ def messaging.SendOpts.impl.with_ttl
   ok { self with ttl := (some ttl) }
 
 /-- [up_core::messaging::{up_core::messaging::SendOpts<'a>}::with_priority]:
-    Source: 'crates/up-core/src/messaging.rs', lines 78:4-81:5
+    Source: 'crates/up-core/src/messaging.rs', lines 105:4-108:5
     Visibility: public -/
 def messaging.SendOpts.impl.with_priority
   (self : messaging.SendOpts) (priority : attributes.kind.UPriority) :
@@ -19063,7 +19063,7 @@ def messaging.SendOpts.impl.with_priority
   ok { self with priority := (some priority) }
 
 /-- [up_core::messaging::{up_core::messaging::SendOpts<'a>}::with_traceparent]:
-    Source: 'crates/up-core/src/messaging.rs', lines 85:4-88:5
+    Source: 'crates/up-core/src/messaging.rs', lines 112:4-115:5
     Visibility: public -/
 def messaging.SendOpts.impl.with_traceparent
   (self : messaging.SendOpts) (traceparent : Slice Std.U8) :
@@ -19072,14 +19072,14 @@ def messaging.SendOpts.impl.with_traceparent
   ok { self with traceparent := (some traceparent) }
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Publisher<'a>}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 93:15-93:20
+    Source: 'crates/up-core/src/messaging.rs', lines 120:15-120:20
     Visibility: public -/
 def messaging.Publisher.Insts.CoreCloneClone.clone
   (self : messaging.Publisher) : Result messaging.Publisher := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Publisher<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 93:15-93:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 120:15-120:20 -/
 @[reducible]
 def messaging.Publisher.Insts.CoreCloneClone : core.clone.Clone
   messaging.Publisher := {
@@ -19087,7 +19087,7 @@ def messaging.Publisher.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::Publisher<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 93:9-93:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 120:9-120:13 -/
 @[reducible]
 def messaging.Publisher.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.Publisher := {
@@ -19095,7 +19095,7 @@ def messaging.Publisher.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::from_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 107:4-122:5
+    Source: 'crates/up-core/src/messaging.rs', lines 134:4-149:5
     Visibility: public -/
 def messaging.Publisher.impl.from_route
   (route : frame.RouteHandle) (topic : attributes.endpoint.TopicAddress)
@@ -19114,7 +19114,7 @@ def messaging.Publisher.impl.from_route
     }
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::with_authority_sink]:
-    Source: 'crates/up-core/src/messaging.rs', lines 126:4-129:5
+    Source: 'crates/up-core/src/messaging.rs', lines 153:4-156:5
     Visibility: public -/
 def messaging.Publisher.impl.with_authority_sink
   (self : messaging.Publisher) (sink : attributes.endpoint.AuthoritySink) :
@@ -19123,7 +19123,7 @@ def messaging.Publisher.impl.with_authority_sink
   ok { self with sink := (some sink) }
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::with_ttl]:
-    Source: 'crates/up-core/src/messaging.rs', lines 133:4-136:5
+    Source: 'crates/up-core/src/messaging.rs', lines 160:4-163:5
     Visibility: public -/
 def messaging.Publisher.impl.with_ttl
   (self : messaging.Publisher) (ttl : time.TtlMs) :
@@ -19132,7 +19132,7 @@ def messaging.Publisher.impl.with_ttl
   ok { self with default_ttl := (some ttl) }
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::with_priority]:
-    Source: 'crates/up-core/src/messaging.rs', lines 140:4-143:5
+    Source: 'crates/up-core/src/messaging.rs', lines 167:4-170:5
     Visibility: public -/
 def messaging.Publisher.impl.with_priority
   (self : messaging.Publisher) (priority : attributes.kind.UPriority) :
@@ -19141,35 +19141,35 @@ def messaging.Publisher.impl.with_priority
   ok { self with default_priority := priority }
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 146:4-148:5
+    Source: 'crates/up-core/src/messaging.rs', lines 173:4-175:5
     Visibility: public -/
 def messaging.Publisher.impl.route
   (self : messaging.Publisher) : Result frame.RouteHandle := do
   ok self.route
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::encoding]:
-    Source: 'crates/up-core/src/messaging.rs', lines 151:4-153:5
+    Source: 'crates/up-core/src/messaging.rs', lines 178:4-180:5
     Visibility: public -/
 def messaging.Publisher.impl.encoding
   (self : messaging.Publisher) : Result attributes.encoding.EncodingId := do
   ok self.encoding
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::wire_format]:
-    Source: 'crates/up-core/src/messaging.rs', lines 156:4-158:5
+    Source: 'crates/up-core/src/messaging.rs', lines 183:4-185:5
     Visibility: public -/
 def messaging.Publisher.impl.wire_format
   (self : messaging.Publisher) : Result frame.WireFormatId := do
   ok self.format
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Notifier<'a>}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 163:15-163:20
+    Source: 'crates/up-core/src/messaging.rs', lines 190:15-190:20
     Visibility: public -/
 def messaging.Notifier.Insts.CoreCloneClone.clone
   (self : messaging.Notifier) : Result messaging.Notifier := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Notifier<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 163:15-163:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 190:15-190:20 -/
 @[reducible]
 def messaging.Notifier.Insts.CoreCloneClone : core.clone.Clone
   messaging.Notifier := {
@@ -19177,7 +19177,7 @@ def messaging.Notifier.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::Notifier<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 163:9-163:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 190:9-190:13 -/
 @[reducible]
 def messaging.Notifier.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.Notifier := {
@@ -19185,7 +19185,7 @@ def messaging.Notifier.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{up_core::messaging::Notifier<'a>}::from_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 177:4-193:5
+    Source: 'crates/up-core/src/messaging.rs', lines 204:4-220:5
     Visibility: public -/
 def messaging.Notifier.impl.from_route
   (route : frame.RouteHandle) (topic : attributes.endpoint.TopicAddress)
@@ -19205,7 +19205,7 @@ def messaging.Notifier.impl.from_route
     }
 
 /-- [up_core::messaging::{up_core::messaging::Notifier<'a>}::with_ttl]:
-    Source: 'crates/up-core/src/messaging.rs', lines 197:4-200:5
+    Source: 'crates/up-core/src/messaging.rs', lines 224:4-227:5
     Visibility: public -/
 def messaging.Notifier.impl.with_ttl
   (self : messaging.Notifier) (ttl : time.TtlMs) :
@@ -19214,7 +19214,7 @@ def messaging.Notifier.impl.with_ttl
   ok { self with default_ttl := (some ttl) }
 
 /-- [up_core::messaging::{up_core::messaging::Notifier<'a>}::with_priority]:
-    Source: 'crates/up-core/src/messaging.rs', lines 204:4-207:5
+    Source: 'crates/up-core/src/messaging.rs', lines 231:4-234:5
     Visibility: public -/
 def messaging.Notifier.impl.with_priority
   (self : messaging.Notifier) (priority : attributes.kind.UPriority) :
@@ -19223,21 +19223,21 @@ def messaging.Notifier.impl.with_priority
   ok { self with default_priority := priority }
 
 /-- [up_core::messaging::{up_core::messaging::Notifier<'a>}::route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 210:4-212:5
+    Source: 'crates/up-core/src/messaging.rs', lines 237:4-239:5
     Visibility: public -/
 def messaging.Notifier.impl.route
   (self : messaging.Notifier) : Result frame.RouteHandle := do
   ok self.route
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Subscriber}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 217:15-217:20
+    Source: 'crates/up-core/src/messaging.rs', lines 244:15-244:20
     Visibility: public -/
 def messaging.Subscriber.Insts.CoreCloneClone.clone
   (self : messaging.Subscriber) : Result messaging.Subscriber := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Subscriber}]
-    Source: 'crates/up-core/src/messaging.rs', lines 217:15-217:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 244:15-244:20 -/
 @[reducible]
 def messaging.Subscriber.Insts.CoreCloneClone : core.clone.Clone
   messaging.Subscriber := {
@@ -19245,7 +19245,7 @@ def messaging.Subscriber.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::Subscriber}]
-    Source: 'crates/up-core/src/messaging.rs', lines 217:9-217:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 244:9-244:13 -/
 @[reducible]
 def messaging.Subscriber.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.Subscriber := {
@@ -19253,7 +19253,7 @@ def messaging.Subscriber.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{up_core::messaging::Subscriber}::from_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 227:4-237:5
+    Source: 'crates/up-core/src/messaging.rs', lines 254:4-264:5
     Visibility: public -/
 def messaging.Subscriber.impl.from_route
   (route : frame.RouteHandle)
@@ -19264,14 +19264,14 @@ def messaging.Subscriber.impl.from_route
   ok { route, expected_encoding, format }
 
 /-- [up_core::messaging::{up_core::messaging::Subscriber}::route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 240:4-242:5
+    Source: 'crates/up-core/src/messaging.rs', lines 267:4-269:5
     Visibility: public -/
 def messaging.Subscriber.impl.route
   (self : messaging.Subscriber) : Result frame.RouteHandle := do
   ok self.route
 
 /-- [up_core::messaging::{up_core::messaging::Subscriber}::expected_encoding]:
-    Source: 'crates/up-core/src/messaging.rs', lines 246:4-248:5
+    Source: 'crates/up-core/src/messaging.rs', lines 273:4-275:5
     Visibility: public -/
 def messaging.Subscriber.impl.expected_encoding
   (self : messaging.Subscriber) :
@@ -19280,28 +19280,28 @@ def messaging.Subscriber.impl.expected_encoding
   ok self.expected_encoding
 
 /-- [up_core::messaging::{up_core::messaging::Subscriber}::wire_format]:
-    Source: 'crates/up-core/src/messaging.rs', lines 251:4-253:5
+    Source: 'crates/up-core/src/messaging.rs', lines 278:4-280:5
     Visibility: public -/
 def messaging.Subscriber.impl.wire_format
   (self : messaging.Subscriber) : Result frame.WireFormatId := do
   ok self.format
 
 /-- [up_core::messaging::{up_core::messaging::Subscriber}::filter]:
-    Source: 'crates/up-core/src/messaging.rs', lines 255:4-261:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 282:4-288:5 -/
 def messaging.Subscriber.impl.filter
   (self : messaging.Subscriber) : Result messaging.RxFilter := do
   ok
     { kind := none, encoding := self.expected_encoding, format := self.format }
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RpcServer<'a>}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 267:15-267:20
+    Source: 'crates/up-core/src/messaging.rs', lines 294:15-294:20
     Visibility: public -/
 def messaging.RpcServer.Insts.CoreCloneClone.clone
   (self : messaging.RpcServer) : Result messaging.RpcServer := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RpcServer<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 267:15-267:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 294:15-294:20 -/
 @[reducible]
 def messaging.RpcServer.Insts.CoreCloneClone : core.clone.Clone
   messaging.RpcServer := {
@@ -19309,7 +19309,7 @@ def messaging.RpcServer.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::RpcServer<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 267:9-267:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 294:9-294:13 -/
 @[reducible]
 def messaging.RpcServer.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.RpcServer := {
@@ -19317,7 +19317,7 @@ def messaging.RpcServer.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{up_core::messaging::RpcServer<'a>}::from_routes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 280:4-295:5
+    Source: 'crates/up-core/src/messaging.rs', lines 307:4-322:5
     Visibility: public -/
 def messaging.RpcServer.impl.from_routes
   (routes : (frame.RouteHandle × frame.RouteHandle))
@@ -19330,42 +19330,42 @@ def messaging.RpcServer.impl.from_routes
   ok { req_route := rh, resp_route := rh1, method, caller, encoding, format }
 
 /-- [up_core::messaging::{up_core::messaging::RpcServer<'a>}::req_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 298:4-300:5
+    Source: 'crates/up-core/src/messaging.rs', lines 325:4-327:5
     Visibility: public -/
 def messaging.RpcServer.impl.req_route
   (self : messaging.RpcServer) : Result frame.RouteHandle := do
   ok self.req_route
 
 /-- [up_core::messaging::{up_core::messaging::RpcServer<'a>}::resp_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 303:4-305:5
+    Source: 'crates/up-core/src/messaging.rs', lines 330:4-332:5
     Visibility: public -/
 def messaging.RpcServer.impl.resp_route
   (self : messaging.RpcServer) : Result frame.RouteHandle := do
   ok self.resp_route
 
 /-- [up_core::messaging::{up_core::messaging::RpcServer<'a>}::method]:
-    Source: 'crates/up-core/src/messaging.rs', lines 308:4-310:5
+    Source: 'crates/up-core/src/messaging.rs', lines 335:4-337:5
     Visibility: public -/
 def messaging.RpcServer.impl.method
   (self : messaging.RpcServer) : Result attributes.endpoint.MethodAddress := do
   ok self.method
 
 /-- [up_core::messaging::{up_core::messaging::RpcServer<'a>}::caller]:
-    Source: 'crates/up-core/src/messaging.rs', lines 313:4-315:5
+    Source: 'crates/up-core/src/messaging.rs', lines 340:4-342:5
     Visibility: public -/
 def messaging.RpcServer.impl.caller
   (self : messaging.RpcServer) : Result attributes.endpoint.ReplyAddress := do
   ok self.caller
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RpcClient<'a>}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 320:15-320:20
+    Source: 'crates/up-core/src/messaging.rs', lines 347:15-347:20
     Visibility: public -/
 def messaging.RpcClient.Insts.CoreCloneClone.clone
   (self : messaging.RpcClient) : Result messaging.RpcClient := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RpcClient<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 320:15-320:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 347:15-347:20 -/
 @[reducible]
 def messaging.RpcClient.Insts.CoreCloneClone : core.clone.Clone
   messaging.RpcClient := {
@@ -19373,7 +19373,7 @@ def messaging.RpcClient.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::RpcClient<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 320:9-320:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 347:9-347:13 -/
 @[reducible]
 def messaging.RpcClient.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.RpcClient := {
@@ -19386,7 +19386,7 @@ def messaging.RpcClient.Insts.CoreMarkerCopy : core.marker.Copy
 @[global_simps, irreducible] def time.TtlMs.impl.SEC_1 : time.TtlMs := 1000#u32
 
 /-- [up_core::messaging::{up_core::messaging::RpcClient<'a>}::from_routes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 336:4-353:5
+    Source: 'crates/up-core/src/messaging.rs', lines 363:4-380:5
     Visibility: public -/
 def messaging.RpcClient.impl.from_routes
   (routes : (frame.RouteHandle × frame.RouteHandle))
@@ -19409,7 +19409,7 @@ def messaging.RpcClient.impl.from_routes
     }
 
 /-- [up_core::messaging::{up_core::messaging::RpcClient<'a>}::with_ttl]:
-    Source: 'crates/up-core/src/messaging.rs', lines 357:4-360:5
+    Source: 'crates/up-core/src/messaging.rs', lines 384:4-387:5
     Visibility: public -/
 def messaging.RpcClient.impl.with_ttl
   (self : messaging.RpcClient) (ttl : time.TtlMs) :
@@ -19418,7 +19418,7 @@ def messaging.RpcClient.impl.with_ttl
   ok { self with default_ttl := ttl }
 
 /-- [up_core::messaging::{up_core::messaging::RpcClient<'a>}::with_priority]:
-    Source: 'crates/up-core/src/messaging.rs', lines 364:4-367:5
+    Source: 'crates/up-core/src/messaging.rs', lines 391:4-394:5
     Visibility: public -/
 def messaging.RpcClient.impl.with_priority
   (self : messaging.RpcClient) (priority : attributes.endpoint.RpcPriority) :
@@ -19427,14 +19427,14 @@ def messaging.RpcClient.impl.with_priority
   ok { self with default_priority := priority }
 
 /-- [up_core::messaging::{up_core::messaging::RpcClient<'a>}::req_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 370:4-372:5
+    Source: 'crates/up-core/src/messaging.rs', lines 397:4-399:5
     Visibility: public -/
 def messaging.RpcClient.impl.req_route
   (self : messaging.RpcClient) : Result frame.RouteHandle := do
   ok self.req_route
 
 /-- [up_core::messaging::{up_core::messaging::RpcClient<'a>}::resp_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 375:4-377:5
+    Source: 'crates/up-core/src/messaging.rs', lines 402:4-404:5
     Visibility: public -/
 def messaging.RpcClient.impl.resp_route
   (self : messaging.RpcClient) : Result frame.RouteHandle := do
@@ -19448,7 +19448,7 @@ def status.UStatusCode.impl.UNAVAILABLE : Result status.UStatusCode :=
   status.UStatusCode.impl.from_code status.UCode.Unavailable
 
 /-- [up_core::messaging::{up_core::messaging::MessagingError}::status]:
-    Source: 'crates/up-core/src/messaging.rs', lines 396:4-403:5
+    Source: 'crates/up-core/src/messaging.rs', lines 423:4-430:5
     Visibility: public -/
 def messaging.MessagingError.impl.status
   (self : messaging.MessagingError) : Result status.UStatusCode := do
@@ -19461,7 +19461,7 @@ def messaging.MessagingError.impl.status
     loan.PublishFailure.impl.status failure
 
 /-- [up_core::messaging::{up_core::messaging::MessagingError}::exposure]:
-    Source: 'crates/up-core/src/messaging.rs', lines 406:4-411:5
+    Source: 'crates/up-core/src/messaging.rs', lines 433:4-438:5
     Visibility: public -/
 def messaging.MessagingError.impl.exposure
   (self : messaging.MessagingError) : Result transport.Exposure := do
@@ -19473,7 +19473,7 @@ def messaging.MessagingError.impl.exposure
     loan.PublishFailure.impl.exposure failure
 
 /-- [up_core::messaging::{up_core::messaging::MessagingError}::into_settled]:
-    Source: 'crates/up-core/src/messaging.rs', lines 419:4-427:5
+    Source: 'crates/up-core/src/messaging.rs', lines 446:4-454:5
     Visibility: public -/
 def messaging.MessagingError.impl.into_settled
   (self : messaging.MessagingError) :
@@ -19502,14 +19502,14 @@ def messaging.MessagingError.impl.into_settled
         still_held))
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RxBytesOutcome}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 432:15-432:20
+    Source: 'crates/up-core/src/messaging.rs', lines 459:15-459:20
     Visibility: public -/
 def messaging.RxBytesOutcome.Insts.CoreCloneClone.clone
   (self : messaging.RxBytesOutcome) : Result messaging.RxBytesOutcome := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RxBytesOutcome}]
-    Source: 'crates/up-core/src/messaging.rs', lines 432:15-432:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 459:15-459:20 -/
 @[reducible]
 def messaging.RxBytesOutcome.Insts.CoreCloneClone : core.clone.Clone
   messaging.RxBytesOutcome := {
@@ -19517,7 +19517,7 @@ def messaging.RxBytesOutcome.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::RxBytesOutcome}]
-    Source: 'crates/up-core/src/messaging.rs', lines 432:9-432:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 459:9-459:13 -/
 @[reducible]
 def messaging.RxBytesOutcome.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.RxBytesOutcome := {
@@ -19525,14 +19525,14 @@ def messaging.RxBytesOutcome.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RxFilter}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 455:15-455:20
+    Source: 'crates/up-core/src/messaging.rs', lines 482:15-482:20
     Visibility: public -/
 def messaging.RxFilter.Insts.CoreCloneClone.clone
   (self : messaging.RxFilter) : Result messaging.RxFilter := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RxFilter}]
-    Source: 'crates/up-core/src/messaging.rs', lines 455:15-455:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 482:15-482:20 -/
 @[reducible]
 def messaging.RxFilter.Insts.CoreCloneClone : core.clone.Clone
   messaging.RxFilter := {
@@ -19540,7 +19540,7 @@ def messaging.RxFilter.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::RxFilter}]
-    Source: 'crates/up-core/src/messaging.rs', lines 455:9-455:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 482:9-482:13 -/
 @[reducible]
 def messaging.RxFilter.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.RxFilter := {
@@ -19548,7 +19548,7 @@ def messaging.RxFilter.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::check_rx_filter]:
-    Source: 'crates/up-core/src/messaging.rs', lines 476:0-493:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 503:0-520:1 -/
 def messaging.check_rx_filter
   (header : frame.RxHeader) (filter : messaging.RxFilter) : Result Bool := do
   let wfi ← frame.RxHeader.impl.wire_format header
@@ -19599,7 +19599,7 @@ def messaging.check_rx_filter
         else ok false
 
 /-- [up_core::messaging::{impl up_core::loan::ReadPolicy<R> for up_core::messaging::RxFilter}::read]:
-    Source: 'crates/up-core/src/messaging.rs', lines 463:4-473:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 490:4-500:5 -/
 def messaging.RxFilter.Insts.Up_coreLoanReadPolicy.read
   {R : Type _} (loanLoanReaderInst : loan.LoanReader R)
   (self : messaging.RxFilter) (reader : R) (metadata : frame.FrameMetaRef)
@@ -19615,7 +19615,7 @@ def messaging.RxFilter.Insts.Up_coreLoanReadPolicy.read
     ok (core.result.Result.Err uc, reader)
 
 /-- Trait implementation: [up_core::messaging::{impl up_core::loan::ReadPolicy<R> for up_core::messaging::RxFilter}]
-    Source: 'crates/up-core/src/messaging.rs', lines 462:0-474:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 489:0-501:1 -/
 @[reducible]
 def messaging.RxFilter.Insts.Up_coreLoanReadPolicy {R : Type _}
   (loanLoanReaderInst : loan.LoanReader R) : loan.ReadPolicy messaging.RxFilter
@@ -19632,7 +19632,7 @@ def status.UStatusCode.impl.INTERNAL : Result status.UStatusCode :=
   status.UStatusCode.impl.from_code status.UCode.Internal
 
 /-- [up_core::messaging::validate_rx_loan]:
-    Source: 'crates/up-core/src/messaging.rs', lines 495:0-524:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 522:0-551:1 -/
 def messaging.validate_rx_loan
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (metadata : core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
@@ -19669,7 +19669,7 @@ def messaging.validate_rx_loan
     ok (core.result.Result.Err (loan.AcquiredOutcome.AccessFailed uc))
 
 /-- [up_core::messaging::finish_rx_bytes_return]:
-    Source: 'crates/up-core/src/messaging.rs', lines 526:0-543:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 553:0-570:1 -/
 def messaging.finish_rx_bytes_return
   (returned : core.result.Result Unit transport.ReturnRefused)
   (outcome : loan.AcquiredOutcome) (header : frame.RxHeader) :
@@ -19691,7 +19691,7 @@ def messaging.finish_rx_bytes_return
     ok (core.result.Result.Err rf)
 
 /-- [up_core::messaging::inspect_copy_loan]:
-    Source: 'crates/up-core/src/messaging.rs', lines 546:0-565:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 573:0-592:1 -/
 def messaging.inspect_copy_loan
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (metadata : core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
@@ -19719,7 +19719,7 @@ def messaging.inspect_copy_loan
     ok ((outcome, rh), out)
 
 /-- [up_core::messaging::inspect_wire_loan]:
-    Source: 'crates/up-core/src/messaging.rs', lines 568:0-601:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 595:0-628:1 -/
 def messaging.inspect_wire_loan
   {W : Type _} {Clause0_Message : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (wireUSerializedWireCoreInst : wire.USerializedWireCore W
@@ -19767,7 +19767,7 @@ def messaging.inspect_wire_loan
     ok ((outcome, rh), out)
 
 /-- [up_core::messaging::route_setup_with_direction]:
-    Source: 'crates/up-core/src/messaging.rs', lines 603:0-620:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 630:0-647:1 -/
 def messaging.route_setup_with_direction
   (setup : frame.RouteSetup) (direction : frame.RouteDirection) :
   Result (core.result.Result frame.RouteSetup status.UStatusCode)
@@ -19790,7 +19790,7 @@ def messaging.route_setup_with_direction
   | core.result.Result.Err _ => ok r
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::transport]:
-    Source: 'crates/up-core/src/messaging.rs', lines 640:4-642:5
+    Source: 'crates/up-core/src/messaging.rs', lines 667:4-669:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.transport
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19800,7 +19800,7 @@ def messaging.McuEndpoint.impl.transport
   ok self.transport
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::transport_mut]:
-    Source: 'crates/up-core/src/messaging.rs', lines 646:4-648:5
+    Source: 'crates/up-core/src/messaging.rs', lines 673:4-675:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.transport_mut
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19811,7 +19811,7 @@ def messaging.McuEndpoint.impl.transport_mut
   ok (self.transport, back)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::issuer]:
-    Source: 'crates/up-core/src/messaging.rs', lines 652:4-654:5
+    Source: 'crates/up-core/src/messaging.rs', lines 679:4-681:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.issuer
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19821,7 +19821,7 @@ def messaging.McuEndpoint.impl.issuer
   ok self.issuer
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::issuer_mut]:
-    Source: 'crates/up-core/src/messaging.rs', lines 658:4-660:5
+    Source: 'crates/up-core/src/messaging.rs', lines 685:4-687:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.issuer_mut
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19833,7 +19833,7 @@ def messaging.McuEndpoint.impl.issuer_mut
   ok (self.issuer, back)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::drain_mark]:
-    Source: 'crates/up-core/src/messaging.rs', lines 668:4-670:5
+    Source: 'crates/up-core/src/messaging.rs', lines 695:4-697:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.drain_mark
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19844,7 +19844,7 @@ def messaging.McuEndpoint.impl.drain_mark
   transportUZeroCopyTransportCoreInst.loan_drain_mark self.transport
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::receive_with]:
-    Source: 'crates/up-core/src/messaging.rs', lines 678:4-685:5
+    Source: 'crates/up-core/src/messaging.rs', lines 709:4-716:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.receive_with
   {T : Type _} {R : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19863,7 +19863,7 @@ def messaging.McuEndpoint.impl.receive_with
   ok (r, { self with transport := t }, reader1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::receive_copy_checked]:
-    Source: 'crates/up-core/src/messaging.rs', lines 688:4-712:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 719:4-743:5 -/
 def messaging.McuEndpoint.impl.receive_copy_checked
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -19900,7 +19900,7 @@ def messaging.McuEndpoint.impl.receive_copy_checked
       (loan.ReceiveFault.Poll uc)), { self with transport := t }, out)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::receive_into]:
-    Source: 'crates/up-core/src/messaging.rs', lines 722:4-729:5
+    Source: 'crates/up-core/src/messaging.rs', lines 753:4-760:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.receive_into
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19915,7 +19915,7 @@ def messaging.McuEndpoint.impl.receive_into
     transportUZeroCopyTransportCoreInst self sub.route mark rf out
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::receive_wire_into]:
-    Source: 'crates/up-core/src/messaging.rs', lines 739:4-764:5
+    Source: 'crates/up-core/src/messaging.rs', lines 770:4-795:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.receive_wire_into
   {T : Type _} {W : Type _} {Clause1_Message : Type _} {TOKEN_CAP : Std.Usize}
@@ -19957,7 +19957,7 @@ def messaging.McuEndpoint.impl.receive_wire_into
       (loan.ReceiveFault.Poll uc)), { self with transport := t }, out)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::poll_request]:
-    Source: 'crates/up-core/src/messaging.rs', lines 774:4-786:5
+    Source: 'crates/up-core/src/messaging.rs', lines 805:4-817:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.poll_request
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19976,7 +19976,7 @@ def messaging.McuEndpoint.impl.poll_request
     } out
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::poll_response]:
-    Source: 'crates/up-core/src/messaging.rs', lines 796:4-808:5
+    Source: 'crates/up-core/src/messaging.rs', lines 827:4-839:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.poll_response
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19995,7 +19995,7 @@ def messaging.McuEndpoint.impl.poll_response
     } out
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_publisher]:
-    Source: 'crates/up-core/src/messaging.rs', lines 822:4-834:5
+    Source: 'crates/up-core/src/messaging.rs', lines 853:4-865:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.open_publisher
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20024,7 +20024,7 @@ def messaging.McuEndpoint.impl.open_publisher
     ok (core.result.Result.Err uc, { self with transport := t })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_notifier]:
-    Source: 'crates/up-core/src/messaging.rs', lines 843:4-856:5
+    Source: 'crates/up-core/src/messaging.rs', lines 874:4-887:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.open_notifier
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20056,7 +20056,7 @@ def messaging.McuEndpoint.impl.open_notifier
     ok (core.result.Result.Err uc, { self with transport := t })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_subscriber]:
-    Source: 'crates/up-core/src/messaging.rs', lines 865:4-880:5
+    Source: 'crates/up-core/src/messaging.rs', lines 896:4-911:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.open_subscriber
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20083,7 +20083,7 @@ def messaging.McuEndpoint.impl.open_subscriber
     ok (core.result.Result.Err uc, { self with transport := t })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_rpc_routes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 882:4-922:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 913:4-953:5 -/
 def messaging.McuEndpoint.impl.open_rpc_routes
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -20145,7 +20145,7 @@ def messaging.McuEndpoint.impl.open_rpc_routes
   | core.result.Result.Err code => ok (core.result.Result.Err code, self)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_rpc_server]:
-    Source: 'crates/up-core/src/messaging.rs', lines 936:4-950:5
+    Source: 'crates/up-core/src/messaging.rs', lines 967:4-981:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.open_rpc_server
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20172,7 +20172,7 @@ def messaging.McuEndpoint.impl.open_rpc_server
   | core.result.Result.Err code => ok (core.result.Result.Err code, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_rpc_client]:
-    Source: 'crates/up-core/src/messaging.rs', lines 960:4-974:5
+    Source: 'crates/up-core/src/messaging.rs', lines 991:4-1005:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.open_rpc_client
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20199,7 +20199,7 @@ def messaging.McuEndpoint.impl.open_rpc_client
   | core.result.Result.Err code => ok (core.result.Result.Err code, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_frame_writer]:
-    Source: 'crates/up-core/src/messaging.rs', lines 977:4-993:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 1008:4-1024:5 -/
 def messaging.McuEndpoint.impl.send_frame_writer
   {T : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -20229,7 +20229,7 @@ def messaging.McuEndpoint.impl.send_frame_writer
       writer)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_frame_empty]:
-    Source: 'crates/up-core/src/messaging.rs', lines 996:4-1011:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 1027:4-1042:5 -/
 def messaging.McuEndpoint.impl.send_frame_empty
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -20395,7 +20395,7 @@ def uuid.issuer.UuidIssuer.impl.issue_next
   uuid.issuer.UuidIssuer.impl.issue self self.issued_count i i1
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::build_publish_header]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1013:4-1047:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 1044:4-1078:5 -/
 def messaging.McuEndpoint.impl.build_publish_header
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -20459,7 +20459,7 @@ def messaging.McuEndpoint.impl.build_publish_header
       { self with issuer := ui })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_bytes_opts]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1056:4-1075:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1087:4-1106:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_bytes_opts
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20488,7 +20488,7 @@ def messaging.McuEndpoint.impl.send_bytes_opts
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_bytes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1084:4-1091:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1115:4-1122:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_bytes
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20507,7 +20507,7 @@ def messaging.McuEndpoint.impl.send_bytes
     handle stamp so bytes
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_empty]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1100:4-1110:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1131:4-1141:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_empty
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20532,7 +20532,7 @@ def messaging.McuEndpoint.impl.send_empty
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_with]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1141:4-1161:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1172:4-1192:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_with
   {T : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20566,7 +20566,7 @@ def messaging.McuEndpoint.impl.send_with
       ok (core.result.Result.Err err, self1, writer)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_wire]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1121:4-1131:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1152:4-1162:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_wire
   {T : Type _} {W : Type _} {Clause2_Message : Type _} {TOKEN_CAP : Std.Usize}
@@ -20590,7 +20590,7 @@ def messaging.McuEndpoint.impl.send_wire
   ok (r, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::notify_bytes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1170:4-1198:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1201:4-1229:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.notify_bytes
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20637,7 +20637,7 @@ def messaging.McuEndpoint.impl.notify_bytes
       { self with issuer := ui })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::build_response_header]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1200:4-1220:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 1231:4-1251:5 -/
 def messaging.McuEndpoint.impl.build_response_header
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -20670,7 +20670,7 @@ def messaging.McuEndpoint.impl.build_response_header
       { self with issuer := ui })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::reply_ok]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1232:4-1257:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1263:4-1288:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.reply_ok
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20700,7 +20700,7 @@ def messaging.McuEndpoint.impl.reply_ok
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::reply_status]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1266:4-1278:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1297:4-1309:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.reply_status
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20725,7 +20725,7 @@ def messaging.McuEndpoint.impl.reply_status
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::call_bytes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1287:4-1309:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1318:4-1340:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.call_bytes
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -21695,7 +21695,7 @@ def profiles.Custom.Insts.CoreMarkerCopy (TOKEN_CAP : Std.Usize) (TRACE_CAP :
 }
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::clear_frame]:
-    Source: 'crates/up-core/src/profiles.rs', lines 169:4-171:5
+    Source: 'crates/up-core/src/profiles.rs', lines 173:4-175:5
     Visibility: public -/
 def
   profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent.clear_frame
@@ -21706,7 +21706,7 @@ def
   frame.FrameMeta.impl.clear metadata
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::clear_attributes]:
-    Source: 'crates/up-core/src/profiles.rs', lines 165:4-167:5
+    Source: 'crates/up-core/src/profiles.rs', lines 169:4-171:5
     Visibility: public -/
 def
   profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent.clear_attributes
@@ -21717,7 +21717,7 @@ def
   attributes.owned.UAttributes.impl.clear attrs
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::copy_frame_from_ref]:
-    Source: 'crates/up-core/src/profiles.rs', lines 158:4-163:5
+    Source: 'crates/up-core/src/profiles.rs', lines 162:4-167:5
     Visibility: public -/
 def
   profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent.copy_frame_from_ref
@@ -21729,7 +21729,7 @@ def
   frame.FrameMeta.impl.copy_from_meta_ref dst metadata
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::copy_attributes_from_ref]:
-    Source: 'crates/up-core/src/profiles.rs', lines 151:4-156:5
+    Source: 'crates/up-core/src/profiles.rs', lines 155:4-160:5
     Visibility: public -/
 def
   profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent.copy_attributes_from_ref
@@ -21742,7 +21742,7 @@ def
   attributes.owned.UAttributes.impl.copy_from_ref_budget dst view
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::as_frame_ref]:
-    Source: 'crates/up-core/src/profiles.rs', lines 147:4-149:5
+    Source: 'crates/up-core/src/profiles.rs', lines 151:4-153:5
     Visibility: public -/
 def
   profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent.as_frame_ref
@@ -21753,7 +21753,7 @@ def
   frame.FrameMeta.impl.as_frame_ref metadata
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::as_attributes_ref]:
-    Source: 'crates/up-core/src/profiles.rs', lines 143:4-145:5
+    Source: 'crates/up-core/src/profiles.rs', lines 147:4-149:5
     Visibility: public -/
 def
   profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent.as_attributes_ref
@@ -21764,7 +21764,7 @@ def
   attributes.owned.UAttributes.impl.as_attributes_ref attrs
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::MAX_FRAME_META_BYTES]
-    Source: 'crates/up-core/src/profiles.rs', lines 135:4-135:83
+    Source: 'crates/up-core/src/profiles.rs', lines 139:4-139:83
     Visibility: public -/
 @[global_simps, irreducible]
 def
@@ -21773,7 +21773,7 @@ def
   profiles.max_frame_meta_bytes TOKEN_CAP TRACE_CAP
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::STACK_SAFE_BY_VALUE]
-    Source: 'crates/up-core/src/profiles.rs', lines 136:4-136:86
+    Source: 'crates/up-core/src/profiles.rs', lines 140:4-140:86
     Visibility: public -/
 @[global_simps, irreducible]
 def
@@ -21786,7 +21786,7 @@ def
   ok (i <= profiles.STACK_VALUE_LIMIT)
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::MAX_ATTRIBUTES_BYTES]
-    Source: 'crates/up-core/src/profiles.rs', lines 134:4-134:83
+    Source: 'crates/up-core/src/profiles.rs', lines 138:4-138:83
     Visibility: public -/
 @[global_simps, irreducible]
 def
@@ -21795,7 +21795,7 @@ def
   profiles.max_attributes_bytes TOKEN_CAP TRACE_CAP
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::TRACE_CAP#1]
-    Source: 'crates/up-core/src/profiles.rs', lines 133:4-133:39
+    Source: 'crates/up-core/src/profiles.rs', lines 137:4-137:39
     Visibility: public -/
 @[global_simps, irreducible]
 def
@@ -21804,7 +21804,7 @@ def
   TRACE_CAP
 
 /-- [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}::TOKEN_CAP#1]
-    Source: 'crates/up-core/src/profiles.rs', lines 132:4-132:39
+    Source: 'crates/up-core/src/profiles.rs', lines 136:4-136:39
     Visibility: public -/
 @[global_simps, irreducible]
 def
@@ -21813,7 +21813,7 @@ def
   TOKEN_CAP
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::HeaderProfile<up_core::attributes::owned::UAttributes<TOKEN_CAP, TRACE_CAP>, up_core::frame::FrameMeta<TOKEN_CAP, TRACE_CAP>, up_core::attributes::text::TokenBuf<TOKEN_CAP>, up_core::attributes::trace::TraceParent<TRACE_CAP>> for up_core::profiles::Custom<TOKEN_CAP, TRACE_CAP>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 129:0-172:1 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 133:0-176:1 -/
 @[reducible]
 def
   profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent
@@ -21854,7 +21854,7 @@ def
 }
 
 /-- [up_core::profiles::capacity_profile]:
-    Source: 'crates/up-core/src/profiles.rs', lines 177:0-196:1
+    Source: 'crates/up-core/src/profiles.rs', lines 181:0-200:1
     Visibility: public -/
 def profiles.capacity_profile
   {P : Type _} {Clause0_Attributes : Type _} {Clause0_FrameMeta : Type _}
@@ -21887,14 +21887,14 @@ def profiles.capacity_profile
         })
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<0usize, 0usize>> for up_core::profiles::Custom<0usize, 0usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 240:0-240:85 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 248:0-248:85 -/
 @[reducible]
 def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom00 : profiles.WidensTo
   (profiles.Custom 0#usize 0#usize) (profiles.Custom 0#usize 0#usize) := {
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<0usize, 55usize>> for up_core::profiles::Custom<0usize, 0usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 240:0-240:85 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 248:0-248:85 -/
 @[reducible]
 def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom055 :
   profiles.WidensTo (profiles.Custom 0#usize 0#usize) (profiles.Custom 0#usize
@@ -21902,7 +21902,7 @@ def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom055 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<256usize, 128usize>> for up_core::profiles::Custom<0usize, 0usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 240:0-240:85 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 248:0-248:85 -/
 @[reducible]
 def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom256128 :
   profiles.WidensTo (profiles.Custom 0#usize 0#usize) (profiles.Custom
@@ -21910,7 +21910,7 @@ def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom256128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<512usize, 128usize>> for up_core::profiles::Custom<0usize, 0usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 240:0-240:85 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 248:0-248:85 -/
 @[reducible]
 def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom512128 :
   profiles.WidensTo (profiles.Custom 0#usize 0#usize) (profiles.Custom
@@ -21918,7 +21918,7 @@ def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom512128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<2048usize, 128usize>> for up_core::profiles::Custom<0usize, 0usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 240:0-240:85 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 248:0-248:85 -/
 @[reducible]
 def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom2048128 :
   profiles.WidensTo (profiles.Custom 0#usize 0#usize) (profiles.Custom
@@ -21926,7 +21926,7 @@ def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom2048128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<4096usize, 128usize>> for up_core::profiles::Custom<0usize, 0usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 240:0-240:85 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 248:0-248:85 -/
 @[reducible]
 def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom4096128 :
   profiles.WidensTo (profiles.Custom 0#usize 0#usize) (profiles.Custom
@@ -21934,7 +21934,7 @@ def profiles.Custom00.Insts.Up_coreProfilesWidensToCustom4096128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<0usize, 55usize>> for up_core::profiles::Custom<0usize, 55usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 241:0-241:75 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 249:0-249:75 -/
 @[reducible]
 def profiles.Custom055.Insts.Up_coreProfilesWidensToCustom055 :
   profiles.WidensTo (profiles.Custom 0#usize 55#usize) (profiles.Custom 0#usize
@@ -21942,7 +21942,7 @@ def profiles.Custom055.Insts.Up_coreProfilesWidensToCustom055 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<256usize, 128usize>> for up_core::profiles::Custom<0usize, 55usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 241:0-241:75 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 249:0-249:75 -/
 @[reducible]
 def profiles.Custom055.Insts.Up_coreProfilesWidensToCustom256128 :
   profiles.WidensTo (profiles.Custom 0#usize 55#usize) (profiles.Custom
@@ -21950,7 +21950,7 @@ def profiles.Custom055.Insts.Up_coreProfilesWidensToCustom256128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<512usize, 128usize>> for up_core::profiles::Custom<0usize, 55usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 241:0-241:75 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 249:0-249:75 -/
 @[reducible]
 def profiles.Custom055.Insts.Up_coreProfilesWidensToCustom512128 :
   profiles.WidensTo (profiles.Custom 0#usize 55#usize) (profiles.Custom
@@ -21958,7 +21958,7 @@ def profiles.Custom055.Insts.Up_coreProfilesWidensToCustom512128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<2048usize, 128usize>> for up_core::profiles::Custom<0usize, 55usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 241:0-241:75 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 249:0-249:75 -/
 @[reducible]
 def profiles.Custom055.Insts.Up_coreProfilesWidensToCustom2048128 :
   profiles.WidensTo (profiles.Custom 0#usize 55#usize) (profiles.Custom
@@ -21966,7 +21966,7 @@ def profiles.Custom055.Insts.Up_coreProfilesWidensToCustom2048128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<4096usize, 128usize>> for up_core::profiles::Custom<0usize, 55usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 241:0-241:75 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 249:0-249:75 -/
 @[reducible]
 def profiles.Custom055.Insts.Up_coreProfilesWidensToCustom4096128 :
   profiles.WidensTo (profiles.Custom 0#usize 55#usize) (profiles.Custom
@@ -21974,7 +21974,7 @@ def profiles.Custom055.Insts.Up_coreProfilesWidensToCustom4096128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<256usize, 128usize>> for up_core::profiles::Custom<256usize, 128usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 242:0-242:67 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 250:0-250:67 -/
 @[reducible]
 def profiles.Custom256128.Insts.Up_coreProfilesWidensToCustom256128 :
   profiles.WidensTo (profiles.Custom 256#usize 128#usize) (profiles.Custom
@@ -21982,7 +21982,7 @@ def profiles.Custom256128.Insts.Up_coreProfilesWidensToCustom256128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<512usize, 128usize>> for up_core::profiles::Custom<256usize, 128usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 242:0-242:67 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 250:0-250:67 -/
 @[reducible]
 def profiles.Custom256128.Insts.Up_coreProfilesWidensToCustom512128 :
   profiles.WidensTo (profiles.Custom 256#usize 128#usize) (profiles.Custom
@@ -21990,7 +21990,7 @@ def profiles.Custom256128.Insts.Up_coreProfilesWidensToCustom512128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<2048usize, 128usize>> for up_core::profiles::Custom<256usize, 128usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 242:0-242:67 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 250:0-250:67 -/
 @[reducible]
 def profiles.Custom256128.Insts.Up_coreProfilesWidensToCustom2048128 :
   profiles.WidensTo (profiles.Custom 256#usize 128#usize) (profiles.Custom
@@ -21998,7 +21998,7 @@ def profiles.Custom256128.Insts.Up_coreProfilesWidensToCustom2048128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<4096usize, 128usize>> for up_core::profiles::Custom<256usize, 128usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 242:0-242:67 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 250:0-250:67 -/
 @[reducible]
 def profiles.Custom256128.Insts.Up_coreProfilesWidensToCustom4096128 :
   profiles.WidensTo (profiles.Custom 256#usize 128#usize) (profiles.Custom
@@ -22006,7 +22006,7 @@ def profiles.Custom256128.Insts.Up_coreProfilesWidensToCustom4096128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<512usize, 128usize>> for up_core::profiles::Custom<512usize, 128usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 243:0-243:56 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 251:0-251:56 -/
 @[reducible]
 def profiles.Custom512128.Insts.Up_coreProfilesWidensToCustom512128 :
   profiles.WidensTo (profiles.Custom 512#usize 128#usize) (profiles.Custom
@@ -22014,7 +22014,7 @@ def profiles.Custom512128.Insts.Up_coreProfilesWidensToCustom512128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<2048usize, 128usize>> for up_core::profiles::Custom<512usize, 128usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 243:0-243:56 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 251:0-251:56 -/
 @[reducible]
 def profiles.Custom512128.Insts.Up_coreProfilesWidensToCustom2048128 :
   profiles.WidensTo (profiles.Custom 512#usize 128#usize) (profiles.Custom
@@ -22022,7 +22022,7 @@ def profiles.Custom512128.Insts.Up_coreProfilesWidensToCustom2048128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<4096usize, 128usize>> for up_core::profiles::Custom<512usize, 128usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 243:0-243:56 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 251:0-251:56 -/
 @[reducible]
 def profiles.Custom512128.Insts.Up_coreProfilesWidensToCustom4096128 :
   profiles.WidensTo (profiles.Custom 512#usize 128#usize) (profiles.Custom
@@ -22030,7 +22030,7 @@ def profiles.Custom512128.Insts.Up_coreProfilesWidensToCustom4096128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<2048usize, 128usize>> for up_core::profiles::Custom<2048usize, 128usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 244:0-244:56 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 252:0-252:56 -/
 @[reducible]
 def profiles.Custom2048128.Insts.Up_coreProfilesWidensToCustom2048128 :
   profiles.WidensTo (profiles.Custom 2048#usize 128#usize) (profiles.Custom
@@ -22038,7 +22038,7 @@ def profiles.Custom2048128.Insts.Up_coreProfilesWidensToCustom2048128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<4096usize, 128usize>> for up_core::profiles::Custom<2048usize, 128usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 244:0-244:56 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 252:0-252:56 -/
 @[reducible]
 def profiles.Custom2048128.Insts.Up_coreProfilesWidensToCustom4096128 :
   profiles.WidensTo (profiles.Custom 2048#usize 128#usize) (profiles.Custom
@@ -22046,7 +22046,7 @@ def profiles.Custom2048128.Insts.Up_coreProfilesWidensToCustom4096128 :
 }
 
 /-- Trait implementation: [up_core::profiles::{impl up_core::profiles::WidensTo<up_core::profiles::Custom<4096usize, 128usize>> for up_core::profiles::Custom<4096usize, 128usize>}]
-    Source: 'crates/up-core/src/profiles.rs', lines 236:10-236:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 245:0-245:55 -/
+    Source: 'crates/up-core/src/profiles.rs', lines 244:10-244:41; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 253:0-253:55 -/
 @[reducible]
 def profiles.Custom4096128.Insts.Up_coreProfilesWidensToCustom4096128 :
   profiles.WidensTo (profiles.Custom 4096#usize 128#usize) (profiles.Custom
@@ -22054,7 +22054,7 @@ def profiles.Custom4096128.Insts.Up_coreProfilesWidensToCustom4096128 :
 }
 
 /-- [up_core::profiles::widen_attributes_into]:
-    Source: 'crates/up-core/src/profiles.rs', lines 248:0-255:1
+    Source: 'crates/up-core/src/profiles.rs', lines 256:0-263:1
     Visibility: public -/
 def profiles.widen_attributes_into
   {Src : Type _} {Dst : Type _} {Clause0_Attributes : Type _}
@@ -22073,7 +22073,7 @@ def profiles.widen_attributes_into
   ok dst1
 
 /-- [up_core::profiles::widen_frame_into]:
-    Source: 'crates/up-core/src/profiles.rs', lines 258:0-265:1
+    Source: 'crates/up-core/src/profiles.rs', lines 266:0-273:1
     Visibility: public -/
 def profiles.widen_frame_into
   {Src : Type _} {Dst : Type _} {Clause0_Attributes : Type _}
@@ -22092,73 +22092,73 @@ def profiles.widen_frame_into
   ok dst1
 
 /-- [up_core::profiles::compact::TOKEN_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 272:12-272:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 296:0-302:1
+    Source: 'crates/up-core/src/profiles.rs', lines 280:12-280:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 304:0-310:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.compact.TOKEN_CAP : Std.Usize := 0#usize
 
 /-- [up_core::profiles::compact::TRACE_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 274:12-274:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 296:0-302:1
+    Source: 'crates/up-core/src/profiles.rs', lines 282:12-282:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 304:0-310:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.compact.TRACE_CAP : Std.Usize := 0#usize
 
 /-- [up_core::profiles::traced::TOKEN_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 272:12-272:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 303:0-309:1
+    Source: 'crates/up-core/src/profiles.rs', lines 280:12-280:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 311:0-317:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.traced.TOKEN_CAP : Std.Usize := 0#usize
 
 /-- [up_core::profiles::traced::TRACE_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 274:12-274:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 303:0-309:1
+    Source: 'crates/up-core/src/profiles.rs', lines 282:12-282:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 311:0-317:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.traced.TRACE_CAP : Std.Usize := 55#usize
 
 /-- [up_core::profiles::narrow::TOKEN_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 272:12-272:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 310:0-316:1
+    Source: 'crates/up-core/src/profiles.rs', lines 280:12-280:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 318:0-324:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.narrow.TOKEN_CAP : Std.Usize := 256#usize
 
 /-- [up_core::profiles::narrow::TRACE_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 274:12-274:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 310:0-316:1
+    Source: 'crates/up-core/src/profiles.rs', lines 282:12-282:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 318:0-324:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.narrow.TRACE_CAP : Std.Usize := 128#usize
 
 /-- [up_core::profiles::ecu::TOKEN_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 272:12-272:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 317:0-323:1
+    Source: 'crates/up-core/src/profiles.rs', lines 280:12-280:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 325:0-331:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.ecu.TOKEN_CAP : Std.Usize := 512#usize
 
 /-- [up_core::profiles::ecu::TRACE_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 274:12-274:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 317:0-323:1
+    Source: 'crates/up-core/src/profiles.rs', lines 282:12-282:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 325:0-331:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.ecu.TRACE_CAP : Std.Usize := 128#usize
 
 /-- [up_core::profiles::standard::TOKEN_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 272:12-272:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 324:0-330:1
+    Source: 'crates/up-core/src/profiles.rs', lines 280:12-280:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 332:0-338:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.standard.TOKEN_CAP : Std.Usize := 2048#usize
 
 /-- [up_core::profiles::standard::TRACE_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 274:12-274:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 324:0-330:1
+    Source: 'crates/up-core/src/profiles.rs', lines 282:12-282:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 332:0-338:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.standard.TRACE_CAP : Std.Usize := 128#usize
 
 /-- [up_core::profiles::large_token::TOKEN_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 272:12-272:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 331:0-337:1
+    Source: 'crates/up-core/src/profiles.rs', lines 280:12-280:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 339:0-345:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.large_token.TOKEN_CAP : Std.Usize := 4096#usize
 
 /-- [up_core::profiles::large_token::TRACE_CAP]
-    Source: 'crates/up-core/src/profiles.rs', lines 274:12-274:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 331:0-337:1
+    Source: 'crates/up-core/src/profiles.rs', lines 282:12-282:46; this code is generated from a macro invocation at: 'crates/up-core/src/profiles.rs', lines 339:0-345:1
     Visibility: public -/
 @[global_simps, irreducible]
 def profiles.large_token.TRACE_CAP : Std.Usize := 128#usize
@@ -24857,7 +24857,7 @@ def transport.ServiceReport.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::transport::prepare_tx_route]:
-    Source: 'crates/up-core/src/transport.rs', lines 928:0-940:1
+    Source: 'crates/up-core/src/transport.rs', lines 932:0-944:1
     Visibility: public -/
 def transport.prepare_tx_route
   {P : Type _} (UZeroCopyRefSubmitInst : transport.UZeroCopyRefSubmit P)
@@ -24884,7 +24884,7 @@ def transport.prepare_tx_route
     ok (core.result.Result.Err uc, port)
 
 /-- [up_core::transport::prepare_rx_route]:
-    Source: 'crates/up-core/src/transport.rs', lines 949:0-961:1
+    Source: 'crates/up-core/src/transport.rs', lines 953:0-965:1
     Visibility: public -/
 def transport.prepare_rx_route
   {P : Type _} (UZeroCopyRefSubmitInst : transport.UZeroCopyRefSubmit P)
@@ -24911,7 +24911,7 @@ def transport.prepare_rx_route
     ok (core.result.Result.Err uc, port)
 
 /-- [up_core::transport::prepare_bidi_route]:
-    Source: 'crates/up-core/src/transport.rs', lines 970:0-982:1
+    Source: 'crates/up-core/src/transport.rs', lines 974:0-986:1
     Visibility: public -/
 def transport.prepare_bidi_route
   {P : Type _} (UZeroCopyRefSubmitInst : transport.UZeroCopyRefSubmit P)
@@ -24945,7 +24945,7 @@ def transport.prepare_bidi_route
     ok (core.result.Result.Err uc, port)
 
 /-- [up_core::transport::write_tx_at]:
-    Source: 'crates/up-core/src/transport.rs', lines 991:0-1007:1
+    Source: 'crates/up-core/src/transport.rs', lines 995:0-1011:1
     Visibility: public -/
 def transport.write_tx_at
   {T : Type _} (UZeroCopyTxInst : transport.UZeroCopyTx T) (port : T)
@@ -24972,7 +24972,7 @@ def transport.write_tx_at
     ok (core.result.Result.Err uc, port1)
 
 /-- [up_core::transport::{up_core::transport::DeliveryError}::status]:
-    Source: 'crates/up-core/src/transport.rs', lines 1160:4-1167:5
+    Source: 'crates/up-core/src/transport.rs', lines 1164:4-1171:5
     Visibility: public -/
 def transport.DeliveryError.impl.status
   (self : transport.DeliveryError) : Result status.UStatusCode := do
@@ -24987,7 +24987,7 @@ def transport.DeliveryError.impl.status
     transport.ReturnRefused.impl.status refused
 
 /-- [up_core::transport::{up_core::transport::DeliveryError}::has_loan]:
-    Source: 'crates/up-core/src/transport.rs', lines 1171:4-1177:5
+    Source: 'crates/up-core/src/transport.rs', lines 1175:4-1181:5
     Visibility: public -/
 def transport.DeliveryError.impl.has_loan
   (self : transport.DeliveryError) : Result Bool := do
@@ -24998,7 +24998,7 @@ def transport.DeliveryError.impl.has_loan
     transport.ReturnRefused.impl.has_loan refused
 
 /-- [up_core::transport::{up_core::transport::DeliveryError}::into_loan]:
-    Source: 'crates/up-core/src/transport.rs', lines 1181:4-1187:5
+    Source: 'crates/up-core/src/transport.rs', lines 1185:4-1191:5
     Visibility: public -/
 def transport.DeliveryError.impl.into_loan
   (self : transport.DeliveryError) : Result (Option lease.RxLease) := do
@@ -25009,7 +25009,7 @@ def transport.DeliveryError.impl.into_loan
     transport.ReturnRefused.impl.into_loan refused
 
 /-- [up_core::transport::{up_core::transport::DeliveryError}::into_parts]:
-    Source: 'crates/up-core/src/transport.rs', lines 1191:4-1199:5
+    Source: 'crates/up-core/src/transport.rs', lines 1195:4-1203:5
     Visibility: public -/
 def transport.DeliveryError.impl.into_parts
   (self : transport.DeliveryError) :
@@ -25028,7 +25028,7 @@ def transport.DeliveryError.impl.into_parts
     transport.ReturnRefused.impl.into_parts refused
 
 /-- [up_core::transport::{up_core::transport::DeliveryError}::into_settled]:
-    Source: 'crates/up-core/src/transport.rs', lines 1208:4-1217:5
+    Source: 'crates/up-core/src/transport.rs', lines 1212:4-1221:5
     Visibility: public -/
 def transport.DeliveryError.impl.into_settled
   (self : transport.DeliveryError) :
@@ -25048,7 +25048,7 @@ def transport.DeliveryError.impl.into_settled
       ok (core.result.Result.Err (transport.DeliveryError.Return held))
 
 /-- [up_core::transport::deliver_loan]:
-    Source: 'crates/up-core/src/transport.rs', lines 1258:0-1282:1
+    Source: 'crates/up-core/src/transport.rs', lines 1262:0-1286:1
     Visibility: public -/
 def transport.deliver_loan
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -25079,7 +25079,7 @@ def transport.deliver_loan
       port, metadata_out1, payload_out1)
 
 /-- [up_core::transport::deliver_copy]:
-    Source: 'crates/up-core/src/transport.rs', lines 1230:0-1248:1
+    Source: 'crates/up-core/src/transport.rs', lines 1234:0-1252:1
     Visibility: public -/
 def transport.deliver_copy
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}

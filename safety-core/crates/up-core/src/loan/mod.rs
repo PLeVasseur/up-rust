@@ -550,7 +550,7 @@ where
     note = "scoped `&mut`-borrowing readers such as `WireInPlaceReader`, `VerifiedReader`, `EnvelopedNativeReader`, and `EnvelopedInPlaceReader` expose inherent `.receive_on(...)` and `.receive_rx_on(...)` methods instead of implementing `LoanReader`"
 )]
 pub trait LoanReader {
-    /// Observe the capacity-erased frame metadata (`8` B reference) and optional
+    /// Observe the capacity-erased frame metadata (thin reference, `usize`) and optional
     /// payload bytes (`None` absent, `Some(&[])` present empty).
     ///
     /// # Errors
@@ -572,7 +572,8 @@ pub enum ReceiveFault {
     Poll(UStatusCode),
     /// Reading the loaned metadata or payload failed, and the lease was returned.
     Access(UStatusCode),
-    /// The reader callback refused the frame, and the lease was returned.
+    /// A pre-callback receive filter (such as `McuEndpoint` format/encoding
+    /// filtering) or the reader callback refused the frame, and the lease was returned.
     Reader(UStatusCode),
 }
 
@@ -614,7 +615,8 @@ pub enum AcquiredOutcome {
     Frame,
     /// Accessing the loaned metadata or payload failed.
     AccessFailed(UStatusCode),
-    /// The reader observed the frame and returned a refusal.
+    /// A pre-callback receive filter (such as `McuEndpoint` format/encoding
+    /// filtering) or the reader callback refused the frame.
     ReaderFailed(UStatusCode),
 }
 
@@ -806,7 +808,7 @@ where
     note = "scoped `&mut`-borrowing transforms such as `EnvelopedTransform` expose inherent `.transform_on(...)`, `.receive_and_transform_on(...)`, and `.bridge_on(...)` methods instead of implementing `LoanTransform`"
 )]
 pub trait LoanTransform {
-    /// Read capacity-erased `rx_meta` (`8` B reference) and `input`, write into
+    /// Read capacity-erased `rx_meta` (thin reference, `usize`) and `input`, write into
     /// `output`, and return the written byte count (`<= output.len()`).
     ///
     /// # Errors

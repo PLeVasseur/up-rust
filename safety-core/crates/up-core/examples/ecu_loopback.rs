@@ -8,7 +8,6 @@
 use up_core::platform::{read_u16, read_u32, Endian};
 use up_core::prelude::*;
 use up_core::profiles::compact as profile;
-use up_core::transport::SettledCommitError;
 
 /// Compact 6-byte wheel-speed telemetry sample written directly into a loan slot.
 struct WheelSpeed {
@@ -79,19 +78,13 @@ fn run_ecu_loop() -> Result<(u32, u16), UStatusCode> {
         rpm: 2_450,
         temp_c_x10: 685,
     };
-    if let Err(failure) = publish_with(&mut bus, route, &meta, &mut sample) {
-        // Move-only PublishFailure: settle explicitly (or recover retained reservation).
-        return Err(failure
-            .into_settled()
-            .map_or_else(|held| held.status(), SettledCommitError::status));
-    }
+    publish_with(&mut bus, route, &meta, &mut sample).abandon_err()?;
 
     let mut sink = WheelSpeedSink { last: None };
     let mark = bus.loan_drain_mark();
-    match receive_with(&mut bus, route, mark, &mut sink) {
-        Ok(ReceiveOutcome::Frame) => sink.last.ok_or(UStatusCode::INTERNAL),
-        Ok(_) => Err(UStatusCode::UNAVAILABLE),
-        Err(failure) => Err(failure.return_refused().status()),
+    match receive_with(&mut bus, route, mark, &mut sink).abandon_err()? {
+        ReceiveOutcome::Frame => sink.last.ok_or(UStatusCode::INTERNAL),
+        _ => Err(UStatusCode::UNAVAILABLE),
     }
 }
 

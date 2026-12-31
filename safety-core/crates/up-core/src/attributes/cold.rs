@@ -7,10 +7,11 @@
 //! `up-core` object code itself references no `core::fmt` routine.
 
 use super::{
-    BudgetExceeded, EncodingId, EndpointError, HeaderTextField, MethodAddress, NotificationHeader,
-    PublishHeader, ReplyAddress, RequestHeader, ResponseHeader, SendRefusal, TokenBuf,
-    TopicAddress, TraceParent, TraceParentError, UAttributes, UAttributesError, UAttributesRef,
-    UAttributesValidationError, UMessage, UMessageType, UPriority,
+    AuthoritySink, BudgetExceeded, EncodingId, EndpointError, HeaderTextField, MethodAddress,
+    NotificationHeader, PublishHeader, ReplyAddress, RequestHeader, ResponseHeader, RpcPriority,
+    SendRefusal, TokenBuf, TopicAddress, TraceParent, TraceParentError, UAttributes,
+    UAttributesError, UAttributesRef, UAttributesValidationError, UMessage, UMessageType,
+    UPriority,
 };
 use crate::uri::UUri;
 use core::fmt;
@@ -485,53 +486,57 @@ impl<const N: usize> AsRef<[u8]> for TraceParent<N> {
     }
 }
 
-impl AsRef<UUri> for TopicAddress<'_> {
+impl fmt::Display for RpcPriority {
     #[inline]
-    fn as_ref(&self) -> &UUri {
-        self.uri()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.to_priority().fmt(f)
     }
 }
 
-impl<'a> TryFrom<&'a UUri> for TopicAddress<'a> {
-    type Error = EndpointError;
-
+impl From<RpcPriority> for UPriority {
     #[inline]
-    fn try_from(address: &'a UUri) -> Result<Self, Self::Error> {
-        TopicAddress::new(address)
+    fn from(priority: RpcPriority) -> Self {
+        priority.to_priority()
     }
 }
 
-impl AsRef<UUri> for MethodAddress<'_> {
+impl TryFrom<UPriority> for RpcPriority {
+    type Error = UAttributesValidationError;
+
     #[inline]
-    fn as_ref(&self) -> &UUri {
-        self.uri()
+    fn try_from(priority: UPriority) -> Result<Self, Self::Error> {
+        RpcPriority::from_priority(priority).ok_or(UAttributesValidationError::PriorityBelowRpc)
     }
 }
 
-impl<'a> TryFrom<&'a UUri> for MethodAddress<'a> {
-    type Error = EndpointError;
+macro_rules! impl_uri_witness {
+    ($($ty:ident => $err:ty),+ $(,)?) => {
+        $(
+            impl AsRef<UUri> for $ty<'_> {
+                #[inline]
+                fn as_ref(&self) -> &UUri {
+                    self.uri()
+                }
+            }
 
-    #[inline]
-    fn try_from(address: &'a UUri) -> Result<Self, Self::Error> {
-        MethodAddress::new(address)
-    }
+            impl<'a> TryFrom<&'a UUri> for $ty<'a> {
+                type Error = $err;
+
+                #[inline]
+                fn try_from(address: &'a UUri) -> Result<Self, Self::Error> {
+                    $ty::new(address)
+                }
+            }
+        )+
+    };
 }
 
-impl AsRef<UUri> for ReplyAddress<'_> {
-    #[inline]
-    fn as_ref(&self) -> &UUri {
-        self.uri()
-    }
-}
-
-impl<'a> TryFrom<&'a UUri> for ReplyAddress<'a> {
-    type Error = EndpointError;
-
-    #[inline]
-    fn try_from(address: &'a UUri) -> Result<Self, Self::Error> {
-        ReplyAddress::new(address)
-    }
-}
+impl_uri_witness!(
+    TopicAddress => EndpointError,
+    MethodAddress => EndpointError,
+    ReplyAddress => EndpointError,
+    AuthoritySink => UAttributesValidationError,
+);
 
 impl<'a, const TOKEN_CAP: usize, const TRACE_CAP: usize> From<&'a UAttributes<TOKEN_CAP, TRACE_CAP>>
     for UAttributesRef<'a>

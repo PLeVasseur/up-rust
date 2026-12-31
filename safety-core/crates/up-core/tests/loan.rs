@@ -925,7 +925,7 @@ fn loan_display_formats_outcomes_and_normalizes_zero() -> Outcome {
             capacity: 4
         }
         .to_string(),
-        "writer claimed more bytes than reserved"
+        "writer claimed more bytes than reserved (9/4)"
     );
     assert_eq!(
         WriteFault::Overclaim {
@@ -1388,7 +1388,54 @@ fn envelope_pair(align: PowerOfTwoAlign) -> (MockEnvelope, MockVerifier) {
 }
 
 #[test]
-fn wire_publish_checks_format_before_reserving() -> Outcome {
+fn wire_writer_publish_checks_format_before_reserving() -> Outcome {
+    let mut msg = UAttributes::empty_raw();
+    InPlaceCodec.decode_into(b"hello", &mut msg)?;
+    let empty = UAttributes::empty_raw();
+    for method in 0..3 {
+        for (meta, body, refuse) in [
+            (frame(Some(13), 0x42)?, &msg, false),
+            (frame(Some(13), 0x43)?, &msg, true),
+            (frame(Some(0), 0x42)?, &empty, false),
+            (frame(Some(0), 0x43)?, &empty, true),
+            (frame(None, 0x43)?, &msg, false),
+            (frame(None, 0x42)?, &msg, false),
+        ] {
+            let mut bus = Bus::new(ONE);
+            let meta_ref = meta.as_frame_ref();
+            let route = prepare_bidi_route(&mut bus, &meta_ref, bidi(32)?)?;
+            let mut writer = WireWriter::new(&InPlaceCodec, body);
+            let result = match method {
+                0 => publish_with(&mut bus, route.handle(), &meta, &mut writer),
+                1 => up_core::loan::publish_ref_with(
+                    &mut bus,
+                    route.handle(),
+                    &meta_ref,
+                    &mut writer,
+                ),
+                _ => up_core::loan::publish_tx_with(&mut bus, route.tx(), &meta_ref, &mut writer),
+            };
+            if refuse {
+                assert_eq!(
+                    result,
+                    Err(PublishFailure::Reserve(UStatusCode::INVALID_ARGUMENT))
+                );
+                assert_eq!(bus.snapshot().peak_in_use, 0);
+            } else {
+                ok(result)?;
+                let loan = recv_frame(&mut bus, route.handle())?;
+                let expected = meta_ref.payload_len().map(|_| body.token().unwrap_or(&[]));
+                assert_eq!(bus.view(&loan)?, expected);
+                ok(bus.return_loan(loan))?;
+            }
+            assert_eq!(bus.free_slots(), 4);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn enveloped_publish_checks_format_before_reserving() -> Outcome {
     let mut msg = UAttributes::empty_raw();
     InPlaceCodec.decode_into(b"hello", &mut msg)?;
     let empty = UAttributes::empty_raw();
@@ -1405,36 +1452,23 @@ fn wire_publish_checks_format_before_reserving() -> Outcome {
             (frame(None, 0x42)?, &msg, false),
         ] {
             let mut bus = Bus::new(ONE);
-            let m = meta.as_frame_ref();
-            let route = prepare_bidi_route(&mut bus, &m, bidi(32)?)?;
-            let mut w = WireWriter::new(&InPlaceCodec, body);
-            let plain = match method {
-                0 => publish_with(&mut bus, route.handle(), &meta, &mut w),
-                1 => up_core::loan::publish_ref_with(&mut bus, route.handle(), &m, &mut w),
-                _ => up_core::loan::publish_tx_with(&mut bus, route.tx(), &m, &mut w),
-            };
-            let mismatch = || Err(PublishFailure::Reserve(UStatusCode::INVALID_ARGUMENT));
-            if refuse {
-                assert_eq!(plain, mismatch());
-                assert_eq!(bus.snapshot().peak_in_use, 0);
-            } else {
-                ok(plain)?;
-                let loan = recv_frame(&mut bus, route.handle())?;
-                let expected = m.payload_len().map(|_| body.token().unwrap_or(&[]));
-                assert_eq!(bus.view(&loan)?, expected);
-                ok(bus.return_loan(loan))?;
-            }
+            let meta_ref = meta.as_frame_ref();
+            let route = prepare_bidi_route(&mut bus, &meta_ref, bidi(32)?)?;
             let before = tx.counter;
             let mut writer = EnvelopedWriter::new(&mut tx, &InPlaceCodec, body);
             let result = match method {
                 0 => writer.publish_on(&mut bus, route.handle(), &meta),
-                1 => writer.publish_ref_on(&mut bus, route.handle(), &m),
-                _ => writer.publish_tx_on(&mut bus, route.tx(), &m),
+                1 => writer.publish_ref_on(&mut bus, route.handle(), &meta_ref),
+                _ => writer.publish_tx_on(&mut bus, route.tx(), &meta_ref),
             };
             if refuse {
-                assert_eq!(result, mismatch());
-                assert_eq!((bus.snapshot().peak_in_use, tx.counter), (0, before));
-            } else if m.payload_len() == Some(0) {
+                assert_eq!(
+                    result,
+                    Err(PublishFailure::Reserve(UStatusCode::INVALID_ARGUMENT))
+                );
+                assert_eq!(bus.snapshot().peak_in_use, 0);
+                assert_eq!(tx.counter, before);
+            } else if meta_ref.payload_len() == Some(0) {
                 assert!(matches!(result, Err(PublishFailure::Write { .. })));
                 assert_eq!(tx.counter, before);
             } else if meta.payload_len().is_none() {
@@ -1455,8 +1489,260 @@ fn wire_publish_checks_format_before_reserving() -> Outcome {
                 assert_eq!(reader.header_only_status(), None);
                 assert_eq!(out.token(), Some(&b"hello"[..]));
             }
+            assert_eq!(bus.free_slots(), 4);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn absent_payload_publish_never_invokes_codec_or_envelope() -> Outcome {
+    struct FailOnEncodeCodec {
+        encode_calls: core::cell::Cell<usize>,
+    }
+
+    impl USerializedWireCore for FailOnEncodeCodec {
+        type Message = u8;
+
+        fn wire_format(&self) -> WireFormatId {
+            WireFormatId(0x42)
+        }
+
+        fn encode(&self, _msg: &u8, _out: &mut [u8]) -> Result<usize, UStatusCode> {
+            self.encode_calls.set(self.encode_calls.get() + 1);
+            Err(UCode::DataLoss.into())
+        }
+
+        fn decode_into(&self, _bytes: &[u8], _out: &mut u8) -> Result<(), UStatusCode> {
+            Err(UCode::DataLoss.into())
+        }
+    }
+
+    struct FailOnWriteNative {
+        write_calls: core::cell::Cell<usize>,
+    }
+
+    impl UNativeWire for FailOnWriteNative {
+        type Native = u32;
+
+        fn layout_id(&self) -> u32 {
+            0x77
+        }
+
+        fn inspect(&self, _bytes: &[u8]) -> Result<u32, UStatusCode> {
+            Err(UCode::DataLoss.into())
+        }
+
+        fn write_into(&self, _value: &u32, _out: &mut [u8]) -> Result<usize, UStatusCode> {
+            self.write_calls.set(self.write_calls.get() + 1);
+            Err(UCode::DataLoss.into())
+        }
+    }
+
+    let codec = FailOnEncodeCodec {
+        encode_calls: core::cell::Cell::new(0),
+    };
+    let native = FailOnWriteNative {
+        write_calls: core::cell::Cell::new(0),
+    };
+    let align = PowerOfTwoAlign::new(8).ok_or("align 8")?;
+    let (mut env, _) = envelope_pair(align);
+    env.fail_seal = Some(UCode::DataLoss.into());
+
+    let expect_absent = |bus: &mut Bus, route: RouteHandle| -> Outcome {
+        let loan = recv_frame(bus, route)?;
+        assert_eq!(bus.view(&loan)?, None);
+        ok(bus.return_loan(loan))
+    };
+
+    for format in [0x42u16, 0x43u16] {
+        let meta = frame(None, format)?;
+        let meta_ref = meta.as_frame_ref();
+        for method in 0..3 {
+            let mut bus = Bus::new(ONE);
+            let route = prepare_bidi_route(&mut bus, &meta_ref, bidi(32)?)?;
+
+            let mut plain = WireWriter::new(&codec, &1u8);
+            ok(match method {
+                0 => publish_with(&mut bus, route.handle(), &meta, &mut plain),
+                1 => {
+                    up_core::loan::publish_ref_with(&mut bus, route.handle(), &meta_ref, &mut plain)
+                }
+                _ => up_core::loan::publish_tx_with(&mut bus, route.tx(), &meta_ref, &mut plain),
+            })?;
+            expect_absent(&mut bus, route.handle())?;
+
+            let mut enveloped = EnvelopedWriter::new(&mut env, &codec, &1u8);
+            ok(match method {
+                0 => enveloped.publish_on(&mut bus, route.handle(), &meta),
+                1 => enveloped.publish_ref_on(&mut bus, route.handle(), &meta_ref),
+                _ => enveloped.publish_tx_on(&mut bus, route.tx(), &meta_ref),
+            })?;
+            expect_absent(&mut bus, route.handle())?;
+
+            let mut native_writer = EnvelopedNativeWriter::new(&mut env, &native, &0x1234_5678u32);
+            ok(match method {
+                0 => native_writer.publish_on(&mut bus, route.handle(), &meta),
+                1 => native_writer.publish_ref_on(&mut bus, route.handle(), &meta_ref),
+                _ => native_writer.publish_tx_on(&mut bus, route.tx(), &meta_ref),
+            })?;
+            expect_absent(&mut bus, route.handle())?;
+
+            assert_eq!(bus.free_slots(), 4);
+        }
+    }
+    assert_eq!(codec.encode_calls.get(), 0);
+    assert_eq!(native.write_calls.get(), 0);
+    assert_eq!(env.counter, 0);
+    Ok(())
+}
+
+#[test]
+fn verified_reader_describes_inner_payload_shapes_and_forwards_to_fixed_route() -> Outcome {
+    struct VerifiedMetaRecorder {
+        calls: usize,
+        last_len: Option<Option<u32>>,
+        last_format: Option<WireFormatId>,
+        last_bytes: Option<Option<Vec<u8>>>,
+    }
+
+    impl LoanReader for VerifiedMetaRecorder {
+        fn read(
+            &mut self,
+            meta: &FrameMetaRef<'_>,
+            bytes: Option<&[u8]>,
+        ) -> Result<(), UStatusCode> {
+            self.calls += 1;
+            self.last_len = Some(meta.payload_len());
+            self.last_format = Some(meta.wire_format());
+            self.last_bytes = Some(bytes.map(<[u8]>::to_vec));
+            Ok(())
+        }
+    }
+
+    struct Forward {
+        dst: Bus,
+        route: RouteHandle,
+    }
+
+    impl LoanReader for Forward {
+        fn read(
+            &mut self,
+            meta: &FrameMetaRef<'_>,
+            bytes: Option<&[u8]>,
+        ) -> Result<(), UStatusCode> {
+            assert_eq!(meta.payload_len(), Some(4));
+            assert_eq!(meta.wire_format(), WireFormatId(0x42));
+            let mut writer = SliceWriter(bytes.ok_or(UCode::InvalidArgument)?);
+            up_core::loan::publish_ref_with(&mut self.dst, self.route, meta, &mut writer)
+                .map_err(|err| err.status())
+        }
+    }
+
+    let align_8 = PowerOfTwoAlign::new(8).ok_or("align 8")?;
+    let (mut env_tx, mut env_rx) = envelope_pair(align_8);
+    let mut src = Bus::new(ONE);
+    let src_route = src.prepare_loan_route(&frame(None, 0x42)?, bidi(32)?)?;
+
+    // 8 -> 0: empty enveloped payload yields inner length 0 at offset 8.
+    assert_eq!(wire_outer_extent(&env_tx, 0)?, 8);
+    let empty_msg = UAttributes::<8, 55>::empty_raw();
+    let mut empty_writer = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &empty_msg);
+    ok(empty_writer.publish_on(&mut src, src_route, &frame(Some(8), 0x42)?))?;
+
+    let mut recorder = VerifiedMetaRecorder {
+        calls: 0,
+        last_len: None,
+        last_format: None,
+        last_bytes: None,
+    };
+    let mut vr_empty = VerifiedReader::new(&mut env_rx, &mut recorder);
+    assert_eq!(
+        ok(vr_empty.receive_on(&mut src, src_route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(
+        vr_empty.last_verified(),
+        Some(VerifiedSpan::Payload { offset: 8, len: 0 })
+    );
+    assert_eq!(recorder.calls, 1);
+    assert_eq!(recorder.last_len, Some(Some(0)));
+    assert_eq!(recorder.last_format, Some(WireFormatId(0x42)));
+    assert_eq!(recorder.last_bytes, Some(Some(Vec::new())));
+
+    // 12 -> 4: enveloped native payload forwards cleanly to a fixed-size destination route.
+    assert_eq!(wire_outer_extent(&env_tx, 4)?, 12);
+    let sample = 0xCAFE_BABEu32;
+    let mut nat_writer = EnvelopedNativeWriter::new(&mut env_tx, &NativeU32Wire, &sample);
+    ok(nat_writer.publish_on(&mut src, src_route, &frame(Some(12), 0x42)?))?;
+
+    let mut dst = Bus::new(TWO);
+    let fixed_setup = bidi(16)?.with_sizing(PayloadSizing::Fixed);
+    let fixed_route = dst.prepare_loan_route(&frame(None, 0x42)?, fixed_setup)?;
+    let mut forward = Forward {
+        dst,
+        route: fixed_route,
+    };
+    let mut vr_forward = VerifiedReader::new(&mut env_rx, &mut forward);
+    assert_eq!(
+        ok(vr_forward.receive_on(&mut src, src_route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(
+        vr_forward.last_verified(),
+        Some(VerifiedSpan::Payload { offset: 8, len: 4 })
+    );
+
+    let mut catcher = NativeViewCatcher::default();
+    let received = ok(receive_with(
+        &mut forward.dst,
+        fixed_route,
+        ALL,
+        &mut catcher,
+    ))?;
+    assert_eq!(received, ReceiveOutcome::Frame);
+    assert_eq!(catcher.last, Some(0xCAFE_BABE));
+    assert_eq!(catcher.calls, 1);
+    assert_eq!(src.free_slots(), 4);
+    assert_eq!(forward.dst.free_slots(), 4);
+
+    // NoEnvelope: identity verification preserves inner length at offset 0 for present frames.
+    let mut no_env = NoEnvelope;
+    for payload in [b"bare".as_slice(), &[]] {
+        publish_bytes(&mut src, src_route, 0x42, payload)?;
+        let mut vr_plain = VerifiedReader::new(&mut no_env, &mut recorder);
+        assert_eq!(
+            ok(vr_plain.receive_on(&mut src, src_route, ALL))?,
+            ReceiveOutcome::Frame
+        );
+        assert_eq!(
+            vr_plain.last_verified(),
+            Some(VerifiedSpan::Payload {
+                offset: 0,
+                len: payload.len(),
+            })
+        );
+        assert_eq!(recorder.last_len, Some(Some(payload.len() as u32)));
+        assert_eq!(recorder.last_format, Some(WireFormatId(0x42)));
+        assert_eq!(recorder.last_bytes, Some(Some(payload.to_vec())));
+    }
+
+    // Absent payload fails closed before invoking the inner LoanReader.
+    let calls_before_absent = recorder.calls;
+    ok(publish_with(
+        &mut src,
+        src_route,
+        &frame(None, 0x42)?,
+        &mut SliceWriter(b""),
+    ))?;
+    let mut vr_absent = VerifiedReader::new(&mut no_env, &mut recorder);
+    assert_eq!(
+        ok(vr_absent.receive_on(&mut src, src_route, ALL))?,
+        ReceiveOutcome::Failed(ReceiveFault::Reader(UCode::InvalidArgument.into()))
+    );
+    assert_eq!(vr_absent.last_verified(), None);
+    assert_eq!(recorder.calls, calls_before_absent);
+    assert_eq!(src.free_slots(), 4);
     Ok(())
 }
 
@@ -1528,26 +1814,36 @@ fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> 
     );
     assert_eq!(rx_out.token(), Some(&b"hello"[..]));
 
-    // 4. EnvelopedNativeWriter + VerifiedReader + EnvelopedNativeReader + concrete closure
+    // 3. EnvelopedWriter + EnvelopedInPlaceReader over Loopback
     let (mut env_tx, mut env_rx) = envelope_pair(align_8);
+    let exact_outer = wire_outer_extent(&env_tx, 5)?;
+    assert_eq!(exact_outer, 13);
+    let tx_meta =
+        FrameMeta::<8, 55>::for_len(&header(true), Some(exact_outer), WireFormatId(0x42))?;
+    let mut ew = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &msg);
+    ok(ew.publish_on(&mut bus, route, &tx_meta))?;
+    assert_eq!(env_tx.counter, 1);
+
+    let mut dec_out = UAttributes::<8, 55>::empty_raw();
+    let mut eir_ser = EnvelopedInPlaceReader::new(&mut env_rx, &InPlaceCodec, &mut dec_out);
+    assert_eq!(
+        ok(eir_ser.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(
+        eir_ser.last_verified(),
+        Some(VerifiedSpan::Payload { offset: 8, len: 5 })
+    );
+    assert_eq!(eir_ser.header_only_status(), None);
+    assert_eq!(dec_out.token(), Some(&b"hello"[..]));
+
+    // 4. EnvelopedNativeWriter + VerifiedReader + EnvelopedNativeReader + concrete closure
     let val = 0xCAFE_BABEu32;
     let mut enw = EnvelopedNativeWriter::new(&mut env_tx, &NativeU32Wire, &val);
     ok(enw.publish_on(&mut bus, route, &route_meta))?;
-    struct Forward(Bus, RouteHandle);
-    impl LoanReader for Forward {
-        fn read(&mut self, m: &FrameMetaRef<'_>, p: Option<&[u8]>) -> Result<(), UStatusCode> {
-            let mut writer = SliceWriter(p.ok_or(UCode::InvalidArgument)?);
-            up_core::loan::publish_ref_with(&mut self.0, self.1, m, &mut writer)
-                .map_err(|e| e.status())?;
-            assert_eq!(m.payload_len(), Some(4));
-            Ok(())
-        }
-    }
-    let mut dst = Bus::new(TWO);
-    let setup = bidi(16)?.with_sizing(PayloadSizing::Fixed);
-    let fixed = dst.prepare_loan_route(&frame(None, 0x42)?, setup)?;
-    let mut forward = Forward(dst, fixed);
-    let mut vr_nat = VerifiedReader::new(&mut env_rx, &mut forward);
+    assert_eq!(env_tx.counter, 2);
+    let mut catcher = NativeViewCatcher::default();
+    let mut vr_nat = VerifiedReader::new(&mut env_rx, &mut catcher);
     assert_eq!(
         ok(vr_nat.receive_on(&mut bus, route, ALL))?,
         ReceiveOutcome::Frame
@@ -1556,16 +1852,14 @@ fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> 
         vr_nat.last_verified(),
         Some(VerifiedSpan::Payload { offset: 8, len: 4 })
     );
-    let mut catcher = NativeViewCatcher::default();
-    let received = ok(receive_with(&mut forward.0, fixed, ALL, &mut catcher))?;
-    assert_eq!(received, ReceiveOutcome::Frame);
     assert_eq!(catcher.last, Some(0xCAFE_BABE));
     assert_eq!(catcher.calls, 1);
-    assert_eq!((bus.free_slots(), forward.0.free_slots()), (4, 4));
+    assert_eq!(bus.free_slots(), 4);
 
     let val2 = 0xDEAD_BEEFu32;
     let mut enw2 = EnvelopedNativeWriter::new(&mut env_tx, &NativeU32Wire, &val2);
     ok(enw2.publish_on(&mut bus, route, &route_meta))?;
+    assert_eq!(env_tx.counter, 3);
     let mut nat_out = 0u32;
     let mut enr = EnvelopedNativeReader::new(&mut env_rx, &NativeU32Wire, 0x77, &mut nat_out);
     assert_eq!(
@@ -1577,6 +1871,7 @@ fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> 
     let val3 = 0x1357_9BDFu32;
     let mut enw3 = EnvelopedNativeWriter::new(&mut env_tx, &NativeU32Wire, &val3);
     ok(enw3.publish_on(&mut bus, route, &route_meta))?;
+    assert_eq!(env_tx.counter, 4);
     let mut seen_by_closure = None;
     let mut closure_reader = ConcreteNativeViewReader::new(&mut env_rx, |view| {
         seen_by_closure = Some(view.value()?);

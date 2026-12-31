@@ -15,7 +15,7 @@ use super::{
     refusal_status, AcquiredOutcome, PublishFailure, ReceiveFailure, ReceiveFault, ReceiveOutcome,
     SlotCursor, TransformFailure, WriteFault,
 };
-use crate::status::{NonZeroStatusCode, UStatusCode};
+use crate::status::{NonZeroStatusCode, RefusalCode, UStatusCode};
 use crate::wire::{UNativeWire, USerializedWireCore, WireEnvelope, WireEnvelopeVerify};
 use core::fmt;
 
@@ -93,33 +93,35 @@ impl Default for SlotCursor {
     }
 }
 
-impl From<WriteFault> for NonZeroStatusCode {
-    #[inline]
-    fn from(fault: WriteFault) -> Self {
-        fault.nonzero_status()
-    }
+macro_rules! impl_fault_status_conversions {
+    ($($fault:ty),+ $(,)?) => {
+        $(
+            impl From<$fault> for RefusalCode {
+                #[inline]
+                fn from(fault: $fault) -> Self {
+                    let refusal = fault.status().refusal_code();
+                    refusal.unwrap_or(RefusalCode::INTERNAL)
+                }
+            }
+
+            impl From<$fault> for NonZeroStatusCode {
+                #[inline]
+                fn from(fault: $fault) -> Self {
+                    fault.nonzero_status()
+                }
+            }
+
+            impl From<$fault> for UStatusCode {
+                #[inline]
+                fn from(fault: $fault) -> Self {
+                    fault.to_status_code()
+                }
+            }
+        )+
+    };
 }
 
-impl From<WriteFault> for UStatusCode {
-    #[inline]
-    fn from(fault: WriteFault) -> Self {
-        fault.to_status_code()
-    }
-}
-
-impl From<ReceiveFault> for NonZeroStatusCode {
-    #[inline]
-    fn from(fault: ReceiveFault) -> Self {
-        fault.nonzero_status()
-    }
-}
-
-impl From<ReceiveFault> for UStatusCode {
-    #[inline]
-    fn from(fault: ReceiveFault) -> Self {
-        fault.to_status_code()
-    }
-}
+impl_fault_status_conversions!(WriteFault, ReceiveFault);
 
 impl fmt::Display for WriteFault {
     #[inline]
@@ -127,7 +129,12 @@ impl fmt::Display for WriteFault {
         match self {
             Self::Slot(code) => write!(f, "slot access failed: {}", refusal_status(*code)),
             Self::Writer(code) => write!(f, "writer failed: {}", refusal_status(*code)),
-            Self::Overclaim { .. } => f.write_str("writer claimed more bytes than reserved"),
+            Self::Overclaim { claimed, capacity } => {
+                write!(
+                    f,
+                    "writer claimed more bytes than reserved ({claimed}/{capacity})"
+                )
+            }
         }
     }
 }
@@ -196,7 +203,8 @@ impl fmt::Display for ReceiveFailure {
         write!(
             f,
             "return refused ({}) after {}",
-            self.return_refused, self.outcome
+            self.return_refused.status(),
+            self.outcome
         )
     }
 }
@@ -223,7 +231,7 @@ impl fmt::Display for TransformFailure {
             write!(f, " (tx: {debt})")?;
         }
         if let Some(debt) = &self.rx_refused {
-            write!(f, " (rx: {debt})")?;
+            write!(f, " (rx: {})", debt.status())?;
         }
         Ok(())
     }
