@@ -506,7 +506,7 @@ structure diag.CompactFaultEntry where
   code : diag.FaultCode
 
 /-- [up_core::diag::FaultRing]
-    Source: 'crates/up-core/src/diag.rs', lines 547:0-553:1
+    Source: 'crates/up-core/src/diag.rs', lines 555:0-561:1
     Visibility: public -/
 structure diag.FaultRing (E : Type _) (Clause0_Anchor : Type _) (N : Std.Usize)
   where
@@ -517,7 +517,7 @@ structure diag.FaultRing (E : Type _) (Clause0_Anchor : Type _) (N : Std.Usize)
   len : Std.U16
 
 /-- [up_core::diag::FaultTelemetry]
-    Source: 'crates/up-core/src/diag.rs', lines 719:0-724:1
+    Source: 'crates/up-core/src/diag.rs', lines 726:0-731:1
     Visibility: public -/
 structure diag.FaultTelemetry (E : Type _) (Clause0_Anchor : Type _) (N :
   Std.Usize) where
@@ -525,14 +525,14 @@ structure diag.FaultTelemetry (E : Type _) (Clause0_Anchor : Type _) (N :
   ring : diag.FaultRing E Clause0_Anchor N
 
 /-- Trait declaration: [up_core::diag::FaultObserver]
-    Source: 'crates/up-core/src/diag.rs', lines 779:0-785:1
+    Source: 'crates/up-core/src/diag.rs', lines 777:0-783:1
     Visibility: public -/
 structure diag.FaultObserver (Self : Type _) where
   on_fault : Self → time.MonoMs → diag.FaultCode → Std.U32 → Result
     Self
 
 /-- [up_core::diag::NoopObserver]
-    Source: 'crates/up-core/src/diag.rs', lines 791:0-791:24
+    Source: 'crates/up-core/src/diag.rs', lines 789:0-789:24
     Visibility: public -/
 @[reducible]
 def diag.NoopObserver := Unit

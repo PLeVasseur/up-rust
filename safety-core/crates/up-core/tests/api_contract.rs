@@ -157,6 +157,20 @@ assert_not_impl!(SafetySeed74: Clone);
 assert_not_impl!(SafetyIdIssuer: Copy);
 assert_not_impl!(SafetyIdIssuer: Clone);
 
+macro_rules! assert_move_only_diagnostics {
+    ($($n:literal),+) => {$(
+        assert_not_impl!(FaultRing<FaultEntry, $n>: Copy);
+        assert_not_impl!(FaultRing<FaultEntry, $n>: Clone);
+        assert_not_impl!(CompactFaultRing<$n>: Copy);
+        assert_not_impl!(CompactFaultRing<$n>: Clone);
+        assert_not_impl!(FaultTelemetry<FaultEntry, $n>: Copy);
+        assert_not_impl!(FaultTelemetry<FaultEntry, $n>: Clone);
+        assert_not_impl!(CompactFaultTelemetry<$n>: Copy);
+        assert_not_impl!(CompactFaultTelemetry<$n>: Clone);
+    )+};
+}
+assert_move_only_diagnostics!(1, 8, 16, 32, 256);
+
 // Exact signatures. Views borrow and cannot fail; `as_ref` stays free for
 // `core::convert::AsRef`.
 const _: fn(&AuthorityName) -> &[u8] = AuthorityName::as_bytes;

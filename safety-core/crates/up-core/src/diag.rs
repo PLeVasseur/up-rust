@@ -543,6 +543,14 @@ impl FaultRingEntry for CompactFaultEntry {
 /// - `FaultRing<FaultEntry, 8>` occupies **`136 B`** exact (`0 B` padding).
 /// - [`CompactFaultRing<16>`] (`FaultRing<CompactFaultEntry, 16>`) occupies
 ///   **`144 B`** exact (including the 64-bit latest [`MonoMs`] anchor).
+///
+/// Use [`Self::copy_into`] to snapshot entries without duplicating the ring.
+///
+/// ```compile_fail,E0382
+/// use up_core::diag::{FaultEntry, FaultRing};
+/// let ring = FaultRing::<FaultEntry, 16>::new();
+/// let _pair = (ring, ring);
+/// ```
 #[must_use]
 pub struct FaultRing<E: FaultRingEntry, const N: usize> {
     anchor: E::Anchor,
@@ -550,15 +558,6 @@ pub struct FaultRing<E: FaultRingEntry, const N: usize> {
     overwritten: u32,
     head: u16,
     len: u16,
-}
-
-impl<E: FaultRingEntry, const N: usize> Copy for FaultRing<E, N> {}
-
-impl<E: FaultRingEntry, const N: usize> Clone for FaultRing<E, N> {
-    #[inline]
-    fn clone(&self) -> Self {
-        *self
-    }
 }
 
 /// Compact all-zero `.bss` ring storing 32-bit millisecond low words plus a
@@ -715,21 +714,20 @@ impl<const N: usize> CompactFaultRing<N> {
 ///
 /// - `FaultTelemetry<FaultEntry, 8>` occupies **`184 B`** exact in `.bss` (`0 B` `.data`).
 /// - [`CompactFaultTelemetry<16>`] occupies **`192 B`** exact in `.bss` (`0 B` `.data`).
+///
+/// Snapshot [`Self::counters`] independently of the ring.
+///
+/// ```compile_fail,E0382
+/// use up_core::diag::{FaultEntry, FaultTelemetry};
+/// let telemetry = FaultTelemetry::<FaultEntry, 16>::new();
+/// let _pair = (telemetry, telemetry);
+/// ```
 #[must_use]
 pub struct FaultTelemetry<E: FaultRingEntry, const N: usize> {
     /// Saturating per-class and special fault counters (`48 B`).
     pub counters: FaultCounters,
     /// Chronological ring of the last `N` fault events.
     pub ring: FaultRing<E, N>,
-}
-
-impl<E: FaultRingEntry, const N: usize> Copy for FaultTelemetry<E, N> {}
-
-impl<E: FaultRingEntry, const N: usize> Clone for FaultTelemetry<E, N> {
-    #[inline]
-    fn clone(&self) -> Self {
-        *self
-    }
 }
 
 /// Compact ECU diagnostic block (`48 B` [`FaultCounters`] + `144 B`

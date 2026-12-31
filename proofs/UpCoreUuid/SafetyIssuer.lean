@@ -174,22 +174,37 @@ theorem safety_seed_clear_spec (s : uuid.safety.SafetySeed74) :
   simp [uuid.safety.SafetySeed74.impl.clear, core.hint.black_box,
     core.sync.atomic.compiler_fence]
 
-/-- `SafetyIdIssuer::clear` zeroes the stored route seed and resets every issuer field in place. -/
+/-- Clearing scrubs the route and all issuance data, and latches exhaustion. -/
 theorem safety_issuer_clear_spec (g : uuid.safety.SafetyIdIssuer) :
     ∃ g', uuid.safety.SafetyIdIssuer.impl.clear g = ok g' ∧
       g' = { seed_lo := 0#u64, last_good_time := time.EpochMs.impl.ZERO, seq64 := 0#u64,
-             refusals := 0#u64, route := 0#u32, seed_hi := 0#u16, exhausted := false } ∧
+             refusals := 0#u64, route := 0#u32, seed_hi := 0#u16, exhausted := true } ∧
       ∃ hwf : SafetyIssuerWf g',
-        absSafetyIssuer g' hwf = UPProtocol.Safety.seedIssuer 0 ⟨0, by omega⟩ ⟨0, by omega⟩ := by
+        absSafetyIssuer g' hwf =
+          { route := 0, initSeed := 0, lastGoodTime := 0, seq64 := 0, exhausted := true,
+            refusals := 0 } := by
   let z : uuid.safety.SafetyIdIssuer :=
     { seed_lo := 0#u64, last_good_time := time.EpochMs.impl.ZERO, seq64 := 0#u64,
-      refusals := 0#u64, route := 0#u32, seed_hi := 0#u16, exhausted := false }
+      refusals := 0#u64, route := 0#u32, seed_hi := 0#u16, exhausted := true }
   have hwf : SafetyIssuerWf z := by
     unfold SafetyIssuerWf; simp [z, time.EpochMs.impl.ZERO]
   refine ⟨z, ?_, rfl, hwf, ?_⟩
   · simp [z, uuid.safety.SafetyIdIssuer.impl.clear, core.hint.black_box,
       core.sync.atomic.compiler_fence]
-  · simp [z, absSafetyIssuer, UPProtocol.Safety.seedIssuer, time.EpochMs.impl.ZERO]
+  · simp [z, absSafetyIssuer, time.EpochMs.impl.ZERO]
+
+/-- Clearing is idempotent. Any clock reading is refused and leaves exhaustion latched. -/
+theorem safety_issuer_clear_terminal (g : uuid.safety.SafetyIdIssuer) (wall : Option time.EpochMs) :
+    ∃ cleared, uuid.safety.SafetyIdIssuer.impl.clear g = ok cleared ∧
+      cleared.exhausted = true ∧ uuid.safety.SafetyIdIssuer.impl.clear cleared = ok cleared ∧
+      ∃ refused, uuid.safety.SafetyIdIssuer.impl.next_id cleared wall =
+        ok (.Err .PeriodExhausted, refused) ∧ refused.exhausted = true ∧
+        uuid.safety.SafetyIdIssuer.impl.clear refused = ok cleared := by
+  obtain ⟨cleared, hc, hz, _⟩ := safety_issuer_clear_spec g
+  refine ⟨cleared, hc, ?_, ?_,
+    { cleared with refusals := core.num.U64.saturating_add cleared.refusals 1#u64 }, ?_, ?_, ?_⟩
+  all_goals simp [hz, uuid.safety.SafetyIdIssuer.impl.clear, uuid.safety.SafetyIdIssuer.impl.next_id,
+    core.hint.black_box, core.sync.atomic.compiler_fence, lift]
 
 /-- `SafetyIdIssuer::seed` refines `UPProtocol.Safety.seedIssuer`. -/
 theorem safety_issuer_seed_refines (route : U32) (seed : uuid.safety.SafetySeed74)
@@ -206,7 +221,8 @@ theorem safety_issuer_seed_refines (route : U32) (seed : uuid.safety.SafetySeed7
   by_cases hge : setup_time ≥ lim
   · have hnot : ¬ setup_time.val < 2 ^ 48 := by
       have := (UScalar.le_equiv lim setup_time).mp hge; omega
-    exact ⟨.Err .OutOfRange, by simp [hge], fun h => absurd h hnot, fun _ => rfl⟩
+    obtain ⟨_, hclear, _⟩ := safety_seed_clear_spec seed
+    exact ⟨.Err .OutOfRange, by simp [hge, hclear], fun h => absurd h hnot, fun _ => rfl⟩
   · have hlt : setup_time.val < 2 ^ 48 := by
       by_contra hn; exact hge ((UScalar.le_equiv lim setup_time).mpr (by omega))
     let g : uuid.safety.SafetyIdIssuer :=

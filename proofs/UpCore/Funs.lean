@@ -6630,37 +6630,8 @@ def diag.CompactFaultEntry.Insts.Up_coreDiagFaultRingEntryMonoMs :
   encode := diag.CompactFaultEntry.Insts.Up_coreDiagFaultRingEntryMonoMs.encode
 }
 
-/-- [up_core::diag::{impl core::clone::Clone for up_core::diag::FaultRing<E, Clause0_Anchor, N>}::clone]:
-    Source: 'crates/up-core/src/diag.rs', lines 559:4-561:5
-    Visibility: public -/
-def diag.FaultRing.Insts.CoreCloneClone.clone
-  {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
-  diag.FaultRingEntry E Clause0_Anchor)
-  (self : diag.FaultRing E Clause0_Anchor N) :
-  Result (diag.FaultRing E Clause0_Anchor N)
-  := do
-  ok self
-
-/-- Trait implementation: [up_core::diag::{impl core::clone::Clone for up_core::diag::FaultRing<E, Clause0_Anchor, N>}]
-    Source: 'crates/up-core/src/diag.rs', lines 557:0-562:1 -/
-@[reducible]
-def diag.FaultRing.Insts.CoreCloneClone {E : Type _} {Clause0_Anchor : Type _}
-  (N : Std.Usize) (FaultRingEntryInst : diag.FaultRingEntry E Clause0_Anchor) :
-  core.clone.Clone (diag.FaultRing E Clause0_Anchor N) := {
-  clone := diag.FaultRing.Insts.CoreCloneClone.clone FaultRingEntryInst
-}
-
-/-- Trait implementation: [up_core::diag::{impl core::marker::Copy for up_core::diag::FaultRing<E, Clause0_Anchor, N>}]
-    Source: 'crates/up-core/src/diag.rs', lines 555:0-555:67 -/
-@[reducible]
-def diag.FaultRing.Insts.CoreMarkerCopy {E : Type _} {Clause0_Anchor : Type _}
-  (N : Std.Usize) (FaultRingEntryInst : diag.FaultRingEntry E Clause0_Anchor) :
-  core.marker.Copy (diag.FaultRing E Clause0_Anchor N) := {
-  cloneInst := diag.FaultRing.Insts.CoreCloneClone N FaultRingEntryInst
-}
-
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::new]:
-    Source: 'crates/up-core/src/diag.rs', lines 574:4-582:5
+    Source: 'crates/up-core/src/diag.rs', lines 573:4-581:5
     Visibility: public -/
 def diag.FaultRing.impl.new
   {E : Type _} {Clause0_Anchor : Type _} (N : Std.Usize) (FaultRingEntryInst :
@@ -6680,7 +6651,7 @@ def diag.FaultRing.impl.new
     }
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::EMPTY]
-    Source: 'crates/up-core/src/diag.rs', lines 570:4-570:40
+    Source: 'crates/up-core/src/diag.rs', lines 569:4-569:40
     Visibility: public -/
 @[global_simps, irreducible]
 def diag.FaultRing.impl.EMPTY {E : Type _} {Clause0_Anchor : Type _} (N :
@@ -6689,7 +6660,7 @@ def diag.FaultRing.impl.EMPTY {E : Type _} {Clause0_Anchor : Type _} (N :
   diag.FaultRing.impl.new N FaultRingEntryInst
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::capacity]:
-    Source: 'crates/up-core/src/diag.rs', lines 586:4-592:5
+    Source: 'crates/up-core/src/diag.rs', lines 585:4-591:5
     Visibility: public -/
 def diag.FaultRing.impl.capacity
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -6702,7 +6673,7 @@ def diag.FaultRing.impl.capacity
   else ok N
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::len]:
-    Source: 'crates/up-core/src/diag.rs', lines 596:4-598:5
+    Source: 'crates/up-core/src/diag.rs', lines 595:4-597:5
     Visibility: public -/
 def diag.FaultRing.impl.len
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -6713,7 +6684,7 @@ def diag.FaultRing.impl.len
   ok (UScalar.cast .Usize self.len)
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::is_empty]:
-    Source: 'crates/up-core/src/diag.rs', lines 602:4-604:5
+    Source: 'crates/up-core/src/diag.rs', lines 601:4-603:5
     Visibility: public -/
 def diag.FaultRing.impl.is_empty
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -6724,7 +6695,7 @@ def diag.FaultRing.impl.is_empty
   ok (self.len = 0#u16)
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::overwritten]:
-    Source: 'crates/up-core/src/diag.rs', lines 608:4-610:5
+    Source: 'crates/up-core/src/diag.rs', lines 607:4-609:5
     Visibility: public -/
 def diag.FaultRing.impl.overwritten
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -6735,7 +6706,7 @@ def diag.FaultRing.impl.overwritten
   ok self.overwritten
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::record]:
-    Source: 'crates/up-core/src/diag.rs', lines 614:4-631:5
+    Source: 'crates/up-core/src/diag.rs', lines 613:4-630:5
     Visibility: public -/
 def diag.FaultRing.impl.record
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -6784,7 +6755,7 @@ def diag.FaultRing.impl.record
           { self with anchor := t, entries := a, overwritten := i2, head := i }
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::entry_from_oldest]:
-    Source: 'crates/up-core/src/diag.rs', lines 636:4-653:5
+    Source: 'crates/up-core/src/diag.rs', lines 635:4-652:5
     Visibility: public -/
 def diag.FaultRing.impl.entry_from_oldest
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -6817,7 +6788,7 @@ def diag.FaultRing.impl.entry_from_oldest
       | some _ => ok o
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::entry_from_newest]:
-    Source: 'crates/up-core/src/diag.rs', lines 657:4-664:5
+    Source: 'crates/up-core/src/diag.rs', lines 656:4-663:5
     Visibility: public -/
 def diag.FaultRing.impl.entry_from_newest
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -6834,7 +6805,7 @@ def diag.FaultRing.impl.entry_from_newest
     diag.FaultRing.impl.entry_from_oldest FaultRingEntryInst self i1
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::copy_into]: loop body 0:
-    Source: 'crates/up-core/src/diag.rs', lines 672:8-680:9
+    Source: 'crates/up-core/src/diag.rs', lines 671:8-679:9
     Visibility: public -/
 @[rust_loop_body]
 def diag.FaultRing.impl.copy_into_loop.body
@@ -6866,7 +6837,7 @@ def diag.FaultRing.impl.copy_into_loop.body
   else ok (done dst)
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::copy_into]: loop 0:
-    Source: 'crates/up-core/src/diag.rs', lines 672:8-680:9
+    Source: 'crates/up-core/src/diag.rs', lines 671:8-679:9
     Visibility: public -/
 @[rust_loop]
 def diag.FaultRing.impl.copy_into_loop
@@ -6882,7 +6853,7 @@ def diag.FaultRing.impl.copy_into_loop
     (dst, idx)
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::copy_into]:
-    Source: 'crates/up-core/src/diag.rs', lines 668:4-682:5
+    Source: 'crates/up-core/src/diag.rs', lines 667:4-681:5
     Visibility: public -/
 def diag.FaultRing.impl.copy_into
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -6901,7 +6872,7 @@ def diag.FaultRing.impl.copy_into
   ok (limit, dst1)
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::clear]: loop body 0:
-    Source: 'crates/up-core/src/diag.rs', lines 687:8-692:9
+    Source: 'crates/up-core/src/diag.rs', lines 686:8-691:9
     Visibility: public -/
 @[rust_loop_body]
 def diag.FaultRing.impl.clear_loop.body
@@ -6930,7 +6901,7 @@ def diag.FaultRing.impl.clear_loop.body
   else ok (done self)
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::clear]: loop 0:
-    Source: 'crates/up-core/src/diag.rs', lines 687:8-692:9
+    Source: 'crates/up-core/src/diag.rs', lines 686:8-691:9
     Visibility: public -/
 @[rust_loop]
 def diag.FaultRing.impl.clear_loop
@@ -6945,7 +6916,7 @@ def diag.FaultRing.impl.clear_loop
     (self, idx)
 
 /-- [up_core::diag::{up_core::diag::FaultRing<E, Clause0_Anchor, N>}::clear]:
-    Source: 'crates/up-core/src/diag.rs', lines 685:4-697:5
+    Source: 'crates/up-core/src/diag.rs', lines 684:4-696:5
     Visibility: public -/
 def diag.FaultRing.impl.clear
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -6960,7 +6931,7 @@ def diag.FaultRing.impl.clear
     }
 
 /-- [up_core::diag::{up_core::diag::FaultRing<up_core::diag::CompactFaultEntry, up_core::time::MonoMs, N>}::last_timestamp]:
-    Source: 'crates/up-core/src/diag.rs', lines 703:4-705:5
+    Source: 'crates/up-core/src/diag.rs', lines 702:4-704:5
     Visibility: public -/
 def diag.FaultRingCompactFaultEntryMonoMsN.impl.last_timestamp
   {N : Std.Usize} (self : diag.FaultRing diag.CompactFaultEntry time.MonoMs N)
@@ -6970,7 +6941,7 @@ def diag.FaultRingCompactFaultEntryMonoMsN.impl.last_timestamp
   ok self.anchor
 
 /-- [up_core::diag::{up_core::diag::FaultRing<up_core::diag::CompactFaultEntry, up_core::time::MonoMs, N>}::record_compact]:
-    Source: 'crates/up-core/src/diag.rs', lines 708:4-710:5
+    Source: 'crates/up-core/src/diag.rs', lines 707:4-709:5
     Visibility: public -/
 def diag.FaultRingCompactFaultEntryMonoMsN.impl.record_compact
   {N : Std.Usize} (self : diag.FaultRing diag.CompactFaultEntry time.MonoMs N)
@@ -6981,39 +6952,8 @@ def diag.FaultRingCompactFaultEntryMonoMsN.impl.record_compact
     diag.CompactFaultEntry.Insts.Up_coreDiagFaultRingEntryMonoMs self timestamp
     code 0#u32
 
-/-- [up_core::diag::{impl core::clone::Clone for up_core::diag::FaultTelemetry<E, Clause0_Anchor, N>}::clone]:
-    Source: 'crates/up-core/src/diag.rs', lines 730:4-732:5
-    Visibility: public -/
-def diag.FaultTelemetry.Insts.CoreCloneClone.clone
-  {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
-  diag.FaultRingEntry E Clause0_Anchor)
-  (self : diag.FaultTelemetry E Clause0_Anchor N) :
-  Result (diag.FaultTelemetry E Clause0_Anchor N)
-  := do
-  ok self
-
-/-- Trait implementation: [up_core::diag::{impl core::clone::Clone for up_core::diag::FaultTelemetry<E, Clause0_Anchor, N>}]
-    Source: 'crates/up-core/src/diag.rs', lines 728:0-733:1 -/
-@[reducible]
-def diag.FaultTelemetry.Insts.CoreCloneClone {E : Type _} {Clause0_Anchor :
-  Type _} (N : Std.Usize) (FaultRingEntryInst : diag.FaultRingEntry E
-  Clause0_Anchor) : core.clone.Clone (diag.FaultTelemetry E Clause0_Anchor N)
-  := {
-  clone := diag.FaultTelemetry.Insts.CoreCloneClone.clone FaultRingEntryInst
-}
-
-/-- Trait implementation: [up_core::diag::{impl core::marker::Copy for up_core::diag::FaultTelemetry<E, Clause0_Anchor, N>}]
-    Source: 'crates/up-core/src/diag.rs', lines 726:0-726:72 -/
-@[reducible]
-def diag.FaultTelemetry.Insts.CoreMarkerCopy {E : Type _} {Clause0_Anchor :
-  Type _} (N : Std.Usize) (FaultRingEntryInst : diag.FaultRingEntry E
-  Clause0_Anchor) : core.marker.Copy (diag.FaultTelemetry E Clause0_Anchor N)
-  := {
-  cloneInst := diag.FaultTelemetry.Insts.CoreCloneClone N FaultRingEntryInst
-}
-
 /-- [up_core::diag::{up_core::diag::FaultTelemetry<E, Clause0_Anchor, N>}::new]:
-    Source: 'crates/up-core/src/diag.rs', lines 745:4-750:5
+    Source: 'crates/up-core/src/diag.rs', lines 743:4-748:5
     Visibility: public -/
 def diag.FaultTelemetry.impl.new
   {E : Type _} {Clause0_Anchor : Type _} (N : Std.Usize) (FaultRingEntryInst :
@@ -7025,7 +6965,7 @@ def diag.FaultTelemetry.impl.new
   ok { counters := fc, ring := fr }
 
 /-- [up_core::diag::{up_core::diag::FaultTelemetry<E, Clause0_Anchor, N>}::EMPTY]
-    Source: 'crates/up-core/src/diag.rs', lines 741:4-741:40
+    Source: 'crates/up-core/src/diag.rs', lines 739:4-739:40
     Visibility: public -/
 @[global_simps, irreducible]
 def diag.FaultTelemetry.impl.EMPTY {E : Type _} {Clause0_Anchor : Type _} (N :
@@ -7034,7 +6974,7 @@ def diag.FaultTelemetry.impl.EMPTY {E : Type _} {Clause0_Anchor : Type _} (N :
   diag.FaultTelemetry.impl.new N FaultRingEntryInst
 
 /-- [up_core::diag::{up_core::diag::FaultTelemetry<E, Clause0_Anchor, N>}::record]:
-    Source: 'crates/up-core/src/diag.rs', lines 753:4-759:5
+    Source: 'crates/up-core/src/diag.rs', lines 751:4-757:5
     Visibility: public -/
 def diag.FaultTelemetry.impl.record
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -7054,7 +6994,7 @@ def diag.FaultTelemetry.impl.record
     ok { counters := fc, ring := fr }
 
 /-- [up_core::diag::{up_core::diag::FaultTelemetry<E, Clause0_Anchor, N>}::clear]:
-    Source: 'crates/up-core/src/diag.rs', lines 762:4-765:5
+    Source: 'crates/up-core/src/diag.rs', lines 760:4-763:5
     Visibility: public -/
 def diag.FaultTelemetry.impl.clear
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -7067,7 +7007,7 @@ def diag.FaultTelemetry.impl.clear
   ok { counters := fc, ring := fr }
 
 /-- [up_core::diag::{up_core::diag::FaultTelemetry<up_core::diag::CompactFaultEntry, up_core::time::MonoMs, N>}::record_compact]:
-    Source: 'crates/up-core/src/diag.rs', lines 770:4-772:5
+    Source: 'crates/up-core/src/diag.rs', lines 768:4-770:5
     Visibility: public -/
 def diag.FaultTelemetryCompactFaultEntryMonoMsN.impl.record_compact
   {N : Std.Usize}
@@ -7080,14 +7020,14 @@ def diag.FaultTelemetryCompactFaultEntryMonoMsN.impl.record_compact
     code 0#u32
 
 /-- [up_core::diag::{impl core::clone::Clone for up_core::diag::NoopObserver}::clone]:
-    Source: 'crates/up-core/src/diag.rs', lines 789:15-789:20
+    Source: 'crates/up-core/src/diag.rs', lines 787:15-787:20
     Visibility: public -/
 def diag.NoopObserver.Insts.CoreCloneClone.clone
   (self : diag.NoopObserver) : Result diag.NoopObserver := do
   ok self
 
 /-- Trait implementation: [up_core::diag::{impl core::clone::Clone for up_core::diag::NoopObserver}]
-    Source: 'crates/up-core/src/diag.rs', lines 789:15-789:20 -/
+    Source: 'crates/up-core/src/diag.rs', lines 787:15-787:20 -/
 @[reducible]
 def diag.NoopObserver.Insts.CoreCloneClone : core.clone.Clone diag.NoopObserver
   := {
@@ -7095,7 +7035,7 @@ def diag.NoopObserver.Insts.CoreCloneClone : core.clone.Clone diag.NoopObserver
 }
 
 /-- Trait implementation: [up_core::diag::{impl core::marker::Copy for up_core::diag::NoopObserver}]
-    Source: 'crates/up-core/src/diag.rs', lines 789:9-789:13 -/
+    Source: 'crates/up-core/src/diag.rs', lines 787:9-787:13 -/
 @[reducible]
 def diag.NoopObserver.Insts.CoreMarkerCopy : core.marker.Copy diag.NoopObserver
   := {
@@ -7103,7 +7043,7 @@ def diag.NoopObserver.Insts.CoreMarkerCopy : core.marker.Copy diag.NoopObserver
 }
 
 /-- [up_core::diag::{impl up_core::diag::FaultObserver for up_core::diag::NoopObserver}::on_fault]:
-    Source: 'crates/up-core/src/diag.rs', lines 795:4-795:85
+    Source: 'crates/up-core/src/diag.rs', lines 793:4-793:85
     Visibility: public -/
 def diag.NoopObserver.Insts.Up_coreDiagFaultObserver.on_fault
   (self : diag.NoopObserver) (_timestamp : time.MonoMs)
@@ -7113,7 +7053,7 @@ def diag.NoopObserver.Insts.Up_coreDiagFaultObserver.on_fault
   ok self
 
 /-- Trait implementation: [up_core::diag::{impl up_core::diag::FaultObserver for up_core::diag::NoopObserver}]
-    Source: 'crates/up-core/src/diag.rs', lines 793:0-796:1 -/
+    Source: 'crates/up-core/src/diag.rs', lines 791:0-794:1 -/
 @[reducible]
 def diag.NoopObserver.Insts.Up_coreDiagFaultObserver : diag.FaultObserver
   diag.NoopObserver := {
@@ -7121,7 +7061,7 @@ def diag.NoopObserver.Insts.Up_coreDiagFaultObserver : diag.FaultObserver
 }
 
 /-- [up_core::diag::{impl up_core::diag::FaultObserver for up_core::diag::FaultCounters}::on_fault]:
-    Source: 'crates/up-core/src/diag.rs', lines 800:4-802:5
+    Source: 'crates/up-core/src/diag.rs', lines 798:4-800:5
     Visibility: public -/
 def diag.FaultCounters.Insts.Up_coreDiagFaultObserver.on_fault
   (self : diag.FaultCounters) (_timestamp : time.MonoMs)
@@ -7131,7 +7071,7 @@ def diag.FaultCounters.Insts.Up_coreDiagFaultObserver.on_fault
   diag.FaultCounters.impl.record self code
 
 /-- Trait implementation: [up_core::diag::{impl up_core::diag::FaultObserver for up_core::diag::FaultCounters}]
-    Source: 'crates/up-core/src/diag.rs', lines 798:0-803:1 -/
+    Source: 'crates/up-core/src/diag.rs', lines 796:0-801:1 -/
 @[reducible]
 def diag.FaultCounters.Insts.Up_coreDiagFaultObserver : diag.FaultObserver
   diag.FaultCounters := {
@@ -7139,7 +7079,7 @@ def diag.FaultCounters.Insts.Up_coreDiagFaultObserver : diag.FaultObserver
 }
 
 /-- [up_core::diag::{impl up_core::diag::FaultObserver for up_core::diag::FaultRing<E, Clause0_Anchor, N>}::on_fault]:
-    Source: 'crates/up-core/src/diag.rs', lines 807:4-809:5
+    Source: 'crates/up-core/src/diag.rs', lines 805:4-807:5
     Visibility: public -/
 def diag.FaultRing.Insts.Up_coreDiagFaultObserver.on_fault
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -7151,7 +7091,7 @@ def diag.FaultRing.Insts.Up_coreDiagFaultObserver.on_fault
   diag.FaultRing.impl.record FaultRingEntryInst self timestamp code source_tag
 
 /-- Trait implementation: [up_core::diag::{impl up_core::diag::FaultObserver for up_core::diag::FaultRing<E, Clause0_Anchor, N>}]
-    Source: 'crates/up-core/src/diag.rs', lines 805:0-810:1 -/
+    Source: 'crates/up-core/src/diag.rs', lines 803:0-808:1 -/
 @[reducible]
 def diag.FaultRing.Insts.Up_coreDiagFaultObserver {E : Type _} {Clause0_Anchor
   : Type _} (N : Std.Usize) (FaultRingEntryInst : diag.FaultRingEntry E
@@ -7161,7 +7101,7 @@ def diag.FaultRing.Insts.Up_coreDiagFaultObserver {E : Type _} {Clause0_Anchor
 }
 
 /-- [up_core::diag::{impl up_core::diag::FaultObserver for up_core::diag::FaultTelemetry<E, Clause0_Anchor, N>}::on_fault]:
-    Source: 'crates/up-core/src/diag.rs', lines 814:4-816:5
+    Source: 'crates/up-core/src/diag.rs', lines 812:4-814:5
     Visibility: public -/
 def diag.FaultTelemetry.Insts.Up_coreDiagFaultObserver.on_fault
   {E : Type _} {Clause0_Anchor : Type _} {N : Std.Usize} (FaultRingEntryInst :
@@ -7174,7 +7114,7 @@ def diag.FaultTelemetry.Insts.Up_coreDiagFaultObserver.on_fault
     source_tag
 
 /-- Trait implementation: [up_core::diag::{impl up_core::diag::FaultObserver for up_core::diag::FaultTelemetry<E, Clause0_Anchor, N>}]
-    Source: 'crates/up-core/src/diag.rs', lines 812:0-817:1 -/
+    Source: 'crates/up-core/src/diag.rs', lines 810:0-815:1 -/
 @[reducible]
 def diag.FaultTelemetry.Insts.Up_coreDiagFaultObserver {E : Type _}
   {Clause0_Anchor : Type _} (N : Std.Usize) (FaultRingEntryInst :
@@ -22446,7 +22386,7 @@ def uuid.safety.SafetyIdRefusal.impl.fault_code
   diag.FaultCode.impl.for_domain_refusal diag.DOMAIN_UUID 10#u8 rc
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::seed]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 275:4-292:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 275:4-293:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.seed
   (route : Std.U32) (seed : uuid.safety.SafetySeed74)
@@ -22456,7 +22396,9 @@ def uuid.safety.SafetyIdIssuer.impl.seed
   let i ← time.EpochMs.impl.as_millis setup_time
   let i1 ← uuid.UNIX_MS_LIMIT
   if i >= i1
-  then ok (core.result.Result.Err uuid.UuidError.OutOfRange)
+  then
+    let _ ← uuid.safety.SafetySeed74.impl.clear seed
+    ok (core.result.Result.Err uuid.UuidError.OutOfRange)
   else
     ok (core.result.Result.Ok
       {
@@ -22470,14 +22412,14 @@ def uuid.safety.SafetyIdIssuer.impl.seed
       })
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::route]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 296:4-298:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 297:4-299:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.route
   (self : uuid.safety.SafetyIdIssuer) : Result Std.U32 := do
   ok self.route
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::last_good_time]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 302:4-304:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 303:4-305:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.last_good_time
   (self : uuid.safety.SafetyIdIssuer) : Result time.EpochMs := do
@@ -22559,7 +22501,7 @@ def uuid.safety.SafetyIdIssuer.impl.next_id
         { self with last_good_time := carried, seq64 := next_seq })
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::clear]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 382:4-398:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 384:4-400:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.clear
   (self : uuid.safety.SafetyIdIssuer) : Result uuid.safety.SafetyIdIssuer := do
@@ -22567,7 +22509,7 @@ def uuid.safety.SafetyIdIssuer.impl.clear
   let (em, black_box_back1) ← core.hint.black_box time.EpochMs.impl.ZERO
   let (i1, black_box_back2) ← core.hint.black_box 0#u32
   let (i2, black_box_back3) ← core.hint.black_box 0#u16
-  let (b, black_box_back4) ← core.hint.black_box false
+  let (b, black_box_back4) ← core.hint.black_box true
   core.sync.atomic.compiler_fence core.sync.atomic.Ordering.SeqCst
   let i3 := black_box_back i
   let em1 := black_box_back1 em

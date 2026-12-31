@@ -453,12 +453,13 @@ fn safety_id_issuer_matches_lean_spec_vectors_bit_for_bit() {
     assert!(SafetySeed74::try_from_parts(0x03FF, 0).is_some());
     assert!(SafetySeed74::try_from_parts(0x0400, 0).is_none());
 
-    // Out-of-range setup time (`>= 2^48`) is rejected.
-    let bad_seed = SafetySeed74::from_be_bytes(seed_bytes);
-    assert_eq!(
-        SafetyIdIssuer::seed(7, bad_seed, EpochMs::from_millis(1u64 << 48)).err(),
-        Some(UuidError::OutOfRange)
-    );
+    for ms in [1u64 << 48, u64::MAX] {
+        let bad_seed = SafetySeed74::from_be_bytes(seed_bytes);
+        assert_eq!(
+            SafetyIdIssuer::seed(7, bad_seed, EpochMs::from_millis(ms)).err(),
+            Some(UuidError::OutOfRange)
+        );
+    }
 
     let mut issuer = SafetyIdIssuer::seed(7, seed, EpochMs::from_millis(100)).unwrap();
     assert_eq!(issuer.route(), 7);
@@ -635,7 +636,6 @@ fn safety_seed_and_issuer_redact_debug_compare_ct_and_clear_all_state() {
         );
     }
 
-    // `.clear()` zeroes every field of both SafetySeed74 and SafetyIdIssuer.
     seed.clear();
     assert_eq!(seed.high_bits(), 0);
     assert_eq!(seed.low_bits(), 0);
@@ -646,10 +646,28 @@ fn safety_seed_and_issuer_redact_debug_compare_ct_and_clear_all_state() {
     assert_eq!(issuer.last_good_time(), EpochMs::ZERO);
     assert_eq!(issuer.sequence(), 0);
     assert_eq!(issuer.refusals(), 0);
-    assert!(!issuer.is_exhausted());
-    // Issuing after clear produces the zero-seed UUID, proving seed_hi and seed_lo were zeroed.
-    let zero_seed_id = issuer.next_id(Some(EpochMs::from_millis(123))).unwrap();
-    assert_eq!(zero_seed_id, lean_spec_pack_id(123, [0u8; 10], 0));
+    assert!(issuer.is_exhausted());
+}
+
+#[test]
+fn cleared_issuer_refuses_every_clock_even_after_repeated_clear() {
+    for ms in [0, 1_000, 1_000_000_000, 1_800_000_000_000, (1u64 << 48) - 1] {
+        let t0 = EpochMs::from_millis(ms);
+        let seed = SafetySeed74::from_be_bytes([0xA5; 10]);
+        let mut issuer = SafetyIdIssuer::seed(7, seed, t0).unwrap();
+        assert_eq!(issuer.next_id(None).unwrap().timestamp_ms(), ms);
+        for _ in 0..2 {
+            issuer.clear();
+            assert_eq!(issuer.refusals(), 0);
+            for wall in [Some(t0), None, Some(EpochMs::from_millis(1u64 << 48))] {
+                assert_eq!(issuer.next_id(wall), Err(SafetyIdRefusal::PeriodExhausted));
+                assert!(issuer.is_exhausted());
+            }
+            assert_eq!(issuer.refusals(), 3);
+            assert_eq!(issuer.last_good_time(), EpochMs::ZERO);
+            assert_eq!(issuer.sequence(), 0);
+        }
+    }
 }
 
 #[test]

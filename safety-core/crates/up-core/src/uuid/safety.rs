@@ -195,7 +195,7 @@ use crate::status::{RefusalCode, UStatusCode};
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
 pub enum SafetyIdRefusal {
-    /// The generator has already issued all `2^64` identifiers of its period
+    /// The generator was cleared or has issued all `2^64` identifiers of its period
     /// (`req~ssr-ids-period-exhausted-refusal~1`).
     PeriodExhausted,
 }
@@ -270,14 +270,15 @@ impl SafetyIdIssuer {
     /// # Errors
     ///
     /// [`UuidError::OutOfRange`] when `setup_time` does not fit 48 bits
-    /// (`>= 2^48`).
+    /// (`>= 2^48`). The consumed seed is cleared before returning the error.
     #[must_use = "handle an out-of-range setup timestamp"]
-    pub const fn seed(
+    pub fn seed(
         route: u32,
-        seed: SafetySeed74,
+        mut seed: SafetySeed74,
         setup_time: EpochMs,
     ) -> Result<Self, UuidError> {
         if setup_time.as_millis() >= UNIX_MS_LIMIT {
+            seed.clear();
             return Err(UuidError::OutOfRange);
         }
         Ok(Self {
@@ -303,14 +304,13 @@ impl SafetyIdIssuer {
         self.last_good_time
     }
 
-    /// Sequence value that will be assigned to the next issued ID (or
-    /// `u64::MAX` once exhausted).
+    /// Next sequence value, `u64::MAX` at period exhaustion, or zero after clearing.
     #[must_use]
     pub const fn sequence(&self) -> u64 {
         self.seq64
     }
 
-    /// Whether the `2^64`-ID period has latched exhausted.
+    /// Whether issuance has permanently stopped after period exhaustion or clearing.
     #[must_use]
     pub const fn is_exhausted(&self) -> bool {
         self.exhausted
@@ -347,8 +347,8 @@ impl SafetyIdIssuer {
     ///
     /// # Errors
     ///
-    /// [`SafetyIdRefusal::PeriodExhausted`] once all `2^64` identifiers in the
-    /// period have been issued.
+    /// [`SafetyIdRefusal::PeriodExhausted`] after [`Self::clear`] or once all
+    /// `2^64` identifiers in the period have been issued.
     #[must_use = "handle period exhaustion"]
     pub fn next_id(&mut self, wall: Option<EpochMs>) -> Result<UUID, SafetyIdRefusal> {
         if self.exhausted {
@@ -376,8 +376,10 @@ impl SafetyIdIssuer {
         Ok(id)
     }
 
-    /// Zero the stored route seed and reset all issuer state in place, with an
-    /// optimization barrier preventing dead-store elimination.
+    /// Scrub the seed, route, clock, sequence and refusal count in place.
+    /// This permanently stops issuance. Every subsequent [`Self::next_id`] returns
+    /// [`SafetyIdRefusal::PeriodExhausted`]. To resume, construct a new issuer
+    /// with [`Self::seed`] and fresh boot entropy.
     #[inline(never)]
     pub fn clear(&mut self) {
         self.seed_lo = 0;
@@ -386,7 +388,7 @@ impl SafetyIdIssuer {
         self.refusals = 0;
         self.route = 0;
         self.seed_hi = 0;
-        self.exhausted = false;
+        self.exhausted = true;
         core::hint::black_box(&mut self.seed_lo);
         core::hint::black_box(&mut self.last_good_time);
         core::hint::black_box(&mut self.seq64);
@@ -450,6 +452,13 @@ mod tests {
         );
         assert_eq!(edge.refusals(), u64::MAX);
         assert_eq!(edge.last_good_time(), EpochMs::from_millis(500));
+
+        edge.clear();
+        assert_eq!((edge.seed_hi, edge.seed_lo), (0, 0));
+        assert_eq!(edge.refusals(), 0);
+        assert!(edge.is_exhausted());
+        assert_eq!(edge.next_id(None), Err(SafetyIdRefusal::PeriodExhausted));
+        assert_eq!(edge.refusals(), 1);
     }
 
     #[test]
