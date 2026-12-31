@@ -13905,7 +13905,9 @@ def transport.prepare_tx_route
       let tr ← frame.TxRoute.impl.new handle
       ok (core.result.Result.Ok tr, port1)
     | core.result.Result.Err refusal =>
-      ok (core.result.Result.Err refusal, port1)
+      let cr ← transport.CommitRefused.impl.not_exposed refusal
+      let uc ← transport.CommitRefused.impl.status cr
+      ok (core.result.Result.Err uc, port1)
   else
     let uc ←
       status.UStatusCode.impl.from_code status.UCode.FailedPrecondition
@@ -13930,7 +13932,9 @@ def transport.prepare_rx_route
       let rr ← frame.RxRoute.impl.new handle
       ok (core.result.Result.Ok rr, port1)
     | core.result.Result.Err refusal =>
-      ok (core.result.Result.Err refusal, port1)
+      let cr ← transport.CommitRefused.impl.not_exposed refusal
+      let uc ← transport.CommitRefused.impl.status cr
+      ok (core.result.Result.Err uc, port1)
   else
     let uc ←
       status.UStatusCode.impl.from_code status.UCode.FailedPrecondition
@@ -13958,7 +13962,9 @@ def transport.prepare_bidi_route
         let br ← frame.BidiRoute.impl.new handle
         ok (core.result.Result.Ok br, port1)
       | core.result.Result.Err refusal =>
-        ok (core.result.Result.Err refusal, port1)
+        let cr ← transport.CommitRefused.impl.not_exposed refusal
+        let uc ← transport.CommitRefused.impl.status cr
+        ok (core.result.Result.Err uc, port1)
     else
       let uc ←
         status.UStatusCode.impl.from_code status.UCode.FailedPrecondition

@@ -107,28 +107,17 @@ fn directional_routes_layout_and_split_semantics() -> Outcome {
     Ok(())
 }
 
+fn sample_routes() -> Result<(RouteSetup, RouteSetup, RouteSetup), UStatusCode> {
+    use RouteDirection::{Bidirectional, ReceiveOnly, SendOnly};
+    let setup = |direction| RouteSetup::new(AdmissionPath::DirectTrustedSealed, direction, 8, 32);
+    Ok((setup(SendOnly)?, setup(ReceiveOnly)?, setup(Bidirectional)?))
+}
+
 #[test]
 fn prepare_directional_routes_enforces_setup_direction() -> Outcome {
     let hdr = sample_header(1, Some(EncodingId(1)))?;
     let meta = FrameMetaRef::for_len(&hdr, Some(8), WireFormatId(1))?;
-    let send_only = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::SendOnly,
-        8,
-        32,
-    )?;
-    let recv_only = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::ReceiveOnly,
-        8,
-        32,
-    )?;
-    let bidi_setup = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::Bidirectional,
-        8,
-        32,
-    )?;
+    let (send_only, recv_only, bidi_setup) = sample_routes()?;
 
     let mut bus = ecu::Loopback::<4, 32>::new(TransportOrigin(4));
     assert_eq!(
@@ -153,6 +142,42 @@ fn prepare_directional_routes_enforces_setup_direction() -> Outcome {
     let bidi = prepare_bidi_route(&mut bus, &meta, bidi_setup)?;
     assert_ne!(tx_only.handle().index(), rx_only.handle().index());
     assert_ne!(rx_only.handle().index(), bidi.handle().index());
+    Ok(())
+}
+
+#[test]
+fn prepare_directional_routes_normalizes_refusals() -> Outcome {
+    struct RefusingPort(UStatusCode);
+    impl UZeroCopyRefSubmit for RefusingPort {
+        fn prepare_loan_route_ref(
+            &mut self,
+            _: &FrameMetaRef<'_>,
+            _: RouteSetup,
+        ) -> Result<RouteHandle, UStatusCode> {
+            Err(self.0)
+        }
+
+        fn reserve_loan_ref(
+            &mut self,
+            _: RouteHandle,
+            _: &FrameMetaRef<'_>,
+        ) -> Result<TxReservation, UStatusCode> {
+            Err(self.0)
+        }
+    }
+
+    let hdr = sample_header(1, Some(EncodingId(1)))?;
+    let meta = FrameMetaRef::for_len(&hdr, Some(8), WireFormatId(1))?;
+    let (tx, rx, both) = sample_routes()?;
+    for (raw, expected) in [(0, 13), (i32::MIN, i32::MIN), (14, 14)] {
+        let mut port = RefusingPort(UStatusCode::from_raw(raw));
+        let error = UStatusCode::from_raw(expected);
+        assert_eq!(prepare_tx_route(&mut port, &meta, tx), Err(error));
+        assert_eq!(prepare_rx_route(&mut port, &meta, rx), Err(error));
+        assert_eq!(prepare_tx_route(&mut port, &meta, both), Err(error));
+        assert_eq!(prepare_rx_route(&mut port, &meta, both), Err(error));
+        assert_eq!(prepare_bidi_route(&mut port, &meta, both), Err(error));
+    }
     Ok(())
 }
 

@@ -301,58 +301,58 @@ theorem loopback_rx_return_eq (lb : LB S B N M) (loan : lease.RxLease) :
 /-! ## Direction-checked route preparation and `write_tx_at` -/
 
 theorem prepare_tx_route_spec {P : Type} (rs : transport.UZeroCopyRefSubmit P)
-    (hprep : ∀ p m st, ∃ r p', rs.prepare_loan_route_ref p m st = ok (r, p'))
     (port : P) (m : frame.FrameMetaRef) (st : frame.RouteSetup) :
-    ∃ r port', transport.prepare_tx_route rs port m st = ok (r, port') ∧
-      if (directionAllows st.direction).1 then
-        rs.prepare_loan_route_ref port m st = ok (r, port')
-      else r = .Err (codeOf .FailedPrecondition) ∧ port' = port := by
+    if (directionAllows st.direction).1 then
+      (∀ h port', rs.prepare_loan_route_ref port m st = ok (.Ok h, port') →
+        transport.prepare_tx_route rs port m st = ok (.Ok h, port')) ∧
+      (∀ (e : status.UStatusCode) port', rs.prepare_loan_route_ref port m st = ok (.Err e, port') →
+        transport.prepare_tx_route rs port m st = ok (.Err (refusalStatus e), port'))
+    else transport.prepare_tx_route rs port m st = ok (.Err (codeOf .FailedPrecondition), port) := by
   unfold transport.prepare_tx_route
   simp only [setup_direction_spec, allows_send_spec, bind_ok]
-  cases hd : (directionAllows st.direction).1 with
-  | false => exact ⟨.Err (codeOf .FailedPrecondition), port, by simp [from_code_eq], rfl, rfl⟩
+  cases (directionAllows st.direction).1 with
+  | false => simp [from_code_eq]
   | true =>
-    obtain ⟨r, port', hr⟩ := hprep port m st
-    cases r with
-    | Ok h => exact ⟨.Ok h, port', by simp [hr, tx_route_new_spec], hr⟩
-    | Err e => exact ⟨.Err e, port', by simp [hr], hr⟩
+    constructor
+    · intro h p hr; simp [hr, tx_route_new_spec]
+    · intro e p hr; simp [hr, not_exposed_spec, commit_status_spec, notExposed]
 
 theorem prepare_rx_route_spec {P : Type} (rs : transport.UZeroCopyRefSubmit P)
-    (hprep : ∀ p m st, ∃ r p', rs.prepare_loan_route_ref p m st = ok (r, p'))
     (port : P) (m : frame.FrameMetaRef) (st : frame.RouteSetup) :
-    ∃ r port', transport.prepare_rx_route rs port m st = ok (r, port') ∧
-      if (directionAllows st.direction).2 then
-        rs.prepare_loan_route_ref port m st = ok (r, port')
-      else r = .Err (codeOf .FailedPrecondition) ∧ port' = port := by
+    if (directionAllows st.direction).2 then
+      (∀ h port', rs.prepare_loan_route_ref port m st = ok (.Ok h, port') →
+        transport.prepare_rx_route rs port m st = ok (.Ok h, port')) ∧
+      (∀ (e : status.UStatusCode) port', rs.prepare_loan_route_ref port m st = ok (.Err e, port') →
+        transport.prepare_rx_route rs port m st = ok (.Err (refusalStatus e), port'))
+    else transport.prepare_rx_route rs port m st = ok (.Err (codeOf .FailedPrecondition), port) := by
   unfold transport.prepare_rx_route
   simp only [setup_direction_spec, allows_receive_spec, bind_ok]
-  cases hd : (directionAllows st.direction).2 with
-  | false => exact ⟨.Err (codeOf .FailedPrecondition), port, by simp [from_code_eq], rfl, rfl⟩
+  cases (directionAllows st.direction).2 with
+  | false => simp [from_code_eq]
   | true =>
-    obtain ⟨r, port', hr⟩ := hprep port m st
-    cases r with
-    | Ok h => exact ⟨.Ok h, port', by simp [hr, rx_route_new_spec], hr⟩
-    | Err e => exact ⟨.Err e, port', by simp [hr], hr⟩
+    constructor
+    · intro h p hr; simp [hr, rx_route_new_spec]
+    · intro e p hr; simp [hr, not_exposed_spec, commit_status_spec, notExposed]
 
 theorem prepare_bidi_route_spec {P : Type} (rs : transport.UZeroCopyRefSubmit P)
-    (hprep : ∀ p m st, ∃ r p', rs.prepare_loan_route_ref p m st = ok (r, p'))
     (port : P) (m : frame.FrameMetaRef) (st : frame.RouteSetup) :
-    ∃ r port', transport.prepare_bidi_route rs port m st = ok (r, port') ∧
-      if (directionAllows st.direction).1 && (directionAllows st.direction).2 then
-        rs.prepare_loan_route_ref port m st = ok (r, port')
-      else r = .Err (codeOf .FailedPrecondition) ∧ port' = port := by
+    if (directionAllows st.direction).1 && (directionAllows st.direction).2 then
+      (∀ h port', rs.prepare_loan_route_ref port m st = ok (.Ok h, port') →
+        transport.prepare_bidi_route rs port m st = ok (.Ok h, port')) ∧
+      (∀ (e : status.UStatusCode) port', rs.prepare_loan_route_ref port m st = ok (.Err e, port') →
+        transport.prepare_bidi_route rs port m st = ok (.Err (refusalStatus e), port'))
+    else transport.prepare_bidi_route rs port m st = ok (.Err (codeOf .FailedPrecondition), port) := by
   unfold transport.prepare_bidi_route
   simp only [setup_direction_spec, allows_send_spec, allows_receive_spec, bind_ok]
-  cases hd1 : (directionAllows st.direction).1 with
-  | false => exact ⟨.Err (codeOf .FailedPrecondition), port, by simp [from_code_eq], rfl, rfl⟩
+  cases (directionAllows st.direction).1 with
+  | false => simp [from_code_eq]
   | true =>
-    cases hd2 : (directionAllows st.direction).2 with
-    | false => exact ⟨.Err (codeOf .FailedPrecondition), port, by simp [from_code_eq], rfl, rfl⟩
+    cases (directionAllows st.direction).2 with
+    | false => simp [from_code_eq]
     | true =>
-      obtain ⟨r, port', hr⟩ := hprep port m st
-      cases r with
-      | Ok h => exact ⟨.Ok h, port', by simp [hr, bidi_route_new_spec], hr⟩
-      | Err e => exact ⟨.Err e, port', by simp [hr], hr⟩
+      constructor
+      · intro h p hr; simp [hr, bidi_route_new_spec]
+      · intro e p hr; simp [hr, not_exposed_spec, commit_status_spec, notExposed]
 
 theorem write_tx_at_spec {T : Type} (txi : transport.UZeroCopyTx T)
     (hslot : ∀ p tx, ∃ r back, txi.tx_slot_mut p tx = ok (r, back))

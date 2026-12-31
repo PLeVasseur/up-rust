@@ -884,7 +884,7 @@ pub fn prepare_tx_route<P: UZeroCopyRefSubmit>(
     }
     match port.prepare_loan_route_ref(metadata, setup) {
         Ok(handle) => Ok(TxRoute::new(handle)),
-        Err(refusal) => Err(refusal),
+        Err(refusal) => Err(CommitRefused::not_exposed(refusal).status()),
     }
 }
 
@@ -905,7 +905,7 @@ pub fn prepare_rx_route<P: UZeroCopyRefSubmit>(
     }
     match port.prepare_loan_route_ref(metadata, setup) {
         Ok(handle) => Ok(RxRoute::new(handle)),
-        Err(refusal) => Err(refusal),
+        Err(refusal) => Err(CommitRefused::not_exposed(refusal).status()),
     }
 }
 
@@ -926,7 +926,7 @@ pub fn prepare_bidi_route<P: UZeroCopyRefSubmit>(
     }
     match port.prepare_loan_route_ref(metadata, setup) {
         Ok(handle) => Ok(BidiRoute::new(handle)),
-        Err(refusal) => Err(refusal),
+        Err(refusal) => Err(CommitRefused::not_exposed(refusal).status()),
     }
 }
 
