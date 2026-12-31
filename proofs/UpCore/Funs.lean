@@ -22386,7 +22386,7 @@ def uuid.safety.SafetyIdRefusal.impl.fault_code
   diag.FaultCode.impl.for_domain_refusal diag.DOMAIN_UUID 10#u8 rc
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::seed]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 275:4-293:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 276:4-296:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.seed
   (route : Std.U32) (seed : uuid.safety.SafetySeed74)
@@ -22400,6 +22400,7 @@ def uuid.safety.SafetyIdIssuer.impl.seed
     let _ ← uuid.safety.SafetySeed74.impl.clear seed
     ok (core.result.Result.Err uuid.UuidError.OutOfRange)
   else
+    let _ ← uuid.safety.SafetySeed74.impl.clear seed
     ok (core.result.Result.Ok
       {
         seed_lo := seed.low_bits,
@@ -22412,42 +22413,42 @@ def uuid.safety.SafetyIdIssuer.impl.seed
       })
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::route]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 297:4-299:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 300:4-302:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.route
   (self : uuid.safety.SafetyIdIssuer) : Result Std.U32 := do
   ok self.route
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::last_good_time]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 303:4-305:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 306:4-308:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.last_good_time
   (self : uuid.safety.SafetyIdIssuer) : Result time.EpochMs := do
   ok self.last_good_time
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::sequence]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 309:4-311:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 312:4-314:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.sequence
   (self : uuid.safety.SafetyIdIssuer) : Result Std.U64 := do
   ok self.seq64
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::is_exhausted]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 315:4-317:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 318:4-320:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.is_exhausted
   (self : uuid.safety.SafetyIdIssuer) : Result Bool := do
   ok self.exhausted
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::refusals]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 321:4-323:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 324:4-326:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.refusals
   (self : uuid.safety.SafetyIdIssuer) : Result Std.U64 := do
   ok self.refusals
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::carried_time]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 328:4-339:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 331:4-342:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.carried_time
   (self : uuid.safety.SafetyIdIssuer) (wall : Option time.EpochMs) :
@@ -22463,7 +22464,7 @@ def uuid.safety.SafetyIdIssuer.impl.carried_time
     else ok self.last_good_time
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::next_id]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 353:4-377:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 356:4-380:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.next_id
   (self : uuid.safety.SafetyIdIssuer) (wall : Option time.EpochMs) :
@@ -22501,7 +22502,7 @@ def uuid.safety.SafetyIdIssuer.impl.next_id
         { self with last_good_time := carried, seq64 := next_seq })
 
 /-- [up_core::uuid::safety::{up_core::uuid::safety::SafetyIdIssuer}::clear]:
-    Source: 'crates/up-core/src/uuid/safety.rs', lines 384:4-400:5
+    Source: 'crates/up-core/src/uuid/safety.rs', lines 387:4-403:5
     Visibility: public -/
 def uuid.safety.SafetyIdIssuer.impl.clear
   (self : uuid.safety.SafetyIdIssuer) : Result uuid.safety.SafetyIdIssuer := do

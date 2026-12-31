@@ -266,11 +266,12 @@ pub struct SafetyIdIssuer {
 
 impl SafetyIdIssuer {
     /// Seed a route's generator once at startup (`Safety.seedIssuer`).
+    /// Clear the local seed before returning on both success and error.
     ///
     /// # Errors
     ///
     /// [`UuidError::OutOfRange`] when `setup_time` does not fit 48 bits
-    /// (`>= 2^48`). The consumed seed is cleared before returning the error.
+    /// (`>= 2^48`).
     #[must_use = "handle an out-of-range setup timestamp"]
     pub fn seed(
         route: u32,
@@ -281,7 +282,7 @@ impl SafetyIdIssuer {
             seed.clear();
             return Err(UuidError::OutOfRange);
         }
-        Ok(Self {
+        let issuer = Self {
             seed_lo: seed.low_bits,
             last_good_time: setup_time,
             seq64: 0,
@@ -289,7 +290,9 @@ impl SafetyIdIssuer {
             route,
             seed_hi: seed.high_bits,
             exhausted: false,
-        })
+        };
+        seed.clear();
+        Ok(issuer)
     }
 
     /// Route identifier owned by this generator.

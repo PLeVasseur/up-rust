@@ -217,11 +217,11 @@ theorem safety_issuer_seed_refines (route : U32) (seed : uuid.safety.SafetySeed7
       (¬ setup_time.val < 2 ^ 48 → r = .Err .OutOfRange) := by
   unfold uuid.safety.SafetyIdIssuer.impl.seed time.EpochMs.impl.as_millis
   obtain ⟨lim, hlim, hlimv⟩ := ok_of_spec unix_ms_limit_spec
+  obtain ⟨_, hclear, _⟩ := safety_seed_clear_spec seed
   rw [bind_ok, hlim, bind_ok]
   by_cases hge : setup_time ≥ lim
   · have hnot : ¬ setup_time.val < 2 ^ 48 := by
       have := (UScalar.le_equiv lim setup_time).mp hge; omega
-    obtain ⟨_, hclear, _⟩ := safety_seed_clear_spec seed
     exact ⟨.Err .OutOfRange, by simp [hge, hclear], fun h => absurd h hnot, fun _ => rfl⟩
   · have hlt : setup_time.val < 2 ^ 48 := by
       by_contra hn; exact hge ((UScalar.le_equiv lim setup_time).mpr (by omega))
@@ -229,7 +229,7 @@ theorem safety_issuer_seed_refines (route : U32) (seed : uuid.safety.SafetySeed7
       { seed_lo := seed.low_bits, last_good_time := setup_time, seq64 := 0#u64,
         refusals := 0#u64, route := route, seed_hi := seed.high_bits, exhausted := false }
     have hwf : SafetyIssuerWf g := ⟨hseed, hlt⟩
-    refine ⟨.Ok g, by simp [hge, g], ?_, fun hn => absurd hlt hn⟩
+    refine ⟨.Ok g, by simp [hge, hclear, g], ?_, fun hn => absurd hlt hn⟩
     intro hlt'
     refine ⟨g, rfl, hwf, ?_⟩
     simp [absSafetyIssuer, absSeed, UPProtocol.Safety.seedIssuer, g]
