@@ -17,7 +17,7 @@ fn aligned(ptr: *const u8, align: PowerOfTwoAlign) -> bool {
 
 /// Unified immutable receive loan backing (`iceoryx2::Sample`, `LoLa` `SamplePtr`, or DMA slot).
 ///
-/// Physical return or drop updates ONLY a separate writable return ledger (never RX slot memory).
+/// Views stay immutable through the last borrow, including every view held by [`RxPin`].
 ///
 /// ```compile_fail,E0599
 /// fn write<R: up_binding_core::RxBacking>(r: &mut R) {
@@ -30,14 +30,17 @@ fn aligned(ptr: *const u8, align: PowerOfTwoAlign) -> bool {
 /// 1. Every slice returned by [`Self::metadata`] and [`Self::payload`] resides in stable,
 ///    non-moving backing (valid across moves of `self`; never a `noalias` unique `Box` field
 ///    retagged on move), is fully initialized, and is immutable with all CPU and DMA writers
-///    excluded until `self` is dropped or physically returned.
+///    excluded throughout the loan until exclusive finalization after the last borrow ends.
 /// 2. If [`Self::payload`] returns `Some(slice)`, its pointer is aligned to
 ///    [`Self::payload_align`] (even for empty `Some(&[])`).
 /// 3. If [`Self::region_slot`] returns `Some((descriptor, slot))`, `descriptor.is_geometry_valid()`
 ///    holds, `slot < descriptor.slots`, and any present payload fits `descriptor.slot_len` and
 ///    satisfies `descriptor.align`.
-/// 4. `Drop` / physical return writes ONLY to a separate writable return ledger (never to RX
-///    slot bytes) and is safe on the permitted finalization thread.
+/// 4. Finalization must be safe on the permitted thread. For immutable or foreign-shared
+///    memory, `Drop` and physical return MUST write only to a separate writable ledger and
+///    MUST NEVER write RX slot bytes. An exclusively owned writable local pool slot may be
+///    volatile-zeroed under `&mut self` (including `Drop`) only after all borrowed views end
+///    and before the slot becomes available to any producer.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not implement `RxBacking`",
     note = "implement `unsafe trait RxBacking` on a `Send` immutable receive loan handle (such as `SlotRead` or an SHM/DMA sample) to pin it with `RxPin::try_new`"
@@ -93,7 +96,7 @@ impl<H: RxBacking> RxPin<H> {
         let descriptor = match loan.region_slot() {
             Some((desc, slot)) => {
                 if !desc.is_geometry_valid() || slot >= desc.slots {
-                    return Err(CustodyRefused::new(INVALID, loan));
+                    return Err(CustodyRefused::from_refusal(INVALID, loan));
                 }
                 Some(*desc)
             }
@@ -103,7 +106,7 @@ impl<H: RxBacking> RxPin<H> {
         if meta.len() > isize::MAX as usize
             || meta.as_ptr().addr().checked_add(meta.len()).is_none()
         {
-            return Err(CustodyRefused::new(INVALID, loan));
+            return Err(CustodyRefused::from_refusal(INVALID, loan));
         }
         let metadata = (NonNull::from(meta).cast::<u8>(), meta.len());
         let payload = if let Some(bytes) = loan.payload() {
@@ -111,11 +114,11 @@ impl<H: RxBacking> RxPin<H> {
                 || bytes.as_ptr().addr().checked_add(bytes.len()).is_none()
                 || !aligned(bytes.as_ptr(), payload_align)
             {
-                return Err(CustodyRefused::new(INVALID, loan));
+                return Err(CustodyRefused::from_refusal(INVALID, loan));
             }
             if let Some(desc) = descriptor {
                 if bytes.len() > desc.slot_len || !aligned(bytes.as_ptr(), desc.align) {
-                    return Err(CustodyRefused::new(INVALID, loan));
+                    return Err(CustodyRefused::from_refusal(INVALID, loan));
                 }
             }
             Some((NonNull::from(bytes).cast::<u8>(), bytes.len()))
@@ -264,6 +267,7 @@ mod tests {
             s.spawn(move || drop(pin));
         });
         assert_eq!(returns.load(Ordering::Relaxed), 4);
+        assert_eq!(&RO.0, b"abcdefghABCDEFGH");
 
         for bad in [
             rx(Some(&RO.0), 0),

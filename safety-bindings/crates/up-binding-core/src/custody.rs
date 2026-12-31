@@ -2,6 +2,7 @@
 //! Uniform move-only custody refusal carrier for `#![no_std]` bindings.
 #![forbid(unsafe_code)]
 
+use core::any::Any;
 use core::fmt;
 use up_core::{RefusalCode, UStatusCode};
 
@@ -19,7 +20,7 @@ use up_core::{RefusalCode, UStatusCode};
 /// use up_core::{RefusalCode, UCode, UStatusCode};
 ///
 /// let code = RefusalCode::from_code(UCode::InvalidArgument).expect("nonzero");
-/// let refused = CustodyRefused::new(code, 42_u32);
+/// let refused = CustodyRefused::from_refusal(code, 42_u32);
 /// assert_eq!(refused.error(), code);
 /// assert_eq!(refused.error_ref(), &code);
 /// assert_eq!(refused.status(), UStatusCode::from_code(UCode::InvalidArgument));
@@ -39,8 +40,19 @@ pub struct CustodyRefused<E, T> {
 }
 
 impl<E, T> CustodyRefused<E, T> {
-    /// Pair settled error `error` with retained resource `value`.
-    pub const fn new(error: E, value: T) -> Self {
+    /// Pair an owned error with the retained resource. A [`UStatusCode::OK`] refusal
+    /// becomes [`UStatusCode::INTERNAL`] before any accessor or propagation can observe it.
+    /// All other codes and application errors pass through unchanged. Only the error
+    /// type must be `'static` for the allocation-free type check. The resource may borrow.
+    pub fn new(mut error: E, value: T) -> Self
+    where
+        E: 'static,
+    {
+        if let Some(status) = (&mut error as &mut dyn Any).downcast_mut::<UStatusCode>() {
+            if status.is_ok() {
+                *status = UStatusCode::INTERNAL;
+            }
+        }
         Self { error, value }
     }
 
@@ -86,6 +98,11 @@ impl<E: Copy, T> CustodyRefused<E, T> {
 }
 
 impl<T> CustodyRefused<RefusalCode, T> {
+    /// Pair a statically nonzero refusal code with its retained resource.
+    pub const fn from_refusal(error: RefusalCode, value: T) -> Self {
+        Self { error, value }
+    }
+
     /// Convert the refusal code to [`UStatusCode`] while retaining custody of the resource.
     pub const fn status(&self) -> UStatusCode {
         UStatusCode::from_code(self.error.code())
@@ -172,6 +189,38 @@ mod tests {
     use super::*;
     use crate::platform::REFUSAL_FAILED_PRECONDITION;
     use up_core::UCode;
+
+    #[test]
+    fn status_refusals_normalize_only_success_before_propagation() {
+        for raw in [0, i32::MIN, -42, 1, 99, i32::MAX] {
+            let status = UStatusCode::from_raw(raw);
+            let expected = if raw == 0 {
+                UStatusCode::INTERNAL
+            } else {
+                status
+            };
+            let refused = CustodyRefused::new(status, 7u32);
+            assert_eq!(refused.status(), expected);
+            assert_eq!(refused.error(), expected);
+            assert!(!refused.status().is_ok());
+            assert_eq!(refused.into_inner(), 7);
+            let result = Err::<(), _>(CustodyRefused::new(status, 7u32));
+            assert_eq!(result.abandon_err(), Err(expected));
+        }
+    }
+
+    #[test]
+    fn application_errors_and_borrowed_resources_are_preserved() {
+        #[derive(Debug, PartialEq)]
+        struct ApplicationError(i32);
+
+        let mut resource = 7;
+        let refused = CustodyRefused::new(ApplicationError(0), &mut resource);
+        *refused.into_inner() = 9;
+        assert_eq!(resource, 9);
+        let result = Err::<(), _>(CustodyRefused::new(ApplicationError(0), 7));
+        assert_eq!(result.abandon_err(), Err(ApplicationError(0)));
+    }
 
     #[test]
     fn custody_refused_accessors_redaction_and_display() {

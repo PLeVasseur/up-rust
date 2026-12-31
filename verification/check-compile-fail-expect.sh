@@ -73,27 +73,49 @@ let _ = up_rust::ByteChunk::from_owner(Rebindable);')
 
 declare -A seen_expectations=()
 bare=0 checked=0 file_idx=0
+find "$repo" -type d \( -name target -o -name .git -o -name proofs \) -prune -o \
+  -type f -name '*.rs' -print0 | sort -z >"$tmp_dir/sources"
 while IFS= read -r -d '' file; do
   file_idx=$((file_idx + 1))
   awk -v f="$file" -v out="$tmp_dir" -v fi="$file_idx" '
-    /^[[:space:]]*\/\/[\/!][[:space:]]*```/ && !in_cf {
-      info = $0; sub(/^.*```/, "", info)
+    {
+      line = $0
+      if (!block && sub(/^[[:space:]]*\/\*[*!] ?/, "", line)) block = 1
+      if (block) {
+        if (sub(/\*\/.*/, "", line)) block = 0
+        sub(/^[[:space:]]*\* ?/, "", line)
+      } else if (!sub(/^[[:space:]]*\/\/[\/!] ?/, "", line)) next
+      info = line
+      sub(/^[[:space:]]*/, "", info)
+    }
+    !in_cf {
+      if (!match(info, /^(```+|~~~+)/)) next
+      fence = substr(info, 1, RLENGTH)
+      info = substr(info, RLENGTH + 1)
       if (info !~ /(^|[,[:space:]])compile_fail([,[:space:]]|$)/) next
       if (info ~ /(^|[,[:space:]])E[0-9][0-9][0-9][0-9]([,[:space:]]|$)/) next
-      in_cf=1; exp_s=""; body=""; start=NR; next
+      in_cf = 1
+      exp_s = ""
+      body = ""
+      start = NR
+      next
     }
-    in_cf && /^[[:space:]]*\/\/[\/!][[:space:]]*```[[:space:]]*$/ {
+    info ~ ("^" fence "+[[:space:]]*$") {
       fn = sprintf("%s/case_%d_%d.rs", out, fi, ++n)
-      printf "%s", body > fn; close(fn)
+      printf "%s", body > fn
+      close(fn)
       if (exp_s == "") { printf "BARE\t%s:%d\t-\t%s\n", f, start, fn }
       else { printf "CHECK\t%s:%d\t%s\t%s\n", f, start, exp_s, fn }
-      in_cf=0; next
+      in_cf = 0
+      next
     }
-    in_cf {
-      line = $0; sub(/^[[:space:]]*\/\/[\/!] ?/, "", line)
-      if (line ~ /^\/\/[[:space:]]*compile_fail_expect:[[:space:]]*/) {
-        sub(/^\/\/[[:space:]]*compile_fail_expect:[[:space:]]*/, "", line); exp_s = line
-      } else { sub(/^# /, "", line); body = body line "\n" }
+    {
+      if (sub(/^\/\/[[:space:]]*compile_fail_expect:[[:space:]]*/, "", line)) {
+        exp_s = line
+      } else {
+        sub(/^# /, "", line)
+        body = body line "\n"
+      }
     }
     END {
       if (in_cf) {
@@ -102,7 +124,7 @@ while IFS= read -r -d '' file; do
       }
     }
   ' "$file"
-done < <(find "$repo/safety-core/crates" "$repo/safety-bindings/crates" "$repo/qm/crates" -name '*.rs' -print0 | sort -z) >"$tmp_dir/cases.tsv"
+done <"$tmp_dir/sources" >"$tmp_dir/cases.tsv"
 
 while IFS=$'\t' read -r kind loc expect snippet; do
   code=""
@@ -145,11 +167,13 @@ while IFS=$'\t' read -r kind loc expect snippet; do
     exit 1
   fi
   printf 'PASS_COMPILE_FAIL_ORACLE %s expect="%s"\n' "$loc" "$expect"
-  checked=$((checked + 1))
+  if [[ "$kind" == BARE ]]; then
+    checked=$((checked + 1))
+  fi
 done <"$tmp_dir/cases.tsv"
 
-if ((bare == 0 && checked == 0)); then
-  printf 'INFO no unnumbered compile_fail blocks found\n'
+if ((bare != 0 || checked != 8)); then
+  printf 'SUMMARY_FAIL bare=%d checked=%d\n' "$bare" "$checked" >&2
+  exit 1
 fi
-((bare == 0)) || { printf 'SUMMARY_FAIL bare=%d checked=%d\n' "$bare" "$checked" >&2 && exit 1; }
 printf 'COMPILE_FAIL_ORACLE_PASS bare=%d checked=%d\n' "$bare" "$checked"

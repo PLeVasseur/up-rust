@@ -424,7 +424,7 @@ impl<T> PinnedForeignOwner<T> {
     pub fn try_install(self: Pin<&Self>, value: T) -> Result<(), CustodyRefused<RefusalCode, T>> {
         #[cfg(not(target_has_atomic = "32"))]
         {
-            Err(CustodyRefused::new(REFUSAL_UNIMPLEMENTED, value))
+            Err(CustodyRefused::from_refusal(REFUSAL_UNIMPLEMENTED, value))
         }
         #[cfg(target_has_atomic = "32")]
         {
@@ -438,7 +438,7 @@ impl<T> PinnedForeignOwner<T> {
                     } else {
                         c
                     };
-                    return Err(CustodyRefused::new(e, value));
+                    return Err(CustodyRefused::from_refusal(e, value));
                 }
             };
             if this
@@ -446,7 +446,10 @@ impl<T> PinnedForeignOwner<T> {
                 .compare_exchange(0, FLAG_INSTALLING, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
             {
-                return Err(CustodyRefused::new(REFUSAL_FAILED_PRECONDITION, value));
+                return Err(CustodyRefused::from_refusal(
+                    REFUSAL_FAILED_PRECONDITION,
+                    value,
+                ));
             }
             this.storage.with_mut(|raw| {
                 let ptr = raw.cast::<T>();
@@ -474,7 +477,7 @@ impl<T> PinnedForeignOwner<T> {
     ) -> Result<(), CustodyRefused<RefusalCode, T>> {
         #[cfg(not(target_has_atomic = "32"))]
         {
-            Err(CustodyRefused::new(REFUSAL_UNIMPLEMENTED, value))
+            Err(CustodyRefused::from_refusal(REFUSAL_UNIMPLEMENTED, value))
         }
         #[cfg(target_has_atomic = "32")]
         {
@@ -482,7 +485,10 @@ impl<T> PinnedForeignOwner<T> {
             if !this.fence.is_quiescent()
                 || (this.flags.load(Ordering::Acquire) & FLAG_DESTROYED) == 0
             {
-                return Err(CustodyRefused::new(REFUSAL_FAILED_PRECONDITION, value));
+                return Err(CustodyRefused::from_refusal(
+                    REFUSAL_FAILED_PRECONDITION,
+                    value,
+                ));
             }
             // SAFETY: Exclusive `Pin<&mut Self>` guarantees zero active borrows or concurrent
             // accesses; `this` and `this.storage` are never moved out of their pinned location,

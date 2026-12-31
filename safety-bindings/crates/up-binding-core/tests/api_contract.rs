@@ -238,6 +238,16 @@ fn debug_shows_no_payload_or_retained_secret() -> Result<(), UStatusCode> {
 }
 
 #[test]
+fn aligned_layout_rejects_oversized_capacity() -> Result<(), UStatusCode> {
+    let setup = trusted_setup(8, 32)?;
+    assert_eq!(
+        FrameLayout::for_aligned_slot(&setup, 0, None, usize::MAX),
+        Err(RefusalCode::INVALID_ARGUMENT)
+    );
+    Ok(())
+}
+
+#[test]
 fn frame_layout_round_up_extents_and_ceiling_checks() -> Result<(), UStatusCode> {
     let setup = trusted_setup(8, 32)?;
     let layout = FrameLayout::for_aligned_slot(&setup, 9, Some(16), 32).expect("fits");
@@ -253,12 +263,12 @@ fn frame_layout_round_up_extents_and_ceiling_checks() -> Result<(), UStatusCode>
         invalid
     );
     assert_eq!(
-        FrameLayout::for_aligned_slot(&setup, usize::MAX, None, usize::MAX),
+        FrameLayout::for_aligned_slot(&setup, usize::MAX, None, isize::MAX as usize),
         invalid
     );
     let aligned = usize::MAX.wrapping_sub(7);
     assert_eq!(
-        FrameLayout::for_aligned_slot(&setup, aligned, Some(8), usize::MAX),
+        FrameLayout::for_aligned_slot(&setup, aligned, Some(8), isize::MAX as usize),
         invalid
     );
     assert_eq!(FrameLayout::open(&setup, 0, 32, 0, 8, Some(8)), invalid);

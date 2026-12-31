@@ -4,10 +4,11 @@
 
 # `up-rust-diag-binding-loom`
 
-- **Question Answered:** Under exhaustive Loom 0.7.3 DPOR scheduling across 14 concurrency models
-  (`counter` × 3, `ring` × 3, `snapshot` × 2, `teardown` × 6), can any schedule tear snapshots,
-  corrupt FIFO wrap order, lose last-leave wake debt, or double-destroy `PinnedForeignOwner<T>`?
-- **Run Command:** `cargo +1.100.1 test --manifest-path verification/diagnostics/binding-loom/Cargo.toml --offline --locked -- --nocapture`
+- Loom 0.7.3 exhaustively explores 28 concurrency models using DPOR. They cover counter
+  updates (`counter` × 5), FIFO wraparound (`ring` × 3), slot reuse (`slot_pool` × 2),
+  snapshot consistency (`snapshot` × 5), revocation and destruction (`teardown` × 10),
+  and one-time initialization (`static_once` × 3).
+- Run `cargo +1.100.1 test --manifest-path verification/diagnostics/binding-loom/Cargo.toml --offline --locked --release -- --nocapture`.
 - **Assumptions:** Bounded 2–3 thread histories under Loom 0.7.3's C11 atomic approximation.
 - **Blind Spots:** Hardware store-buffer/DMA cache-coherency errata, >3-thread contention storms,
   and physical ECU silicon qualification.

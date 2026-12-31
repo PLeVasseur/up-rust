@@ -666,6 +666,45 @@ mod tests {
 
 #[cfg(kani)]
 #[kani::proof]
+fn kani_frame_layout_for_aligned_slot() {
+    use up_core::frame::AdmissionPath;
+    use up_core::RouteDirection;
+
+    let shift: u32 = kani::any();
+    kani::assume(shift <= 12);
+    let align = 1u32 << shift;
+    let setup = kani_ok!(RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        align,
+        128,
+    ));
+    let meta: usize = kani::any();
+    let payload: Option<usize> = kani::any();
+    let slot: usize = kani::any();
+    let bytes = payload.unwrap_or(0);
+    let mask = u128::from(align) - 1;
+    let offset = (meta as u128 + mask) & !mask;
+    let fits =
+        slot <= isize::MAX as usize && bytes <= 128 && offset + bytes as u128 <= slot as u128;
+    match FrameLayout::for_aligned_slot(&setup, meta, payload, slot) {
+        Ok(layout) => {
+            assert!(fits);
+            assert_eq!(layout.prefix_len(), 0);
+            assert_eq!(layout.metadata_len(), meta);
+            assert_eq!(layout.payload_offset() as u128, offset);
+            assert_eq!(layout.payload_len(), payload);
+            assert_eq!(layout.slot_len(), slot);
+        }
+        Err(code) => {
+            assert_eq!(code, INVALID);
+            assert!(!fits);
+        }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
 fn kani_frame_layout_round_up() {
     use up_core::frame::AdmissionPath;
     use up_core::RouteDirection;

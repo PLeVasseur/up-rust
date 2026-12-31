@@ -13,10 +13,11 @@ use crate::platform::align::CacheAligned;
 use crate::platform::align::{Align64, Alignment};
 #[cfg(target_has_atomic = "32")]
 use crate::platform::atomic::{Consumer, Producer, SpscRing};
+use crate::platform::REFUSAL_RESOURCE_EXHAUSTED;
 #[cfg(not(target_has_atomic = "32"))]
 use crate::platform::REFUSAL_UNIMPLEMENTED;
 #[cfg(target_has_atomic = "32")]
-use crate::platform::{REFUSAL_INTERNAL, REFUSAL_INVALID_ARGUMENT, REFUSAL_RESOURCE_EXHAUSTED};
+use crate::platform::{REFUSAL_INTERNAL, REFUSAL_INVALID_ARGUMENT};
 use crate::rx_impl::RxBacking;
 #[cfg(target_has_atomic = "32")]
 use crate::sync::{AtomicU32, Ordering, SyncCell};
@@ -163,8 +164,12 @@ pub struct SlotRx<'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment = 
 /// Dropping without committing volatile-zeroes the slot and stashes it for the next `try_claim`.
 #[must_use = "commit or explicitly abort the claimed slot"]
 pub struct SlotWrite<'tx, 'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment = Align64> {
+    #[cfg(target_has_atomic = "32")]
     tx: &'tx mut SlotTx<'a, SLOTS, SLOT_LEN, A>,
+    #[cfg(not(target_has_atomic = "32"))]
+    _tx: PhantomData<&'tx mut SlotTx<'a, SLOTS, SLOT_LEN, A>>,
     slot_idx: u32,
+    #[cfg(target_has_atomic = "32")]
     settled: bool,
 }
 
@@ -175,7 +180,10 @@ pub struct SlotWrite<'tx, 'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alig
 /// word-wide volatile stores on the consumer thread and returns the slot index to `free_ring`.
 #[must_use = "inspect and release the received slot"]
 pub struct SlotRead<'rx, 'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment = Align64> {
+    #[cfg(target_has_atomic = "32")]
     rx: &'rx mut SlotRx<'a, SLOTS, SLOT_LEN, A>,
+    #[cfg(not(target_has_atomic = "32"))]
+    _rx: PhantomData<&'rx mut SlotRx<'a, SLOTS, SLOT_LEN, A>>,
     slot_idx: u32,
     len: usize,
     released: bool,
@@ -527,7 +535,7 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment>
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument` if `written > SLOT_LEN`, wiping and stashing the slot on
     /// drop; `Internal` on ring anomaly; `Unimplemented` without `target_has_atomic = "32"`).
-    pub fn commit_notify(mut self, written: usize) -> Result<bool, RefusalCode> {
+    pub fn commit_notify(self, written: usize) -> Result<bool, RefusalCode> {
         #[cfg(not(target_has_atomic = "32"))]
         {
             let _ = written;
@@ -538,13 +546,14 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment>
             if written > SLOT_LEN {
                 return Err(REFUSAL_INVALID_ARGUMENT);
             }
-            let Some(len_slot) = self.tx.core.lens.get(self.slot_idx as usize) else {
+            let mut claim = self;
+            let Some(len_slot) = claim.tx.core.lens.get(claim.slot_idx as usize) else {
                 return Err(REFUSAL_INTERNAL);
             };
             len_slot.store(written as u32, Ordering::Relaxed);
-            match self.tx.ready_tx.try_push_notify(self.slot_idx) {
+            match claim.tx.ready_tx.try_push_notify(claim.slot_idx) {
                 Ok(was_empty) => {
-                    self.settled = true;
+                    claim.settled = true;
                     Ok(was_empty)
                 }
                 Err(refused) => {
@@ -762,8 +771,9 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> Deref
 #[allow(unsafe_code)]
 // SAFETY: `SlotRead` owns `slots[slot_idx]` exclusively inside the pinned `&'a PoolCore`
 // (`UnsafeCell`) until drop/release, so moving `SlotRead` preserves the stable `A::BYTES`-aligned
-// address and read provenance. No writers touch `slot_idx` while `SlotRead` is alive, and `Drop`
-// runs only after all borrows end, wiping the local writable pool slot before pushing its index.
+// address and read provenance. All writers are excluded throughout every borrow, including
+// views cached by `RxPin`. Only after the last view ends does `release_inner(&mut self)`
+// volatile-zero this exclusively owned writable local slot, before returning it to the producer.
 unsafe impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> RxBacking
     for SlotRead<'_, '_, SLOTS, SLOT_LEN, A>
 {
@@ -847,6 +857,23 @@ mod checks {
     use super::*;
     #[cfg(test)]
     use crate::platform::align::Align32;
+
+    #[test]
+    fn pinned_slot_excludes_producer_until_full_wipe() -> Result<(), RefusalCode> {
+        let mut pool = SpscSlotPool::<1, 32>::new();
+        let (mut tx, mut rx) = pool.split();
+        let mut write = tx.try_claim()?;
+        write.as_mut_slice().fill(0xA5);
+        write.commit(3)?;
+        let read = rx.try_receive().ok_or(REFUSAL_INTERNAL)?;
+        let pin = crate::RxPin::try_new(read).map_err(crate::CustodyRefused::abandon)?;
+        assert_eq!(tx.try_claim().err(), Some(REFUSAL_RESOURCE_EXHAUSTED));
+        assert_eq!(pin.payload(), Some([0xA5; 3].as_slice()));
+        drop(pin);
+        let mut recycled = tx.try_claim()?;
+        assert_eq!(recycled.as_mut_slice(), &[0; 32]);
+        Ok(())
+    }
 
     #[cfg(test)]
     fn exercise_pool_lifecycle<const SLOT_LEN: usize, A: Alignment>(

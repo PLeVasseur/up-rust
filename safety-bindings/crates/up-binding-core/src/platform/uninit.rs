@@ -697,7 +697,19 @@ mod checks {
     #[kani::proof]
     #[kani::unwind(6)]
     fn kani_slot_writer_bounds_backfill_and_wipe() {
-        let mut raw = [MaybeUninit::uninit(); 4];
+        check_backfill_and_wipe::<4>();
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn kani_slot_writer_eight_byte_backfill_and_wipe() {
+        check_backfill_and_wipe::<8>();
+    }
+
+    #[cfg(kani)]
+    fn check_backfill_and_wipe<const N: usize>() {
+        let mut raw = [MaybeUninit::uninit(); N];
         for cell in &mut raw {
             cell.write(0xee);
         }
@@ -705,9 +717,9 @@ mod checks {
         let accept: bool = kani::any();
         let res = SlotWriter::initialize_slice(&mut raw, |w| {
             assert!(w.put_u8(9).is_ok());
-            assert_eq!(w.put_zeros(n).is_ok(), n <= 3);
-            assert!(w.filled_len() <= 4);
-            if n <= 3 {
+            assert_eq!(w.put_zeros(n).is_ok(), n < N);
+            assert!(w.filled_len() <= N);
+            if n < N {
                 assert!(w
                     .backfill_prefix(1, |hdr, _| {
                         hdr[0] = 7;
@@ -724,7 +736,7 @@ mod checks {
             }
         });
         let ok = res.is_ok();
-        assert_eq!(ok, accept && n <= 3);
+        assert_eq!(ok, accept && n < N);
         let bytes = inspect(&raw);
         for (i, b) in bytes.iter().enumerate() {
             let expected = if ok {
@@ -733,7 +745,7 @@ mod checks {
                 } else {
                     0
                 }
-            } else if i == 0 || (n <= 3 && i <= n) {
+            } else if i == 0 || (n < N && i <= n) {
                 0
             } else {
                 0xee
@@ -746,13 +758,25 @@ mod checks {
     #[kani::proof]
     #[kani::unwind(6)]
     fn kani_slot_writer_full_init() {
-        let mut raw = [MaybeUninit::uninit(); 4];
+        check_full_init::<4>();
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn kani_slot_writer_eight_byte_full_init() {
+        check_full_init::<8>();
+    }
+
+    #[cfg(kani)]
+    fn check_full_init<const N: usize>() {
+        let mut raw = [MaybeUninit::uninit(); N];
         let n: usize = kani::any();
-        kani::assume(n <= 4);
+        kani::assume(n <= N);
         let res = SlotWriter::initialize_slice(&mut raw, |w| w.put_zeros(n));
         assert_eq!(res, Ok(n));
         for cell in &raw {
-            // SAFETY: `SlotWriter::initialize_slice` initialized `0..n` and zero-filled `n..4`.
+            // SAFETY: `SlotWriter::initialize_slice` initialized `0..n` and zero-filled `n..N`.
             let byte = unsafe { cell.assume_init() };
             assert_eq!(byte, 0);
         }

@@ -29,14 +29,14 @@ macro_rules! maybe_const {
 }
 
 /// Initialize a fixed-size array of atomic/sync cells as `const` normally or via `from_fn` under Loom.
-#[cfg(not(loom))]
+#[cfg(all(target_has_atomic = "32", not(loom)))]
 macro_rules! sync_array {
     ($init:expr; $n:expr) => {
         [const { $init }; $n]
     };
 }
 
-#[cfg(loom)]
+#[cfg(all(target_has_atomic = "32", loom))]
 macro_rules! sync_array {
     ($init:expr; $n:expr) => {
         core::array::from_fn(|_| $init)
@@ -106,7 +106,7 @@ impl<T> SyncCell<T> {
         Self(loom::cell::UnsafeCell::new(value))
     }
 
-    #[cfg(not(loom))]
+    #[cfg(all(target_has_atomic = "32", not(loom)))]
     #[inline(always)]
     pub(crate) fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R {
         f(self.0.get().cast_const())
@@ -130,7 +130,7 @@ impl<T> SyncCell<T> {
         self.0.with_mut(f)
     }
 
-    #[cfg(not(loom))]
+    #[cfg(all(target_has_atomic = "32", not(loom)))]
     #[inline(always)]
     pub(crate) fn get_mut(&mut self) -> &mut T {
         self.0.get_mut()

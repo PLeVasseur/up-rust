@@ -101,16 +101,20 @@ impl<H> fmt::Debug for PublishError<H> {
 ///
 /// # Safety
 /// Implementers MUST uphold:
-/// 1. [`Self::as_uninit_mut`] returns exclusive, uniquely owned writable bytes for the full
-///    physical transmit slot at a stable non-null address for the duration of `&mut self`.
+/// 1. Every call to [`Self::as_uninit_mut`] and [`Self::publish`] addresses the same logical
+///    slot with a stable non-null base and fixed length. Until exposure or consumption, the
+///    backing has exclusive writable custody of the full slot. All reborrows and moves,
+///    including the backing returned by [`PublishError::NotExposed`], preserve every prior
+///    write and its initialization unless explicitly overwritten through the exclusive view.
 /// 2. [`Self::publish`] consumes `self` at most once after [`TxEnvelope::commit`] initializes
 ///    every byte in `[0..layout.slot_len())`:
 ///    - Return `Err(PublishError::NotExposed { code, backing })` ONLY when no peer can observe
 ///      the slot and `backing` remains exclusively writable for volatile scrubbing on drop.
 ///    - Return `Err(PublishError::ExposedOrConsumed { code, exposure })` whenever middleware
 ///      may have exposed or consumed the handle.
-/// 3. Dropping an unpublished `Self` aborts or releases the physical transmit handle after
-///    [`TxEnvelope::drop`] has volatile-scrubbed all dirty bytes.
+/// 3. Dropping an unpublished handle releases the slot only after cleanup. While the
+///    envelope owns it, [`TxEnvelope::drop`] scrubs dirty bytes. On transfer into
+///    [`Self::publish`], the implementation assumes the unwind obligations below.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not implement `TxBacking`",
     note = "implement `unsafe trait TxBacking` on the exclusive transmit loan handle, or use `local::SlotCustody` for writable local RAM"
@@ -126,8 +130,14 @@ pub unsafe trait TxBacking: Sized {
     /// Finalize any out-of-band header from `layout` and hand the initialized slot to middleware.
     ///
     /// # Safety
-    /// Caller ([`TxEnvelope::commit`]) MUST have initialized every byte of `[0..layout.slot_len())`
-    /// before invoking `publish`.
+    /// The caller must supply the layout for this same slot and initialize every byte
+    /// of `0..layout.slot_len()` before invoking `publish`.
+    ///
+    /// From entry, the implementation MUST either settle ownership without unwinding or
+    /// use an RAII guard to volatile-zero the entire unexposed slot on unwind before
+    /// releasing storage. Returning [`PublishError::NotExposed`] transfers cleanup back to
+    /// the envelope. Disarm cleanup at exposure or consumption. The publisher and its
+    /// destructors MUST NEVER access exposed or consumed storage, even during unwind.
     ///
     /// # Errors
     /// [`PublishError::NotExposed`] if publication failed before peer exposure (returning `self`
@@ -165,9 +175,11 @@ const fn settled_commit(code: RefusalCode, exposure: Exposure) -> SettledCommitE
 /// payload fill, and publication.
 ///
 /// Guarantees:
-/// * **Unconditional pre-exposure scrub:** Any `?` exit, sizing mismatch, closure error,
-///   panic unwind, or [`PublishError::NotExposed`] runs [`volatile_zero_uninit`] across all
-///   dirty bytes before dropping `H` (aborting the physical loan).
+/// * **Pre-exposure scrub:** While this guard owns `H`, early return, error, or unwind
+///   runs [`volatile_zero_uninit`] on dirty bytes before dropping `H`. This includes a
+///   backing returned by [`PublishError::NotExposed`]. Once `H` moves into [`TxBacking::publish`],
+///   the provider must settle ownership without unwinding or use an RAII guard to
+///   volatile-zero the unexposed slot before releasing it on unwind.
 /// * **Zero post-exposure wipe:** Neither `Ok(())` nor [`PublishError::ExposedOrConsumed`]
 ///   ever touches or wipes shared memory.
 /// * **Zero uninitialized publication:** [`Self::commit`] enforces prefix initialization,
@@ -212,7 +224,7 @@ impl<H: TxBacking> TxEnvelope<H> {
             payload_len,
         ) {
             Ok(layout) => layout,
-            Err(code) => return Err(CustodyRefused::new(code, backing)),
+            Err(code) => return Err(CustodyRefused::from_refusal(code, backing)),
         };
         let (phase, dirty_end) = if prefix_len == 0 && metadata_len == 0 {
             let pad_end = layout.payload_offset();
@@ -488,9 +500,8 @@ impl<H: TxBacking> TxEnvelope<H> {
                 return Err(pre_err(REFUSAL_INTERNAL));
             };
             let prefix_len = prefix_raw.len();
-            // SAFETY: `self.phase != TxPhase::Opened` proves every byte in `0..prefix_len` was
-            // initialized by `write_prefix` (or `prefix_len == 0`), and `prefix_raw` is uniquely
-            // borrowed from `active`.
+            // SAFETY: The phase proves prefix initialization. TxBacking preserves those
+            // writes and the same exclusive slot across every move and reborrow.
             let prefix_init = unsafe {
                 core::slice::from_raw_parts_mut(prefix_raw.as_mut_ptr().cast::<u8>(), prefix_len)
             };
@@ -500,8 +511,9 @@ impl<H: TxBacking> TxEnvelope<H> {
         let Some(backing) = self.backing.take() else {
             return Err(settled_commit(REFUSAL_INTERNAL, Exposure::NotExposed));
         };
-        // SAFETY: Prefix, metadata, alignment gap, `payload[..written_bytes]`, and the entire
-        // remaining tail `[payload_offset + written_bytes .. slot_len)` are 100% initialized.
+        // SAFETY: TxBacking preserves the same exclusive base, length and initialization
+        // across this move. Prefix, metadata, gap, written payload and zeroed tail cover
+        // the slot. The provider now owns cleanup until it returns an unexposed backing.
         match unsafe { backing.publish(&final_layout, ctx) } {
             Ok(()) => Ok(()),
             Err(PublishError::NotExposed { code, backing }) => {
@@ -573,7 +585,8 @@ mod publication {
     struct KaniTx<'a, const N: usize>(&'a mut [MaybeUninit<u8>; N]);
 
     // SAFETY: The slot is exclusively borrowed and stable until refusal or publication.
-    // The publication context is disjoint and receives only initialized bytes.
+    // The matching layout and fixed-size image make publication non-panicking. Only
+    // initialized bytes are copied into the disjoint publication context.
     unsafe impl<const N: usize> TxBacking for KaniTx<'_, N> {
         type CommitCtx<'a> = (u8, &'a mut bool, &'a mut [u8; N]);
 
@@ -812,6 +825,8 @@ mod tests {
     enum FaultMode {
         None,
         NotExposed,
+        UnwindBeforeExposure,
+        UnwindAfterExposure,
         ExposedUncertain,
     }
 
@@ -852,17 +867,22 @@ mod tests {
     struct MockTx {
         cell: Option<Arc<MockCell>>,
         fault: FaultMode,
+        publishing: bool,
     }
 
     impl Drop for MockTx {
         fn drop(&mut self) {
+            if self.publishing && self.cell.is_some() {
+                volatile_zero_uninit(self.as_uninit_mut());
+            }
             if let Some(cell) = self.cell.take() {
                 cell.aborted.store(true, Ordering::SeqCst);
             }
         }
     }
 
-    // SAFETY: `MockTx` uniquely owns `cell` until `publish`; `CommitCtx` exercises 2-arg provider fence.
+    // SAFETY: The exclusive slot stays in the same allocation. Drop scrubs on provider
+    // unwind until custody returns to the envelope or taking the cell settles publication.
     unsafe impl TxBacking for MockTx {
         type CommitCtx<'a> = &'a RevokeFence;
 
@@ -878,17 +898,25 @@ mod tests {
             _layout: &FrameLayout,
             fence: Self::CommitCtx<'_>,
         ) -> Result<(), PublishError<Self>> {
+            self.publishing = true;
             let Ok(_active) = fence.try_enter() else {
+                self.publishing = false;
                 return Err(PublishError::NotExposed {
                     code: REFUSAL_FAILED_PRECONDITION,
                     backing: self,
                 });
             };
             match self.fault {
-                FaultMode::NotExposed => Err(PublishError::NotExposed {
-                    code: REFUSAL_INVALID_ARGUMENT,
-                    backing: self,
-                }),
+                FaultMode::NotExposed => {
+                    self.publishing = false;
+                    Err(PublishError::NotExposed {
+                        code: REFUSAL_INVALID_ARGUMENT,
+                        backing: self,
+                    })
+                }
+                FaultMode::UnwindBeforeExposure => {
+                    std::panic::resume_unwind(std::boxed::Box::new("before exposure"))
+                }
                 FaultMode::ExposedUncertain => {
                     let _consumed = self.cell.take();
                     Err(PublishError::ExposedOrConsumed {
@@ -896,9 +924,12 @@ mod tests {
                         exposure: Exposure::Uncertain,
                     })
                 }
-                FaultMode::None => {
+                FaultMode::None | FaultMode::UnwindAfterExposure => {
                     let cell = self.cell.take().expect("live cell");
                     cell.published.store(true, Ordering::SeqCst);
+                    if self.fault == FaultMode::UnwindAfterExposure {
+                        std::panic::resume_unwind(std::boxed::Box::new("after exposure"));
+                    }
                     Ok(())
                 }
             }
@@ -920,6 +951,73 @@ mod tests {
         MockTx {
             cell: Some(Arc::clone(cell)),
             fault,
+            publishing: false,
+        }
+    }
+
+    #[test]
+    fn moving_envelope_preserves_slot_and_initialized_bytes() {
+        fn prefix(mut env: TxEnvelope<MockTx>) -> TxEnvelope<MockTx> {
+            env.write_prefix(|p, m| {
+                p.put_slice(b"head")?;
+                m.put_slice(b"meta")
+            })
+            .expect("prefix");
+            env
+        }
+        fn payload(mut env: TxEnvelope<MockTx>) -> TxEnvelope<MockTx> {
+            env.fill_payload_writer(|w| w.put_slice(b"data"))
+                .expect("payload");
+            env
+        }
+        let cell = MockCell::new(0xEE);
+        let route = route_setup(64, PayloadSizing::Fixed);
+        let opened =
+            TxEnvelope::open(mock_tx(&cell, FaultMode::None), &route, 4, 4, Some(4)).expect("open");
+        let offset = opened.layout().payload_offset();
+        let ready = payload(prefix(opened));
+        ready
+            .commit_payload(|p, _| assert_eq!(p, b"head"), &RevokeFence::new())
+            .expect("commit");
+        let image = cell.inspect();
+        assert_eq!(&image[..8], b"headmeta");
+        assert_eq!(&image[offset..][..4], b"data");
+    }
+
+    #[test]
+    fn publisher_unwind_scrubs_only_before_exposure() {
+        let route = route_setup(64, PayloadSizing::Fixed);
+        for fault in [
+            FaultMode::UnwindBeforeExposure,
+            FaultMode::UnwindAfterExposure,
+        ] {
+            let cell = MockCell::new(0xEE);
+            let mut env =
+                TxEnvelope::open(mock_tx(&cell, fault), &route, 0, 4, Some(4)).expect("open");
+            let offset = env.layout().payload_offset();
+            env.write_metadata(b"meta").expect("metadata");
+            env.fill_payload_writer(|w| w.put_slice(b"data"))
+                .expect("payload");
+            let unwind = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                env.commit_payload(|_, _| {}, &RevokeFence::new())
+            }));
+            let panic = unwind.expect_err("publisher must unwind");
+            let exposed = fault == FaultMode::UnwindAfterExposure;
+            let stage = if exposed {
+                "after exposure"
+            } else {
+                "before exposure"
+            };
+            assert_eq!(panic.downcast_ref::<&str>(), Some(&stage));
+            assert_eq!(cell.published.load(Ordering::SeqCst), exposed);
+            assert_eq!(cell.aborted.load(Ordering::SeqCst), !exposed);
+            let image = cell.inspect();
+            if exposed {
+                assert_eq!(&image[..4], b"meta");
+                assert_eq!(&image[offset..][..4], b"data");
+            } else {
+                assert_eq!(image, [0; SLOT_LEN]);
+            }
         }
     }
 
@@ -1124,7 +1222,7 @@ mod tests {
         assert_eq!(&snap6[pay_off..pay_off + 16], b"DO_NOT_WIPE_ME!!");
 
         struct UnitTx<'a>(&'a mut [MaybeUninit<u8>], &'a mut bool);
-        // SAFETY: Exclusive local slice for unit test.
+        // SAFETY: Moves preserve the exclusive slice. Publication only sets a disjoint flag.
         unsafe impl TxBacking for UnitTx<'_> {
             type CommitCtx<'a> = ();
             fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>] {

@@ -398,16 +398,16 @@ impl<O> MappedArena<O> {
         mapping_len: usize,
     ) -> Result<Self, CustodyRefused<RefusalCode, O>> {
         if !descriptor.is_geometry_valid() || mapping_len > isize::MAX as usize {
-            return Err(CustodyRefused::new(INVALID, owner));
+            return Err(CustodyRefused::from_refusal(INVALID, owner));
         }
         if base.as_ptr().addr().checked_add(mapping_len).is_none() {
-            return Err(CustodyRefused::new(INVALID, owner));
+            return Err(CustodyRefused::from_refusal(INVALID, owner));
         }
         let Some(total) = descriptor.stride.checked_mul(descriptor.slots as usize) else {
-            return Err(CustodyRefused::new(INVALID, owner));
+            return Err(CustodyRefused::from_refusal(INVALID, owner));
         };
         if total > mapping_len || !aligned(base.as_ptr(), descriptor.align) {
-            return Err(CustodyRefused::new(INVALID, owner));
+            return Err(CustodyRefused::from_refusal(INVALID, owner));
         }
         Ok(Self {
             descriptor,
@@ -430,7 +430,10 @@ impl<O> MappedArena<O> {
         O: MappedMemory,
     {
         if backing.access() != MappingAccess::ReadOnly || !backing.is_truncation_immune() {
-            return Err(CustodyRefused::new(REFUSAL_FAILED_PRECONDITION, backing));
+            return Err(CustodyRefused::from_refusal(
+                REFUSAL_FAILED_PRECONDITION,
+                backing,
+            ));
         }
         let descriptor = *backing.descriptor();
         let base = backing.base_ptr();
@@ -676,7 +679,7 @@ impl<T> StaticOnce<MaybeUninit<T>> {
     ) -> Result<&'static mut T, CustodyRefused<RefusalCode, T>> {
         match self.try_take() {
             Ok(slot) => Ok(slot.write(value)),
-            Err(code) => Err(CustodyRefused::new(code, value)),
+            Err(code) => Err(CustodyRefused::from_refusal(code, value)),
         }
     }
 
@@ -715,7 +718,7 @@ impl<T> StaticOnce<MaybeUninit<T>> {
                 let slot = unsafe { &mut *ptr };
                 use_val(slot.write(value))
             })),
-            Err(code) => Err(CustodyRefused::new(code, value)),
+            Err(code) => Err(CustodyRefused::from_refusal(code, value)),
         }
     }
 
@@ -1274,6 +1277,32 @@ mod checks {
                 assert_eq!(ptr.addr() % align_bytes, 0);
             }
         }
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    fn kani_mapped_arena_odd_byte_extent() {
+        static BYTES: [u8; 71] = [0x5A; 71];
+        let align = PowerOfTwoAlign::ONE;
+        let desc = kani_ok!(RegionDescriptor::try_local_aligned(1, BYTES.len(), align));
+        let base = NonNull::from(&BYTES).cast::<u8>();
+        // SAFETY: The entire mapping is one initialized, immutable static byte array.
+        let mapped = kani_ok!(unsafe { MappedArena::new_attested((), desc, base, BYTES.len()) });
+        let within: usize = kani::any();
+        let len: usize = kani::any();
+        kani::assume(within <= 80 || within == usize::MAX);
+        kani::assume(len <= 80 || len == usize::MAX);
+        let ptr = base.as_ptr().cast_const().wrapping_add(within);
+        // SAFETY: Every accepted span derives from the same immutable mapping.
+        let result = unsafe { mapped.verify_slice(ptr, len, 0, within, align) };
+        let fits = within <= BYTES.len() && len <= BYTES.len() - within;
+        assert_eq!(result.is_ok(), fits);
+        if let Ok(view) = result {
+            assert_eq!(view.len(), len);
+            assert_eq!(view.as_ptr(), ptr);
+        }
+        #[cfg(target_has_atomic = "8")]
+        assert_eq!(mapped.slot_atomic_ptr(0, within, len, align).is_ok(), fits);
     }
 
     #[cfg(kani)]

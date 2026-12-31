@@ -3,7 +3,9 @@
 
 //! Bounded operations with 32-bit atomic words. Without CAS the constructors or operations refuse.
 use crate::custody::CustodyRefused;
-use crate::platform::align::{Align4, Align64, Alignment, CacheAligned};
+#[cfg(target_has_atomic = "32")]
+use crate::platform::align::CacheAligned;
+use crate::platform::align::{Align4, Align64, Alignment};
 #[cfg(not(target_has_atomic = "32"))]
 use crate::platform::REFUSAL_UNIMPLEMENTED;
 #[cfg(target_has_atomic = "32")]
@@ -32,10 +34,12 @@ const COUNTER_SEQ_STEP: u32 = 4;
 /// (NEVER raw pointers!). Power-of-two `0 < N < 2^31`; wrapping `u32` `head`/`tail`
 /// with occupancy `tail.wrapping_sub(head) <= N` and index mask `N - 1`.
 ///
-/// `#[repr(C)]` with `AtomicU32`-only fields and [`CacheAligned`] padding guarantees:
+/// On targets with 32-bit atomics, the native `#[repr(C)]` layout uses a stride of
+/// `size_of::<CacheAligned<AtomicU32, A>>()`, equal to `max(A::BYTES, align_of::<AtomicU32>())`.
+/// For `Align1` this is four bytes. The layout guarantees
 /// * `offset_of!(Self, head) == 0`
-/// * `offset_of!(Self, tail) == A::BYTES` (separate cache line from `head` for `Align32`/`Align64`/`Align128`)
-/// * `offset_of!(Self, cells) == 2 * A::BYTES` (separate cache line from both `head` and `tail`)
+/// * `offset_of!(Self, tail) == stride`
+/// * `offset_of!(Self, cells) == 2 * stride`
 /// * Bit-for-bit identical layout across 32-bit (e.g. Cortex-R52) and 64-bit (e.g. Cortex-A55) cores
 /// * All-zero `const fn new()` residing cleanly in `.bss` (`0 B .data`).
 ///
@@ -166,7 +170,7 @@ impl<const N: usize, A: Alignment> SpscRing<N, A> {
         N
     }
 
-    /// Guaranteed alignment / cache-line padding stride in bytes conferred by `A`.
+    /// Requested marker alignment in bytes. The physical cursor stride is at least four bytes.
     #[must_use]
     pub const fn align_bytes() -> usize {
         A::BYTES
@@ -381,18 +385,21 @@ impl<const N: usize, A: Alignment> Producer<'_, N, A> {
         #[cfg(not(target_has_atomic = "32"))]
         {
             let _ = self.ring;
-            Err(CustodyRefused::new(REFUSAL_UNIMPLEMENTED, key))
+            Err(CustodyRefused::from_refusal(REFUSAL_UNIMPLEMENTED, key))
         }
         #[cfg(target_has_atomic = "32")]
         {
             let tail = self.ring.tail.load(Ordering::Relaxed);
             let head = self.ring.head.load(Ordering::Acquire);
             if tail.wrapping_sub(head) as usize >= N {
-                return Err(CustodyRefused::new(REFUSAL_RESOURCE_EXHAUSTED, key));
+                return Err(CustodyRefused::from_refusal(
+                    REFUSAL_RESOURCE_EXHAUSTED,
+                    key,
+                ));
             }
             let was_empty = tail == head;
             let Some(cell) = self.ring.cells.get(tail as usize & N.wrapping_sub(1)) else {
-                return Err(CustodyRefused::new(REFUSAL_INVALID_ARGUMENT, key));
+                return Err(CustodyRefused::from_refusal(REFUSAL_INVALID_ARGUMENT, key));
             };
             cell.store(key, Ordering::Relaxed);
             self.ring
@@ -501,8 +508,14 @@ impl<const N: usize, A: Alignment> Consumer<'_, N, A> {
 
 #[cfg(all(target_has_atomic = "32", not(loom)))]
 const _: () = {
-    use crate::platform::align::{Align128, Align16, Align32};
+    use crate::platform::align::{Align1, Align128, Align16, Align32};
     use core::mem::{align_of, offset_of, size_of};
+
+    assert!(offset_of!(SpscRing<2, Align1>, head) == 0);
+    assert!(offset_of!(SpscRing<2, Align1>, tail) == 4);
+    assert!(offset_of!(SpscRing<2, Align1>, cells) == 8);
+    assert!(align_of::<SpscRing<2, Align1>>() == 4);
+    assert!(size_of::<SpscRing<2, Align1>>() == 16);
 
     assert!(offset_of!(SpscRing<4, Align4>, head) == 0);
     assert!(offset_of!(SpscRing<4, Align4>, tail) == 4);
@@ -1399,7 +1412,7 @@ mod checks {
         assert_eq!(tx.try_push(second), Ok(()));
         assert_eq!(
             tx.try_push(0),
-            Err(CustodyRefused::new(REFUSAL_RESOURCE_EXHAUSTED, 0))
+            Err(CustodyRefused::from_refusal(REFUSAL_RESOURCE_EXHAUSTED, 0))
         );
         assert_eq!(rx.try_pop(), Some(first));
         assert_eq!(tx.try_push(0), Ok(()));
