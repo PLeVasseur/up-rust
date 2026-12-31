@@ -20,13 +20,13 @@ permissions:
 
 jobs:
   verify:
-    # Fork CI pin to PLeVasseur/up-verify-harness v2.0.2; switch uses:/harness-repo:
+    # Fork CI pin to PLeVasseur/up-verify-harness v2.0.3; switch uses:/harness-repo:
     # to eclipse-uprotocol/up-verify-harness when opening upstream PRs.
-    uses: PLeVasseur/up-verify-harness/.github/workflows/verify-reusable.yml@45709413e8ddb6e131b64d80794d24c775280d67 # v2.0.2
+    uses: PLeVasseur/up-verify-harness/.github/workflows/verify-reusable.yml@81c914ac1707234fd2ada3609d833b7740e245e1 # v2.0.3
     with:
       harness-repo: "PLeVasseur/up-verify-harness"
-      harness-ref: "45709413e8ddb6e131b64d80794d24c775280d67" # v2.0.2
-      release-tag: "v2.0.2"
+      harness-ref: "81c914ac1707234fd2ada3609d833b7740e245e1" # v2.0.3
+      release-tag: "v2.0.3"
       run-diagnostics: true
       run-miri: true
       run-kani: true
