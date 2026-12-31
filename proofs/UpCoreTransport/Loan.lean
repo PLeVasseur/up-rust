@@ -419,15 +419,64 @@ theorem write_into_slot_spec {W : Type} (a : loan.LoanWriter W) (w : W)
           commit_status_spec, notExposed, bind_ok, zslot]; rfl,
         _, slot', rfl, by simp [zslot]⟩
 
-/-- `publish_with` reserves once, bypasses `writer` on `None`, writes + tail-zeroes on `Some`,
-commits once on success (never calling `abort_loan` on a consuming commit refusal), and wipes +
-aborts once on any pre-commit fault. -/
+theorem loan_writer_default_format_spec {W : Type} (writer : W) :
+    loan.LoanWriter.required_wire_format.default writer = ok none := rfl
+
+theorem slice_writer_format_spec (src : Slice U8) :
+    loan.SliceWriter.Insts.Up_coreLoanLoanWriter.required_wire_format src = ok none := rfl
+
+def writerFormatConflict (required : Option frame.WireFormatId) (fmt : frame.WireFormatId) : Bool :=
+  required.any fun f => decide (f ≠ fmt)
+
+theorem writerFormatConflict_of_ne {f fmt : frame.WireFormatId} (hne : f ≠ fmt) :
+    writerFormatConflict (some f) fmt = true := decide_eq_true hne
+
+theorem writer_format_mismatch_spec {W : Type} (a : loan.LoanWriter W) (writer : W)
+    (fmt : frame.WireFormatId) {required : Option frame.WireFormatId}
+    (hf : a.required_wire_format writer = ok required) :
+    loan.writer_format_mismatch a writer fmt = ok (writerFormatConflict required fmt) := by
+  cases required <;> simp only [loan.writer_format_mismatch, hf, bind_ok, wire_format_ne_eq] <;> rfl
+
+theorem check_writer_format_absent {W : Type} (a : loan.LoanWriter W) (writer : W)
+    (fmt : frame.WireFormatId) :
+    loan.check_writer_format a writer none fmt = ok (.Ok ()) := rfl
+
+theorem check_writer_format_spec {W : Type} (a : loan.LoanWriter W) (writer : W)
+    (len : Option U32) (fmt : frame.WireFormatId) {required : Option frame.WireFormatId}
+    (hf : a.required_wire_format writer = ok required) :
+    loan.check_writer_format a writer len fmt =
+      ok (if len.isSome ∧ writerFormatConflict required fmt then
+        .Err (.Reserve (codeOf .InvalidArgument)) else .Ok ()) := by
+  cases len with
+  | none => rfl
+  | some _ =>
+    simp only [loan.check_writer_format, is_some_eq, Option.isSome_some, ↓reduceIte,
+      writer_format_mismatch_spec a writer fmt hf, bind_ok, true_and,
+      status.UStatusCode.impl.INVALID_ARGUMENT, from_code_eq]
+    split <;> rfl
+
+theorem publish_with_refuses_wrong_format {P W : Type} {N M : Usize}
+    (z : transport.UZeroCopyTransportCore P N M) (a : loan.LoanWriter W)
+    (port : P) (route : frame.RouteHandle) (m : frame.FrameMeta N M) (writer : W)
+    {n : U32} {fmt : frame.WireFormatId} (hp : m.payload_len = some n)
+    (hf : a.required_wire_format writer = ok (some fmt)) (hne : fmt ≠ m.format) :
+    loan.publish_with z a port route m writer =
+      ok (.Err (.Reserve (codeOf .InvalidArgument)), port, writer) := by
+  simp [loan.publish_with, frame_payload_len_spec, frame_wire_format_spec, hp,
+    check_writer_format_spec a writer _ _ hf, writerFormatConflict_of_ne hne]
+
+/-- After format preflight, `publish_with` reserves once, bypasses `writer` on `None`,
+writes and zeroes the tail on `Some`, commits once on success (never calling `abort_loan`
+on a consuming commit refusal), and wipes and aborts once on any pre-commit fault. -/
 theorem publish_with_spec {P W : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore P N M) (hz : ZcTotal z)
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
-    (port : P) (route : frame.RouteHandle) (m : frame.FrameMeta N M) (writer : W) :
+    (port : P) (route : frame.RouteHandle) (m : frame.FrameMeta N M) (writer : W)
+    {required : Option frame.WireFormatId} (hf : a.required_wire_format writer = ok required) :
     ∃ r port' writer', loan.publish_with z a port route m writer = ok (r, port', writer') ∧
-      ∃ rr port1, z.reserve_loan port route m = ok (rr, port1) ∧
+      if m.payload_len.isSome ∧ writerFormatConflict required m.format then
+        r = .Err (.Reserve (codeOf .InvalidArgument)) ∧ port' = port ∧ writer' = writer
+      else ∃ rr port1, z.reserve_loan port route m = ok (rr, port1) ∧
         match rr with
         | .Err e => r = .Err (.Reserve (refusalStatus e)) ∧ port' = port1 ∧ writer' = writer
         | .Ok tx =>
@@ -449,6 +498,12 @@ theorem publish_with_spec {P W : Type} {N M : Usize}
                 | .Err fault => ∃ ar, z.abort_loan port2 tx = ok (ar, port') ∧
                     r = .Err (.Write fault (match ar with | .Ok _ => none | .Err d => some d)) := by
   unfold loan.publish_with loan.cursor.finish_publish loan.cursor.settle_publish_outcome
+  rw [frame_payload_len_spec, bind_ok, frame_wire_format_spec, bind_ok,
+    check_writer_format_spec a writer _ _ hf, bind_ok]
+  by_cases h : m.payload_len.isSome ∧ writerFormatConflict required m.format
+  · simp only [ite_eq_left h]
+    exact ⟨_, port, writer, rfl, rfl, rfl, rfl⟩
+  simp only [ite_eq_right h]
   obtain ⟨⟨rr, port1⟩, hres⟩ := hz.reserve port route m
   simp only [hres, bind_ok, uncurry_apply_pair]
   cases rr with
@@ -456,7 +511,6 @@ theorem publish_with_spec {P W : Type} {N M : Usize}
     exact ⟨.Err (.Reserve (refusalStatus e)), port1, writer,
       by simp [not_exposed_spec, commit_status_spec, notExposed], _, _, rfl, rfl, rfl, rfl⟩
   | Ok tx =>
-    simp only [frame_payload_len_spec, bind_ok]
     cases hm : m.payload_len with
     | none =>
       obtain ⟨⟨cr, port2⟩, hcom⟩ := hz.commit port1 tx none

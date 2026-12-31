@@ -1544,13 +1544,26 @@ theorem mcu_endpoint_open_rpc_client_spec {T : Type} {N M : Usize}
     exact ⟨.Ok ⟨reqR, respR, caller, method, enc, fmt, time.TtlMs.impl.SEC_1, .CS4⟩, t',
       by simp [messaging.RpcClient.impl.from_routes], .Ok (reqR, respR), rfl, rfl⟩
 
+theorem mcu_endpoint_send_frame_writer_refuses_wrong_format {T W : Type} {N M : Usize}
+    (z : transport.UZeroCopyTransportCore T N M) (rs : transport.UZeroCopyRefSubmit T)
+    (a : loan.LoanWriter W) (ep : messaging.McuEndpoint T N M) (route : frame.RouteHandle)
+    (hdr : attributes.header.UAttributesRef) (maxLen : Usize) (fmt : frame.WireFormatId)
+    (writer : W) {m : frame.FrameMetaRef} {n : U32} {required : frame.WireFormatId}
+    (hm : frame.FrameMetaRef.impl.for_len hdr (some maxLen) fmt = ok (.Ok m))
+    (hp : m.payload_len = some n) (hf : a.required_wire_format writer = ok (some required))
+    (hne : required ≠ m.format) :
+    messaging.McuEndpoint.impl.send_frame_writer z rs a ep route hdr maxLen fmt writer =
+      ok (.Err (.Transport (.Reserve (codeOf .InvalidArgument))), ep, writer) := by
+  simp [messaging.McuEndpoint.impl.send_frame_writer, hm,
+    publish_ref_with_refuses_wrong_format z rs a ep.transport route m writer hp hf hne]
+
 theorem mcu_endpoint_send_frame_writer_spec {T W : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore T N M) (hz : ZcTotal z)
     (rs : transport.UZeroCopyRefSubmit T) (hrs : RefSubmitTotal rs)
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
     (ep : messaging.McuEndpoint T N M) (route : frame.RouteHandle)
     (hdr : attributes.header.UAttributesRef) (maxLen : Usize) (fmt : frame.WireFormatId)
-    (writer : W) :
+    (writer : W) {required : Option frame.WireFormatId} (hf : a.required_wire_format writer = ok required) :
     ∃ r t' writer',
       messaging.McuEndpoint.impl.send_frame_writer z rs a ep route hdr maxLen fmt writer =
         ok (r, { ep with transport := t' }, writer') ∧
@@ -1567,7 +1580,7 @@ theorem mcu_endpoint_send_frame_writer_spec {T W : Type} {N M : Usize}
   | Err code => exact ⟨_, ep.transport, writer, rfl, .Err code, rfl, rfl, rfl, rfl⟩
   | Ok fmr =>
     obtain ⟨pr, t', writer', hpub, -⟩ :=
-      publish_ref_with_spec z hz rs hrs.reserve_ref a ha ep.transport route fmr writer
+      publish_ref_with_spec z hz rs hrs.reserve_ref a ha ep.transport route fmr writer hf
     cases pr <;> exact ⟨_, t', writer', by simp [hpub], .Ok fmr, rfl, _, hpub, rfl⟩
 
 theorem mcu_endpoint_send_frame_empty_spec {T : Type} {N M : Usize}
@@ -1597,7 +1610,7 @@ theorem mcu_endpoint_send_frame_empty_spec {T : Type} {N M : Usize}
       exact ⟨r, w, out, hw⟩
     obtain ⟨pr, t', s', hpub, -⟩ :=
       publish_ref_with_spec z hz rs hrs.reserve_ref loan.SliceWriter.Insts.Up_coreLoanLoanWriter
-        hsw ep.transport route fmr (Array.to_slice (Std.Array.empty U8))
+        hsw ep.transport route fmr (Array.to_slice (Std.Array.empty U8)) (slice_writer_format_spec _)
     cases pr <;> exact ⟨_, t', by simp [hpub], .Ok fmr, rfl, _, s', hpub, rfl⟩
 
 theorem mcu_endpoint_build_publish_header_spec {T : Type} {N M : Usize}
@@ -1688,6 +1701,7 @@ theorem mcu_endpoint_send_bytes_opts_spec {T : Type} {N M : Usize}
     obtain ⟨r, t', b', hsf, -⟩ :=
       mcu_endpoint_send_frame_writer_spec z hz rs hrs loan.SliceWriter.Insts.Up_coreLoanLoanWriter
         hsw { ep with issuer := ui } handle.route ur (Slice.len bytes) handle.format bytes
+        (slice_writer_format_spec bytes)
     exact ⟨r, { ep with transport := t', issuer := ui }, by simp [hsf, uncurry_apply_pair],
       .Ok ur, { ep with issuer := ui }, rfl, b', hsf⟩
 
@@ -1727,17 +1741,31 @@ theorem mcu_endpoint_send_empty_spec {T : Type} {N M : Usize}
     exact ⟨r, { ep with transport := t', issuer := ui }, hsf,
       .Ok ur, { ep with issuer := ui }, rfl, hsf⟩
 
+theorem mcu_endpoint_send_with_refuses_wrong_format {T W : Type} {N M : Usize}
+    (z : transport.UZeroCopyTransportCore T N M) (rs : transport.UZeroCopyRefSubmit T)
+    (a : loan.LoanWriter W) (ep : messaging.McuEndpoint T N M) (handle : messaging.Publisher)
+    (stamp : time.EpochMs × time.Entropy62) (maxLen : Usize) (writer : W)
+    {fmt : frame.WireFormatId} (hf : a.required_wire_format writer = ok (some fmt))
+    (hne : fmt ≠ handle.format) :
+    messaging.McuEndpoint.impl.send_with z rs a ep handle stamp maxLen writer =
+      ok (.Err (.Frame (codeOf .InvalidArgument)), ep, writer) := by
+  simp [messaging.McuEndpoint.impl.send_with, writer_format_mismatch_spec a writer _ hf,
+    writerFormatConflict_of_ne hne, status_invalid_arg_eq]
+
 theorem mcu_endpoint_send_with_spec {T W : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore T N M) (hz : ZcTotal z)
     (rs : transport.UZeroCopyRefSubmit T) (hrs : RefSubmitTotal rs)
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
     (ep : messaging.McuEndpoint T N M) (log : History) (hs : Represents ep.issuer log)
     (handle : messaging.Publisher) (stamp : time.EpochMs × time.Entropy62)
-    (maxLen : Usize) (writer : W) :
+    (maxLen : Usize) (writer : W) {required : Option frame.WireFormatId}
+    (hf : a.required_wire_format writer = ok required) :
     ∃ r ep' writer',
       messaging.McuEndpoint.impl.send_with z rs a ep handle stamp maxLen writer =
         ok (r, ep', writer') ∧
-      ∃ hr ep1,
+      if writerFormatConflict required handle.format then
+        r = .Err (.Frame (codeOf .InvalidArgument)) ∧ ep' = ep ∧ writer' = writer
+      else ∃ hr ep1,
         messaging.McuEndpoint.impl.build_publish_header z rs ep handle stamp
           ⟨none, none, none⟩ (some handle.encoding) = ok (hr, ep1) ∧
         match hr with
@@ -1746,6 +1774,11 @@ theorem mcu_endpoint_send_with_spec {T W : Type} {N M : Usize}
           messaging.McuEndpoint.impl.send_frame_writer z rs a ep1 handle.route ur maxLen
             handle.format writer = ok (r, ep', writer') := by
   unfold messaging.McuEndpoint.impl.send_with
+  rw [writer_format_mismatch_spec a writer _ hf, bind_ok]
+  by_cases h : writerFormatConflict required handle.format
+  · simp only [ite_eq_left h, status_invalid_arg_eq, bind_ok]
+    exact ⟨_, ep, writer, rfl, rfl, rfl, rfl⟩
+  simp only [ite_eq_right h]
   obtain ⟨hr, ui, hbh, -⟩ :=
     mcu_endpoint_build_publish_header_spec z rs ep log hs handle stamp
       ⟨none, none, none⟩ (some handle.encoding)
@@ -1757,9 +1790,21 @@ theorem mcu_endpoint_send_with_spec {T W : Type} {N M : Usize}
   | Ok ur =>
     obtain ⟨r, t', writer', hsf, -⟩ :=
       mcu_endpoint_send_frame_writer_spec z hz rs hrs a ha { ep with issuer := ui }
-        handle.route ur maxLen handle.format writer
+        handle.route ur maxLen handle.format writer hf
     exact ⟨r, { ep with transport := t', issuer := ui }, writer', hsf,
       .Ok ur, { ep with issuer := ui }, rfl, hsf⟩
+
+theorem mcu_endpoint_send_wire_refuses_wrong_format {T W Msg : Type} {N M : Usize}
+    (z : transport.UZeroCopyTransportCore T N M) (rs : transport.UZeroCopyRefSubmit T)
+    (w : wire.USerializedWireCore W Msg) (ep : messaging.McuEndpoint T N M)
+    (handle : messaging.Publisher) (stamp : time.EpochMs × time.Entropy62)
+    (maxLen : Usize) (codec : W) (msg : Msg) {fmt : frame.WireFormatId}
+    (hf : w.wire_format codec = ok fmt) (hne : fmt ≠ handle.format) :
+    messaging.McuEndpoint.impl.send_wire z rs w ep handle stamp maxLen codec msg =
+      ok (.Err (.Frame (codeOf .InvalidArgument)), ep) := by
+  have hw := (wire_writer_required_wire_format_spec w ⟨codec, msg⟩ hf).1
+  simp [messaging.McuEndpoint.impl.send_wire, wire_writer_new_spec,
+    mcu_endpoint_send_with_refuses_wrong_format z rs _ ep handle stamp maxLen _ hw hne]
 
 theorem mcu_endpoint_send_wire_spec {T W Msg : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore T N M) (hz : ZcTotal z)
@@ -1776,24 +1821,21 @@ theorem mcu_endpoint_send_wire_spec {T W Msg : Type} {N M : Usize}
           ∃ w', messaging.McuEndpoint.impl.send_with z rs
               (loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter w) ep handle stamp maxLen
               ⟨codec, msg⟩ = ok (r, ep', w')) := by
-  unfold messaging.McuEndpoint.impl.send_wire
   obtain ⟨cfmt, hcfmt⟩ := hw.wire_format codec
-  simp only [hcfmt, msg_wire_format_ne_eq, bind_ok]
   by_cases hfeq : cfmt = handle.format
-  · simp only [hfeq, ne_eq, not_true_eq_false, decide_false, Bool.false_eq_true, ↓reduceIte,
-      wire_writer_new_spec, bind_ok]
-    have hww : ∀ ww s, ∃ out ww' s',
+  · have hww : ∀ ww s, ∃ out ww' s',
         (loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter w).write ww s = ok (out, ww', s') := fun ww s => by
       obtain ⟨r, out, hw1, -⟩ := wire_writer_write_spec w ww s (hw.encode ww.codec ww.message s)
       exact ⟨r, ww, out, hw1⟩
     obtain ⟨r, ep', w', hsw, -⟩ :=
       mcu_endpoint_send_with_spec z hz rs hrs
         (loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter w) hww ep log hs handle stamp maxLen
-        ⟨codec, msg⟩
-    exact ⟨r, ep', by simp [hsw], handle.format, by rw [← hfeq],
-      fun hne => absurd rfl hne, fun _ => ⟨w', hsw⟩⟩
-  · exact ⟨.Err (.Frame (codeOf .InvalidArgument)), ep, by simp [hfeq, status_invalid_arg_eq],
-      cfmt, rfl, fun _ => ⟨rfl, rfl⟩, fun heq => absurd heq hfeq⟩
+        ⟨codec, msg⟩ (wire_writer_required_wire_format_spec w ⟨codec, msg⟩ hcfmt).1
+    exact ⟨r, ep', by simp [messaging.McuEndpoint.impl.send_wire, wire_writer_new_spec, hsw],
+      cfmt, hcfmt, fun hne => absurd hfeq hne, fun _ => ⟨w', hsw⟩⟩
+  · exact ⟨.Err (.Frame (codeOf .InvalidArgument)), ep,
+      mcu_endpoint_send_wire_refuses_wrong_format z rs w ep handle stamp maxLen codec msg hcfmt hfeq,
+      cfmt, hcfmt, fun _ => ⟨rfl, rfl⟩, fun heq => absurd heq hfeq⟩
 
 theorem mcu_endpoint_notify_bytes_spec {T : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore T N M) (hz : ZcTotal z)
@@ -1854,6 +1896,7 @@ theorem mcu_endpoint_notify_bytes_spec {T : Type} {N M : Usize}
       obtain ⟨r, t', b', hsf, -⟩ :=
         mcu_endpoint_send_frame_writer_spec z hz rs hrs loan.SliceWriter.Insts.Up_coreLoanLoanWriter
           hsw { ep with issuer := ui } handle.route hdr (Slice.len bytes) handle.format bytes
+          (slice_writer_format_spec bytes)
       cases ht : handle.default_ttl <;>
       · simp only [hdr, ht] at hsf
         exact ⟨r, { ep with transport := t', issuer := ui },
@@ -1927,6 +1970,7 @@ theorem mcu_endpoint_reply_ok_spec {T : Type} {N M : Usize}
     obtain ⟨r, t', b', hsf, -⟩ :=
       mcu_endpoint_send_frame_writer_spec z hz rs hrs loan.SliceWriter.Insts.Up_coreLoanLoanWriter
         hsw { ep with issuer := ui } rpc.resp_route ur (Slice.len bytes) rpc.format bytes
+        (slice_writer_format_spec bytes)
     exact ⟨r, { ep with transport := t', issuer := ui }, by simp [hsf, uncurry_apply_pair],
       .Ok ur, { ep with issuer := ui }, rfl, b', hsf⟩
 
@@ -2005,7 +2049,7 @@ theorem mcu_endpoint_call_bytes_spec {T : Type} {N M : Usize}
         mcu_endpoint_send_frame_writer_spec z hz rs hrs loan.SliceWriter.Insts.Up_coreLoanLoanWriter
           hsw { ep with issuer := ui } rpc.req_route
           { base with priority := prioI, encoding := some rpc.encoding }
-          (Slice.len bytes) rpc.format bytes
+          (Slice.len bytes) rpc.format bytes (slice_writer_format_spec bytes)
       cases sr with
       | Ok _ =>
         exact ⟨.Ok id, { ep with transport := t', issuer := ui },

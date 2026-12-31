@@ -824,6 +824,13 @@ theorem wire_writer_new_spec {W M : Type} (w : wire.USerializedWireCore W M)
     (codec : W) (msg : M) :
     loan.cursor.WireWriter.impl.new w codec msg = ok ⟨codec, msg⟩ := rfl
 
+theorem wire_writer_required_wire_format_spec {W M : Type} (w : wire.USerializedWireCore W M)
+    (ww : loan.cursor.WireWriter W M) {fmt : frame.WireFormatId}
+    (hf : w.wire_format ww.codec = ok fmt) :
+    (loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter w).required_wire_format ww = ok (some fmt) ∧
+    loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.required_wire_format w ww = ok (some fmt) := by
+  simp [loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.required_wire_format, hf]
+
 theorem wire_writer_write_spec {W M : Type} (w : wire.USerializedWireCore W M)
     (ww : loan.cursor.WireWriter W M) (slot : Slice U8)
     (hw : ∃ x, w.encode ww.codec ww.message slot = ok x) :

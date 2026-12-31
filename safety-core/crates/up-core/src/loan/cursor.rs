@@ -2,12 +2,14 @@
 //! Zero-offset [`SlotCursor`] spans, split directional TX/RX loan helpers, and [`RoutePort`].
 
 use super::{
-    publish_with, receive_with, wipe_slice, write_into_slot, zero_tail, AcquiredOutcome,
-    LoanReader, LoanWriter, PublishFailure, ReceiveFailure, ReceiveFault, ReceiveOutcome,
-    SlotCursor, WriteFault, MAX_LOAN_LEN,
+    check_writer_format, publish_with, receive_with, wipe_slice, write_into_slot, zero_tail,
+    AcquiredOutcome, LoanReader, LoanWriter, PublishFailure, ReceiveFailure, ReceiveFault,
+    ReceiveOutcome, SlotCursor, WriteFault, MAX_LOAN_LEN,
 };
 use crate::diag::{FaultCode, DOMAIN_TRANSPORT};
-use crate::frame::{DrainMark, FrameMeta, FrameMetaRef, RouteHandle, RxRoute, TxRoute};
+use crate::frame::{
+    DrainMark, FrameMeta, FrameMetaRef, RouteHandle, RxRoute, TxRoute, WireFormatId,
+};
 use crate::lease::TxReservation;
 use crate::platform::PowerOfTwoAlign;
 use crate::status::{NonZeroStatusCode, UCode, UStatusCode};
@@ -528,6 +530,10 @@ impl<'a, W: USerializedWireCore> WireWriter<'a, W> {
 }
 
 impl<W: USerializedWireCore> LoanWriter for WireWriter<'_, W> {
+    fn required_wire_format(&self) -> Option<WireFormatId> {
+        Some(self.codec.wire_format())
+    }
+
     fn write(&mut self, slot: &mut [u8]) -> Result<u32, UStatusCode> {
         let used = match encode_checked(self.codec, self.message, slot) {
             Ok(used) => used,
@@ -570,7 +576,7 @@ pub(super) fn settle_tx_publish_outcome<P: UZeroCopyTx>(
 ///
 /// # Errors
 ///
-/// [`PublishFailure`] preserving reserve, write/abort, or commit custody.
+/// As [`publish_with`].
 #[must_use = "handle publication failure and recover any retained reservation"]
 pub fn publish_ref_with<P, W, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
     port: &mut P,
@@ -582,6 +588,9 @@ where
     P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> + UZeroCopyRefSubmit,
     W: LoanWriter,
 {
+    if let Err(err) = check_writer_format(writer, metadata.payload_len(), metadata.wire_format()) {
+        return Err(err);
+    }
     let tx = match port.reserve_loan_ref(route, metadata) {
         Ok(tx) => tx,
         Err(refusal) => {
@@ -623,7 +632,7 @@ fn finish_tx_publish<P: UZeroCopyTx, W: LoanWriter>(
 ///
 /// # Errors
 ///
-/// [`PublishFailure`] preserving reserve, write/abort, or commit custody.
+/// As [`publish_with`].
 #[must_use = "handle publication failure and recover any retained reservation"]
 pub fn publish_tx_with<P: UZeroCopyTx, W: LoanWriter>(
     port: &mut P,
@@ -631,6 +640,9 @@ pub fn publish_tx_with<P: UZeroCopyTx, W: LoanWriter>(
     metadata: &FrameMetaRef<'_>,
     writer: &mut W,
 ) -> Result<(), PublishFailure> {
+    if let Err(err) = check_writer_format(writer, metadata.payload_len(), metadata.wire_format()) {
+        return Err(err);
+    }
     let tx = match port.reserve_tx_ref(route, metadata) {
         Ok(tx) => tx,
         Err(refusal) => {

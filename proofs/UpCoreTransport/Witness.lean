@@ -598,12 +598,12 @@ theorem publish_with_spec_w :
       (loopback_zc_total 2#usize 8#usize 4#usize 4#usize)
       loan.SliceWriter.Insts.Up_coreLoanLoanWriter
       (fun w s => by obtain ⟨r, out, h, -⟩ := slice_writer_spec w s; exact ⟨r, w, out, h⟩)
-      (busIn .Free opened) route meta4 body4) :=
+      (busIn .Free opened) route meta4 body4 (slice_writer_format_spec body4)) :=
   publish_with_spec (zc 2#usize 8#usize 4#usize 4#usize)
     (loopback_zc_total 2#usize 8#usize 4#usize 4#usize)
     loan.SliceWriter.Insts.Up_coreLoanLoanWriter
     (fun w s => by obtain ⟨r, out, h, -⟩ := slice_writer_spec w s; exact ⟨r, w, out, h⟩)
-    (busIn .Free opened) route meta4 body4
+    (busIn .Free opened) route meta4 body4 (slice_writer_format_spec body4)
 
 theorem inspect_loan_spec_w :
     type_of% (inspect_loan_spec noopReader (fun _ _ _ => ⟨.Ok (), (), rfl⟩) () (.Ok meta4) (.Ok (some body4))) :=

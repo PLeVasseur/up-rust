@@ -10873,19 +10873,19 @@ def lease.LeaseTable.impl.clear_all
   lease.LeaseTable.impl.clear_all_loop self 0#usize
 
 /-- [up_core::loan::cursor::MAX_CURSOR_ALIGN]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 21:0-21:35 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 23:0-23:35 -/
 @[global_simps, irreducible]
 def loan.cursor.MAX_CURSOR_ALIGN : Std.U32 := 4096#u32
 
 /-- [up_core::loan::cursor::{impl core::clone::Clone for up_core::loan::cursor::ReservedSpan}::clone]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 28:15-28:20
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 30:15-30:20
     Visibility: public -/
 def loan.cursor.ReservedSpan.Insts.CoreCloneClone.clone
   (self : loan.cursor.ReservedSpan) : Result loan.cursor.ReservedSpan := do
   ok self
 
 /-- Trait implementation: [up_core::loan::cursor::{impl core::clone::Clone for up_core::loan::cursor::ReservedSpan}]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 28:15-28:20 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 30:15-30:20 -/
 @[reducible]
 def loan.cursor.ReservedSpan.Insts.CoreCloneClone : core.clone.Clone
   loan.cursor.ReservedSpan := {
@@ -10893,7 +10893,7 @@ def loan.cursor.ReservedSpan.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::loan::cursor::{impl core::marker::Copy for up_core::loan::cursor::ReservedSpan}]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 28:9-28:13 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 30:9-30:13 -/
 @[reducible]
 def loan.cursor.ReservedSpan.Insts.CoreMarkerCopy : core.marker.Copy
   loan.cursor.ReservedSpan := {
@@ -10901,28 +10901,28 @@ def loan.cursor.ReservedSpan.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::ReservedSpan}::len]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 38:4-40:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 40:4-42:5
     Visibility: public -/
 def loan.cursor.ReservedSpan.impl.len
   (self : loan.cursor.ReservedSpan) : Result Std.Usize := do
   ok self.len
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::ReservedSpan}::is_empty]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 44:4-46:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 46:4-48:5
     Visibility: public -/
 def loan.cursor.ReservedSpan.impl.is_empty
   (self : loan.cursor.ReservedSpan) : Result Bool := do
   ok (self.len = 0#usize)
 
 /-- [up_core::loan::cursor::{impl core::clone::Clone for up_core::loan::cursor::WrittenSpan}::clone]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 54:15-54:20
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 56:15-56:20
     Visibility: public -/
 def loan.cursor.WrittenSpan.Insts.CoreCloneClone.clone
   (self : loan.cursor.WrittenSpan) : Result loan.cursor.WrittenSpan := do
   ok self
 
 /-- Trait implementation: [up_core::loan::cursor::{impl core::clone::Clone for up_core::loan::cursor::WrittenSpan}]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 54:15-54:20 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 56:15-56:20 -/
 @[reducible]
 def loan.cursor.WrittenSpan.Insts.CoreCloneClone : core.clone.Clone
   loan.cursor.WrittenSpan := {
@@ -10930,7 +10930,7 @@ def loan.cursor.WrittenSpan.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::loan::cursor::{impl core::marker::Copy for up_core::loan::cursor::WrittenSpan}]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 54:9-54:13 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 56:9-56:13 -/
 @[reducible]
 def loan.cursor.WrittenSpan.Insts.CoreMarkerCopy : core.marker.Copy
   loan.cursor.WrittenSpan := {
@@ -10938,14 +10938,14 @@ def loan.cursor.WrittenSpan.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::WrittenSpan}::len]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 64:4-66:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 66:4-68:5
     Visibility: public -/
 def loan.cursor.WrittenSpan.impl.len
   (self : loan.cursor.WrittenSpan) : Result Std.Usize := do
   ok self.len
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::WrittenSpan}::is_empty]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 70:4-72:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 72:4-74:5
     Visibility: public -/
 def loan.cursor.WrittenSpan.impl.is_empty
   (self : loan.cursor.WrittenSpan) : Result Bool := do
@@ -10986,7 +10986,7 @@ def wire.encode_checked
     ok (core.result.Result.Err uc, out2)
 
 /-- [up_core::loan::cursor::{impl up_core::loan::cursor::EnvelopedPayload for up_core::loan::cursor::SerializedTail<'_0, W, Clause0_Message>}::write_tail]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 87:4-89:5 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 89:4-91:5 -/
 def
   loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload.write_tail
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -10997,7 +10997,7 @@ def
   wire.encode_checked wireUSerializedWireCoreInst self.codec self.message tail
 
 /-- Trait implementation: [up_core::loan::cursor::{impl up_core::loan::cursor::EnvelopedPayload for up_core::loan::cursor::SerializedTail<'_0, W, Clause0_Message>}]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 86:0-90:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 88:0-92:1 -/
 @[reducible]
 def loan.cursor.SerializedTail.Insts.Up_coreLoanCursorEnvelopedPayload {W :
   Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -11033,7 +11033,7 @@ def wire.write_checked
     ok (core.result.Result.Err uc, out2)
 
 /-- [up_core::loan::cursor::{impl up_core::loan::cursor::EnvelopedPayload for up_core::loan::cursor::NativeTail<'_0, W, Clause0_Native>}::write_tail]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 99:4-102:5 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 101:4-104:5 -/
 def loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload.write_tail
   {W : Type _} {Clause0_Native : Type _} (wireUNativeWireInst :
   wire.UNativeWire W Clause0_Native)
@@ -11044,7 +11044,7 @@ def loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload.write_tail
   wire.write_checked wireUNativeWireInst self.codec self.value tail1
 
 /-- Trait implementation: [up_core::loan::cursor::{impl up_core::loan::cursor::EnvelopedPayload for up_core::loan::cursor::NativeTail<'_0, W, Clause0_Native>}]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 98:0-103:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 100:0-105:1 -/
 @[reducible]
 def loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload {W : Type _}
   {Clause0_Native : Type _} (wireUNativeWireInst : wire.UNativeWire W
@@ -11061,7 +11061,7 @@ def loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload {W : Type _}
 def loan.MAX_LOAN_LEN : Std.Usize := 4294967295#usize
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::put_zeros]: loop body 0:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 223:8-229:9
+    Source: 'crates/up-core/src/loan/mod.rs', lines 229:8-235:9
     Visibility: public -/
 @[rust_loop_body]
 def loan.SlotCursor.impl.put_zeros_loop.body
@@ -11082,7 +11082,7 @@ def loan.SlotCursor.impl.put_zeros_loop.body
   else ok (done slot)
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::put_zeros]: loop 0:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 223:8-229:9
+    Source: 'crates/up-core/src/loan/mod.rs', lines 229:8-235:9
     Visibility: public -/
 @[rust_loop]
 def loan.SlotCursor.impl.put_zeros_loop
@@ -11095,7 +11095,7 @@ def loan.SlotCursor.impl.put_zeros_loop
     (slot, index)
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::put_zeros]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 211:4-232:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 217:4-238:5
     Visibility: public -/
 def loan.SlotCursor.impl.put_zeros
   (self : loan.SlotCursor) (slot : Slice Std.U8) (count : Std.Usize) :
@@ -11129,7 +11129,7 @@ def loan.SlotCursor.impl.put_zeros
         ok (core.result.Result.Err uc, { self with overrun := true }, slot)
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::reserve_span]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 112:4-122:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 114:4-124:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.reserve_span
   (self : loan.SlotCursor) (slot : Slice Std.U8) (count : Std.Usize) :
@@ -11175,7 +11175,7 @@ def platform.PowerOfTwoAlign.impl.bytes
   ok self
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::align_to]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 131:4-156:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 133:4-158:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.align_to
   (self : loan.SlotCursor) (slot : Slice Std.U8)
@@ -11215,7 +11215,7 @@ def loan.cursor.SlotCursor.impl.align_to
           ok (core.result.Result.Err uc, { self with overrun := true }, slot)
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::put_slice]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 187:4-204:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 193:4-210:5
     Visibility: public -/
 def loan.SlotCursor.impl.put_slice
   (self : loan.SlotCursor) (slot : Slice Std.U8) (data : Slice Std.U8) :
@@ -11248,7 +11248,7 @@ def loan.SlotCursor.impl.put_slice
         ok (core.result.Result.Err uc, { self with overrun := true }, slot)
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::put_slice_span]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 164:4-177:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 166:4-179:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.put_slice_span
   (self : loan.SlotCursor) (slot : Slice Std.U8) (data : Slice Std.U8) :
@@ -11265,7 +11265,7 @@ def loan.cursor.SlotCursor.impl.put_slice_span
     ok (core.result.Result.Err code, self1, slot1)
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::write_tail_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 181:4-213:5 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 183:4-215:5 -/
 def loan.cursor.SlotCursor.impl.write_tail_with
   {B : Type _} (EnvelopedPayloadInst : loan.cursor.EnvelopedPayload B)
   (self : loan.SlotCursor) (slot : Slice Std.U8) (body : B) :
@@ -11320,7 +11320,7 @@ def loan.cursor.SlotCursor.impl.write_tail_with
         ok (core.result.Result.Err code, { self with overrun := true }, slot1)
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::encode_tail]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 223:4-230:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 225:4-232:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.encode_tail
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -11334,7 +11334,7 @@ def loan.cursor.SlotCursor.impl.encode_tail
     wireUSerializedWireCoreInst) self slot { codec, message }
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::write_native_tail]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 240:4-247:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 242:4-249:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.write_native_tail
   {W : Type _} {Clause0_Native : Type _} (wireUNativeWireInst :
@@ -11348,7 +11348,7 @@ def loan.cursor.SlotCursor.impl.write_native_tail
     wireUNativeWireInst) self slot { codec, value }
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::split_reserved_and_body]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 260:4-290:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 262:4-292:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.split_reserved_and_body
   (self : loan.SlotCursor) (slot : Slice Std.U8)
@@ -11444,7 +11444,7 @@ def loan.cursor.SlotCursor.impl.split_reserved_and_body
           ok (core.result.Result.Err uc, back)
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::backfill]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 300:4-325:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 302:4-327:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.backfill
   (self : loan.SlotCursor) (slot : Slice Std.U8)
@@ -11500,7 +11500,7 @@ def loan.refusal_status
   else ok code
 
 /-- [up_core::loan::{up_core::loan::WriteFault}::status]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 334:4-339:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 340:4-345:5
     Visibility: public -/
 def loan.WriteFault.impl.status
   (self : loan.WriteFault) : Result status.UStatusCode := do
@@ -11511,7 +11511,7 @@ def loan.WriteFault.impl.status
     status.UStatusCode.impl.from_code status.UCode.OutOfRange
 
 /-- [up_core::loan::cursor::{up_core::loan::WriteFault}::to_status_code]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 330:4-332:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 332:4-334:5
     Visibility: public -/
 def loan.cursor.WriteFault.impl.to_status_code
   (self : loan.WriteFault) : Result status.UStatusCode := do
@@ -11535,7 +11535,7 @@ def status.NonZeroStatusCode.impl.from_status_or_internal
   else ok { raw := code.raw }
 
 /-- [up_core::loan::cursor::{up_core::loan::WriteFault}::nonzero_status]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 335:4-337:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 337:4-339:5
     Visibility: public -/
 def loan.cursor.WriteFault.impl.nonzero_status
   (self : loan.WriteFault) : Result status.NonZeroStatusCode := do
@@ -11543,7 +11543,7 @@ def loan.cursor.WriteFault.impl.nonzero_status
   status.NonZeroStatusCode.impl.from_status_or_internal uc
 
 /-- [up_core::loan::cursor::{up_core::loan::WriteFault}::fault_code]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 340:4-347:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 342:4-349:5
     Visibility: public -/
 def loan.cursor.WriteFault.impl.fault_code
   (self : loan.WriteFault) : Result diag.FaultCode := do
@@ -11556,7 +11556,7 @@ def loan.cursor.WriteFault.impl.fault_code
   diag.FaultCode.impl.for_domain_nonzero diag.DOMAIN_TRANSPORT detail nzsc
 
 /-- [up_core::loan::{up_core::loan::ReceiveFault}::status]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 556:4-562:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 584:4-590:5
     Visibility: public -/
 def loan.ReceiveFault.impl.status
   (self : loan.ReceiveFault) : Result status.UStatusCode := do
@@ -11568,14 +11568,14 @@ def loan.ReceiveFault.impl.status
   loan.refusal_status code
 
 /-- [up_core::loan::cursor::{up_core::loan::ReceiveFault}::to_status_code]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 352:4-354:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 354:4-356:5
     Visibility: public -/
 def loan.cursor.ReceiveFault.impl.to_status_code
   (self : loan.ReceiveFault) : Result status.UStatusCode := do
   loan.ReceiveFault.impl.status self
 
 /-- [up_core::loan::cursor::{up_core::loan::ReceiveFault}::nonzero_status]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 357:4-359:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 359:4-361:5
     Visibility: public -/
 def loan.cursor.ReceiveFault.impl.nonzero_status
   (self : loan.ReceiveFault) : Result status.NonZeroStatusCode := do
@@ -11583,7 +11583,7 @@ def loan.cursor.ReceiveFault.impl.nonzero_status
   status.NonZeroStatusCode.impl.from_status_or_internal uc
 
 /-- [up_core::loan::cursor::{up_core::loan::ReceiveFault}::fault_code]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 362:4-369:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 364:4-371:5
     Visibility: public -/
 def loan.cursor.ReceiveFault.impl.fault_code
   (self : loan.ReceiveFault) : Result diag.FaultCode := do
@@ -11609,7 +11609,7 @@ def loan.zero_tail
   else ok slot
 
 /-- [up_core::loan::cursor::settle_slot_write]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 374:0-399:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 376:0-401:1 -/
 def loan.cursor.settle_slot_write
   (slot : Slice Std.U8) (capacity : Std.U32)
   (result : core.result.Result Std.U32 status.UStatusCode) :
@@ -11633,7 +11633,7 @@ def loan.cursor.settle_slot_write
     ok (core.result.Result.Err (loan.WriteFault.Writer uc), slot1)
 
 /-- [up_core::loan::cursor::settle_publish_outcome]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 402:0-426:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 404:0-428:1 -/
 def loan.cursor.settle_publish_outcome
   {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore P
@@ -11659,7 +11659,7 @@ def loan.cursor.settle_publish_outcome
         port1)
 
 /-- [up_core::loan::write_into_slot]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 443:0-453:1 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 449:0-459:1 -/
 def loan.write_into_slot
   {W : Type _} (LoanWriterInst : loan.LoanWriter W) (writer : W)
   (slot : Slice Std.U8) (capacity : Std.U32) :
@@ -11677,7 +11677,7 @@ def loan.write_into_slot
     ok (r, writer1, slot2)
 
 /-- [up_core::loan::cursor::finish_publish]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 429:0-455:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 431:0-457:1 -/
 def loan.cursor.finish_publish
   {P : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore P
@@ -11717,7 +11717,7 @@ def loan.cursor.finish_publish
     ok (r1, port2, writer1)
 
 /-- [up_core::loan::cursor::finish_return_outcome]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 458:0-477:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 460:0-479:1 -/
 def loan.cursor.finish_return_outcome
   (returned : core.result.Result Unit transport.ReturnRefused)
   (outcome : loan.AcquiredOutcome) :
@@ -11738,7 +11738,7 @@ def loan.cursor.finish_return_outcome
     ok (core.result.Result.Err { outcome, return_refused })
 
 /-- [up_core::loan::cursor::refuse_slot]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 479:0-482:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 481:0-484:1 -/
 def loan.cursor.refuse_slot
   (slot : Slice Std.U8) (code : status.UStatusCode) :
   Result ((core.result.Result Std.U32 status.UStatusCode) × (Slice Std.U8))
@@ -11747,7 +11747,7 @@ def loan.cursor.refuse_slot
   ok (core.result.Result.Err code, slot1)
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::finish]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 302:4-308:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 308:4-314:5
     Visibility: public -/
 def loan.SlotCursor.impl.finish
   (self : loan.SlotCursor) :
@@ -11767,14 +11767,14 @@ def loan.SlotCursor.impl.finish
       ok (core.result.Result.Ok i)
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::written]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 165:4-167:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 171:4-173:5
     Visibility: public -/
 def loan.SlotCursor.impl.written
   (self : loan.SlotCursor) : Result Std.Usize := do
   ok self.written
 
 /-- [up_core::loan::cursor::finish_slot]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 484:0-492:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 486:0-494:1 -/
 def loan.cursor.finish_slot
   (slot : Slice Std.U8) (cursor : loan.SlotCursor) :
   Result ((core.result.Result Std.U32 status.UStatusCode) × (Slice Std.U8))
@@ -11788,7 +11788,7 @@ def loan.cursor.finish_slot
   | core.result.Result.Err code => loan.cursor.refuse_slot slot code
 
 /-- [up_core::loan::cursor::seal_cursor_envelope]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 496:0-512:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 498:0-514:1 -/
 def loan.cursor.seal_cursor_envelope
   {E : Type _} (wireWireEnvelopeInst : wire.WireEnvelope E) (envelope : E)
   (slot : Slice Std.U8) (cursor : loan.SlotCursor)
@@ -11825,7 +11825,7 @@ def loan.cursor.seal_cursor_envelope
     ok (r1, envelope, slot2)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::WireWriter<'a, W, Clause0_Message>}::new]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 525:4-527:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 527:4-529:5
     Visibility: public -/
 def loan.cursor.WireWriter.impl.new
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -11836,7 +11836,7 @@ def loan.cursor.WireWriter.impl.new
   ok { codec, message }
 
 /-- [up_core::loan::cursor::{impl up_core::loan::LoanWriter for up_core::loan::cursor::WireWriter<'_0, W, Clause0_Message>}::write]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 531:4-541:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 537:4-547:5
     Visibility: public -/
 def loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -11862,19 +11862,34 @@ def loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write
   | core.result.Result.Err code =>
     ok (core.result.Result.Err code, self, slot1)
 
+/-- [up_core::loan::cursor::{impl up_core::loan::LoanWriter for up_core::loan::cursor::WireWriter<'_0, W, Clause0_Message>}::required_wire_format]:
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 533:4-535:5
+    Visibility: public -/
+def loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.required_wire_format
+  {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
+  wire.USerializedWireCore W Clause0_Message)
+  (self : loan.cursor.WireWriter W Clause0_Message) :
+  Result (Option frame.WireFormatId)
+  := do
+  let wfi ← wireUSerializedWireCoreInst.wire_format self.codec
+  ok (some wfi)
+
 /-- Trait implementation: [up_core::loan::cursor::{impl up_core::loan::LoanWriter for up_core::loan::cursor::WireWriter<'_0, W, Clause0_Message>}]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 530:0-542:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 532:0-548:1 -/
 @[reducible]
 def loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter {W : Type _}
   {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
   wire.USerializedWireCore W Clause0_Message) : loan.LoanWriter
   (loan.cursor.WireWriter W Clause0_Message) := {
+  required_wire_format :=
+    loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.required_wire_format
+    wireUSerializedWireCoreInst
   write := loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write
     wireUSerializedWireCoreInst
 }
 
 /-- [up_core::loan::cursor::settle_tx_publish_outcome]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 545:0-566:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 551:0-572:1 -/
 def loan.cursor.settle_tx_publish_outcome
   {P : Type _} (transportUZeroCopyTxInst : transport.UZeroCopyTx P) (port : P)
   (tx : lease.TxReservation)
@@ -11898,8 +11913,47 @@ def loan.cursor.settle_tx_publish_outcome
       ok (core.result.Result.Err (loan.PublishFailure.Write fault (some debt)),
         port1)
 
+/-- [up_core::status::{up_core::status::UStatusCode}::INVALID_ARGUMENT]
+    Source: 'crates/up-core/src/status.rs', lines 390:4-390:79
+    Visibility: public -/
+@[global_simps, irreducible]
+def status.UStatusCode.impl.INVALID_ARGUMENT : Result status.UStatusCode :=
+  status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+
+/-- [up_core::loan::writer_format_mismatch]:
+    Source: 'crates/up-core/src/loan/mod.rs', lines 461:0-466:1 -/
+def loan.writer_format_mismatch
+  {W : Type _} (LoanWriterInst : loan.LoanWriter W) (writer : W)
+  (format : frame.WireFormatId) :
+  Result Bool
+  := do
+  let o ← LoanWriterInst.required_wire_format writer
+  match o with
+  | none => ok false
+  | some required =>
+    core.cmp.PartialEq.ne.trait_default
+      frame.WireFormatId.Insts.CoreCmpPartialEqWireFormatId required format
+
+/-- [up_core::loan::check_writer_format]:
+    Source: 'crates/up-core/src/loan/mod.rs', lines 468:0-477:1 -/
+def loan.check_writer_format
+  {W : Type _} (LoanWriterInst : loan.LoanWriter W) (writer : W)
+  (payload_len : Option Std.U32) (format : frame.WireFormatId) :
+  Result (core.result.Result Unit loan.PublishFailure)
+  := do
+  let b := core.option.Option.is_some payload_len
+  if b
+  then
+    let b1 ← loan.writer_format_mismatch LoanWriterInst writer format
+    if b1
+    then
+      let uc ← status.UStatusCode.impl.INVALID_ARGUMENT
+      ok (core.result.Result.Err (loan.PublishFailure.Reserve uc))
+    else ok (core.result.Result.Ok ())
+  else ok (core.result.Result.Ok ())
+
 /-- [up_core::loan::cursor::publish_ref_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 575:0-594:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 581:0-603:1
     Visibility: public -/
 def loan.cursor.publish_ref_with
   {P : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -11910,20 +11964,26 @@ def loan.cursor.publish_ref_with
   (writer : W) :
   Result ((core.result.Result Unit loan.PublishFailure) × P × W)
   := do
-  let (r, port1) ←
-    transportUZeroCopyRefSubmitInst.reserve_loan_ref port route metadata
+  let o ← frame.FrameMetaRef.impl.payload_len metadata
+  let wfi ← frame.FrameMetaRef.impl.wire_format metadata
+  let r ← loan.check_writer_format LoanWriterInst writer o wfi
   match r with
-  | core.result.Result.Ok tx =>
-    let o ← frame.FrameMetaRef.impl.payload_len metadata
-    loan.cursor.finish_publish transportUZeroCopyTransportCoreInst
-      LoanWriterInst port1 tx o writer
-  | core.result.Result.Err refusal =>
-    let cr ← transport.CommitRefused.impl.not_exposed refusal
-    let uc ← transport.CommitRefused.impl.status cr
-    ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1, writer)
+  | core.result.Result.Ok _ =>
+    let (r1, port1) ←
+      transportUZeroCopyRefSubmitInst.reserve_loan_ref port route metadata
+    match r1 with
+    | core.result.Result.Ok tx =>
+      loan.cursor.finish_publish transportUZeroCopyTransportCoreInst
+        LoanWriterInst port1 tx o writer
+    | core.result.Result.Err refusal =>
+      let cr ← transport.CommitRefused.impl.not_exposed refusal
+      let uc ← transport.CommitRefused.impl.status cr
+      ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1,
+        writer)
+  | core.result.Result.Err _ => ok (r, port, writer)
 
 /-- [up_core::loan::cursor::finish_tx_publish]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 597:0-619:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 606:0-628:1 -/
 def loan.cursor.finish_tx_publish
   {P : Type _} {W : Type _} (transportUZeroCopyTxInst : transport.UZeroCopyTx
   P) (LoanWriterInst : loan.LoanWriter W) (port : P) (tx : lease.TxReservation)
@@ -11960,7 +12020,7 @@ def loan.cursor.finish_tx_publish
     ok (r1, port2, writer1)
 
 /-- [up_core::loan::cursor::publish_tx_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 628:0-643:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 637:0-655:1
     Visibility: public -/
 def loan.cursor.publish_tx_with
   {P : Type _} {W : Type _} (transportUZeroCopyTxInst : transport.UZeroCopyTx
@@ -11968,20 +12028,26 @@ def loan.cursor.publish_tx_with
   (metadata : frame.FrameMetaRef) (writer : W) :
   Result ((core.result.Result Unit loan.PublishFailure) × P × W)
   := do
-  let (r, port1) ←
-    transportUZeroCopyTxInst.reserve_tx_ref port route metadata
+  let o ← frame.FrameMetaRef.impl.payload_len metadata
+  let wfi ← frame.FrameMetaRef.impl.wire_format metadata
+  let r ← loan.check_writer_format LoanWriterInst writer o wfi
   match r with
-  | core.result.Result.Ok tx =>
-    let o ← frame.FrameMetaRef.impl.payload_len metadata
-    loan.cursor.finish_tx_publish transportUZeroCopyTxInst LoanWriterInst port1
-      tx o writer
-  | core.result.Result.Err refusal =>
-    let cr ← transport.CommitRefused.impl.not_exposed refusal
-    let uc ← transport.CommitRefused.impl.status cr
-    ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1, writer)
+  | core.result.Result.Ok _ =>
+    let (r1, port1) ←
+      transportUZeroCopyTxInst.reserve_tx_ref port route metadata
+    match r1 with
+    | core.result.Result.Ok tx =>
+      loan.cursor.finish_tx_publish transportUZeroCopyTxInst LoanWriterInst
+        port1 tx o writer
+    | core.result.Result.Err refusal =>
+      let cr ← transport.CommitRefused.impl.not_exposed refusal
+      let uc ← transport.CommitRefused.impl.status cr
+      ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1,
+        writer)
+  | core.result.Result.Err _ => ok (r, port, writer)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::new]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 659:4-661:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 671:4-673:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.new
   {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -11994,7 +12060,7 @@ def loan.cursor.RoutePort.impl.new
   ok ({ port, route }, back)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::route]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 665:4-667:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 677:4-679:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.route
   {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12005,7 +12071,7 @@ def loan.cursor.RoutePort.impl.route
   ok self.route
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::drain_mark]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 671:4-673:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 683:4-685:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.drain_mark
   {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12016,7 +12082,7 @@ def loan.cursor.RoutePort.impl.drain_mark
   transportUZeroCopyTransportCoreInst.loan_drain_mark self.port
 
 /-- [up_core::loan::publish_with]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 467:0-486:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 492:0-514:1
     Visibility: public -/
 def loan.publish_with
   {P : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12026,20 +12092,26 @@ def loan.publish_with
   (writer : W) :
   Result ((core.result.Result Unit loan.PublishFailure) × P × W)
   := do
-  let (r, port1) ←
-    transportUZeroCopyTransportCoreInst.reserve_loan port route metadata
+  let o ← frame.FrameMeta.impl.payload_len metadata
+  let wfi ← frame.FrameMeta.impl.wire_format metadata
+  let r ← loan.check_writer_format LoanWriterInst writer o wfi
   match r with
-  | core.result.Result.Ok tx =>
-    let o ← frame.FrameMeta.impl.payload_len metadata
-    loan.cursor.finish_publish transportUZeroCopyTransportCoreInst
-      LoanWriterInst port1 tx o writer
-  | core.result.Result.Err refusal =>
-    let cr ← transport.CommitRefused.impl.not_exposed refusal
-    let uc ← transport.CommitRefused.impl.status cr
-    ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1, writer)
+  | core.result.Result.Ok _ =>
+    let (r1, port1) ←
+      transportUZeroCopyTransportCoreInst.reserve_loan port route metadata
+    match r1 with
+    | core.result.Result.Ok tx =>
+      loan.cursor.finish_publish transportUZeroCopyTransportCoreInst
+        LoanWriterInst port1 tx o writer
+    | core.result.Result.Err refusal =>
+      let cr ← transport.CommitRefused.impl.not_exposed refusal
+      let uc ← transport.CommitRefused.impl.status cr
+      ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1,
+        writer)
+  | core.result.Result.Err _ => ok (r, port, writer)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::publish_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 681:4-687:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 693:4-699:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.publish_with
   {P : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12058,7 +12130,7 @@ def loan.cursor.RoutePort.impl.publish_with
   ok (r, { self with port := t }, back'p, writer1)
 
 /-- [up_core::loan::inspect_loan]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 679:0-705:1 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 707:0-733:1 -/
 def loan.inspect_loan
   {R : Type _} {F : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (ReadPolicyInst : loan.ReadPolicy F R) (policy : F) (reader : R)
@@ -12095,7 +12167,7 @@ def loan.inspect_loan
     ok (loan.AcquiredOutcome.AccessFailed uc, reader)
 
 /-- [up_core::loan::receive_with_policy]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 729:0-752:1 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 757:0-780:1 -/
 def loan.receive_with_policy
   {P : Type _} {R : Type _} {F : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (transportUZeroCopyTransportCoreInst :
@@ -12130,7 +12202,7 @@ def loan.receive_with_policy
       (loan.ReceiveFault.Poll uc)), port1, reader)
 
 /-- [up_core::loan::{impl up_core::loan::ReadPolicy<R> for ()}::read]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 668:4-675:5 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 696:4-703:5 -/
 def Tuple.Insts.Up_coreLoanReadPolicy.read
   {R : Type _} (LoanReaderInst : loan.LoanReader R) (_ : Unit) (reader : R)
   («meta» : frame.FrameMetaRef) (bytes : Option (Slice Std.U8)) :
@@ -12139,7 +12211,7 @@ def Tuple.Insts.Up_coreLoanReadPolicy.read
   LoanReaderInst.read reader «meta» bytes
 
 /-- Trait implementation: [up_core::loan::{impl up_core::loan::ReadPolicy<R> for ()}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 667:0-676:1 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 695:0-704:1 -/
 @[reducible]
 def Tuple.Insts.Up_coreLoanReadPolicy {R : Type _} (LoanReaderInst :
   loan.LoanReader R) : loan.ReadPolicy Unit R := {
@@ -12147,7 +12219,7 @@ def Tuple.Insts.Up_coreLoanReadPolicy {R : Type _} (LoanReaderInst :
 }
 
 /-- [up_core::loan::receive_with]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 716:0-727:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 744:0-755:1
     Visibility: public -/
 def loan.receive_with
   {P : Type _} {R : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12162,7 +12234,7 @@ def loan.receive_with
     reader
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::receive_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 695:4-701:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 707:4-713:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.receive_with
   {P : Type _} {Rd : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12181,7 +12253,7 @@ def loan.cursor.RoutePort.impl.receive_with
   ok (r, { self with port := t }, back'p, reader1)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::publish_ref_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 715:4-721:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 727:4-733:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.publish_ref_with
   {P : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12202,7 +12274,7 @@ def loan.cursor.RoutePort.impl.publish_ref_with
   ok (r, { self with port := t }, back'p, writer1)
 
 /-- [up_core::loan::cursor::inspect_loan_ref]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 725:0-749:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 737:0-761:1 -/
 def loan.cursor.inspect_loan_ref
   {R : Type _} (LoanReaderInst : loan.LoanReader R) (reader : R)
   (metadata : core.result.Result frame.FrameMetaRef status.UStatusCode)
@@ -12236,7 +12308,7 @@ def loan.cursor.inspect_loan_ref
     ok (loan.AcquiredOutcome.AccessFailed uc, reader)
 
 /-- [up_core::loan::cursor::receive_rx_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 759:0-778:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 771:0-790:1
     Visibility: public -/
 def loan.cursor.receive_rx_with
   {P : Type _} {R : Type _} (transportUZeroCopyRxInst : transport.UZeroCopyRx
@@ -12267,8 +12339,16 @@ def loan.cursor.receive_rx_with
     ok (core.result.Result.Ok (loan.ReceiveOutcome.Failed
       (loan.ReceiveFault.Poll uc)), port1, reader)
 
+/-- [up_core::loan::LoanWriter::required_wire_format]:
+    Source: 'crates/up-core/src/loan/mod.rs', lines 117:4-119:5
+    Visibility: public -/
+@[trait_default]
+def loan.LoanWriter.required_wire_format.default
+  {Self : Type _} (self : Self) : Result (Option frame.WireFormatId) := do
+  ok none
+
 /-- [up_core::loan::{impl up_core::loan::LoanWriter for up_core::loan::SliceWriter<'_0>}::write]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 131:4-139:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 137:4-145:5
     Visibility: public -/
 def loan.SliceWriter.Insts.Up_coreLoanLoanWriter.write
   (self : loan.SliceWriter) (slot : Slice Std.U8) :
@@ -12292,22 +12372,23 @@ def loan.SliceWriter.Insts.Up_coreLoanLoanWriter.write
       ok (core.result.Result.Err uc, self, slot1)
 
 /-- Trait implementation: [up_core::loan::{impl up_core::loan::LoanWriter for up_core::loan::SliceWriter<'_0>}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 130:0-140:1 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 136:0-146:1 -/
 @[reducible]
 def loan.SliceWriter.Insts.Up_coreLoanLoanWriter : loan.LoanWriter
   loan.SliceWriter := {
+  required_wire_format := loan.LoanWriter.required_wire_format.default
   write := loan.SliceWriter.Insts.Up_coreLoanLoanWriter.write
 }
 
 /-- [up_core::loan::{impl core::clone::Clone for up_core::loan::SlotCursor}::clone]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 147:15-147:20
+    Source: 'crates/up-core/src/loan/mod.rs', lines 153:15-153:20
     Visibility: public -/
 def loan.SlotCursor.Insts.CoreCloneClone.clone
   (self : loan.SlotCursor) : Result loan.SlotCursor := do
   ok self
 
 /-- Trait implementation: [up_core::loan::{impl core::clone::Clone for up_core::loan::SlotCursor}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 147:15-147:20 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 153:15-153:20 -/
 @[reducible]
 def loan.SlotCursor.Insts.CoreCloneClone : core.clone.Clone loan.SlotCursor
   := {
@@ -12315,7 +12396,7 @@ def loan.SlotCursor.Insts.CoreCloneClone : core.clone.Clone loan.SlotCursor
 }
 
 /-- Trait implementation: [up_core::loan::{impl core::marker::Copy for up_core::loan::SlotCursor}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 147:9-147:13 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 153:9-153:13 -/
 @[reducible]
 def loan.SlotCursor.Insts.CoreMarkerCopy : core.marker.Copy loan.SlotCursor
   := {
@@ -12323,13 +12404,13 @@ def loan.SlotCursor.Insts.CoreMarkerCopy : core.marker.Copy loan.SlotCursor
 }
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::new]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 156:4-161:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 162:4-167:5
     Visibility: public -/
 def loan.SlotCursor.impl.new : Result loan.SlotCursor := do
   ok { written := 0#usize, overrun := false }
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::remaining]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 171:4-173:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 177:4-179:5
     Visibility: public -/
 def loan.SlotCursor.impl.remaining
   (self : loan.SlotCursor) (slot : Slice Std.U8) : Result Std.Usize := do
@@ -12337,14 +12418,14 @@ def loan.SlotCursor.impl.remaining
   ok (core.num.Usize.saturating_sub i self.written)
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::is_overrun]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 177:4-179:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 183:4-185:5
     Visibility: public -/
 def loan.SlotCursor.impl.is_overrun
   (self : loan.SlotCursor) : Result Bool := do
   ok self.overrun
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::put_u8]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 239:4-241:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 245:4-247:5
     Visibility: public -/
 def loan.SlotCursor.impl.put_u8
   (self : loan.SlotCursor) (slot : Slice Std.U8) (value : Std.U8) :
@@ -12355,7 +12436,7 @@ def loan.SlotCursor.impl.put_u8
   loan.SlotCursor.impl.put_slice self slot s
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::put_u16]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 248:4-259:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 254:4-265:5
     Visibility: public -/
 def loan.SlotCursor.impl.put_u16
   (self : loan.SlotCursor) (order : platform.Endian) (slot : Slice Std.U8)
@@ -12371,7 +12452,7 @@ def loan.SlotCursor.impl.put_u16
   loan.SlotCursor.impl.put_slice self slot s
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::put_u32]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 266:4-277:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 272:4-283:5
     Visibility: public -/
 def loan.SlotCursor.impl.put_u32
   (self : loan.SlotCursor) (order : platform.Endian) (slot : Slice Std.U8)
@@ -12387,7 +12468,7 @@ def loan.SlotCursor.impl.put_u32
   loan.SlotCursor.impl.put_slice self slot s
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::put_u64]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 284:4-295:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 290:4-301:5
     Visibility: public -/
 def loan.SlotCursor.impl.put_u64
   (self : loan.SlotCursor) (order : platform.Endian) (slot : Slice Std.U8)
@@ -12403,14 +12484,14 @@ def loan.SlotCursor.impl.put_u64
   loan.SlotCursor.impl.put_slice self slot s
 
 /-- [up_core::loan::{impl core::clone::Clone for up_core::loan::WriteFault}::clone]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 313:15-313:20
+    Source: 'crates/up-core/src/loan/mod.rs', lines 319:15-319:20
     Visibility: public -/
 def loan.WriteFault.Insts.CoreCloneClone.clone
   (self : loan.WriteFault) : Result loan.WriteFault := do
   ok self
 
 /-- Trait implementation: [up_core::loan::{impl core::clone::Clone for up_core::loan::WriteFault}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 313:15-313:20 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 319:15-319:20 -/
 @[reducible]
 def loan.WriteFault.Insts.CoreCloneClone : core.clone.Clone loan.WriteFault
   := {
@@ -12418,7 +12499,7 @@ def loan.WriteFault.Insts.CoreCloneClone : core.clone.Clone loan.WriteFault
 }
 
 /-- Trait implementation: [up_core::loan::{impl core::marker::Copy for up_core::loan::WriteFault}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 313:9-313:13 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 319:9-319:13 -/
 @[reducible]
 def loan.WriteFault.Insts.CoreMarkerCopy : core.marker.Copy loan.WriteFault
   := {
@@ -12426,7 +12507,7 @@ def loan.WriteFault.Insts.CoreMarkerCopy : core.marker.Copy loan.WriteFault
 }
 
 /-- [up_core::loan::{up_core::loan::PublishFailure}::status]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 367:4-379:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 373:4-385:5
     Visibility: public -/
 def loan.PublishFailure.impl.status
   (self : loan.PublishFailure) : Result status.UStatusCode := do
@@ -12446,7 +12527,7 @@ def transport.CommitRefused.impl.exposure
   ok self.exposure
 
 /-- [up_core::loan::{up_core::loan::PublishFailure}::exposure]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 382:4-391:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 388:4-397:5
     Visibility: public -/
 def loan.PublishFailure.impl.exposure
   (self : loan.PublishFailure) : Result transport.Exposure := do
@@ -12467,7 +12548,7 @@ def transport.CommitRefused.impl.into_reservation
   ok self.reservation
 
 /-- [up_core::loan::{up_core::loan::PublishFailure}::into_reservation]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 395:4-408:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 401:4-414:5
     Visibility: public -/
 def loan.PublishFailure.impl.into_reservation
   (self : loan.PublishFailure) : Result (Option lease.TxReservation) := do
@@ -12504,7 +12585,7 @@ def transport.SettledCommitError.impl.not_exposed
   ok { status := nzsc, exposure := transport.Exposure.NotExposed }
 
 /-- [up_core::loan::{up_core::loan::PublishFailure}::into_settled]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 416:4-438:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 422:4-444:5
     Visibility: public -/
 def loan.PublishFailure.impl.into_settled
   (self : loan.PublishFailure) :
@@ -12535,14 +12616,14 @@ def loan.PublishFailure.impl.into_settled
       ok (core.result.Result.Err (loan.PublishFailure.Commit still_held))
 
 /-- [up_core::loan::{impl core::clone::Clone for up_core::loan::ReceiveFault}::clone]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 540:15-540:20
+    Source: 'crates/up-core/src/loan/mod.rs', lines 568:15-568:20
     Visibility: public -/
 def loan.ReceiveFault.Insts.CoreCloneClone.clone
   (self : loan.ReceiveFault) : Result loan.ReceiveFault := do
   ok self
 
 /-- Trait implementation: [up_core::loan::{impl core::clone::Clone for up_core::loan::ReceiveFault}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 540:15-540:20 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 568:15-568:20 -/
 @[reducible]
 def loan.ReceiveFault.Insts.CoreCloneClone : core.clone.Clone loan.ReceiveFault
   := {
@@ -12550,7 +12631,7 @@ def loan.ReceiveFault.Insts.CoreCloneClone : core.clone.Clone loan.ReceiveFault
 }
 
 /-- Trait implementation: [up_core::loan::{impl core::marker::Copy for up_core::loan::ReceiveFault}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 540:9-540:13 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 568:9-568:13 -/
 @[reducible]
 def loan.ReceiveFault.Insts.CoreMarkerCopy : core.marker.Copy loan.ReceiveFault
   := {
@@ -12558,14 +12639,14 @@ def loan.ReceiveFault.Insts.CoreMarkerCopy : core.marker.Copy loan.ReceiveFault
 }
 
 /-- [up_core::loan::{impl core::clone::Clone for up_core::loan::ReceiveOutcome}::clone]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 567:15-567:20
+    Source: 'crates/up-core/src/loan/mod.rs', lines 595:15-595:20
     Visibility: public -/
 def loan.ReceiveOutcome.Insts.CoreCloneClone.clone
   (self : loan.ReceiveOutcome) : Result loan.ReceiveOutcome := do
   ok self
 
 /-- Trait implementation: [up_core::loan::{impl core::clone::Clone for up_core::loan::ReceiveOutcome}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 567:15-567:20 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 595:15-595:20 -/
 @[reducible]
 def loan.ReceiveOutcome.Insts.CoreCloneClone : core.clone.Clone
   loan.ReceiveOutcome := {
@@ -12573,7 +12654,7 @@ def loan.ReceiveOutcome.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::loan::{impl core::marker::Copy for up_core::loan::ReceiveOutcome}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 567:9-567:13 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 595:9-595:13 -/
 @[reducible]
 def loan.ReceiveOutcome.Insts.CoreMarkerCopy : core.marker.Copy
   loan.ReceiveOutcome := {
@@ -12581,14 +12662,14 @@ def loan.ReceiveOutcome.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::loan::{impl core::clone::Clone for up_core::loan::AcquiredOutcome}::clone]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 582:15-582:20
+    Source: 'crates/up-core/src/loan/mod.rs', lines 610:15-610:20
     Visibility: public -/
 def loan.AcquiredOutcome.Insts.CoreCloneClone.clone
   (self : loan.AcquiredOutcome) : Result loan.AcquiredOutcome := do
   ok self
 
 /-- Trait implementation: [up_core::loan::{impl core::clone::Clone for up_core::loan::AcquiredOutcome}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 582:15-582:20 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 610:15-610:20 -/
 @[reducible]
 def loan.AcquiredOutcome.Insts.CoreCloneClone : core.clone.Clone
   loan.AcquiredOutcome := {
@@ -12596,7 +12677,7 @@ def loan.AcquiredOutcome.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::loan::{impl core::marker::Copy for up_core::loan::AcquiredOutcome}]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 582:9-582:13 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 610:9-610:13 -/
 @[reducible]
 def loan.AcquiredOutcome.Insts.CoreMarkerCopy : core.marker.Copy
   loan.AcquiredOutcome := {
@@ -12604,7 +12685,7 @@ def loan.AcquiredOutcome.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::new]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 606:4-611:5 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 634:4-639:5 -/
 def loan.ReceiveFailure.impl.new
   (outcome : loan.AcquiredOutcome) (return_refused : transport.ReturnRefused) :
   Result loan.ReceiveFailure
@@ -12612,14 +12693,14 @@ def loan.ReceiveFailure.impl.new
   ok { outcome, return_refused }
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::outcome]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 614:4-616:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 642:4-644:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.outcome
   (self : loan.ReceiveFailure) : Result loan.AcquiredOutcome := do
   ok self.outcome
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::return_refused]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 620:4-622:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 648:4-650:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.return_refused
   (self : loan.ReceiveFailure) : Result transport.ReturnRefused := do
@@ -12633,7 +12714,7 @@ def transport.ReturnRefused.impl.status
   ok self.status
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::status]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 628:4-630:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 656:4-658:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.status
   (self : loan.ReceiveFailure) : Result status.UStatusCode := do
@@ -12647,14 +12728,14 @@ def transport.ReturnRefused.impl.into_loan
   ok self.loan
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::into_loan]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 634:4-636:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 662:4-664:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.into_loan
   (self : loan.ReceiveFailure) : Result (Option lease.RxLease) := do
   transport.ReturnRefused.impl.into_loan self.return_refused
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::into_parts]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 640:4-642:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 668:4-670:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.into_parts
   (self : loan.ReceiveFailure) :
@@ -12670,7 +12751,7 @@ def transport.ReturnRefused.impl.has_loan
   ok (core.option.Option.is_some self.loan)
 
 /-- [up_core::loan::{up_core::loan::ReceiveFailure}::into_settled]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 650:4-655:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 678:4-683:5
     Visibility: public -/
 def loan.ReceiveFailure.impl.into_settled
   (self : loan.ReceiveFailure) :
@@ -12684,14 +12765,14 @@ def loan.ReceiveFailure.impl.into_settled
     ok (core.result.Result.Ok uc)
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::cause]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 831:4-833:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 859:4-861:5
     Visibility: public -/
 def loan.TransformFailure.impl.cause
   (self : loan.TransformFailure) : Result (Option status.UStatusCode) := do
   ok self.cause
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::tx_refused]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 837:4-842:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 865:4-870:5
     Visibility: public -/
 def loan.TransformFailure.impl.tx_refused
   (self : loan.TransformFailure) :
@@ -12702,7 +12783,7 @@ def loan.TransformFailure.impl.tx_refused
   | some _ => ok self.tx_refused
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::rx_refused]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 846:4-851:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 874:4-879:5
     Visibility: public -/
 def loan.TransformFailure.impl.rx_refused
   (self : loan.TransformFailure) :
@@ -12713,7 +12794,7 @@ def loan.TransformFailure.impl.rx_refused
   | some _ => ok self.rx_refused
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::status]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 857:4-864:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 885:4-892:5
     Visibility: public -/
 def loan.TransformFailure.impl.status
   (self : loan.TransformFailure) : Result status.UStatusCode := do
@@ -12728,7 +12809,7 @@ def loan.TransformFailure.impl.status
   | some tx => transport.CommitRefused.impl.status tx
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::exposure]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 870:4-878:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 898:4-906:5
     Visibility: public -/
 def loan.TransformFailure.impl.exposure
   (self : loan.TransformFailure) : Result transport.Exposure := do
@@ -12740,7 +12821,7 @@ def loan.TransformFailure.impl.exposure
   | some tx => transport.CommitRefused.impl.exposure tx
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::into_parts]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 882:4-890:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 910:4-918:5
     Visibility: public -/
 def loan.TransformFailure.impl.into_parts
   (self : loan.TransformFailure) :
@@ -12769,7 +12850,7 @@ def transport.SettledCommitError.impl.new
   | some status => ok (some { status, exposure })
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::into_settled]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 900:4-918:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 928:4-946:5
     Visibility: public -/
 def loan.TransformFailure.impl.into_settled
   (self : loan.TransformFailure) :
@@ -12865,7 +12946,7 @@ def loan.transform.settle_transform_loans
   else ok (core.result.Result.Err { cause, tx_refused, rx_refused }, port2)
 
 /-- [up_core::loan::transform_with]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 933:0-946:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 961:0-974:1
     Visibility: public -/
 def loan.transform_with
   {P : Type _} {X : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -14928,13 +15009,6 @@ def loan.writers.enveloped_publish_tx_on
     let uc ← transport.CommitRefused.impl.status cr
     ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1,
       envelope)
-
-/-- [up_core::status::{up_core::status::UStatusCode}::INVALID_ARGUMENT]
-    Source: 'crates/up-core/src/status.rs', lines 390:4-390:79
-    Visibility: public -/
-@[global_simps, irreducible]
-def status.UStatusCode.impl.INVALID_ARGUMENT : Result status.UStatusCode :=
-  status.UStatusCode.impl.from_code status.UCode.InvalidArgument
 
 /-- [up_core::loan::writers::check_format]:
     Source: 'crates/up-core/src/loan/writers.rs', lines 159:0-168:1 -/
@@ -20458,7 +20532,7 @@ def messaging.McuEndpoint.impl.send_empty
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_with]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1143:4-1160:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1141:4-1161:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_with
   {T : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20471,21 +20545,28 @@ def messaging.McuEndpoint.impl.send_with
   Result ((core.result.Result Unit messaging.MessagingError) ×
     (messaging.McuEndpoint T TOKEN_CAP TRACE_CAP) × W)
   := do
-  let so ← messaging.SendOpts.impl.new
-  let (r, self1) ←
-    messaging.McuEndpoint.impl.build_publish_header
-      transportUZeroCopyTransportCoreInst transportUZeroCopyRefSubmitInst self
-      handle stamp so (some handle.encoding)
-  match r with
-  | core.result.Result.Ok ur =>
-    messaging.McuEndpoint.impl.send_frame_writer
-      transportUZeroCopyTransportCoreInst transportUZeroCopyRefSubmitInst
-      loanLoanWriterInst self1 handle.route ur max_len handle.format writer
-  | core.result.Result.Err err =>
-    ok (core.result.Result.Err err, self1, writer)
+  let b ← loan.writer_format_mismatch loanLoanWriterInst writer handle.format
+  if b
+  then
+    let uc ← status.UStatusCode.impl.INVALID_ARGUMENT
+    ok (core.result.Result.Err (messaging.MessagingError.Frame uc), self,
+      writer)
+  else
+    let so ← messaging.SendOpts.impl.new
+    let (r, self1) ←
+      messaging.McuEndpoint.impl.build_publish_header
+        transportUZeroCopyTransportCoreInst transportUZeroCopyRefSubmitInst
+        self handle stamp so (some handle.encoding)
+    match r with
+    | core.result.Result.Ok ur =>
+      messaging.McuEndpoint.impl.send_frame_writer
+        transportUZeroCopyTransportCoreInst transportUZeroCopyRefSubmitInst
+        loanLoanWriterInst self1 handle.route ur max_len handle.format writer
+    | core.result.Result.Err err =>
+      ok (core.result.Result.Err err, self1, writer)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_wire]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1121:4-1134:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1121:4-1131:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_wire
   {T : Type _} {W : Type _} {Clause2_Message : Type _} {TOKEN_CAP : Std.Usize}
@@ -20499,26 +20580,17 @@ def messaging.McuEndpoint.impl.send_wire
   Result ((core.result.Result Unit messaging.MessagingError) ×
     (messaging.McuEndpoint T TOKEN_CAP TRACE_CAP))
   := do
-  let wfi ← wireUSerializedWireCoreInst.wire_format codec
-  let b ←
-    core.cmp.PartialEq.ne.trait_default
-      frame.WireFormatId.Insts.CoreCmpPartialEqWireFormatId wfi handle.format
-  if b
-  then
-    let uc ← status.UStatusCode.impl.INVALID_ARGUMENT
-    ok (core.result.Result.Err (messaging.MessagingError.Frame uc), self)
-  else
-    let writer ←
-      loan.cursor.WireWriter.impl.new wireUSerializedWireCoreInst codec message
-    let (r, self1, _) ←
-      messaging.McuEndpoint.impl.send_with transportUZeroCopyTransportCoreInst
-        transportUZeroCopyRefSubmitInst
-        (loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter
-        wireUSerializedWireCoreInst) self handle stamp max_len writer
-    ok (r, self1)
+  let writer ←
+    loan.cursor.WireWriter.impl.new wireUSerializedWireCoreInst codec message
+  let (r, self1, _) ←
+    messaging.McuEndpoint.impl.send_with transportUZeroCopyTransportCoreInst
+      transportUZeroCopyRefSubmitInst
+      (loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter
+      wireUSerializedWireCoreInst) self handle stamp max_len writer
+  ok (r, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::notify_bytes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1169:4-1197:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1170:4-1198:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.notify_bytes
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20565,7 +20637,7 @@ def messaging.McuEndpoint.impl.notify_bytes
       { self with issuer := ui })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::build_response_header]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1199:4-1219:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 1200:4-1220:5 -/
 def messaging.McuEndpoint.impl.build_response_header
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -20598,7 +20670,7 @@ def messaging.McuEndpoint.impl.build_response_header
       { self with issuer := ui })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::reply_ok]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1231:4-1256:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1232:4-1257:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.reply_ok
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20628,7 +20700,7 @@ def messaging.McuEndpoint.impl.reply_ok
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::reply_status]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1265:4-1277:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1266:4-1278:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.reply_status
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20653,7 +20725,7 @@ def messaging.McuEndpoint.impl.reply_status
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::call_bytes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1286:4-1308:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1287:4-1309:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.call_bytes
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}

@@ -1388,34 +1388,55 @@ fn envelope_pair(align: PowerOfTwoAlign) -> (MockEnvelope, MockVerifier) {
 }
 
 #[test]
-fn enveloped_publish_checks_format_before_reserving() -> Outcome {
+fn wire_publish_checks_format_before_reserving() -> Outcome {
     let mut msg = UAttributes::empty_raw();
     InPlaceCodec.decode_into(b"hello", &mut msg)?;
+    let empty = UAttributes::empty_raw();
     let align = PowerOfTwoAlign::new(8).ok_or("align 8")?;
     for method in 0..3 {
         let (mut tx, mut rx) = envelope_pair(align);
         assert_eq!(wire_outer_extent(&tx, 5)?, 13);
-        for (meta, refuse) in [
-            (frame(Some(13), 0x42)?, false),
-            (frame(Some(13), 0x43)?, true),
-            (frame(Some(0), 0x43)?, true),
-            (frame(None, 0x43)?, false),
-            (frame(None, 0x42)?, false),
+        for (meta, body, refuse) in [
+            (frame(Some(13), 0x42)?, &msg, false),
+            (frame(Some(13), 0x43)?, &msg, true),
+            (frame(Some(0), 0x42)?, &empty, false),
+            (frame(Some(0), 0x43)?, &empty, true),
+            (frame(None, 0x43)?, &msg, false),
+            (frame(None, 0x42)?, &msg, false),
         ] {
             let mut bus = Bus::new(ONE);
             let m = meta.as_frame_ref();
             let route = prepare_bidi_route(&mut bus, &m, bidi(32)?)?;
+            let mut w = WireWriter::new(&InPlaceCodec, body);
+            let plain = match method {
+                0 => publish_with(&mut bus, route.handle(), &meta, &mut w),
+                1 => up_core::loan::publish_ref_with(&mut bus, route.handle(), &m, &mut w),
+                _ => up_core::loan::publish_tx_with(&mut bus, route.tx(), &m, &mut w),
+            };
+            let mismatch = || Err(PublishFailure::Reserve(UStatusCode::INVALID_ARGUMENT));
+            if refuse {
+                assert_eq!(plain, mismatch());
+                assert_eq!(bus.snapshot().peak_in_use, 0);
+            } else {
+                ok(plain)?;
+                let loan = recv_frame(&mut bus, route.handle())?;
+                let expected = m.payload_len().map(|_| body.token().unwrap_or(&[]));
+                assert_eq!(bus.view(&loan)?, expected);
+                ok(bus.return_loan(loan))?;
+            }
             let before = tx.counter;
-            let mut writer = EnvelopedWriter::new(&mut tx, &InPlaceCodec, &msg);
+            let mut writer = EnvelopedWriter::new(&mut tx, &InPlaceCodec, body);
             let result = match method {
                 0 => writer.publish_on(&mut bus, route.handle(), &meta),
                 1 => writer.publish_ref_on(&mut bus, route.handle(), &m),
                 _ => writer.publish_tx_on(&mut bus, route.tx(), &m),
             };
             if refuse {
-                let err = PublishFailure::Reserve(UStatusCode::INVALID_ARGUMENT);
-                assert_eq!(result, Err(err));
+                assert_eq!(result, mismatch());
                 assert_eq!((bus.snapshot().peak_in_use, tx.counter), (0, before));
+            } else if m.payload_len() == Some(0) {
+                assert!(matches!(result, Err(PublishFailure::Write { .. })));
+                assert_eq!(tx.counter, before);
             } else if meta.payload_len().is_none() {
                 ok(result)?;
                 let loan = recv_frame(&mut bus, route.handle())?;

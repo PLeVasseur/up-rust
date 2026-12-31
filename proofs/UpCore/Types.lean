@@ -778,34 +778,34 @@ structure transport.ReturnRefused where
   loan : Option lease.RxLease
 
 /-- [up_core::loan::cursor::ReservedSpan]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 30:0-33:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 32:0-35:1
     Visibility: public -/
 structure loan.cursor.ReservedSpan where
   start : Std.Usize
   len : Std.Usize
 
 /-- [up_core::loan::cursor::WrittenSpan]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 56:0-59:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 58:0-61:1
     Visibility: public -/
 structure loan.cursor.WrittenSpan where
   start : Std.Usize
   len : Std.Usize
 
 /-- Trait declaration: [up_core::loan::cursor::EnvelopedPayload]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 76:0-78:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 78:0-80:1 -/
 structure loan.cursor.EnvelopedPayload (Self : Type _) where
   write_tail : Self → Slice Std.U8 → Result ((core.result.Result Std.Usize
     status.UStatusCode) × (Slice Std.U8))
 
 /-- [up_core::loan::cursor::SerializedTail]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 81:0-84:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 83:0-86:1 -/
 structure loan.cursor.SerializedTail (W : Type _) (Clause0_Message : Type _)
   where
   codec : W
   message : Clause0_Message
 
 /-- [up_core::loan::cursor::NativeTail]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 93:0-96:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 95:0-98:1 -/
 structure loan.cursor.NativeTail (W : Type _) (Clause0_Native : Type _) where
   codec : W
   value : Clause0_Native
@@ -821,7 +821,7 @@ structure wire.UNativeWire (Self : Type _) (Self_Native : Type _) where
     ((core.result.Result Std.Usize status.UStatusCode) × (Slice Std.U8))
 
 /-- [up_core::loan::SlotCursor]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 149:0-152:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 155:0-158:1
     Visibility: public -/
 structure loan.SlotCursor where
   written : Std.Usize
@@ -834,7 +834,7 @@ structure loan.SlotCursor where
 def platform.PowerOfTwoAlign := Std.U32
 
 /-- [up_core::loan::WriteFault]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 315:0-327:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 321:0-333:1
     Visibility: public -/
 @[discriminant isize]
 inductive loan.WriteFault where
@@ -843,7 +843,7 @@ inductive loan.WriteFault where
 | Overclaim : Std.U32 → Std.U32 → loan.WriteFault
 
 /-- [up_core::loan::ReceiveFault]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 542:0-549:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 570:0-577:1
     Visibility: public -/
 @[discriminant isize]
 inductive loan.ReceiveFault where
@@ -903,7 +903,7 @@ structure transport.UZeroCopyTransportCore (Self : Type _) (TOKEN_CAP :
     transport.ServiceReport status.UStatusCode) × Self)
 
 /-- [up_core::loan::PublishFailure]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 348:0-360:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 354:0-366:1
     Visibility: public -/
 @[discriminant isize]
 inductive loan.PublishFailure where
@@ -915,14 +915,15 @@ inductive loan.PublishFailure where
 | Commit : transport.CommitRefused → loan.PublishFailure
 
 /-- Trait declaration: [up_core::loan::LoanWriter]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 114:0-123:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 114:0-129:1
     Visibility: public -/
 structure loan.LoanWriter (Self : Type _) where
+  required_wire_format : Self → Result (Option frame.WireFormatId)
   write : Self → Slice Std.U8 → Result ((core.result.Result Std.U32
     status.UStatusCode) × Self × (Slice Std.U8))
 
 /-- [up_core::loan::AcquiredOutcome]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 584:0-591:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 612:0-619:1
     Visibility: public -/
 @[discriminant isize]
 inductive loan.AcquiredOutcome where
@@ -931,14 +932,14 @@ inductive loan.AcquiredOutcome where
 | ReaderFailed : status.UStatusCode → loan.AcquiredOutcome
 
 /-- [up_core::loan::ReceiveFailure]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 599:0-602:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 627:0-630:1
     Visibility: public -/
 structure loan.ReceiveFailure where
   outcome : loan.AcquiredOutcome
   return_refused : transport.ReturnRefused
 
 /-- [up_core::loan::ReceiveOutcome]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 569:0-578:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 597:0-606:1
     Visibility: public -/
 @[discriminant isize]
 inductive loan.ReceiveOutcome where
@@ -958,7 +959,7 @@ structure wire.WireEnvelope (Self : Type _) where
     Std.U8))
 
 /-- [up_core::loan::cursor::WireWriter]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 518:0-521:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 520:0-523:1
     Visibility: public -/
 structure loan.cursor.WireWriter (W : Type _) (Clause0_Message : Type _) where
   codec : W
@@ -989,7 +990,7 @@ structure transport.UZeroCopyRefSubmit (Self : Type _) where
     Self)
 
 /-- [up_core::loan::cursor::RoutePort]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 649:0-652:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 661:0-664:1
     Visibility: public -/
 structure loan.cursor.RoutePort (P : Type _) (TOKEN_CAP : Std.Usize) (TRACE_CAP
   : Std.Usize) where
@@ -997,13 +998,13 @@ structure loan.cursor.RoutePort (P : Type _) (TOKEN_CAP : Std.Usize) (TRACE_CAP
   route : frame.RouteHandle
 
 /-- Trait declaration: [up_core::loan::ReadPolicy]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 658:0-665:1 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 686:0-693:1 -/
 structure loan.ReadPolicy (Self : Type _) (R : Type _) where
   read : Self → R → frame.FrameMetaRef → Option (Slice Std.U8) → Result
     ((core.result.Result Unit status.UStatusCode) × R)
 
 /-- Trait declaration: [up_core::loan::LoanReader]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 524:0-536:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 552:0-564:1
     Visibility: public -/
 structure loan.LoanReader (Self : Type _) where
   read : Self → frame.FrameMetaRef → Option (Slice Std.U8) → Result
@@ -1024,7 +1025,7 @@ structure transport.UZeroCopyRx (Self : Type _) where
     transport.ReturnRefused) × Self)
 
 /-- [up_core::loan::SliceWriter]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 128:0-128:41
+    Source: 'crates/up-core/src/loan/mod.rs', lines 134:0-134:41
     Visibility: public -/
 @[reducible]
 def loan.SliceWriter := Slice Std.U8
@@ -1045,7 +1046,7 @@ structure transport.SettledCommitError where
   exposure : transport.Exposure
 
 /-- Trait declaration: [up_core::loan::LoanTransform]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 780:0-793:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 808:0-821:1
     Visibility: public -/
 structure loan.LoanTransform (Self : Type _) where
   apply : Self → frame.FrameMetaRef → Option (Slice Std.U8) → Slice
@@ -1053,7 +1054,7 @@ structure loan.LoanTransform (Self : Type _) where
     × (Slice Std.U8))
 
 /-- Trait declaration: [up_core::loan::UZeroCopyTransformCore]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 797:0-816:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 825:0-844:1
     Visibility: public -/
 structure loan.UZeroCopyTransformCore (Self : Type _) (TOKEN_CAP : Std.Usize)
   (TRACE_CAP : Std.Usize) where
@@ -1064,7 +1065,7 @@ structure loan.UZeroCopyTransformCore (Self : Type _) (TOKEN_CAP : Std.Usize)
     ((core.result.Result Std.U32 status.UStatusCode) × Self × X)
 
 /-- [up_core::loan::TransformFailure]
-    Source: 'crates/up-core/src/loan/mod.rs', lines 822:0-826:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 850:0-854:1
     Visibility: public -/
 structure loan.TransformFailure where
   cause : Option status.UStatusCode

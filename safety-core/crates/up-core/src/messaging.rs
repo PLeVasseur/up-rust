@@ -30,9 +30,9 @@ use crate::frame::{
     RxHeader, WireFormatId,
 };
 use crate::loan::{
-    publish_ref_with, receive_with_policy, refusal_status, AcquiredOutcome, LoanReader, LoanWriter,
-    PublishFailure, ReadPolicy, ReceiveFailure, ReceiveFault, ReceiveOutcome, SliceWriter,
-    WireWriter,
+    publish_ref_with, receive_with_policy, refusal_status, writer_format_mismatch, AcquiredOutcome,
+    LoanReader, LoanWriter, PublishFailure, ReadPolicy, ReceiveFailure, ReceiveFault,
+    ReceiveOutcome, SliceWriter, WireWriter,
 };
 use crate::status::{UCode, UStatusCode};
 use crate::time::{Entropy62, EpochMs, TtlMs};
@@ -1126,9 +1126,6 @@ where
         codec: &W,
         message: &W::Message,
     ) -> Result<(), MessagingError> {
-        if codec.wire_format() != handle.format {
-            return Err(MessagingError::Frame(UStatusCode::INVALID_ARGUMENT));
-        }
         let mut writer = WireWriter::new(codec, message);
         self.send_with(handle, stamp, max_len, &mut writer)
     }
@@ -1137,7 +1134,8 @@ where
     ///
     /// # Errors
     ///
-    /// [`MessagingError`] preserving retained reservation custody on transport refusal.
+    /// [`MessagingError::Frame`] with [`UCode::InvalidArgument`] before issuing a UUID if
+    /// the writer requires a different format, otherwise as [`Self::send_bytes`].
     #[inline(never)]
     #[must_use = "handle publication failure and recover any retained reservation"]
     pub fn send_with<W: LoanWriter>(
@@ -1147,6 +1145,9 @@ where
         max_len: usize,
         writer: &mut W,
     ) -> Result<(), MessagingError> {
+        if writer_format_mismatch(writer, handle.format) {
+            return Err(MessagingError::Frame(UStatusCode::INVALID_ARGUMENT));
+        }
         let header = match self.build_publish_header(
             handle,
             stamp,

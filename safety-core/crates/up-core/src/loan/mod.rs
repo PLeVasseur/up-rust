@@ -35,7 +35,7 @@ pub use transform::{
 };
 pub use writers::{EnvelopedNativeWriter, EnvelopedWriter};
 
-use crate::frame::{DrainMark, FrameMeta, FrameMetaRef, RouteHandle};
+use crate::frame::{DrainMark, FrameMeta, FrameMetaRef, RouteHandle, WireFormatId};
 use crate::lease::{RxLease, TxReservation};
 use crate::platform::Endian;
 use crate::status::{UCode, UStatusCode};
@@ -112,6 +112,12 @@ pub(crate) fn zero_tail(slot: &mut [u8], start: usize) {
     note = "scoped `&mut`-borrowing writers such as `EnvelopedWriter` and `EnvelopedNativeWriter` expose inherent `.publish_on(...)`, `.publish_ref_on(...)`, and `.publish_tx_on(...)` methods instead of implementing `LoanWriter`"
 )]
 pub trait LoanWriter {
+    /// Format required for a present payload, or `None` for untyped bytes.
+    /// The requirement must stay stable throughout submission.
+    fn required_wire_format(&self) -> Option<WireFormatId> {
+        None
+    }
+
     /// Write into `slot` and return the initialized prefix length in bytes
     /// (including `0` for a present empty payload).
     ///
@@ -452,6 +458,24 @@ pub(super) fn write_into_slot<W: LoanWriter>(
     cursor::settle_slot_write(slot, capacity, result)
 }
 
+pub(crate) fn writer_format_mismatch<W: LoanWriter>(writer: &W, format: WireFormatId) -> bool {
+    match writer.required_wire_format() {
+        Some(required) => required != format,
+        None => false,
+    }
+}
+
+fn check_writer_format<W: LoanWriter>(
+    writer: &W,
+    payload_len: Option<u32>,
+    format: WireFormatId,
+) -> Result<(), PublishFailure> {
+    if payload_len.is_some() && writer_format_mismatch(writer, format) {
+        return Err(PublishFailure::Reserve(UStatusCode::INVALID_ARGUMENT));
+    }
+    Ok(())
+}
+
 /// Reserve a slot, run `writer` for present payloads, and settle once.
 ///
 /// An absent payload (`metadata.payload_len() == None`) bypasses `writer` and
@@ -462,7 +486,8 @@ pub(super) fn write_into_slot<W: LoanWriter>(
 ///
 /// # Errors
 ///
-/// [`PublishFailure`] preserving reserve, write/abort, or commit custody.
+/// A present payload with a mismatched writer format returns [`PublishFailure::Reserve`]
+/// with [`UCode::InvalidArgument`] before reservation. Other failures preserve custody.
 #[must_use = "handle publication failure and recover any retained reservation"]
 pub fn publish_with<P, W, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
     port: &mut P,
@@ -474,6 +499,9 @@ where
     P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>,
     W: LoanWriter,
 {
+    if let Err(err) = check_writer_format(writer, metadata.payload_len(), metadata.wire_format()) {
+        return Err(err);
+    }
     let tx = match port.reserve_loan(route, metadata) {
         Ok(tx) => tx,
         Err(refusal) => {

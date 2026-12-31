@@ -583,23 +583,27 @@ fn wire_notification_empty_status_and_error_paths() {
         other => panic!("expected frame, got {other:?}"),
     }
 
-    // Format mismatch in `send_wire` returns Frame(INVALID_ARGUMENT) and does NOT advance issuer.
     let rev_before = ep.issuer().revision();
     let wrong_fmt_pub = ep
         .open_publisher(SENSOR_TOPIC, EncodingId(1), WireFormatId(99), bidi)
         .expect("open wrong fmt pub");
-    let err = ep
-        .send_wire(
-            wrong_fmt_pub,
-            stamp(2_001, 11),
-            8,
-            &WheelSpeedWire,
-            &decoded,
-        )
-        .expect_err("format mismatch");
-    assert_eq!(err.status(), UStatusCode::INVALID_ARGUMENT);
-    assert_eq!(err.exposure(), Exposure::NotExposed);
-    assert!(err.into_settled().is_ok());
+    let at = stamp(2_001, 11);
+    let slots = ep.transport().snapshot();
+    let newest = ep.issuer().newest().map(|id| id.to_uuid());
+    let mut writer = WireWriter::new(&WheelSpeedWire, &decoded);
+    for result in [
+        ep.send_wire(wrong_fmt_pub, at, 8, &WheelSpeedWire, &decoded),
+        ep.send_with(wrong_fmt_pub, at, 8, &mut writer),
+        ep.send_with(wrong_fmt_pub, at, 0, &mut writer),
+    ] {
+        let err = result.expect_err("format mismatch");
+        assert_eq!(err, MessagingError::Frame(UStatusCode::INVALID_ARGUMENT));
+        assert_eq!(err.status(), UStatusCode::INVALID_ARGUMENT);
+        assert_eq!(err.exposure(), Exposure::NotExposed);
+        assert!(err.into_settled().is_ok());
+    }
+    assert_eq!(ep.transport().snapshot(), slots);
+    assert_eq!(ep.issuer().newest().map(|id| id.to_uuid()), newest);
     assert_eq!(ep.issuer().revision(), rev_before);
 
     // 2. `send_empty` and `send_bytes_opts`.

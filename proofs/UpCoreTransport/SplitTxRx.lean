@@ -399,18 +399,37 @@ structure RxTotal {P : Type} (r : transport.UZeroCopyRx P) : Prop where
   meta_ref : ∀ p l, ∃ out, r.rx_meta_ref p l = ok out
   return_rx : ∀ p l, ∃ out, r.return_rx p l = ok out
 
+theorem publish_ref_with_refuses_wrong_format {P W : Type} {N M : Usize}
+    (z : transport.UZeroCopyTransportCore P N M) (rs : transport.UZeroCopyRefSubmit P)
+    (a : loan.LoanWriter W) (port : P) (route : frame.RouteHandle) (m : frame.FrameMetaRef)
+    (writer : W) {n : U32} {fmt : frame.WireFormatId} (hp : m.payload_len = some n)
+    (hf : a.required_wire_format writer = ok (some fmt)) (hne : fmt ≠ m.format) :
+    loan.cursor.publish_ref_with z rs a port route m writer =
+      ok (.Err (.Reserve (codeOf .InvalidArgument)), port, writer) := by
+  simp [loan.cursor.publish_ref_with, frame_ref_payload_len_spec, frame_ref_wire_format_spec, hp,
+    check_writer_format_spec a writer _ _ hf, writerFormatConflict_of_ne hne]
+
 theorem publish_ref_with_spec {P W : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore P N M) (hz : ZcTotal z)
     (rs : transport.UZeroCopyRefSubmit P)
     (hrs : ∀ p h m, ∃ rr p1, rs.reserve_loan_ref p h m = ok (rr, p1))
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
-    (port : P) (route : frame.RouteHandle) (m : frame.FrameMetaRef) (writer : W) :
+    (port : P) (route : frame.RouteHandle) (m : frame.FrameMetaRef) (writer : W)
+    {required : Option frame.WireFormatId} (hf : a.required_wire_format writer = ok required) :
     ∃ r port' writer', loan.cursor.publish_ref_with z rs a port route m writer = ok (r, port', writer') ∧
-      ∃ rr port1, rs.reserve_loan_ref port route m = ok (rr, port1) ∧
+      if m.payload_len.isSome ∧ writerFormatConflict required m.format then
+        r = .Err (.Reserve (codeOf .InvalidArgument)) ∧ port' = port ∧ writer' = writer
+      else ∃ rr port1, rs.reserve_loan_ref port route m = ok (rr, port1) ∧
         match rr with
         | .Err e => r = .Err (.Reserve (refusalStatus e)) ∧ port' = port1 ∧ writer' = writer
         | .Ok tx => loan.cursor.finish_publish z a port1 tx m.payload_len writer = ok (r, port', writer') := by
   unfold loan.cursor.publish_ref_with
+  rw [frame_ref_payload_len_spec, bind_ok, frame_ref_wire_format_spec, bind_ok,
+    check_writer_format_spec a writer _ _ hf, bind_ok]
+  by_cases h : m.payload_len.isSome ∧ writerFormatConflict required m.format
+  · simp only [ite_eq_left h]
+    exact ⟨_, port, writer, rfl, rfl, rfl, rfl⟩
+  simp only [ite_eq_right h]
   obtain ⟨rr, port1, hres⟩ := hrs port route m
   simp only [hres, bind_ok]
   cases rr with
@@ -418,7 +437,6 @@ theorem publish_ref_with_spec {P W : Type} {N M : Usize}
     exact ⟨.Err (.Reserve (refusalStatus e)), port1, writer,
       by simp [not_exposed_spec, commit_status_spec, notExposed], .Err e, port1, rfl, rfl, rfl, rfl⟩
   | Ok tx =>
-    simp only [frame_ref_payload_len_spec, bind_ok]
     cases hm : m.payload_len with
     | none =>
       obtain ⟨⟨cr, port2⟩, hcom⟩ := hz.commit port1 tx none
@@ -534,16 +552,35 @@ theorem finish_tx_publish_spec {P W : Type}
           exact ⟨.Err (.Write fault (some d)), port3, writer1, by simp [hab], .Ok slot, back, rfl,
             back (.Ok slot1), .Err fault, ⟨slot1, hws, rfl⟩, .Err d, hab, rfl⟩
 
+theorem publish_tx_with_refuses_wrong_format {P W : Type}
+    (t : transport.UZeroCopyTx P) (a : loan.LoanWriter W) (port : P) (route : frame.TxRoute)
+    (m : frame.FrameMetaRef) (writer : W) {n : U32} {fmt : frame.WireFormatId}
+    (hp : m.payload_len = some n) (hf : a.required_wire_format writer = ok (some fmt))
+    (hne : fmt ≠ m.format) :
+    loan.cursor.publish_tx_with t a port route m writer =
+      ok (.Err (.Reserve (codeOf .InvalidArgument)), port, writer) := by
+  simp [loan.cursor.publish_tx_with, frame_ref_payload_len_spec, frame_ref_wire_format_spec, hp,
+    check_writer_format_spec a writer _ _ hf, writerFormatConflict_of_ne hne]
+
 theorem publish_tx_with_spec {P W : Type}
     (t : transport.UZeroCopyTx P) (ht : TxTotal t)
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
-    (port : P) (route : frame.TxRoute) (m : frame.FrameMetaRef) (writer : W) :
+    (port : P) (route : frame.TxRoute) (m : frame.FrameMetaRef) (writer : W)
+    {required : Option frame.WireFormatId} (hf : a.required_wire_format writer = ok required) :
     ∃ r port' writer', loan.cursor.publish_tx_with t a port route m writer = ok (r, port', writer') ∧
-      ∃ rr port1, t.reserve_tx_ref port route m = ok (rr, port1) ∧
+      if m.payload_len.isSome ∧ writerFormatConflict required m.format then
+        r = .Err (.Reserve (codeOf .InvalidArgument)) ∧ port' = port ∧ writer' = writer
+      else ∃ rr port1, t.reserve_tx_ref port route m = ok (rr, port1) ∧
         match rr with
         | .Err e => r = .Err (.Reserve (refusalStatus e)) ∧ port' = port1 ∧ writer' = writer
         | .Ok tx => loan.cursor.finish_tx_publish t a port1 tx m.payload_len writer = ok (r, port', writer') := by
   unfold loan.cursor.publish_tx_with
+  rw [frame_ref_payload_len_spec, bind_ok, frame_ref_wire_format_spec, bind_ok,
+    check_writer_format_spec a writer _ _ hf, bind_ok]
+  by_cases h : m.payload_len.isSome ∧ writerFormatConflict required m.format
+  · simp only [ite_eq_left h]
+    exact ⟨_, port, writer, rfl, rfl, rfl, rfl⟩
+  simp only [ite_eq_right h]
   obtain ⟨⟨rr, port1⟩, hres⟩ := ht.reserve port route m
   simp only [hres, bind_ok]
   cases rr with
@@ -552,7 +589,7 @@ theorem publish_tx_with_spec {P W : Type}
       by simp [not_exposed_spec, commit_status_spec, notExposed], .Err e, port1, rfl, rfl, rfl, rfl⟩
   | Ok tx =>
     obtain ⟨r, port', writer', hfin, -⟩ := finish_tx_publish_spec t ht a ha port1 tx m.payload_len writer
-    exact ⟨r, port', writer', by simp [frame_ref_payload_len_spec, hfin], .Ok tx, port1, rfl, hfin⟩
+    exact ⟨r, port', writer', by simp [hfin], .Ok tx, port1, rfl, hfin⟩
 
 theorem inspect_loan_ref_spec {R : Type}
     (lr : loan.LoanReader R)
@@ -658,15 +695,26 @@ theorem route_port_drain_mark_spec {P : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore P N M) (rp : loan.cursor.RoutePort P N M) :
     loan.cursor.RoutePort.impl.drain_mark z rp = z.loan_drain_mark rp.port := rfl
 
+theorem route_port_publish_with_refuses_wrong_format {P W : Type} {N M : Usize}
+    (z : transport.UZeroCopyTransportCore P N M) (a : loan.LoanWriter W)
+    (rp : loan.cursor.RoutePort P N M) (m : frame.FrameMeta N M) (writer : W)
+    {n : U32} {fmt : frame.WireFormatId} (hp : m.payload_len = some n)
+    (hf : a.required_wire_format writer = ok (some fmt)) (hne : fmt ≠ m.format) :
+    loan.cursor.RoutePort.impl.publish_with z a rp m writer =
+      ok (.Err (.Reserve (codeOf .InvalidArgument)), rp, fun r => { rp with port := r.port }, writer) := by
+  simp [loan.cursor.RoutePort.impl.publish_with,
+    publish_with_refuses_wrong_format z a rp.port rp.route m writer hp hf hne]
+
 theorem route_port_publish_with_spec {P W : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore P N M) (hz : ZcTotal z)
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
-    (rp : loan.cursor.RoutePort P N M) (m : frame.FrameMeta N M) (writer : W) :
+    (rp : loan.cursor.RoutePort P N M) (m : frame.FrameMeta N M) (writer : W)
+    {required : Option frame.WireFormatId} (hf : a.required_wire_format writer = ok required) :
     ∃ r port' writer',
       loan.publish_with z a rp.port rp.route m writer = ok (r, port', writer') ∧
       loan.cursor.RoutePort.impl.publish_with z a rp m writer =
         ok (r, { rp with port := port' }, fun rp1 => { rp with port := rp1.port }, writer') := by
-  obtain ⟨r, port', writer', hpub, -⟩ := publish_with_spec z hz a ha rp.port rp.route m writer
+  obtain ⟨r, port', writer', hpub, -⟩ := publish_with_spec z hz a ha rp.port rp.route m writer hf
   exact ⟨r, port', writer', hpub, by simp [loan.cursor.RoutePort.impl.publish_with, hpub]⟩
 
 theorem route_port_receive_with_spec {P Rd : Type} {N M : Usize}
@@ -680,18 +728,29 @@ theorem route_port_receive_with_spec {P Rd : Type} {N M : Usize}
   obtain ⟨r, port', reader', hrec, -⟩ := receive_with_spec z hz lr hlr rp.port rp.route mark reader
   exact ⟨r, port', reader', hrec, by simp [loan.cursor.RoutePort.impl.receive_with, hrec]⟩
 
+theorem route_port_publish_ref_with_refuses_wrong_format {P W : Type} {N M : Usize}
+    (z : transport.UZeroCopyTransportCore P N M) (rs : transport.UZeroCopyRefSubmit P)
+    (a : loan.LoanWriter W) (rp : loan.cursor.RoutePort P N M) (m : frame.FrameMetaRef)
+    (writer : W) {n : U32} {fmt : frame.WireFormatId} (hp : m.payload_len = some n)
+    (hf : a.required_wire_format writer = ok (some fmt)) (hne : fmt ≠ m.format) :
+    loan.cursor.RoutePort.impl.publish_ref_with z rs a rp m writer =
+      ok (.Err (.Reserve (codeOf .InvalidArgument)), rp, fun r => { rp with port := r.port }, writer) := by
+  simp [loan.cursor.RoutePort.impl.publish_ref_with,
+    publish_ref_with_refuses_wrong_format z rs a rp.port rp.route m writer hp hf hne]
+
 theorem route_port_publish_ref_with_spec {P W : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore P N M) (hz : ZcTotal z)
     (rs : transport.UZeroCopyRefSubmit P)
     (hrs : ∀ p h m, ∃ rr p1, rs.reserve_loan_ref p h m = ok (rr, p1))
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
-    (rp : loan.cursor.RoutePort P N M) (m : frame.FrameMetaRef) (writer : W) :
+    (rp : loan.cursor.RoutePort P N M) (m : frame.FrameMetaRef) (writer : W)
+    {required : Option frame.WireFormatId} (hf : a.required_wire_format writer = ok required) :
     ∃ r port' writer',
       loan.cursor.publish_ref_with z rs a rp.port rp.route m writer = ok (r, port', writer') ∧
       loan.cursor.RoutePort.impl.publish_ref_with z rs a rp m writer =
         ok (r, { rp with port := port' }, fun rp1 => { rp with port := rp1.port }, writer') := by
   obtain ⟨r, port', writer', hpub, -⟩ :=
-    publish_ref_with_spec z hz rs hrs a ha rp.port rp.route m writer
+    publish_ref_with_spec z hz rs hrs a ha rp.port rp.route m writer hf
   exact ⟨r, port', writer', hpub, by simp [loan.cursor.RoutePort.impl.publish_ref_with, hpub]⟩
 
 end UpCoreTransport
