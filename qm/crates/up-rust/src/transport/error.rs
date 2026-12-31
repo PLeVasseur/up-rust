@@ -160,8 +160,8 @@ impl fmt::Display for OwnedSendError {
 /// A refused classic send, loan commit, or asynchronous owned handoff.
 /// `exposure` says whether sending the message again could deliver it twice.
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// ```compile_fail
-/// fn discard(refusal: up_rust::up_core::CommitRefused) -> up_rust::CommitError {
+/// ```compile_fail,E0277
+/// fn discard(refusal: up_rust::up_core::transport::CommitRefused) -> up_rust::CommitError {
 ///     refusal.into()
 /// }
 /// ```

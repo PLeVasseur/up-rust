@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Disjoint gateway transforms, cross-transport bridging, and [`EnvelopedTransform`].
 
-use super::cursor::{seal_cursor_envelope, WrittenSpan};
+use super::cursor::{finish_slot, refuse_slot, seal_cursor_envelope, WrittenSpan};
 use super::readers::{header_only_from_span, header_only_status_or_internal, verify_frame_span};
 use super::{transform_with, wipe_slice, zero_tail, LoanTransform, SlotCursor, TransformFailure};
 use crate::frame::{DrainMark, FrameMeta, RouteHandle};
@@ -405,21 +405,21 @@ fn seal_enveloped_payload<E: WireEnvelope>(
     let mut cursor = SlotCursor::new();
     let reserved = match cursor.reserve_span(output, envelope.header_len()) {
         Ok(span) => span,
-        Err(code) => return Err(code),
+        Err(code) => return refuse_slot(output, code),
     };
     match cursor.align_to(output, envelope.payload_align()) {
         Ok(_) => {}
-        Err(code) => return Err(code),
+        Err(code) => return refuse_slot(output, code),
     }
     if sanitize {
         match put_sanitized_span(&mut cursor, output, inner, covered_spans) {
             Ok(body) => seal_cursor_envelope(envelope, output, &cursor, reserved, body),
-            Err(code) => Err(code),
+            Err(code) => refuse_slot(output, code),
         }
     } else {
         match cursor.put_slice_span(output, inner) {
             Ok(body) => seal_cursor_envelope(envelope, output, &cursor, reserved, body),
-            Err(code) => Err(code),
+            Err(code) => refuse_slot(output, code),
         }
     }
 }
@@ -493,7 +493,7 @@ impl<'a, E: WireEnvelope> EnvelopedTransform<'a, NoEnvelope, E> {
 }
 
 impl<V, E> EnvelopedTransform<'_, V, E> {
-    /// The [`VerifiedSpan`] recorded by the most recent incoming verification, if any.
+    /// The [`VerifiedSpan`] from the most recent transform or bridge, if verification succeeded.
     #[must_use]
     pub const fn last_verified(&self) -> Option<VerifiedSpan> {
         self.last_verified
@@ -508,6 +508,7 @@ impl<V, E> EnvelopedTransform<'_, V, E> {
 
 impl<V: WireEnvelopeVerify, E: WireEnvelope> EnvelopedTransform<'_, V, E> {
     /// Execute strip, protect, re-seal, or sanitized re-seal from `input` into `output`.
+    /// Clears unused capacity on success and the entire output on error.
     ///
     /// # Errors
     ///
@@ -520,18 +521,20 @@ impl<V: WireEnvelopeVerify, E: WireEnvelope> EnvelopedTransform<'_, V, E> {
         input: Option<&[u8]>,
         output: &mut [u8],
     ) -> Result<u32, UStatusCode> {
+        self.last_verified = None;
         let covered = self.covered_spans;
         let sanitize = self.sanitize;
-        self.last_verified = None;
         let inner = match &mut self.verifier {
             Some(verifier) => match verify_frame_span(*verifier, input, &mut self.last_verified) {
                 Ok(Some(slice)) => slice,
-                Ok(None) => return Err(header_only_status_or_internal(self.last_verified)),
-                Err(code) => return Err(code),
+                Ok(None) => {
+                    return refuse_slot(output, header_only_status_or_internal(self.last_verified))
+                }
+                Err(code) => return refuse_slot(output, code),
             },
             None => match input {
                 Some(slice) => slice,
-                None => return Err(UStatusCode::from_code(UCode::InvalidArgument)),
+                None => return refuse_slot(output, UStatusCode::from_code(UCode::InvalidArgument)),
             },
         };
         match &mut self.envelope {
@@ -539,25 +542,10 @@ impl<V: WireEnvelopeVerify, E: WireEnvelope> EnvelopedTransform<'_, V, E> {
             None => {
                 let mut cursor = SlotCursor::new();
                 match cursor.put_slice(output, inner) {
-                    Ok(()) => cursor.finish(),
-                    Err(code) => Err(code),
+                    Ok(()) => finish_slot(output, &cursor),
+                    Err(code) => refuse_slot(output, code),
                 }
             }
-        }
-    }
-
-    fn apply_and_settle(
-        &mut self,
-        output: &mut [u8],
-        rx_bytes: &[u8],
-        rx_has_payload: bool,
-    ) -> Result<u32, UStatusCode> {
-        if rx_has_payload {
-            let written = self.apply_slot(Some(rx_bytes), output);
-            settle_transform_output(output, written)
-        } else {
-            let written = self.apply_slot(None, output);
-            settle_transform_output(output, written)
         }
     }
 
@@ -567,9 +555,14 @@ impl<V: WireEnvelopeVerify, E: WireEnvelope> EnvelopedTransform<'_, V, E> {
         rx: &RxLease,
         tx: &TxReservation,
     ) -> Result<u32, UStatusCode> {
+        self.last_verified = None;
         match port.disjoint_slots_mut(rx, tx) {
             Ok((output, rx_bytes, rx_has_payload)) => {
-                self.apply_and_settle(output, rx_bytes, rx_has_payload)
+                if rx_has_payload {
+                    self.apply_slot(Some(rx_bytes), output)
+                } else {
+                    self.apply_slot(None, output)
+                }
             }
             Err(refusal) => Err(CommitRefused::not_exposed(refusal).status()),
         }
@@ -615,6 +608,7 @@ impl<V: WireEnvelopeVerify, E: WireEnvelope> EnvelopedTransform<'_, V, E> {
     where
         P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> + UZeroCopyDisjointSlots,
     {
+        self.last_verified = None;
         let (rx, tx) = match poll_and_reserve_transform(port, rx_route, mark, tx_route, tx_metadata)
         {
             Ok(PollReserveOutcome::Ready(rx, tx)) => (rx, tx),
@@ -646,6 +640,7 @@ impl<V: WireEnvelopeVerify, E: WireEnvelope> EnvelopedTransform<'_, V, E> {
         P1: UZeroCopyTransportCore<RX_TOKEN_CAP, RX_TRACE_CAP>,
         P2: UZeroCopyTransportCore<TX_TOKEN_CAP, TX_TRACE_CAP>,
     {
+        self.last_verified = None;
         let rx_metadata = match rx_port.lease_meta(rx) {
             Ok(metadata) => metadata,
             Err(refusal) => return Err(CommitRefused::not_exposed(refusal).status()),
@@ -661,8 +656,7 @@ impl<V: WireEnvelopeVerify, E: WireEnvelope> EnvelopedTransform<'_, V, E> {
             Ok(slot) => slot,
             Err(refusal) => return Err(CommitRefused::not_exposed(refusal).status()),
         };
-        let written = self.apply_slot(input, output);
-        settle_transform_output(output, written)
+        self.apply_slot(input, output)
     }
 
     /// Bridge one acquired RX frame on `rx_port` directly into one reserved TX

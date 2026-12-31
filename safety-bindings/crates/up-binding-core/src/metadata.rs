@@ -34,7 +34,6 @@ use up_core::{FrameMeta, RouteSetup, UAttributes, UCode, UStatusCode};
 ///
 /// ```compile_fail,E0624
 /// use up_binding_core::SlotLayout;
-/// use up_core::{AdmissionPath, RouteDirection, RouteSetup};
 ///
 /// # fn check(layout: SlotLayout, buf: &[u8]) {
 /// let _ = layout.payload(buf);
@@ -273,7 +272,7 @@ where
 #[cfg(kani)]
 #[kani::proof]
 fn kani_slot_layout_round_up() {
-    use up_core::{AdmissionPath, RouteDirection};
+    use up_core::{frame::AdmissionPath, RouteDirection};
     let align: u32 = kani::any();
     let Ok(setup) = RouteSetup::new(
         AdmissionPath::DirectTrustedSealed,

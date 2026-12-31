@@ -97,6 +97,7 @@ pub(super) struct NativeTail<'a, W: UNativeWire> {
 
 impl<W: UNativeWire> EnvelopedPayload for NativeTail<'_, W> {
     fn write_tail(&self, tail: &mut [u8]) -> Result<usize, UStatusCode> {
+        wipe_slice(tail);
         write_checked(self.codec, self.value, tail)
     }
 }
@@ -230,7 +231,7 @@ impl SlotCursor {
 
     /// Write a native `value` directly into `slot[self.written..]` using
     /// [`write_checked`], advancing the cursor and returning an opaque
-    /// [`WrittenSpan`] token.
+    /// [`WrittenSpan`] token. The tail is cleared first so layout padding stays zero.
     ///
     /// # Errors
     ///
@@ -475,6 +476,21 @@ pub(super) fn finish_return_outcome(
     }
 }
 
+pub(super) fn refuse_slot(slot: &mut [u8], code: UStatusCode) -> Result<u32, UStatusCode> {
+    wipe_slice(slot);
+    Err(code)
+}
+
+pub(super) fn finish_slot(slot: &mut [u8], cursor: &SlotCursor) -> Result<u32, UStatusCode> {
+    match cursor.finish() {
+        Ok(len) => {
+            zero_tail(slot, cursor.written());
+            Ok(len)
+        }
+        Err(code) => refuse_slot(slot, code),
+    }
+}
+
 /// Seal `envelope` in place over opaque `reserved` and `body` spans using
 /// [`SlotCursor::split_reserved_and_body`] (zero manual offset arithmetic).
 pub(super) fn seal_cursor_envelope<E: WireEnvelope>(
@@ -487,16 +503,17 @@ pub(super) fn seal_cursor_envelope<E: WireEnvelope>(
     let (hdr_slot, body_bytes, outer_len) =
         match cursor.split_reserved_and_body(slot, reserved, body) {
             Ok(parts) => parts,
-            Err(code) => return Err(code),
+            Err(code) => return refuse_slot(slot, code),
         };
     match envelope.seal_in_place(hdr_slot, body_bytes, outer_len) {
-        Ok(()) => cursor.finish(),
-        Err(code) => Err(CommitRefused::not_exposed(code).status()),
+        Ok(()) => finish_slot(slot, cursor),
+        Err(code) => refuse_slot(slot, CommitRefused::not_exposed(code).status()),
     }
 }
 
 /// First-order [`LoanWriter`] that encodes a serialized message directly into a
-/// reserved slot with zero intermediate staging copies.
+/// reserved slot with zero intermediate staging copies. Clears unused capacity
+/// on success and the entire slot on error.
 #[must_use]
 pub struct WireWriter<'a, W: USerializedWireCore> {
     codec: &'a W,
@@ -517,8 +534,9 @@ impl<W: USerializedWireCore> LoanWriter for WireWriter<'_, W> {
             Err(code) => return Err(code),
         };
         if used > MAX_LOAN_LEN {
-            return Err(UStatusCode::from_code(UCode::OutOfRange));
+            return refuse_slot(slot, UStatusCode::from_code(UCode::OutOfRange));
         }
+        zero_tail(slot, used);
         Ok(used as u32)
     }
 }

@@ -11033,17 +11033,18 @@ def wire.write_checked
     ok (core.result.Result.Err uc, out2)
 
 /-- [up_core::loan::cursor::{impl up_core::loan::cursor::EnvelopedPayload for up_core::loan::cursor::NativeTail<'_0, W, Clause0_Native>}::write_tail]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 99:4-101:5 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 99:4-102:5 -/
 def loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload.write_tail
   {W : Type _} {Clause0_Native : Type _} (wireUNativeWireInst :
   wire.UNativeWire W Clause0_Native)
   (self : loan.cursor.NativeTail W Clause0_Native) (tail : Slice Std.U8) :
   Result ((core.result.Result Std.Usize status.UStatusCode) × (Slice Std.U8))
   := do
-  wire.write_checked wireUNativeWireInst self.codec self.value tail
+  let tail1 ← loan.wipe_slice tail
+  wire.write_checked wireUNativeWireInst self.codec self.value tail1
 
 /-- Trait implementation: [up_core::loan::cursor::{impl up_core::loan::cursor::EnvelopedPayload for up_core::loan::cursor::NativeTail<'_0, W, Clause0_Native>}]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 98:0-102:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 98:0-103:1 -/
 @[reducible]
 def loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload {W : Type _}
   {Clause0_Native : Type _} (wireUNativeWireInst : wire.UNativeWire W
@@ -11128,7 +11129,7 @@ def loan.SlotCursor.impl.put_zeros
         ok (core.result.Result.Err uc, { self with overrun := true }, slot)
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::reserve_span]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 111:4-121:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 112:4-122:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.reserve_span
   (self : loan.SlotCursor) (slot : Slice Std.U8) (count : Std.Usize) :
@@ -11174,7 +11175,7 @@ def platform.PowerOfTwoAlign.impl.bytes
   ok self
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::align_to]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 130:4-155:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 131:4-156:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.align_to
   (self : loan.SlotCursor) (slot : Slice Std.U8)
@@ -11247,7 +11248,7 @@ def loan.SlotCursor.impl.put_slice
         ok (core.result.Result.Err uc, { self with overrun := true }, slot)
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::put_slice_span]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 163:4-176:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 164:4-177:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.put_slice_span
   (self : loan.SlotCursor) (slot : Slice Std.U8) (data : Slice Std.U8) :
@@ -11264,7 +11265,7 @@ def loan.cursor.SlotCursor.impl.put_slice_span
     ok (core.result.Result.Err code, self1, slot1)
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::write_tail_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 180:4-212:5 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 181:4-213:5 -/
 def loan.cursor.SlotCursor.impl.write_tail_with
   {B : Type _} (EnvelopedPayloadInst : loan.cursor.EnvelopedPayload B)
   (self : loan.SlotCursor) (slot : Slice Std.U8) (body : B) :
@@ -11319,7 +11320,7 @@ def loan.cursor.SlotCursor.impl.write_tail_with
         ok (core.result.Result.Err code, { self with overrun := true }, slot1)
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::encode_tail]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 222:4-229:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 223:4-230:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.encode_tail
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -11333,7 +11334,7 @@ def loan.cursor.SlotCursor.impl.encode_tail
     wireUSerializedWireCoreInst) self slot { codec, message }
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::write_native_tail]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 239:4-246:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 240:4-247:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.write_native_tail
   {W : Type _} {Clause0_Native : Type _} (wireUNativeWireInst :
@@ -11347,7 +11348,7 @@ def loan.cursor.SlotCursor.impl.write_native_tail
     wireUNativeWireInst) self slot { codec, value }
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::split_reserved_and_body]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 259:4-289:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 260:4-290:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.split_reserved_and_body
   (self : loan.SlotCursor) (slot : Slice Std.U8)
@@ -11443,7 +11444,7 @@ def loan.cursor.SlotCursor.impl.split_reserved_and_body
           ok (core.result.Result.Err uc, back)
 
 /-- [up_core::loan::cursor::{up_core::loan::SlotCursor}::backfill]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 299:4-324:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 300:4-325:5
     Visibility: public -/
 def loan.cursor.SlotCursor.impl.backfill
   (self : loan.SlotCursor) (slot : Slice Std.U8)
@@ -11510,7 +11511,7 @@ def loan.WriteFault.impl.status
     status.UStatusCode.impl.from_code status.UCode.OutOfRange
 
 /-- [up_core::loan::cursor::{up_core::loan::WriteFault}::to_status_code]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 329:4-331:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 330:4-332:5
     Visibility: public -/
 def loan.cursor.WriteFault.impl.to_status_code
   (self : loan.WriteFault) : Result status.UStatusCode := do
@@ -11534,7 +11535,7 @@ def status.NonZeroStatusCode.impl.from_status_or_internal
   else ok { raw := code.raw }
 
 /-- [up_core::loan::cursor::{up_core::loan::WriteFault}::nonzero_status]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 334:4-336:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 335:4-337:5
     Visibility: public -/
 def loan.cursor.WriteFault.impl.nonzero_status
   (self : loan.WriteFault) : Result status.NonZeroStatusCode := do
@@ -11542,7 +11543,7 @@ def loan.cursor.WriteFault.impl.nonzero_status
   status.NonZeroStatusCode.impl.from_status_or_internal uc
 
 /-- [up_core::loan::cursor::{up_core::loan::WriteFault}::fault_code]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 339:4-346:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 340:4-347:5
     Visibility: public -/
 def loan.cursor.WriteFault.impl.fault_code
   (self : loan.WriteFault) : Result diag.FaultCode := do
@@ -11567,14 +11568,14 @@ def loan.ReceiveFault.impl.status
   loan.refusal_status code
 
 /-- [up_core::loan::cursor::{up_core::loan::ReceiveFault}::to_status_code]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 351:4-353:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 352:4-354:5
     Visibility: public -/
 def loan.cursor.ReceiveFault.impl.to_status_code
   (self : loan.ReceiveFault) : Result status.UStatusCode := do
   loan.ReceiveFault.impl.status self
 
 /-- [up_core::loan::cursor::{up_core::loan::ReceiveFault}::nonzero_status]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 356:4-358:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 357:4-359:5
     Visibility: public -/
 def loan.cursor.ReceiveFault.impl.nonzero_status
   (self : loan.ReceiveFault) : Result status.NonZeroStatusCode := do
@@ -11582,7 +11583,7 @@ def loan.cursor.ReceiveFault.impl.nonzero_status
   status.NonZeroStatusCode.impl.from_status_or_internal uc
 
 /-- [up_core::loan::cursor::{up_core::loan::ReceiveFault}::fault_code]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 361:4-368:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 362:4-369:5
     Visibility: public -/
 def loan.cursor.ReceiveFault.impl.fault_code
   (self : loan.ReceiveFault) : Result diag.FaultCode := do
@@ -11608,7 +11609,7 @@ def loan.zero_tail
   else ok slot
 
 /-- [up_core::loan::cursor::settle_slot_write]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 373:0-398:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 374:0-399:1 -/
 def loan.cursor.settle_slot_write
   (slot : Slice Std.U8) (capacity : Std.U32)
   (result : core.result.Result Std.U32 status.UStatusCode) :
@@ -11632,7 +11633,7 @@ def loan.cursor.settle_slot_write
     ok (core.result.Result.Err (loan.WriteFault.Writer uc), slot1)
 
 /-- [up_core::loan::cursor::settle_publish_outcome]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 401:0-425:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 402:0-426:1 -/
 def loan.cursor.settle_publish_outcome
   {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore P
@@ -11676,7 +11677,7 @@ def loan.write_into_slot
     ok (r, writer1, slot2)
 
 /-- [up_core::loan::cursor::finish_publish]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 428:0-454:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 429:0-455:1 -/
 def loan.cursor.finish_publish
   {P : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore P
@@ -11716,7 +11717,7 @@ def loan.cursor.finish_publish
     ok (r1, port2, writer1)
 
 /-- [up_core::loan::cursor::finish_return_outcome]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 457:0-476:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 458:0-477:1 -/
 def loan.cursor.finish_return_outcome
   (returned : core.result.Result Unit transport.ReturnRefused)
   (outcome : loan.AcquiredOutcome) :
@@ -11735,6 +11736,15 @@ def loan.cursor.finish_return_outcome
         (loan.ReceiveFault.Reader code)))
   | core.result.Result.Err return_refused =>
     ok (core.result.Result.Err { outcome, return_refused })
+
+/-- [up_core::loan::cursor::refuse_slot]:
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 479:0-482:1 -/
+def loan.cursor.refuse_slot
+  (slot : Slice Std.U8) (code : status.UStatusCode) :
+  Result ((core.result.Result Std.U32 status.UStatusCode) × (Slice Std.U8))
+  := do
+  let slot1 ← loan.wipe_slice slot
+  ok (core.result.Result.Err code, slot1)
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::finish]:
     Source: 'crates/up-core/src/loan/mod.rs', lines 302:4-308:5
@@ -11756,8 +11766,29 @@ def loan.SlotCursor.impl.finish
       let i ← lift (UScalar.cast .U32 self.written)
       ok (core.result.Result.Ok i)
 
+/-- [up_core::loan::{up_core::loan::SlotCursor}::written]:
+    Source: 'crates/up-core/src/loan/mod.rs', lines 165:4-167:5
+    Visibility: public -/
+def loan.SlotCursor.impl.written
+  (self : loan.SlotCursor) : Result Std.Usize := do
+  ok self.written
+
+/-- [up_core::loan::cursor::finish_slot]:
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 484:0-492:1 -/
+def loan.cursor.finish_slot
+  (slot : Slice Std.U8) (cursor : loan.SlotCursor) :
+  Result ((core.result.Result Std.U32 status.UStatusCode) × (Slice Std.U8))
+  := do
+  let r ← loan.SlotCursor.impl.finish cursor
+  match r with
+  | core.result.Result.Ok _ =>
+    let i ← loan.SlotCursor.impl.written cursor
+    let slot1 ← loan.zero_tail slot i
+    ok (r, slot1)
+  | core.result.Result.Err code => loan.cursor.refuse_slot slot code
+
 /-- [up_core::loan::cursor::seal_cursor_envelope]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 480:0-496:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 496:0-512:1 -/
 def loan.cursor.seal_cursor_envelope
   {E : Type _} (wireWireEnvelopeInst : wire.WireEnvelope E) (envelope : E)
   (slot : Slice Std.U8) (cursor : loan.SlotCursor)
@@ -11775,24 +11806,26 @@ def loan.cursor.seal_cursor_envelope
       wireWireEnvelopeInst.seal_in_place envelope hdr_slot body_bytes outer_len
     match r1 with
     | core.result.Result.Ok _ =>
-      let r2 ← loan.SlotCursor.impl.finish cursor
       let slot1 :=
         split_reserved_and_body_back (core.result.Result.Ok (hdr_slot1,
           body_bytes, outer_len))
-      ok (r2, envelope1, slot1)
+      let (r2, slot2) ← loan.cursor.finish_slot slot1 cursor
+      ok (r2, envelope1, slot2)
     | core.result.Result.Err code =>
+      let slot1 :=
+        split_reserved_and_body_back (core.result.Result.Ok (hdr_slot1,
+          body_bytes, outer_len))
       let cr ← transport.CommitRefused.impl.not_exposed code
       let uc ← transport.CommitRefused.impl.status cr
-      let slot1 :=
-        split_reserved_and_body_back (core.result.Result.Ok (hdr_slot1,
-          body_bytes, outer_len))
-      ok (core.result.Result.Err uc, envelope1, slot1)
+      let (r2, slot2) ← loan.cursor.refuse_slot slot1 uc
+      ok (r2, envelope1, slot2)
   | core.result.Result.Err code =>
     let slot1 := split_reserved_and_body_back r
-    ok (core.result.Result.Err code, envelope, slot1)
+    let (r1, slot2) ← loan.cursor.refuse_slot slot1 code
+    ok (r1, envelope, slot2)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::WireWriter<'a, W, Clause0_Message>}::new]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 508:4-510:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 525:4-527:5
     Visibility: public -/
 def loan.cursor.WireWriter.impl.new
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -11803,7 +11836,7 @@ def loan.cursor.WireWriter.impl.new
   ok { codec, message }
 
 /-- [up_core::loan::cursor::{impl up_core::loan::LoanWriter for up_core::loan::cursor::WireWriter<'_0, W, Clause0_Message>}::write]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 514:4-523:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 531:4-541:5
     Visibility: public -/
 def loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -11820,15 +11853,17 @@ def loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write
     if used > loan.MAX_LOAN_LEN
     then
       let uc ← status.UStatusCode.impl.from_code status.UCode.OutOfRange
-      ok (core.result.Result.Err uc, self, slot1)
+      let (r1, slot2) ← loan.cursor.refuse_slot slot1 uc
+      ok (r1, self, slot2)
     else
+      let slot2 ← loan.zero_tail slot1 used
       let i ← lift (UScalar.cast .U32 used)
-      ok (core.result.Result.Ok i, self, slot1)
+      ok (core.result.Result.Ok i, self, slot2)
   | core.result.Result.Err code =>
     ok (core.result.Result.Err code, self, slot1)
 
 /-- Trait implementation: [up_core::loan::cursor::{impl up_core::loan::LoanWriter for up_core::loan::cursor::WireWriter<'_0, W, Clause0_Message>}]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 513:0-524:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 530:0-542:1 -/
 @[reducible]
 def loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter {W : Type _}
   {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -11839,7 +11874,7 @@ def loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter {W : Type _}
 }
 
 /-- [up_core::loan::cursor::settle_tx_publish_outcome]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 527:0-548:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 545:0-566:1 -/
 def loan.cursor.settle_tx_publish_outcome
   {P : Type _} (transportUZeroCopyTxInst : transport.UZeroCopyTx P) (port : P)
   (tx : lease.TxReservation)
@@ -11864,7 +11899,7 @@ def loan.cursor.settle_tx_publish_outcome
         port1)
 
 /-- [up_core::loan::cursor::publish_ref_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 557:0-576:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 575:0-594:1
     Visibility: public -/
 def loan.cursor.publish_ref_with
   {P : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -11888,7 +11923,7 @@ def loan.cursor.publish_ref_with
     ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1, writer)
 
 /-- [up_core::loan::cursor::finish_tx_publish]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 579:0-601:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 597:0-619:1 -/
 def loan.cursor.finish_tx_publish
   {P : Type _} {W : Type _} (transportUZeroCopyTxInst : transport.UZeroCopyTx
   P) (LoanWriterInst : loan.LoanWriter W) (port : P) (tx : lease.TxReservation)
@@ -11925,7 +11960,7 @@ def loan.cursor.finish_tx_publish
     ok (r1, port2, writer1)
 
 /-- [up_core::loan::cursor::publish_tx_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 610:0-625:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 628:0-643:1
     Visibility: public -/
 def loan.cursor.publish_tx_with
   {P : Type _} {W : Type _} (transportUZeroCopyTxInst : transport.UZeroCopyTx
@@ -11946,7 +11981,7 @@ def loan.cursor.publish_tx_with
     ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1, writer)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::new]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 641:4-643:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 659:4-661:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.new
   {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -11959,7 +11994,7 @@ def loan.cursor.RoutePort.impl.new
   ok ({ port, route }, back)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::route]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 647:4-649:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 665:4-667:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.route
   {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -11970,7 +12005,7 @@ def loan.cursor.RoutePort.impl.route
   ok self.route
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::drain_mark]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 653:4-655:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 671:4-673:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.drain_mark
   {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12004,7 +12039,7 @@ def loan.publish_with
     ok (core.result.Result.Err (loan.PublishFailure.Reserve uc), port1, writer)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::publish_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 663:4-669:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 681:4-687:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.publish_with
   {P : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12094,7 +12129,7 @@ def loan.receive_with
       (loan.ReceiveFault.Poll uc)), port1, reader)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::receive_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 677:4-683:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 695:4-701:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.receive_with
   {P : Type _} {Rd : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12113,7 +12148,7 @@ def loan.cursor.RoutePort.impl.receive_with
   ok (r, { self with port := t }, back'p, reader1)
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::publish_ref_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 697:4-703:5
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 715:4-721:5
     Visibility: public -/
 def loan.cursor.RoutePort.impl.publish_ref_with
   {P : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12134,7 +12169,7 @@ def loan.cursor.RoutePort.impl.publish_ref_with
   ok (r, { self with port := t }, back'p, writer1)
 
 /-- [up_core::loan::cursor::inspect_loan_ref]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 707:0-731:1 -/
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 725:0-749:1 -/
 def loan.cursor.inspect_loan_ref
   {R : Type _} (LoanReaderInst : loan.LoanReader R) (reader : R)
   (metadata : core.result.Result frame.FrameMetaRef status.UStatusCode)
@@ -12168,7 +12203,7 @@ def loan.cursor.inspect_loan_ref
     ok (loan.AcquiredOutcome.AccessFailed uc, reader)
 
 /-- [up_core::loan::cursor::receive_rx_with]:
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 741:0-760:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 759:0-778:1
     Visibility: public -/
 def loan.cursor.receive_rx_with
   {P : Type _} {R : Type _} (transportUZeroCopyRxInst : transport.UZeroCopyRx
@@ -12259,13 +12294,6 @@ def loan.SlotCursor.Insts.CoreMarkerCopy : core.marker.Copy loan.SlotCursor
     Visibility: public -/
 def loan.SlotCursor.impl.new : Result loan.SlotCursor := do
   ok { written := 0#usize, overrun := false }
-
-/-- [up_core::loan::{up_core::loan::SlotCursor}::written]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 165:4-167:5
-    Visibility: public -/
-def loan.SlotCursor.impl.written
-  (self : loan.SlotCursor) : Result Std.Usize := do
-  ok self.written
 
 /-- [up_core::loan::{up_core::loan::SlotCursor}::remaining]:
     Source: 'crates/up-core/src/loan/mod.rs', lines 171:4-173:5
@@ -13022,7 +13050,7 @@ def loan.readers.SerializedInner.Insts.Up_coreLoanReadersVerifiedInner {W :
 }
 
 /-- [up_core::loan::readers::enveloped_read_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 133:0-153:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 133:0-154:1 -/
 def loan.readers.enveloped_read_verified
   {V : Type _} {D : Type _} {Out : Type _} (wireWireEnvelopeVerifyInst :
   wire.WireEnvelopeVerify V) (VerifiedInnerInst : loan.readers.VerifiedInner D
@@ -13033,7 +13061,7 @@ def loan.readers.enveloped_read_verified
   := do
   let (r, verifier1, last_verified1) ←
     loan.readers.verify_frame_span wireWireEnvelopeVerifyInst verifier bytes
-      last_verified
+      none
   match r with
   | core.result.Result.Ok inner =>
     match inner with
@@ -13048,7 +13076,7 @@ def loan.readers.enveloped_read_verified
     ok (core.result.Result.Err code, verifier1, last_verified1, out)
 
 /-- [up_core::loan::readers::enveloped_inspect_loan]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 155:0-187:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 156:0-189:1 -/
 def loan.readers.enveloped_inspect_loan
   {V : Type _} {D : Type _} {Out : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (wireWireEnvelopeVerifyInst : wire.WireEnvelopeVerify V)
@@ -13069,8 +13097,7 @@ def loan.readers.enveloped_inspect_loan
         let header_ref ← frame.FrameMeta.impl.as_frame_ref header
         let (r, verifier1, last_verified1, out1) ←
           loan.readers.enveloped_read_verified wireWireEnvelopeVerifyInst
-            VerifiedInnerInst verifier last_verified decoder out header_ref
-            bytes
+            VerifiedInnerInst verifier none decoder out header_ref bytes
         match r with
         | core.result.Result.Ok _ =>
           ok (loan.AcquiredOutcome.Frame, verifier1, last_verified1, out1)
@@ -13081,18 +13108,18 @@ def loan.readers.enveloped_inspect_loan
             out1)
       else
         let uc ← status.UStatusCode.impl.from_code status.UCode.Internal
-        ok (loan.AcquiredOutcome.AccessFailed uc, verifier, last_verified, out)
+        ok (loan.AcquiredOutcome.AccessFailed uc, verifier, none, out)
     | core.result.Result.Err refusal =>
       let cr ← transport.CommitRefused.impl.not_exposed refusal
       let uc ← transport.CommitRefused.impl.status cr
-      ok (loan.AcquiredOutcome.AccessFailed uc, verifier, last_verified, out)
+      ok (loan.AcquiredOutcome.AccessFailed uc, verifier, none, out)
   | core.result.Result.Err refusal =>
     let cr ← transport.CommitRefused.impl.not_exposed refusal
     let uc ← transport.CommitRefused.impl.status cr
-    ok (loan.AcquiredOutcome.AccessFailed uc, verifier, last_verified, out)
+    ok (loan.AcquiredOutcome.AccessFailed uc, verifier, none, out)
 
 /-- [up_core::loan::readers::enveloped_inspect_rx]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 189:0-220:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 191:0-223:1 -/
 def loan.readers.enveloped_inspect_rx
   {V : Type _} {D : Type _} {Out : Type _} (wireWireEnvelopeVerifyInst :
   wire.WireEnvelopeVerify V) (VerifiedInnerInst : loan.readers.VerifiedInner D
@@ -13111,7 +13138,7 @@ def loan.readers.enveloped_inspect_rx
       then
         let (r, verifier1, last_verified1, out1) ←
           loan.readers.enveloped_read_verified wireWireEnvelopeVerifyInst
-            VerifiedInnerInst verifier last_verified decoder out fmr bytes
+            VerifiedInnerInst verifier none decoder out fmr bytes
         match r with
         | core.result.Result.Ok _ =>
           ok (loan.AcquiredOutcome.Frame, verifier1, last_verified1, out1)
@@ -13122,18 +13149,18 @@ def loan.readers.enveloped_inspect_rx
             out1)
       else
         let uc ← status.UStatusCode.impl.from_code status.UCode.Internal
-        ok (loan.AcquiredOutcome.AccessFailed uc, verifier, last_verified, out)
+        ok (loan.AcquiredOutcome.AccessFailed uc, verifier, none, out)
     | core.result.Result.Err refusal =>
       let cr ← transport.CommitRefused.impl.not_exposed refusal
       let uc ← transport.CommitRefused.impl.status cr
-      ok (loan.AcquiredOutcome.AccessFailed uc, verifier, last_verified, out)
+      ok (loan.AcquiredOutcome.AccessFailed uc, verifier, none, out)
   | core.result.Result.Err refusal =>
     let cr ← transport.CommitRefused.impl.not_exposed refusal
     let uc ← transport.CommitRefused.impl.status cr
-    ok (loan.AcquiredOutcome.AccessFailed uc, verifier, last_verified, out)
+    ok (loan.AcquiredOutcome.AccessFailed uc, verifier, none, out)
 
 /-- [up_core::loan::readers::enveloped_receive_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 222:0-254:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 225:0-258:1 -/
 def loan.readers.enveloped_receive_on
   {P : Type _} {V : Type _} {D : Type _} {Out : Type _} {TOKEN_CAP : Std.Usize}
   {TRACE_CAP : Std.Usize} (transportUZeroCopyTransportCoreInst :
@@ -13156,25 +13183,25 @@ def loan.readers.enveloped_receive_on
       let r2 ← transportUZeroCopyTransportCoreInst.view port1 rx
       let (outcome, verifier1, last_verified1, out1) ←
         loan.readers.enveloped_inspect_loan wireWireEnvelopeVerifyInst
-          VerifiedInnerInst verifier last_verified decoder out r1 r2
+          VerifiedInnerInst verifier none decoder out r1 r2
       let (r3, port2) ←
         transportUZeroCopyTransportCoreInst.return_loan port1 rx
       let r4 ← loan.cursor.finish_return_outcome r3 outcome
       ok (r4, port2, verifier1, last_verified1, out1)
     | transport.RxPoll.Empty =>
       ok (core.result.Result.Ok loan.ReceiveOutcome.Empty, port1, verifier,
-        last_verified, out)
+        none, out)
     | transport.RxPoll.WorkLimit =>
       ok (core.result.Result.Ok loan.ReceiveOutcome.WorkLimit, port1, verifier,
-        last_verified, out)
+        none, out)
   | core.result.Result.Err refusal =>
     let cr ← transport.CommitRefused.impl.not_exposed refusal
     let uc ← transport.CommitRefused.impl.status cr
     ok (core.result.Result.Ok (loan.ReceiveOutcome.Failed
-      (loan.ReceiveFault.Poll uc)), port1, verifier, last_verified, out)
+      (loan.ReceiveFault.Poll uc)), port1, verifier, none, out)
 
 /-- [up_core::loan::readers::enveloped_receive_rx_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 256:0-289:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 260:0-294:1 -/
 def loan.readers.enveloped_receive_rx_on
   {P : Type _} {V : Type _} {D : Type _} {Out : Type _}
   (transportUZeroCopyRxInst : transport.UZeroCopyRx P)
@@ -13195,24 +13222,24 @@ def loan.readers.enveloped_receive_rx_on
       let r1 ← transportUZeroCopyRxInst.rx_view port1 rx
       let (outcome, verifier1, last_verified1, out1) ←
         loan.readers.enveloped_inspect_rx wireWireEnvelopeVerifyInst
-          VerifiedInnerInst verifier last_verified decoder out metadata r1
+          VerifiedInnerInst verifier none decoder out metadata r1
       let (r2, port2) ← transportUZeroCopyRxInst.return_rx port1 rx
       let r3 ← loan.cursor.finish_return_outcome r2 outcome
       ok (r3, port2, verifier1, last_verified1, out1)
     | transport.RxPoll.Empty =>
       ok (core.result.Result.Ok loan.ReceiveOutcome.Empty, port1, verifier,
-        last_verified, out)
+        none, out)
     | transport.RxPoll.WorkLimit =>
       ok (core.result.Result.Ok loan.ReceiveOutcome.WorkLimit, port1, verifier,
-        last_verified, out)
+        none, out)
   | core.result.Result.Err refusal =>
     let cr ← transport.CommitRefused.impl.not_exposed refusal
     let uc ← transport.CommitRefused.impl.status cr
     ok (core.result.Result.Ok (loan.ReceiveOutcome.Failed
-      (loan.ReceiveFault.Poll uc)), port1, verifier, last_verified, out)
+      (loan.ReceiveFault.Poll uc)), port1, verifier, none, out)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::WireInPlaceReader<'a, W, Clause0_Message>}::new]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 302:4-304:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 307:4-309:5
     Visibility: public -/
 def loan.readers.WireInPlaceReader.impl.new
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -13245,7 +13272,7 @@ def wire.NoEnvelope.Insts.Up_coreWireWireEnvelopeVerify :
 }
 
 /-- [up_core::loan::readers::{up_core::loan::readers::WireInPlaceReader<'a, W, Clause0_Message>}::read_into]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 313:4-328:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 318:4-333:5
     Visibility: public -/
 def loan.readers.WireInPlaceReader.impl.read_into
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -13266,7 +13293,7 @@ def loan.readers.WireInPlaceReader.impl.read_into
   ok (r, { self with out := t }, back'a)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::WireInPlaceReader<'a, W, Clause0_Message>}::receive_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 337:4-356:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 342:4-361:5
     Visibility: public -/
 def loan.readers.WireInPlaceReader.impl.receive_on
   {W : Type _} {P : Type _} {Clause0_Message : Type _} {TOKEN_CAP : Std.Usize}
@@ -13291,7 +13318,7 @@ def loan.readers.WireInPlaceReader.impl.receive_on
   ok (r, { self with out := t }, back'a, port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::WireInPlaceReader<'a, W, Clause0_Message>}::receive_rx_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 365:4-381:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 370:4-386:5
     Visibility: public -/
 def loan.readers.WireInPlaceReader.impl.receive_rx_on
   {W : Type _} {P : Type _} {Clause0_Message : Type _}
@@ -13314,7 +13341,7 @@ def loan.readers.WireInPlaceReader.impl.receive_rx_on
   ok (r, { self with out := t }, back'a, port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'a, V, R>}::new]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 401:4-407:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 406:4-412:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.new
   {V : Type _} {R : Type _} (wireWireEnvelopeVerifyInst :
@@ -13326,7 +13353,7 @@ def loan.readers.VerifiedReader.impl.new
   ok ({ verifier, inner, last_verified := none }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'a, V, R>}::last_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 411:4-413:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 416:4-418:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.last_verified
   {V : Type _} {R : Type _} (wireWireEnvelopeVerifyInst :
@@ -13336,7 +13363,7 @@ def loan.readers.VerifiedReader.impl.last_verified
   ok self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'a, V, R>}::header_only_status]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 417:4-419:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 422:4-424:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.header_only_status
   {V : Type _} {R : Type _} (wireWireEnvelopeVerifyInst :
@@ -13346,7 +13373,7 @@ def loan.readers.VerifiedReader.impl.header_only_status
   loan.readers.header_only_from_span self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'_0, V, R>}::read_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 430:4-443:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 435:4-448:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.read_verified
   {V : Type _} {R : Type _} (wireWireEnvelopeVerifyInst :
@@ -13366,7 +13393,7 @@ def loan.readers.VerifiedReader.impl.read_verified
   ok (r, { verifier := t, inner := t1, last_verified := o }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'_0, V, R>}::receive_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 452:4-469:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 457:4-474:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.receive_on
   {V : Type _} {R : Type _} {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -13389,7 +13416,7 @@ def loan.readers.VerifiedReader.impl.receive_on
   ok (r, { verifier := t, inner := t1, last_verified := o }, back, port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'_0, V, R>}::receive_rx_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 478:4-492:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 483:4-497:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.receive_rx_on
   {V : Type _} {R : Type _} {P : Type _} (wireWireEnvelopeVerifyInst :
@@ -13411,7 +13438,7 @@ def loan.readers.VerifiedReader.impl.receive_rx_on
   ok (r, { verifier := t, inner := t1, last_verified := o }, back, port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'a, V, W, Clause1_Native>}::new]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 508:4-516:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 513:4-521:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.new
   {V : Type _} {W : Type _} {Clause1_Native : Type _}
@@ -13426,7 +13453,7 @@ def loan.readers.EnvelopedNativeReader.impl.new
   ok ({ verifier, codec, layout_id, out, last_verified := none }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'a, V, W, Clause1_Native>}::last_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 520:4-522:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 525:4-527:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.last_verified
   {V : Type _} {W : Type _} {Clause1_Native : Type _}
@@ -13438,7 +13465,7 @@ def loan.readers.EnvelopedNativeReader.impl.last_verified
   ok self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'a, V, W, Clause1_Native>}::header_only_status]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 526:4-528:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 531:4-533:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.header_only_status
   {V : Type _} {W : Type _} {Clause1_Native : Type _}
@@ -13450,7 +13477,7 @@ def loan.readers.EnvelopedNativeReader.impl.header_only_status
   loan.readers.header_only_from_span self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'_0, V, W, Clause1_Native>}::read_native]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 542:4-557:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 547:4-562:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.read_native
   {V : Type _} {W : Type _} {Clause1_Native : Type _}
@@ -13500,7 +13527,7 @@ def loan.readers.EnvelopedNativeReader.impl.read_native
       { self with verifier := t, last_verified := o }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'_0, V, W, Clause1_Native>}::receive_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 566:4-587:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 571:4-592:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.receive_on
   {V : Type _} {W : Type _} {P : Type _} {Clause1_Native : Type _} {TOKEN_CAP :
@@ -13529,7 +13556,7 @@ def loan.readers.EnvelopedNativeReader.impl.receive_on
     port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'_0, V, W, Clause1_Native>}::receive_rx_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 596:4-614:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 601:4-619:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.receive_rx_on
   {V : Type _} {W : Type _} {P : Type _} {Clause1_Native : Type _}
@@ -13556,7 +13583,7 @@ def loan.readers.EnvelopedNativeReader.impl.receive_rx_on
     port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'a, V, W, Clause1_Message>}::new]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 630:4-637:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 635:4-642:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.new
   {V : Type _} {W : Type _} {Clause1_Message : Type _}
@@ -13571,7 +13598,7 @@ def loan.readers.EnvelopedInPlaceReader.impl.new
   ok ({ verifier, codec, out, last_verified := none }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'a, V, W, Clause1_Message>}::last_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 645:4-647:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 650:4-652:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.last_verified
   {V : Type _} {W : Type _} {Clause1_Message : Type _}
@@ -13583,7 +13610,7 @@ def loan.readers.EnvelopedInPlaceReader.impl.last_verified
   ok self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'a, V, W, Clause1_Message>}::header_only_status]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 651:4-653:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 656:4-658:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.header_only_status
   {V : Type _} {W : Type _} {Clause1_Message : Type _}
@@ -13595,7 +13622,7 @@ def loan.readers.EnvelopedInPlaceReader.impl.header_only_status
   loan.readers.header_only_from_span self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'_0, V, W, Clause1_Message>}::read_into]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 664:4-677:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 669:4-682:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.read_into
   {V : Type _} {W : Type _} {Clause1_Message : Type _}
@@ -13618,7 +13645,7 @@ def loan.readers.EnvelopedInPlaceReader.impl.read_into
   ok (r, { self with verifier := t, out := t1, last_verified := o }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'_0, V, W, Clause1_Message>}::receive_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 686:4-703:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 691:4-708:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.receive_on
   {V : Type _} {W : Type _} {P : Type _} {Clause1_Message : Type _} {TOKEN_CAP
@@ -13646,7 +13673,7 @@ def loan.readers.EnvelopedInPlaceReader.impl.receive_on
     port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'_0, V, W, Clause1_Message>}::receive_rx_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 712:4-726:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 717:4-731:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.receive_rx_on
   {V : Type _} {W : Type _} {P : Type _} {Clause1_Message : Type _}
@@ -14111,7 +14138,8 @@ def loan.transform.seal_enveloped_payload
           loan.cursor.seal_cursor_envelope wireWireEnvelopeInst envelope
             output3 cursor3 span body
         | core.result.Result.Err code =>
-          ok (core.result.Result.Err code, envelope, output3)
+          let (r3, output4) ← loan.cursor.refuse_slot output3 code
+          ok (r3, envelope, output4)
       else
         let (r2, cursor3, output3) ←
           loan.cursor.SlotCursor.impl.put_slice_span cursor2 output2 inner
@@ -14120,11 +14148,14 @@ def loan.transform.seal_enveloped_payload
           loan.cursor.seal_cursor_envelope wireWireEnvelopeInst envelope
             output3 cursor3 span body
         | core.result.Result.Err code =>
-          ok (core.result.Result.Err code, envelope, output3)
+          let (r3, output4) ← loan.cursor.refuse_slot output3 code
+          ok (r3, envelope, output4)
     | core.result.Result.Err code =>
-      ok (core.result.Result.Err code, envelope, output2)
+      let (r2, output3) ← loan.cursor.refuse_slot output2 code
+      ok (r2, envelope, output3)
   | core.result.Result.Err code =>
-    ok (core.result.Result.Err code, envelope, output1)
+    let (r1, output2) ← loan.cursor.refuse_slot output1 code
+    ok (r1, envelope, output2)
 
 /-- [up_core::loan::transform::{up_core::loan::transform::EnvelopedTransform<'a, V, E>}::re_seal]:
     Source: 'crates/up-core/src/loan/transform.rs', lines 441:4-449:5
@@ -14244,7 +14275,7 @@ def loan.transform.EnvelopedTransform.impl.header_only_status
   loan.readers.header_only_from_span self.last_verified
 
 /-- [up_core::loan::transform::{up_core::loan::transform::EnvelopedTransform<'_0, V, E>}::apply_slot]:
-    Source: 'crates/up-core/src/loan/transform.rs', lines 518:4-547:5
+    Source: 'crates/up-core/src/loan/transform.rs', lines 519:4-550:5
     Visibility: public -/
 def loan.transform.EnvelopedTransform.impl.apply_slot
   {V : Type _} {E : Type _} (wireWireEnvelopeVerifyInst :
@@ -14261,9 +14292,9 @@ def loan.transform.EnvelopedTransform.impl.apply_slot
     match input with
     | none =>
       let uc ← status.UStatusCode.impl.from_code status.UCode.InvalidArgument
+      let (r, output1) ← loan.cursor.refuse_slot output uc
       let back := fun self1 => { self with envelope := self1.envelope }
-      ok (core.result.Result.Err uc, { self with last_verified := none }, back,
-        output)
+      ok (r, { self with last_verified := none }, back, output1)
     | some slice =>
       match self.envelope with
       | none =>
@@ -14272,13 +14303,13 @@ def loan.transform.EnvelopedTransform.impl.apply_slot
           loan.SlotCursor.impl.put_slice cursor output slice
         match r with
         | core.result.Result.Ok _ =>
-          let r1 ← loan.SlotCursor.impl.finish cursor1
+          let (r1, output2) ← loan.cursor.finish_slot output1 cursor1
           let back := fun self1 => self
-          ok (r1, { self with last_verified := none }, back, output1)
+          ok (r1, { self with last_verified := none }, back, output2)
         | core.result.Result.Err code =>
+          let (r1, output2) ← loan.cursor.refuse_slot output1 code
           let back := fun self1 => self
-          ok (core.result.Result.Err code, { self with last_verified := none },
-            back, output1)
+          ok (r1, { self with last_verified := none }, back, output2)
       | some envelope =>
         let (r, envelope1, output1) ←
           loan.transform.seal_enveloped_payload wireWireEnvelopeInst envelope
@@ -14301,15 +14332,15 @@ def loan.transform.EnvelopedTransform.impl.apply_slot
       match o1 with
       | none =>
         let uc ← loan.readers.header_only_status_or_internal o
+        let (r1, output1) ← loan.cursor.refuse_slot output uc
         let back :=
           fun self1 =>
             let t := match self1.verifier with
                      | some t1 => t1
                      | _ => verifier1
             { self with verifier := (some t), envelope := self1.envelope }
-        ok (core.result.Result.Err uc,
-          { self with verifier := (some verifier1), last_verified := o }, back,
-          output)
+        ok (r1, { self with verifier := (some verifier1), last_verified := o },
+          back, output1)
       | some slice =>
         match self.envelope with
         | none =>
@@ -14318,7 +14349,7 @@ def loan.transform.EnvelopedTransform.impl.apply_slot
             loan.SlotCursor.impl.put_slice cursor output slice
           match r1 with
           | core.result.Result.Ok _ =>
-            let r2 ← loan.SlotCursor.impl.finish cursor1
+            let (r2, output2) ← loan.cursor.finish_slot output1 cursor1
             let back :=
               fun self1 =>
                 let t :=
@@ -14328,8 +14359,9 @@ def loan.transform.EnvelopedTransform.impl.apply_slot
                 { self with verifier := (some t) }
             ok (r2,
               { self with verifier := (some verifier1), last_verified := o },
-              back, output1)
+              back, output2)
           | core.result.Result.Err code =>
+            let (r2, output2) ← loan.cursor.refuse_slot output1 code
             let back :=
               fun self1 =>
                 let t :=
@@ -14337,9 +14369,9 @@ def loan.transform.EnvelopedTransform.impl.apply_slot
                   | some t1 => t1
                   | _ => verifier1
                 { self with verifier := (some t) }
-            ok (core.result.Result.Err code,
+            ok (r2,
               { self with verifier := (some verifier1), last_verified := o },
-              back, output1)
+              back, output2)
         | some envelope =>
           let (r1, envelope1, output1) ←
             loan.transform.seal_enveloped_payload wireWireEnvelopeInst envelope
@@ -14364,61 +14396,18 @@ def loan.transform.EnvelopedTransform.impl.apply_slot
                 last_verified := o
             }, back, output1)
     | core.result.Result.Err code =>
+      let (r1, output1) ← loan.cursor.refuse_slot output code
       let back :=
         fun self1 =>
           let t := match self1.verifier with
                    | some t1 => t1
                    | _ => verifier1
           { self with verifier := (some t), envelope := self1.envelope }
-      ok (core.result.Result.Err code,
-        { self with verifier := (some verifier1), last_verified := o }, back,
-        output)
-
-/-- [up_core::loan::transform::{up_core::loan::transform::EnvelopedTransform<'_0, V, E>}::apply_and_settle]:
-    Source: 'crates/up-core/src/loan/transform.rs', lines 549:4-562:5 -/
-def loan.transform.EnvelopedTransform.impl.apply_and_settle
-  {V : Type _} {E : Type _} (wireWireEnvelopeVerifyInst :
-  wire.WireEnvelopeVerify V) (wireWireEnvelopeInst : wire.WireEnvelope E)
-  (self : loan.transform.EnvelopedTransform V E) (output : Slice Std.U8)
-  (rx_bytes : Slice Std.U8) (rx_has_payload : Bool) :
-  Result ((core.result.Result Std.U32 status.UStatusCode) ×
-    (loan.transform.EnvelopedTransform V E) ×
-    (loan.transform.EnvelopedTransform V E →
-    loan.transform.EnvelopedTransform V E) × (Slice Std.U8))
-  := do
-  if rx_has_payload
-  then
-    let (written, self1, apply_slot_back, output1) ←
-      loan.transform.EnvelopedTransform.impl.apply_slot
-        wireWireEnvelopeVerifyInst wireWireEnvelopeInst self (some rx_bytes)
-        output
-    let (r, output2) ← loan.transform.settle_transform_output output1 written
-    let back :=
-      fun self2 =>
-        {
-          self
-            with
-            verifier := (apply_slot_back self2).verifier,
-            envelope := (apply_slot_back self2).envelope
-        }
-    ok (r, self1, back, output2)
-  else
-    let (written, self1, apply_slot_back, output1) ←
-      loan.transform.EnvelopedTransform.impl.apply_slot
-        wireWireEnvelopeVerifyInst wireWireEnvelopeInst self none output
-    let (r, output2) ← loan.transform.settle_transform_output output1 written
-    let back :=
-      fun self2 =>
-        {
-          self
-            with
-            verifier := (apply_slot_back self2).verifier,
-            envelope := (apply_slot_back self2).envelope
-        }
-    ok (r, self1, back, output2)
+      ok (r1, { self with verifier := (some verifier1), last_verified := o },
+        back, output1)
 
 /-- [up_core::loan::transform::{up_core::loan::transform::EnvelopedTransform<'_0, V, E>}::apply_disjoint_on]:
-    Source: 'crates/up-core/src/loan/transform.rs', lines 564:4-576:5 -/
+    Source: 'crates/up-core/src/loan/transform.rs', lines 552:4-569:5 -/
 def loan.transform.EnvelopedTransform.impl.apply_disjoint_on
   {V : Type _} {E : Type _} {P : Type _} (wireWireEnvelopeVerifyInst :
   wire.WireEnvelopeVerify V) (wireWireEnvelopeInst : wire.WireEnvelope E)
@@ -14435,22 +14424,41 @@ def loan.transform.EnvelopedTransform.impl.apply_disjoint_on
   match r with
   | core.result.Result.Ok t =>
     let (output, rx_bytes, rx_has_payload) := t
-    let (r1, self1, apply_and_settle_back, output1) ←
-      loan.transform.EnvelopedTransform.impl.apply_and_settle
-        wireWireEnvelopeVerifyInst wireWireEnvelopeInst self output rx_bytes
-        rx_has_payload
-    let back :=
-      fun self2 =>
-        {
-          self
-            with
-            verifier := (apply_and_settle_back self2).verifier,
-            envelope := (apply_and_settle_back self2).envelope
-        }
-    let port1 :=
-      disjoint_slots_mut_back (core.result.Result.Ok (output1, rx_bytes,
-        rx_has_payload))
-    ok (r1, self1, back, port1)
+    if rx_has_payload
+    then
+      let (r1, self1, apply_slot_back, output1) ←
+        loan.transform.EnvelopedTransform.impl.apply_slot
+          wireWireEnvelopeVerifyInst wireWireEnvelopeInst
+          { self with last_verified := none } (some rx_bytes) output
+      let back :=
+        fun self2 =>
+          {
+            self
+              with
+              verifier := (apply_slot_back self2).verifier,
+              envelope := (apply_slot_back self2).envelope
+          }
+      let port1 :=
+        disjoint_slots_mut_back (core.result.Result.Ok (output1, rx_bytes,
+          rx_has_payload))
+      ok (r1, self1, back, port1)
+    else
+      let (r1, self1, apply_slot_back, output1) ←
+        loan.transform.EnvelopedTransform.impl.apply_slot
+          wireWireEnvelopeVerifyInst wireWireEnvelopeInst
+          { self with last_verified := none } none output
+      let back :=
+        fun self2 =>
+          {
+            self
+              with
+              verifier := (apply_slot_back self2).verifier,
+              envelope := (apply_slot_back self2).envelope
+          }
+      let port1 :=
+        disjoint_slots_mut_back (core.result.Result.Ok (output1, rx_bytes,
+          rx_has_payload))
+      ok (r1, self1, back, port1)
   | core.result.Result.Err refusal =>
     let cr ← transport.CommitRefused.impl.not_exposed refusal
     let uc ← transport.CommitRefused.impl.status cr
@@ -14458,10 +14466,11 @@ def loan.transform.EnvelopedTransform.impl.apply_disjoint_on
       fun self1 =>
         { self with verifier := self1.verifier, envelope := self1.envelope }
     let port1 := disjoint_slots_mut_back r
-    ok (core.result.Result.Err uc, self, back, port1)
+    ok (core.result.Result.Err uc, { self with last_verified := none }, back,
+      port1)
 
 /-- [up_core::loan::transform::{up_core::loan::transform::EnvelopedTransform<'_0, V, E>}::transform_on]:
-    Source: 'crates/up-core/src/loan/transform.rs', lines 585:4-597:5
+    Source: 'crates/up-core/src/loan/transform.rs', lines 578:4-590:5
     Visibility: public -/
 def loan.transform.EnvelopedTransform.impl.transform_on
   {V : Type _} {E : Type _} {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -14495,7 +14504,7 @@ def loan.transform.EnvelopedTransform.impl.transform_on
   ok (r, self1, back, port2)
 
 /-- [up_core::loan::transform::{up_core::loan::transform::EnvelopedTransform<'_0, V, E>}::receive_and_transform_on]:
-    Source: 'crates/up-core/src/loan/transform.rs', lines 607:4-629:5
+    Source: 'crates/up-core/src/loan/transform.rs', lines 600:4-623:5
     Visibility: public -/
 def loan.transform.EnvelopedTransform.impl.receive_and_transform_on
   {V : Type _} {E : Type _} {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -14526,8 +14535,8 @@ def loan.transform.EnvelopedTransform.impl.receive_and_transform_on
       let (r1, self1, transform_on_back, port2) ←
         loan.transform.EnvelopedTransform.impl.transform_on
           wireWireEnvelopeVerifyInst wireWireEnvelopeInst
-          transportUZeroCopyTransportCoreInst UZeroCopyDisjointSlotsInst self
-          port1 rx tx b
+          transportUZeroCopyTransportCoreInst UZeroCopyDisjointSlotsInst
+          { self with last_verified := none } port1 rx tx b
       match r1 with
       | core.result.Result.Ok written =>
         let back :=
@@ -14554,22 +14563,23 @@ def loan.transform.EnvelopedTransform.impl.receive_and_transform_on
       let back :=
         fun self1 =>
           { self with verifier := self1.verifier, envelope := self1.envelope }
-      ok (core.result.Result.Ok loan.transform.TransformOutcome.Empty, self,
-        back, port1)
+      ok (core.result.Result.Ok loan.transform.TransformOutcome.Empty,
+        { self with last_verified := none }, back, port1)
     | loan.transform.PollReserveOutcome.WorkLimit =>
       let back :=
         fun self1 =>
           { self with verifier := self1.verifier, envelope := self1.envelope }
       ok (core.result.Result.Ok loan.transform.TransformOutcome.WorkLimit,
-        self, back, port1)
+        { self with last_verified := none }, back, port1)
   | core.result.Result.Err failure =>
     let back :=
       fun self1 =>
         { self with verifier := self1.verifier, envelope := self1.envelope }
-    ok (core.result.Result.Err failure, self, back, port1)
+    ok (core.result.Result.Err failure, { self with last_verified := none },
+      back, port1)
 
 /-- [up_core::loan::transform::{up_core::loan::transform::EnvelopedTransform<'_0, V, E>}::bridge_into_slot]:
-    Source: 'crates/up-core/src/loan/transform.rs', lines 631:4-666:5 -/
+    Source: 'crates/up-core/src/loan/transform.rs', lines 625:4-660:5 -/
 def loan.transform.EnvelopedTransform.impl.bridge_into_slot
   {V : Type _} {E : Type _} {P1 : Type _} {P2 : Type _} {RX_TOKEN_CAP :
   Std.Usize} {RX_TRACE_CAP : Std.Usize} {TX_TOKEN_CAP : Std.Usize}
@@ -14598,11 +14608,10 @@ def loan.transform.EnvelopedTransform.impl.bridge_into_slot
           transportUZeroCopyTransportCoreInst1.slot_mut tx_port tx
         match r2 with
         | core.result.Result.Ok slot =>
-          let (written, self1, apply_slot_back, slot1) ←
+          let (r3, self1, apply_slot_back, slot1) ←
             loan.transform.EnvelopedTransform.impl.apply_slot
-              wireWireEnvelopeVerifyInst wireWireEnvelopeInst self bytes slot
-          let (r3, slot2) ←
-            loan.transform.settle_transform_output slot1 written
+              wireWireEnvelopeVerifyInst wireWireEnvelopeInst
+              { self with last_verified := none } bytes slot
           let back :=
             fun self2 =>
               {
@@ -14611,7 +14620,7 @@ def loan.transform.EnvelopedTransform.impl.bridge_into_slot
                   verifier := (apply_slot_back self2).verifier,
                   envelope := (apply_slot_back self2).envelope
               }
-          let tx_port1 := slot_mut_back (core.result.Result.Ok slot2)
+          let tx_port1 := slot_mut_back (core.result.Result.Ok slot1)
           ok (r3, self1, back, tx_port1)
         | core.result.Result.Err refusal =>
           let cr ← transport.CommitRefused.impl.not_exposed refusal
@@ -14624,31 +14633,35 @@ def loan.transform.EnvelopedTransform.impl.bridge_into_slot
                   verifier := self1.verifier, envelope := self1.envelope
               }
           let tx_port1 := slot_mut_back r2
-          ok (core.result.Result.Err uc, self, back, tx_port1)
+          ok (core.result.Result.Err uc, { self with last_verified := none },
+            back, tx_port1)
       else
         let uc ← status.UStatusCode.impl.from_code status.UCode.Internal
         let back :=
           fun self1 =>
             { self with verifier := self1.verifier, envelope := self1.envelope
             }
-        ok (core.result.Result.Err uc, self, back, tx_port)
+        ok (core.result.Result.Err uc, { self with last_verified := none },
+          back, tx_port)
     | core.result.Result.Err refusal =>
       let cr ← transport.CommitRefused.impl.not_exposed refusal
       let uc ← transport.CommitRefused.impl.status cr
       let back :=
         fun self1 =>
           { self with verifier := self1.verifier, envelope := self1.envelope }
-      ok (core.result.Result.Err uc, self, back, tx_port)
+      ok (core.result.Result.Err uc, { self with last_verified := none }, back,
+        tx_port)
   | core.result.Result.Err refusal =>
     let cr ← transport.CommitRefused.impl.not_exposed refusal
     let uc ← transport.CommitRefused.impl.status cr
     let back :=
       fun self1 =>
         { self with verifier := self1.verifier, envelope := self1.envelope }
-    ok (core.result.Result.Err uc, self, back, tx_port)
+    ok (core.result.Result.Err uc, { self with last_verified := none }, back,
+      tx_port)
 
 /-- [up_core::loan::transform::{up_core::loan::transform::EnvelopedTransform<'_0, V, E>}::bridge_on]:
-    Source: 'crates/up-core/src/loan/transform.rs', lines 676:4-697:5
+    Source: 'crates/up-core/src/loan/transform.rs', lines 670:4-691:5
     Visibility: public -/
 def loan.transform.EnvelopedTransform.impl.bridge_on
   {V : Type _} {E : Type _} {P1 : Type _} {P2 : Type _} {RX_TOKEN_CAP :
@@ -14713,14 +14726,17 @@ def loan.writers.enveloped_write_slot
         loan.cursor.seal_cursor_envelope wireWireEnvelopeInst envelope slot3
           cursor3 span span1
       | core.result.Result.Err code =>
-        ok (core.result.Result.Err code, envelope, slot3)
+        let (r3, slot4) ← loan.cursor.refuse_slot slot3 code
+        ok (r3, envelope, slot4)
     | core.result.Result.Err code =>
-      ok (core.result.Result.Err code, envelope, slot2)
+      let (r2, slot3) ← loan.cursor.refuse_slot slot2 code
+      ok (r2, envelope, slot3)
   | core.result.Result.Err code =>
-    ok (core.result.Result.Err code, envelope, slot1)
+    let (r1, slot2) ← loan.cursor.refuse_slot slot1 code
+    ok (r1, envelope, slot2)
 
 /-- [up_core::loan::writers::enveloped_write_checked]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 37:0-56:1 -/
+    Source: 'crates/up-core/src/loan/writers.rs', lines 37:0-58:1 -/
 def loan.writers.enveloped_write_checked
   {E : Type _} {B : Type _} (wireWireEnvelopeInst : wire.WireEnvelope E)
   (cursorEnvelopedPayloadInst : loan.cursor.EnvelopedPayload B) (envelope : E)
@@ -14738,18 +14754,22 @@ def loan.writers.enveloped_write_checked
       let uc ← status.UStatusCode.impl.from_code status.UCode.Internal
       ok (core.result.Result.Err (loan.WriteFault.Slot uc), envelope, slot)
     else
-      let (written, envelope1, slot2) ←
+      let (r, envelope1, slot2) ←
         loan.writers.enveloped_write_slot wireWireEnvelopeInst
           cursorEnvelopedPayloadInst envelope body slot1
-      let (r, slot3) ← loan.cursor.settle_slot_write slot2 capacity written
-      ok (r, envelope1, core.result.Result.Ok slot3)
+      match r with
+      | core.result.Result.Ok len =>
+        ok (core.result.Result.Ok len, envelope1, core.result.Result.Ok slot2)
+      | core.result.Result.Err code =>
+        ok (core.result.Result.Err (loan.WriteFault.Writer code), envelope1,
+          core.result.Result.Ok slot2)
   | core.result.Result.Err refusal =>
     let cr ← transport.CommitRefused.impl.not_exposed refusal
     let uc ← transport.CommitRefused.impl.status cr
     ok (core.result.Result.Err (loan.WriteFault.Slot uc), envelope, slot)
 
 /-- [up_core::loan::writers::enveloped_finish_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 58:0-81:1 -/
+    Source: 'crates/up-core/src/loan/writers.rs', lines 60:0-83:1 -/
 def loan.writers.enveloped_finish_on
   {P : Type _} {E : Type _} {B : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (transportUZeroCopyTransportCoreInst :
@@ -14781,7 +14801,7 @@ def loan.writers.enveloped_finish_on
     ok (r2, port2, envelope1)
 
 /-- [up_core::loan::writers::enveloped_publish_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 83:0-104:1 -/
+    Source: 'crates/up-core/src/loan/writers.rs', lines 85:0-106:1 -/
 def loan.writers.enveloped_publish_on
   {P : Type _} {E : Type _} {B : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (transportUZeroCopyTransportCoreInst :
@@ -14805,7 +14825,7 @@ def loan.writers.enveloped_publish_on
       envelope)
 
 /-- [up_core::loan::writers::enveloped_publish_ref_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 106:0-127:1 -/
+    Source: 'crates/up-core/src/loan/writers.rs', lines 108:0-129:1 -/
 def loan.writers.enveloped_publish_ref_on
   {P : Type _} {E : Type _} {B : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (transportUZeroCopyTransportCoreInst :
@@ -14830,7 +14850,7 @@ def loan.writers.enveloped_publish_ref_on
       envelope)
 
 /-- [up_core::loan::writers::enveloped_publish_tx_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 129:0-155:1 -/
+    Source: 'crates/up-core/src/loan/writers.rs', lines 131:0-157:1 -/
 def loan.writers.enveloped_publish_tx_on
   {P : Type _} {E : Type _} {B : Type _} (transportUZeroCopyTxInst :
   transport.UZeroCopyTx P) (wireWireEnvelopeInst : wire.WireEnvelope E)
@@ -14871,7 +14891,7 @@ def loan.writers.enveloped_publish_tx_on
       envelope)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedWriter<'a, E, W, Clause1_Message>}::new]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 169:4-175:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 171:4-177:5
     Visibility: public -/
 def loan.writers.EnvelopedWriter.impl.new
   {E : Type _} {W : Type _} {Clause1_Message : Type _} (wireWireEnvelopeInst :
@@ -14884,7 +14904,7 @@ def loan.writers.EnvelopedWriter.impl.new
   ok ({ envelope, codec, message }, back)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedWriter<'a, E, W, Clause1_Message>}::write_slot]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 184:4-190:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 187:4-193:5
     Visibility: public -/
 def loan.writers.EnvelopedWriter.impl.write_slot
   {E : Type _} {W : Type _} {Clause1_Message : Type _} (wireWireEnvelopeInst :
@@ -14905,7 +14925,7 @@ def loan.writers.EnvelopedWriter.impl.write_slot
   ok (r, { self with envelope := t }, back'a, slot1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedWriter<'a, E, W, Clause1_Message>}::publish_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 198:4-212:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 201:4-215:5
     Visibility: public -/
 def loan.writers.EnvelopedWriter.impl.publish_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Message : Type _} {TOKEN_CAP
@@ -14931,7 +14951,7 @@ def loan.writers.EnvelopedWriter.impl.publish_on
   ok (r, { self with envelope := t }, back'a, port1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedWriter<'a, E, W, Clause1_Message>}::publish_ref_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 220:4-234:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 223:4-237:5
     Visibility: public -/
 def loan.writers.EnvelopedWriter.impl.publish_ref_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Message : Type _} {TOKEN_CAP
@@ -14957,7 +14977,7 @@ def loan.writers.EnvelopedWriter.impl.publish_ref_on
   ok (r, { self with envelope := t }, back'a, port1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedWriter<'a, E, W, Clause1_Message>}::publish_tx_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 242:4-253:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 245:4-256:5
     Visibility: public -/
 def loan.writers.EnvelopedWriter.impl.publish_tx_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Message : Type _}
@@ -14981,7 +15001,7 @@ def loan.writers.EnvelopedWriter.impl.publish_tx_on
   ok (r, { self with envelope := t }, back'a, port1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedNativeWriter<'a, E, W, Clause1_Native>}::new]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 268:4-274:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 271:4-277:5
     Visibility: public -/
 def loan.writers.EnvelopedNativeWriter.impl.new
   {E : Type _} {W : Type _} {Clause1_Native : Type _} (wireWireEnvelopeInst :
@@ -14994,7 +15014,7 @@ def loan.writers.EnvelopedNativeWriter.impl.new
   ok ({ envelope, codec, value }, back)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedNativeWriter<'a, E, W, Clause1_Native>}::write_slot]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 283:4-289:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 287:4-293:5
     Visibility: public -/
 def loan.writers.EnvelopedNativeWriter.impl.write_slot
   {E : Type _} {W : Type _} {Clause1_Native : Type _} (wireWireEnvelopeInst :
@@ -15016,7 +15036,7 @@ def loan.writers.EnvelopedNativeWriter.impl.write_slot
   ok (r, { self with envelope := t }, back'a, slot1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedNativeWriter<'a, E, W, Clause1_Native>}::publish_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 297:4-311:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 301:4-315:5
     Visibility: public -/
 def loan.writers.EnvelopedNativeWriter.impl.publish_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Native : Type _} {TOKEN_CAP :
@@ -15042,7 +15062,7 @@ def loan.writers.EnvelopedNativeWriter.impl.publish_on
   ok (r, { self with envelope := t }, back'a, port1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedNativeWriter<'a, E, W, Clause1_Native>}::publish_ref_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 319:4-333:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 323:4-337:5
     Visibility: public -/
 def loan.writers.EnvelopedNativeWriter.impl.publish_ref_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Native : Type _} {TOKEN_CAP :
@@ -15068,7 +15088,7 @@ def loan.writers.EnvelopedNativeWriter.impl.publish_ref_on
   ok (r, { self with envelope := t }, back'a, port1)
 
 /-- [up_core::loan::writers::{up_core::loan::writers::EnvelopedNativeWriter<'a, E, W, Clause1_Native>}::publish_tx_on]:
-    Source: 'crates/up-core/src/loan/writers.rs', lines 341:4-352:5
+    Source: 'crates/up-core/src/loan/writers.rs', lines 345:4-356:5
     Visibility: public -/
 def loan.writers.EnvelopedNativeWriter.impl.publish_tx_on
   {E : Type _} {W : Type _} {P : Type _} {Clause1_Native : Type _}

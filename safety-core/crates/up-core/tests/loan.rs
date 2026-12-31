@@ -4,15 +4,15 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use core::error::Error;
-use up_core::frame::{AdmissionPath, DrainMark, PayloadSizing, TransportOrigin};
+use up_core::frame::{AdmissionPath, DrainMark, PayloadSizing, RxRoute, TransportOrigin};
 use up_core::lease::{RxLease, TxReservation};
 use up_core::loan::{
     bridge_with, publish_with, receive_and_transform_with, receive_with, transform_with,
     AcquiredOutcome, EnvelopedInPlaceReader, EnvelopedNativeReader, EnvelopedNativeWriter,
     EnvelopedTransform, EnvelopedWriter, LoanReader, LoanTransform, LoanWriter, PublishFailure,
     ReceiveFailure, ReceiveFault, ReceiveOutcome, SliceWriter, SlotCursor, TransformFailure,
-    TransformOutcome, UZeroCopyTransformCore, VerifiedReader, WireInPlaceReader, WireWriter,
-    WriteFault,
+    TransformOutcome, UZeroCopyDisjointSlots, UZeroCopyTransformCore, VerifiedReader,
+    WireInPlaceReader, WireWriter, WriteFault,
 };
 use up_core::loopback::Loopback;
 use up_core::platform::{Endian, PowerOfTwoAlign};
@@ -22,8 +22,9 @@ use up_core::transport::{
     RxPoll, ServiceReport, SettledCommitError,
 };
 use up_core::wire::{
-    inspect_view_checked, open_native_view, wire_outer_extent, UNativeWire, UNativeWireView,
-    USerializedWireCore, VerifiedSpan, VerifiedView, WireEnvelope, WireEnvelopeVerify,
+    inspect_view_checked, open_native_view, wire_outer_extent, NoEnvelope, UNativeWire,
+    UNativeWireView, USerializedWireCore, VerifiedSpan, VerifiedView, WireEnvelope,
+    WireEnvelopeVerify,
 };
 use up_core::{
     EncodingId, FrameMeta, FrameMetaRef, RouteDirection, RouteHandle, RouteSetup, TopicAddress,
@@ -176,6 +177,7 @@ impl LoanWriter for CountingWriter {
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum SpyFault {
     None,
+    WorkLimit,
     ShortSlot,
     FailSlotAndAbortForeign,
     FailView,
@@ -285,6 +287,9 @@ impl UZeroCopyTransportCore<16, 128> for SpyPort {
         route: RouteHandle,
         mark: DrainMark,
     ) -> Result<RxPoll, UStatusCode> {
+        if self.fault == SpyFault::WorkLimit {
+            return Ok(RxPoll::WorkLimit);
+        }
         self.inner.try_receive_loan(route, mark)
     }
 
@@ -323,6 +328,19 @@ impl UZeroCopyTransportCore<16, 128> for SpyPort {
 
     fn service(&mut self, work_limit: u32) -> Result<ServiceReport, UStatusCode> {
         self.inner.service(work_limit)
+    }
+}
+
+impl UZeroCopyDisjointSlots for SpyPort {
+    fn disjoint_slots_mut(
+        &mut self,
+        rx: &RxLease,
+        tx: &TxReservation,
+    ) -> Result<(&mut [u8], &[u8], bool), UStatusCode> {
+        if self.fault == SpyFault::FailView {
+            return Err(UCode::Unavailable.into());
+        }
+        self.inner.disjoint_slots_mut(rx, tx)
     }
 }
 
@@ -1518,6 +1536,11 @@ fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> 
         eir_hdr.header_only_status(),
         Some(UCode::PermissionDenied.into())
     );
+    assert_eq!(
+        ok(eir_hdr.receive_rx_on(&mut bus, RxRoute::new(route), ALL))?,
+        ReceiveOutcome::Empty
+    );
+    assert_eq!(eir_hdr.last_verified(), None);
     assert_eq!(untouched.token(), Some(&b"stay"[..]));
 
     let mut ew3 = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &msg);
@@ -1532,6 +1555,11 @@ fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> 
         vr_hdr.header_only_status(),
         Some(UCode::PermissionDenied.into())
     );
+    assert_eq!(
+        ok(vr_hdr.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Empty
+    );
+    assert_eq!(vr_hdr.header_only_status(), None);
     assert_eq!(catcher.calls, calls_before);
 
     let mut ew3b = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &msg);
@@ -1546,6 +1574,11 @@ fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> 
         enr_hdr.header_only_status(),
         Some(UCode::PermissionDenied.into())
     );
+    assert_eq!(
+        enr_hdr.read_native(None),
+        Err(UCode::InvalidArgument.into())
+    );
+    assert_eq!(enr_hdr.last_verified(), None);
     assert_eq!(keep_val, 0x5555_AAAA);
     env_rx.header_only_reply = None;
 
@@ -2026,5 +2059,200 @@ fn enveloped_transform_re_seal_sanitized_zeros_padding_and_rejects_bad_spans() -
     );
     assert_eq!(plain_out.token(), Some(&b"txrx"[..]));
     assert_eq!(bus.free_slots(), 4);
+    Ok(())
+}
+
+#[test]
+fn reused_reader_and_transform_forget_prior_header_on_local_failures() -> Outcome {
+    let mut port = SpyPort::new(Bus::new(ONE));
+    let meta = frame(Some(4), 2)?;
+    let route = port.prepare_loan_route(&meta, bidi(16)?)?;
+    let foreign = RouteHandle::new(TWO, 0, 0);
+    let status = UCode::PermissionDenied.into();
+    let mut verifier = MockVerifier {
+        tag: 1,
+        header: 4,
+        align: PowerOfTwoAlign::ONE,
+        last_counter: 0,
+        header_only_reply: Some(status),
+        overclaim: false,
+    };
+    let mut value = 0;
+    let mut reader = EnvelopedNativeReader::new(&mut verifier, &NativeU32Wire, 0x77, &mut value);
+    let poll = ReceiveOutcome::Failed(ReceiveFault::Poll(UCode::NotFound.into()));
+    let access = ReceiveOutcome::Failed(ReceiveFault::Access(UCode::Internal.into()));
+    for (fault, target, expected) in [
+        (SpyFault::WorkLimit, route, ReceiveOutcome::WorkLimit),
+        (SpyFault::None, foreign, poll),
+        (SpyFault::FailView, route, access),
+    ] {
+        if fault == SpyFault::FailView {
+            publish_bytes(&mut port, route, 2, b"body")?;
+        }
+        port.fault = fault;
+        assert_eq!(reader.read_native(Some(b"head")), Err(status));
+        assert_eq!(reader.header_only_status(), Some(status));
+        assert_eq!(ok(reader.receive_on(&mut port, target, ALL))?, expected);
+        assert_eq!(reader.last_verified(), None);
+    }
+    let mut transform = EnvelopedTransform::strip(&mut verifier);
+    let missing = Err(Some(UCode::NotFound.into()));
+    let denied = Err(Some(UCode::Unavailable.into()));
+    let limited = Ok(TransformOutcome::WorkLimit);
+    for (fault, source, dest, expected) in [
+        (SpyFault::None, route, route, Ok(TransformOutcome::Empty)),
+        (SpyFault::WorkLimit, route, route, limited),
+        (SpyFault::None, foreign, route, missing),
+        (SpyFault::None, route, foreign, missing),
+        (SpyFault::FailView, route, route, denied),
+    ] {
+        if dest == foreign || fault == SpyFault::FailView {
+            publish_bytes(&mut port, route, 2, b"body")?;
+        }
+        port.fault = fault;
+        let mut output = [0xaa; 4];
+        assert_eq!(
+            transform.apply_slot(Some(b"head"), &mut output),
+            Err(status)
+        );
+        assert_eq!(output, [0; 4]);
+        assert_eq!(transform.header_only_status(), Some(status));
+        let result = transform.receive_and_transform_on(&mut port, source, ALL, dest, &meta);
+        assert_eq!(result.map_err(|e| e.cause()), expected);
+        assert_eq!(transform.last_verified(), None);
+        assert_eq!(port.inner.free_slots(), 4);
+    }
+    let mut target = Bus::new(TWO);
+    let dest = target.prepare_loan_route(&meta, bidi(16)?)?;
+    port.fault = SpyFault::MismatchViewLen;
+    publish_bytes(&mut port, route, 2, b"body")?;
+    let rx = recv_frame(&mut port, route)?;
+    let tx = target.reserve_loan(dest, &meta)?;
+    assert_eq!(transform.apply_slot(Some(b"head"), &mut []), Err(status));
+    let result = transform.bridge_on(&mut port, rx, &mut target, tx, true);
+    assert_eq!(
+        result.map_err(|e| e.cause()),
+        Err(Some(UCode::Internal.into()))
+    );
+    assert_eq!(transform.last_verified(), None);
+    assert_eq!((port.inner.free_slots(), target.free_slots()), (4, 4));
+    Ok(())
+}
+
+struct PaddedPair;
+
+impl UNativeWire for PaddedPair {
+    type Native = (u8, u16);
+
+    fn layout_id(&self) -> u32 {
+        1
+    }
+
+    fn inspect(&self, bytes: &[u8]) -> Result<Self::Native, UStatusCode> {
+        let [first, _, lo, hi] = bytes else {
+            return Err(UCode::OutOfRange.into());
+        };
+        Ok((*first, u16::from_le_bytes([*lo, *hi])))
+    }
+
+    fn write_into(&self, value: &Self::Native, out: &mut [u8]) -> Result<usize, UStatusCode> {
+        let [first, _, lo, hi, ..] = out else {
+            return Err(UCode::OutOfRange.into());
+        };
+        *first = value.0;
+        [*lo, *hi] = value.1.to_le_bytes();
+        Ok(4)
+    }
+}
+
+fn aligned_envelope() -> Result<MockEnvelope, Box<dyn Error>> {
+    Ok(MockEnvelope {
+        tag: 1,
+        header: 5,
+        align: PowerOfTwoAlign::new(8).ok_or("align 8")?,
+        counter: 0,
+        fail_seal: None,
+    })
+}
+
+#[test]
+fn direct_writes_wipe_refusals_and_clear_unused_capacity() -> Outcome {
+    let mut env = aligned_envelope()?;
+    let mut msg = UAttributes::empty_raw();
+    InPlaceCodec.decode_into(b"body", &mut msg)?;
+    env.fail_seal = Some(UCode::DataLoss.into());
+    let mut slot = [0xaa; 16];
+    for (size, encode_code, code) in [
+        (16, UCode::DataLoss, UCode::DataLoss),
+        (11, UCode::ResourceExhausted, UCode::OutOfRange),
+        (6, UCode::OutOfRange, UCode::OutOfRange),
+        (4, UCode::OutOfRange, UCode::OutOfRange),
+    ] {
+        let dst = slot.get_mut(..size).ok_or("slot")?;
+        let mut writer = EnvelopedWriter::new(&mut env, &InPlaceCodec, &msg);
+        assert_eq!(writer.write_slot(dst), Err(encode_code.into()));
+        assert!(dst.iter().all(|&b| b == 0));
+        dst.fill(0xaa);
+        let mut native = EnvelopedNativeWriter::new(&mut env, &PaddedPair, &(1, 2));
+        assert_eq!(native.write_slot(dst), Err(code.into()));
+        assert!(dst.iter().all(|&b| b == 0));
+        dst.fill(0xaa);
+        let mut transform = EnvelopedTransform::protect(&mut env);
+        assert_eq!(transform.apply_slot(Some(b"body"), dst), Err(code.into()));
+        assert!(dst.iter().all(|&b| b == 0));
+        dst.fill(0xaa);
+    }
+    let mut plain = WireWriter::new(&InPlaceCodec, &msg);
+    let mut small = [0xaa; 3];
+    assert_eq!(
+        plain.write(&mut small),
+        Err(UCode::ResourceExhausted.into())
+    );
+    assert_eq!(small, [0; 3]);
+    env.fail_seal = None;
+    for fill in [0xaa, 0] {
+        slot.fill(fill);
+        assert_eq!(plain.write(&mut slot)?, 4);
+        assert_eq!(slot.get(4..), Some(&[0; 12][..]));
+        slot.fill(fill);
+        let mut writer = EnvelopedWriter::new(&mut env, &InPlaceCodec, &msg);
+        assert_eq!(writer.write_slot(&mut slot)?, 12);
+        assert_eq!(slot.get(8..), Some(&b"body\0\0\0\0"[..]));
+        slot.fill(fill);
+        let mut transform = EnvelopedTransform::protect(&mut env);
+        assert_eq!(transform.apply_slot(Some(b"body"), &mut slot)?, 12);
+        assert_eq!(slot.get(8..), Some(&b"body\0\0\0\0"[..]));
+    }
+    let mut verifier = NoEnvelope;
+    let mut transform =
+        EnvelopedTransform::re_seal_sanitized(&mut verifier, &mut env, &[(0, 2), (4, 1)]);
+    assert_eq!(
+        transform.apply_slot(Some(b"body"), &mut slot),
+        Err(UCode::InvalidArgument.into())
+    );
+    assert_eq!(slot, [0; 16]);
+    assert_eq!(
+        transform.last_verified(),
+        Some(VerifiedSpan::Payload { offset: 0, len: 4 })
+    );
+    slot.fill(0xaa);
+    assert!(transform.apply_slot(None, &mut slot).is_err());
+    assert_eq!(transform.last_verified(), None);
+    assert_eq!(slot, [0; 16]);
+    Ok(())
+}
+
+#[test]
+fn native_reuse_clears_alignment_padding_layout_padding_and_tail() -> Outcome {
+    let mut env = aligned_envelope()?;
+    for fill in [0xaa, 0] {
+        let mut slot = [fill; 16];
+        let mut writer = EnvelopedNativeWriter::new(&mut env, &PaddedPair, &(7, 0x908));
+        assert_eq!(writer.write_slot(&mut slot)?, 12);
+        assert_eq!(
+            slot.get(4..),
+            Some(&[0, 0, 0, 0, 7, 0, 8, 9, 0, 0, 0, 0][..])
+        );
+    }
     Ok(())
 }

@@ -549,9 +549,20 @@ theorem serialized_tail_write_spec {W M : Type} (w : wire.USerializedWireCore W 
 theorem native_tail_write_spec {W M : Type} (w : wire.UNativeWire W M)
     (nt : loan.cursor.NativeTail W M) (tail : Slice U8) :
     (loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload w).write_tail nt tail =
-      wire.write_checked w nt.codec nt.value tail ∧
+      wire.write_checked w nt.codec nt.value (cleared tail) ∧
     loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload.write_tail w nt tail =
-      wire.write_checked w nt.codec nt.value tail := ⟨rfl, rfl⟩
+      wire.write_checked w nt.codec nt.value (cleared tail) := by
+  simp [loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload.write_tail,
+    wipe_slice_spec, cleared]
+
+theorem native_tail_total {W M : Type} (w : wire.UNativeWire W M)
+    (nt : loan.cursor.NativeTail W M) (s : Slice U8)
+    (hw : ∀ t, ∃ x, w.write_into nt.codec nt.value t = ok x) :
+    ∃ er t, (loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload w).write_tail nt s =
+      ok (er, t) := by
+  rw [(native_tail_write_spec w nt s).1]
+  obtain ⟨⟨er, t⟩, he, -⟩ := write_checked_spec w nt.codec nt.value (cleared s) (hw _)
+  exact ⟨er, t, he⟩
 
 theorem slot_cursor_encode_tail_spec {W M : Type} (w : wire.USerializedWireCore W M)
     (c : loan.SlotCursor) (slot : Slice U8) (codec : W) (msg : M)
@@ -584,7 +595,7 @@ theorem slot_cursor_write_native_tail_spec {W M : Type} (w : wire.UNativeWire W 
       else if slot.val.length < c.written.val then
         r = .Err (codeOf .OutOfRange) ∧ c'.overrun = true ∧ out = slot
       else
-        ∃ er tail1, wire.write_checked w codec val (slot.drop c.written) = ok (er, tail1) ∧
+        ∃ er tail1, wire.write_checked w codec val (cleared (slot.drop c.written)) = ok (er, tail1) ∧
           match er with
           | .Err e => r = .Err e ∧ c'.overrun = true
           | .Ok used =>
@@ -593,11 +604,11 @@ theorem slot_cursor_write_native_tail_spec {W M : Type} (w : wire.UNativeWire W 
                 c'.overrun = false
             else r = .Err (codeOf .OutOfRange) ∧ c'.overrun = true := by
   unfold loan.cursor.SlotCursor.impl.write_native_tail
-  exact slot_cursor_write_tail_with_spec
+  have h := slot_cursor_write_tail_with_spec
     (loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload w) c slot ⟨codec, val⟩
-    (fun s => by
-      obtain ⟨⟨er, t1⟩, he, -⟩ := write_checked_spec w codec val s (hw s)
-      exact ⟨er, t1, he⟩)
+    (fun s => native_tail_total w ⟨codec, val⟩ s hw)
+  rw [(native_tail_write_spec w ⟨codec, val⟩ (slot.drop c.written)).1] at h
+  exact h
 
 theorem slot_cursor_split_reserved_and_body_spec (c : loan.SlotCursor) (slot : Slice U8)
     (res : loan.cursor.ReservedSpan) (body : loan.cursor.WrittenSpan) :
@@ -749,6 +760,31 @@ theorem slot_cursor_backfill_spec (c : loan.SlotCursor) (slot : Slice U8)
             by simp [hw, from_code_eq],
             by simp only [hlen', ne_eq, not_true_eq_false, ↓reduceIte]; rw [ite_eq_right hno]; exact ⟨trivial, trivial, trivial⟩⟩
 
+theorem refuse_slot_spec (slot : Slice U8) (code : status.UStatusCode) :
+    loan.cursor.refuse_slot slot code = ok (.Err code, cleared slot) := by
+  simp [loan.cursor.refuse_slot, wipe_slice_spec, cleared]
+
+theorem finish_slot_spec (slot : Slice U8) (c : loan.SlotCursor) :
+    ∃ r out, loan.cursor.finish_slot slot c = ok (r, out) ∧
+      loan.SlotCursor.impl.finish c = ok r ∧
+      match r with
+      | .Err _ => out = cleared slot
+      | .Ok len => out.val = zeroTailList slot.val len.val := by
+  obtain ⟨r, hf, hr⟩ := slot_cursor_finish_spec c
+  unfold loan.cursor.finish_slot
+  simp only [hf, bind_ok]
+  cases r with
+  | Err e => exact ⟨.Err e, cleared slot, refuse_slot_spec slot e, rfl, rfl⟩
+  | Ok len =>
+    obtain ⟨out, hz, hv⟩ := loan_zero_tail_spec slot c.written
+    have hlen : len.val = c.written.val := by
+      split at hr
+      · obtain ⟨_, h, hval⟩ := hr
+        cases h
+        exact hval
+      · cases hr
+    exact ⟨.Ok len, out, by simp [slot_cursor_written_spec, hz], rfl, by simpa only [hlen] using hv⟩
+
 theorem seal_cursor_envelope_spec {E : Type} (ei : wire.WireEnvelope E)
     (hs : ∀ e h b l, ∃ r e' h', ei.seal_in_place e h b l = ok (r, e', h'))
     (env : E) (slot : Slice U8) (c : loan.SlotCursor)
@@ -756,32 +792,33 @@ theorem seal_cursor_envelope_spec {E : Type} (ei : wire.WireEnvelope E)
     ∃ r env' slot', loan.cursor.seal_cursor_envelope ei env slot c res body = ok (r, env', slot') ∧
       ∃ sr back, loan.cursor.SlotCursor.impl.split_reserved_and_body c slot res body = ok (sr, back) ∧
         match sr with
-        | .Err code => r = .Err code ∧ env' = env ∧ slot' = back (.Err code)
+        | .Err code => r = .Err code ∧ env' = env ∧ slot' = cleared (back (.Err code))
         | .Ok (hdr, bbytes, outerLen) =>
           ∃ sres hdr1, ei.seal_in_place env hdr bbytes outerLen = ok (sres, env', hdr1) ∧
-            slot' = back (.Ok (hdr1, bbytes, outerLen)) ∧
+            let sealed := back (.Ok (hdr1, bbytes, outerLen))
             match sres with
-            | .Err code => r = .Err (refusalStatus code)
-            | .Ok _ => loan.SlotCursor.impl.finish c = ok r := by
+            | .Err code => r = .Err (refusalStatus code) ∧ slot' = cleared sealed
+            | .Ok _ => loan.cursor.finish_slot sealed c = ok (r, slot') := by
   unfold loan.cursor.seal_cursor_envelope
   obtain ⟨sr, back, hsp, -⟩ := slot_cursor_split_reserved_and_body_spec c slot res body
   simp only [hsp, bind_ok, uncurry_apply_pair]
   cases sr with
   | Err code =>
-    exact ⟨.Err code, env, back (.Err code), rfl, .Err code, back, rfl, rfl, rfl, rfl⟩
+    exact ⟨.Err code, env, cleared (back (.Err code)), by simp [refuse_slot_spec],
+      .Err code, back, rfl, rfl, rfl, rfl⟩
   | Ok t =>
     rcases t with ⟨hdr, bbytes, outerLen⟩
     obtain ⟨sres, env', hdr1, hseal⟩ := hs env hdr bbytes outerLen
     simp only [hseal, bind_ok, uncurry_apply_pair]
     cases sres with
     | Err code =>
-      exact ⟨.Err (refusalStatus code), env', back (.Ok (hdr1, bbytes, outerLen)),
-        by simp [not_exposed_spec, commit_status_spec, notExposed],
+      exact ⟨.Err (refusalStatus code), env', cleared (back (.Ok (hdr1, bbytes, outerLen))),
+        by simp [not_exposed_spec, commit_status_spec, notExposed, refuse_slot_spec],
         .Ok (hdr, bbytes, outerLen), back, rfl, .Err code, hdr1, hseal, rfl, rfl⟩
     | Ok _ =>
-      obtain ⟨fr, hfin, -⟩ := slot_cursor_finish_spec c
-      exact ⟨fr, env', back (.Ok (hdr1, bbytes, outerLen)), by simp [hfin],
-        .Ok (hdr, bbytes, outerLen), back, rfl, .Ok (), hdr1, hseal, rfl, hfin⟩
+      obtain ⟨fr, out, hfin, -⟩ := finish_slot_spec (back (.Ok (hdr1, bbytes, outerLen))) c
+      exact ⟨fr, env', out, by simp [hfin],
+        .Ok (hdr, bbytes, outerLen), back, rfl, .Ok (), hdr1, hseal, hfin⟩
 
 theorem wire_writer_new_spec {W M : Type} (w : wire.USerializedWireCore W M)
     (codec : W) (msg : M) :
@@ -793,37 +830,46 @@ theorem wire_writer_write_spec {W M : Type} (w : wire.USerializedWireCore W M)
     ∃ r out,
       (loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter w).write ww slot = ok (r, ww, out) ∧
       loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write w ww slot = ok (r, ww, out) ∧
-      ∃ er, wire.encode_checked w ww.codec ww.message slot = ok (er, out) ∧
+      ∃ er encoded, wire.encode_checked w ww.codec ww.message slot = ok (er, encoded) ∧
         match er with
-        | .Err e => r = .Err e
+        | .Err e => r = .Err e ∧ out = encoded ∧ out.val = List.replicate encoded.val.length 0#u8
         | .Ok used =>
           if used.val ≤ 4294967295 then
-            ∃ n : U32, r = .Ok n ∧ n.val = used.val
-          else r = .Err (codeOf .OutOfRange) := by
-  obtain ⟨⟨er, out⟩, henc, -⟩ := encode_checked_spec w ww.codec ww.message slot hw
+            ∃ n : U32, r = .Ok n ∧ n.val = used.val ∧ out.val = zeroTailList encoded.val used.val
+          else r = .Err (codeOf .OutOfRange) ∧ out = cleared encoded := by
+  obtain ⟨⟨er, encoded⟩, henc, raw, buf, _, hs⟩ := encode_checked_spec w ww.codec ww.message slot hw
   cases er with
   | Err e =>
-    exact ⟨.Err e, out,
-      by simp [loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write, henc],
-      by simp [loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write, henc],
-      .Err e, henc, rfl⟩
+    have hbody : loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write w ww slot =
+        ok (.Err e, ww, encoded) := by
+      simp [loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write, henc]
+    refine ⟨.Err e, encoded, hbody, hbody, .Err e, encoded, henc, rfl, rfl, ?_⟩
+    have hclear : encoded = cleared buf := by
+      cases raw with
+      | Err _ => exact (Prod.mk.inj hs).2
+      | Ok u =>
+        by_cases hu : u.val ≤ buf.val.length
+        · simp [hu] at hs
+        · simp only [hu, ↓reduceIte] at hs
+          exact (Prod.mk.inj hs).2
+    simp [hclear, cleared]
   | Ok used =>
     by_cases hgt : used > loan.MAX_LOAN_LEN
     · have hle : ¬ used.val ≤ 4294967295 := by have := max_loan_len_val; scalar_tac
       have hbody : loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write w ww slot =
-          ok (.Err (codeOf .OutOfRange), ww, out) := by
-        unfold loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write
-        simp only [henc, bind_ok, uncurry_apply_pair, hgt, ↓reduceIte, from_code_eq]
-      exact ⟨.Err (codeOf .OutOfRange), out, hbody, hbody, .Ok used, henc, by simp [hle]⟩
+          ok (.Err (codeOf .OutOfRange), ww, cleared encoded) := by
+        simp only [loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write, henc, hgt,
+          ↓reduceIte, bind_ok, uncurry_apply_pair, from_code_eq, refuse_slot_spec]
+      exact ⟨_, _, hbody, hbody, .Ok used, encoded, henc, by simp [hle]⟩
     · have hle : used.val ≤ 4294967295 := by have := max_loan_len_val; scalar_tac
-      have hcast := cast_usize_u32 used hle
+      obtain ⟨out, hz, hv⟩ := loan_zero_tail_spec encoded used
       have hbody : loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write w ww slot =
           ok (.Ok (UScalar.cast .U32 used), ww, out) := by
-        unfold loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write
-        simp only [henc, bind_ok, uncurry_apply_pair, hgt, ↓reduceIte, lift]
-      refine ⟨.Ok (UScalar.cast .U32 used), out, hbody, hbody, .Ok used, henc, ?_⟩
+        simp only [loan.cursor.WireWriter.Insts.Up_coreLoanLoanWriter.write, henc, bind_ok,
+          uncurry_apply_pair, hgt, ↓reduceIte, hz, lift]
+      refine ⟨_, _, hbody, hbody, .Ok used, encoded, henc, ?_⟩
       simp only [hle, ↓reduceIte]
-      exact ⟨_, rfl, hcast⟩
+      exact ⟨_, rfl, cast_usize_u32 used hle, hv⟩
 
 /-! ## Shared verification, transform-settlement, and cross-transport bridging helpers -/
 

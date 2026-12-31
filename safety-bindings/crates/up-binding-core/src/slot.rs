@@ -311,14 +311,14 @@ impl Drop for WipeSlice<'_> {
 /// ```compile_fail,E0599
 /// use up_binding_core::{AlignedSlots, SlotCustody};
 ///
-/// let slots = SlotCustody::<_, 2>::new(up_core::TransportOrigin(1), AlignedSlots::<2, 64>::new());
+/// let slots = SlotCustody::<_, 2>::new(up_core::frame::TransportOrigin(1), AlignedSlots::<2, 64>::new());
 /// let fork = slots.clone();
 /// ```
 ///
 /// ```compile_fail,E0599
 /// use up_binding_core::{AlignedSlots, SlotCustody};
 ///
-/// let slots = SlotCustody::<_, 2>::new(up_core::TransportOrigin(1), AlignedSlots::<2, 64>::new());
+/// let slots = SlotCustody::<_, 2>::new(up_core::frame::TransportOrigin(1), AlignedSlots::<2, 64>::new());
 /// let _raw = slots.storage();
 /// ```
 /// Dropping a `SlotCustody` volatile-wipes every managed slot (`0..SLOTS`) unless storage was

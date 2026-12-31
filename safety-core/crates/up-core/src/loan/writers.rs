@@ -2,7 +2,7 @@
 //! Scoped enveloped TX combinators sharing one unified zero-`&mut` payload dispatch engine.
 
 use super::cursor::{
-    seal_cursor_envelope, settle_publish_outcome, settle_slot_write, settle_tx_publish_outcome,
+    refuse_slot, seal_cursor_envelope, settle_publish_outcome, settle_tx_publish_outcome,
     EnvelopedPayload, NativeTail, SerializedTail,
 };
 use super::{PublishFailure, SlotCursor, WriteFault};
@@ -21,15 +21,15 @@ fn enveloped_write_slot<E: WireEnvelope, B: EnvelopedPayload>(
     let mut cursor = SlotCursor::new();
     let reserved = match cursor.reserve_span(slot, envelope.header_len()) {
         Ok(span) => span,
-        Err(code) => return Err(code),
+        Err(code) => return refuse_slot(slot, code),
     };
     match cursor.align_to(slot, envelope.payload_align()) {
         Ok(_) => {}
-        Err(code) => return Err(code),
+        Err(code) => return refuse_slot(slot, code),
     }
     let written = match cursor.write_tail_with(slot, body) {
         Ok(span) => span,
-        Err(code) => return Err(code),
+        Err(code) => return refuse_slot(slot, code),
     };
     seal_cursor_envelope(envelope, slot, &cursor, reserved, written)
 }
@@ -51,8 +51,10 @@ fn enveloped_write_checked<E: WireEnvelope, B: EnvelopedPayload>(
     if slot.len() != capacity as usize {
         return Err(WriteFault::Slot(UStatusCode::from_code(UCode::Internal)));
     }
-    let written = enveloped_write_slot(envelope, body, slot);
-    settle_slot_write(slot, capacity, written)
+    match enveloped_write_slot(envelope, body, slot) {
+        Ok(len) => Ok(len),
+        Err(code) => Err(WriteFault::Writer(code)),
+    }
 }
 
 fn enveloped_finish_on<P, E, B, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
@@ -175,6 +177,7 @@ impl<'a, E: WireEnvelope, W: USerializedWireCore> EnvelopedWriter<'a, E, W> {
     }
 
     /// Reserve, align, encode, and seal the enveloped frame directly into `slot`.
+    /// Clears unused capacity on success and the entire slot on error.
     ///
     /// # Errors
     ///
@@ -274,6 +277,7 @@ impl<'a, E: WireEnvelope, W: UNativeWire> EnvelopedNativeWriter<'a, E, W> {
     }
 
     /// Reserve, align, write the native value, and seal the envelope directly into `slot`.
+    /// Clears unused capacity on success and the entire slot on error.
     ///
     /// # Errors
     ///

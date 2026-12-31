@@ -142,6 +142,7 @@ where
     V: WireEnvelopeVerify,
     D: VerifiedInner<Out>,
 {
+    *last_verified = None;
     let verified = match verify_frame_span(verifier, bytes, last_verified) {
         Ok(inner) => inner,
         Err(code) => return Err(code),
@@ -164,6 +165,7 @@ where
     V: WireEnvelopeVerify,
     D: VerifiedInner<Out>,
 {
+    *last_verified = None;
     let header = match metadata {
         Ok(header) => header,
         Err(refusal) => {
@@ -198,6 +200,7 @@ where
     V: WireEnvelopeVerify,
     D: VerifiedInner<Out>,
 {
+    *last_verified = None;
     let header = match metadata {
         Ok(header) => header,
         Err(refusal) => {
@@ -232,6 +235,7 @@ where
     V: WireEnvelopeVerify,
     D: VerifiedInner<Out>,
 {
+    *last_verified = None;
     let rx = match port.try_receive_loan(target.0, target.1) {
         Ok(RxPoll::Frame(rx)) => rx,
         Ok(RxPoll::Empty) => return Ok(ReceiveOutcome::Empty),
@@ -266,6 +270,7 @@ where
     V: WireEnvelopeVerify,
     D: VerifiedInner<Out>,
 {
+    *last_verified = None;
     let rx = match port.try_receive_rx(target.0, target.1) {
         Ok(RxPoll::Frame(rx)) => rx,
         Ok(RxPoll::Empty) => return Ok(ReceiveOutcome::Empty),
@@ -406,7 +411,7 @@ impl<'a, V: WireEnvelopeVerify, R> VerifiedReader<'a, V, R> {
         }
     }
 
-    /// The [`VerifiedSpan`] recorded by the most recent verification, if it succeeded.
+    /// The [`VerifiedSpan`] from the most recent read or receive, if verification succeeded.
     #[must_use]
     pub const fn last_verified(&self) -> Option<VerifiedSpan> {
         self.last_verified
@@ -515,7 +520,7 @@ impl<'a, V: WireEnvelopeVerify, W: UNativeWire> EnvelopedNativeReader<'a, V, W> 
         }
     }
 
-    /// The [`VerifiedSpan`] recorded by the most recent verification, if it succeeded.
+    /// The [`VerifiedSpan`] from the most recent read or receive, if verification succeeded.
     #[must_use]
     pub const fn last_verified(&self) -> Option<VerifiedSpan> {
         self.last_verified
@@ -636,7 +641,7 @@ impl<'a, V: WireEnvelopeVerify, W: USerializedWireCore> EnvelopedInPlaceReader<'
         }
     }
 
-    /// The [`VerifiedSpan`] recorded by the most recent verification, if it succeeded.
+    /// The [`VerifiedSpan`] from the most recent read or receive, if verification succeeded.
     ///
     /// On a verified header-only control/error reply, [`Self::read_into`] fails
     /// closed without touching `out` and leaves `Some(VerifiedSpan::HeaderOnly(_))`

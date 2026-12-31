@@ -15,7 +15,7 @@ Exact behavioral specifications for:
 * All seven scoped loan combinators: `WireInPlaceReader`, `EnvelopedWriter`,
   `EnvelopedNativeWriter`, `VerifiedReader`, `EnvelopedNativeReader`,
   `EnvelopedInPlaceReader`, and `EnvelopedTransform` (`re_seal`, `re_seal_sanitized`,
-  `strip`, `protect`, `apply_slot`, `apply_and_settle`, `apply_disjoint_on`,
+  `strip`, `protect`, `apply_slot`, `apply_disjoint_on`,
   `transform_on`, `receive_and_transform_on`, `bridge_into_slot`, `bridge_on`).
 -/
 
@@ -422,33 +422,33 @@ theorem seal_enveloped_payload_spec {E : Type} (ei : wire.WireEnvelope E) (he : 
         ei.header_len env = ok hlen ∧
         loan.cursor.SlotCursor.impl.reserve_span ⟨0#usize, false⟩ output hlen = ok (rres, c1, out1) ∧
         match rres with
-        | .Err code => r = .Err code ∧ env' = env ∧ out' = out1
+        | .Err code => r = .Err code ∧ env' = env ∧ out' = cleared out1
         | .Ok hdrSpan =>
           ∃ pa ral c2 out2,
             ei.payload_align env = ok pa ∧
             loan.cursor.SlotCursor.impl.align_to c1 out1 pa = ok (ral, c2, out2) ∧
             match ral with
-            | .Err code => r = .Err code ∧ env' = env ∧ out' = out2
+            | .Err code => r = .Err code ∧ env' = env ∧ out' = cleared out2
             | .Ok _ =>
               ∃ rb c3 out3,
                 (if sanitize then loan.transform.put_sanitized_span c2 out2 inner spans
                  else loan.cursor.SlotCursor.impl.put_slice_span c2 out2 inner) = ok (rb, c3, out3) ∧
                 match rb with
-                | .Err code => r = .Err code ∧ env' = env ∧ out' = out3
+                | .Err code => r = .Err code ∧ env' = env ∧ out' = cleared out3
                 | .Ok body => loan.cursor.seal_cursor_envelope ei env out3 c3 hdrSpan body = ok (r, env', out') := by
   unfold loan.transform.seal_enveloped_payload
   obtain ⟨hlen, hh⟩ := he.header_len env
   obtain ⟨rres, c1, out1, hres, -⟩ := slot_cursor_reserve_span_spec ⟨0#usize, false⟩ output hlen
   cases rres with
   | Err code =>
-    exact ⟨.Err code, env, out1, by simp [slot_cursor_new_spec, hh, hres],
+    exact ⟨.Err code, env, cleared out1, by simp [refuse_slot_spec, slot_cursor_new_spec, hh, hres],
       hlen, .Err code, c1, out1, hh, hres, rfl, rfl, rfl⟩
   | Ok hdrSpan =>
     obtain ⟨pa, hpa, hwf⟩ := he.payload_align env
     obtain ⟨ral, c2, out2, hal, -⟩ := slot_cursor_align_to_spec c1 out1 pa hwf
     cases ral with
     | Err code =>
-      exact ⟨.Err code, env, out2, by simp [slot_cursor_new_spec, hh, hres, hpa, hal],
+      exact ⟨.Err code, env, cleared out2, by simp [refuse_slot_spec, slot_cursor_new_spec, hh, hres, hpa, hal],
         hlen, .Ok hdrSpan, c1, out1, hh, hres, pa, .Err code, c2, out2, hpa, hal, rfl, rfl, rfl⟩
     | Ok pad =>
       cases sanitize with
@@ -456,7 +456,7 @@ theorem seal_enveloped_payload_spec {E : Type} (ei : wire.WireEnvelope E) (he : 
         obtain ⟨rb, c3, out3, hps, -⟩ := put_sanitized_span_spec c2 out2 inner spans
         cases rb with
         | Err code =>
-          exact ⟨.Err code, env, out3, by simp [slot_cursor_new_spec, hh, hres, hpa, hal, hps],
+          exact ⟨.Err code, env, cleared out3, by simp [refuse_slot_spec, slot_cursor_new_spec, hh, hres, hpa, hal, hps],
             hlen, .Ok hdrSpan, c1, out1, hh, hres, pa, .Ok pad, c2, out2, hpa, hal,
             .Err code, c3, out3, hps, rfl, rfl, rfl⟩
         | Ok body =>
@@ -469,7 +469,7 @@ theorem seal_enveloped_payload_spec {E : Type} (ei : wire.WireEnvelope E) (he : 
         obtain ⟨rb, c3, out3, hps, -⟩ := slot_cursor_put_slice_span_spec c2 out2 inner
         cases rb with
         | Err code =>
-          exact ⟨.Err code, env, out3, by simp [slot_cursor_new_spec, hh, hres, hpa, hal, hps],
+          exact ⟨.Err code, env, cleared out3, by simp [refuse_slot_spec, slot_cursor_new_spec, hh, hres, hpa, hal, hps],
             hlen, .Ok hdrSpan, c1, out1, hh, hres, pa, .Ok pad, c2, out2, hpa, hal,
             .Err code, c3, out3, hps, rfl, rfl, rfl⟩
         | Ok body =>
@@ -561,7 +561,7 @@ theorem enveloped_read_verified_spec {V D Out : Type}
       loan.readers.enveloped_read_verified vi di verifier lastVerified decoder out metaRef bytes =
         ok (r, v', span', out') ∧
       ∃ vr,
-        loan.readers.verify_frame_span vi verifier bytes lastVerified = ok (vr, v', span') ∧
+        loan.readers.verify_frame_span vi verifier bytes none = ok (vr, v', span') ∧
         match vr with
         | .Err code => r = .Err code ∧ out' = out
         | .Ok none => out' = out ∧
@@ -569,7 +569,7 @@ theorem enveloped_read_verified_spec {V D Out : Type}
         | .Ok (some innerBytes) =>
             di.apply_verified decoder metaRef innerBytes out = ok (r, out') := by
   unfold loan.readers.enveloped_read_verified
-  obtain ⟨vr, v', span', hvf, hvspec⟩ := verify_frame_span_spec vi hv verifier bytes lastVerified
+  obtain ⟨vr, v', span', hvf, hvspec⟩ := verify_frame_span_spec vi hv verifier bytes none
   simp only [hvf, bind_ok]
   cases vr with
   | Err code =>
@@ -613,23 +613,23 @@ theorem enveloped_inspect_loan_spec {V D Out : Type} {N T : Usize}
       loan.readers.enveloped_inspect_loan vi di verifier lastVerified decoder out meta_ payload =
         ok (outcome, v', span', out') ∧
       match meta_, payload with
-      | .Err e, _ => outcome = .AccessFailed (refusalStatus e) ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out
-      | .Ok _, .Err e => outcome = .AccessFailed (refusalStatus e) ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out
+      | .Err e, _ => outcome = .AccessFailed (refusalStatus e) ∧ v' = verifier ∧ span' = none ∧ out' = out
+      | .Ok _, .Err e => outcome = .AccessFailed (refusalStatus e) ∧ v' = verifier ∧ span' = none ∧ out' = out
       | .Ok h, .Ok p =>
-        (¬ Describes h p → outcome = .AccessFailed (codeOf .Internal) ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out) ∧
+        (¬ Describes h p → outcome = .AccessFailed (codeOf .Internal) ∧ v' = verifier ∧ span' = none ∧ out' = out) ∧
         (Describes h p →
-          ∃ r, loan.readers.enveloped_read_verified vi di verifier lastVerified decoder out
+          ∃ r, loan.readers.enveloped_read_verified vi di verifier none decoder out
               (frameMetaRefView h) p = ok (r, v', span', out') ∧
             outcome = match r with | .Ok _ => .Frame | .Err e => .ReaderFailed (refusalStatus e)) := by
   unfold loan.readers.enveloped_inspect_loan
   cases meta_ with
   | Err e =>
-    exact ⟨_, verifier, lastVerified, out,
+    exact ⟨_, verifier, none, out,
       by simp [not_exposed_spec, commit_status_spec, notExposed], rfl, rfl, rfl, rfl⟩
   | Ok h =>
     cases payload with
     | Err e =>
-      exact ⟨_, verifier, lastVerified, out,
+      exact ⟨_, verifier, none, out,
         by simp [not_exposed_spec, commit_status_spec, notExposed], rfl, rfl, rfl, rfl⟩
     | Ok p =>
       obtain ⟨b, hb, hiff⟩ := describes_spec h p
@@ -637,12 +637,12 @@ theorem enveloped_inspect_loan_spec {V D Out : Type} {N T : Usize}
       cases b with
       | false =>
         have hnd : ¬ Describes h p := by intro hdesc; have := hiff.mpr hdesc; cases this
-        exact ⟨.AccessFailed (codeOf .Internal), verifier, lastVerified, out,
+        exact ⟨.AccessFailed (codeOf .Internal), verifier, none, out,
           by simp [from_code_eq], fun _ => ⟨rfl, rfl, rfl, rfl⟩, fun hdesc => absurd hdesc hnd⟩
       | true =>
         have hdesc : Describes h p := hiff.mp rfl
         obtain ⟨r, v', span', out', hrv, -⟩ :=
-          enveloped_read_verified_spec vi hv di hd verifier lastVerified decoder out (frameMetaRefView h) p
+          enveloped_read_verified_spec vi hv di hd verifier none decoder out (frameMetaRefView h) p
         cases r with
         | Ok _ =>
           exact ⟨.Frame, v', span', out', by simp [as_frame_ref_eq, hrv],
@@ -663,23 +663,23 @@ theorem enveloped_inspect_rx_spec {V D Out : Type}
       loan.readers.enveloped_inspect_rx vi di verifier lastVerified decoder out meta_ payload =
         ok (outcome, v', span', out') ∧
       match meta_, payload with
-      | .Err e, _ => outcome = .AccessFailed (refusalStatus e) ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out
-      | .Ok _, .Err e => outcome = .AccessFailed (refusalStatus e) ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out
+      | .Err e, _ => outcome = .AccessFailed (refusalStatus e) ∧ v' = verifier ∧ span' = none ∧ out' = out
+      | .Ok _, .Err e => outcome = .AccessFailed (refusalStatus e) ∧ v' = verifier ∧ span' = none ∧ out' = out
       | .Ok h, .Ok p =>
-        (¬ DescribesRef h p → outcome = .AccessFailed (codeOf .Internal) ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out) ∧
+        (¬ DescribesRef h p → outcome = .AccessFailed (codeOf .Internal) ∧ v' = verifier ∧ span' = none ∧ out' = out) ∧
         (DescribesRef h p →
-          ∃ r, loan.readers.enveloped_read_verified vi di verifier lastVerified decoder out h p =
+          ∃ r, loan.readers.enveloped_read_verified vi di verifier none decoder out h p =
               ok (r, v', span', out') ∧
             outcome = match r with | .Ok _ => .Frame | .Err e => .ReaderFailed (refusalStatus e)) := by
   unfold loan.readers.enveloped_inspect_rx
   cases meta_ with
   | Err e =>
-    exact ⟨_, verifier, lastVerified, out,
+    exact ⟨_, verifier, none, out,
       by simp [not_exposed_spec, commit_status_spec, notExposed], rfl, rfl, rfl, rfl⟩
   | Ok h =>
     cases payload with
     | Err e =>
-      exact ⟨_, verifier, lastVerified, out,
+      exact ⟨_, verifier, none, out,
         by simp [not_exposed_spec, commit_status_spec, notExposed], rfl, rfl, rfl, rfl⟩
     | Ok p =>
       obtain ⟨b, hb, hiff⟩ := frame_ref_describes_spec h p
@@ -687,12 +687,12 @@ theorem enveloped_inspect_rx_spec {V D Out : Type}
       cases b with
       | false =>
         have hnd : ¬ DescribesRef h p := by intro hdesc; have := hiff.mpr hdesc; cases this
-        exact ⟨.AccessFailed (codeOf .Internal), verifier, lastVerified, out,
+        exact ⟨.AccessFailed (codeOf .Internal), verifier, none, out,
           by simp [from_code_eq], fun _ => ⟨rfl, rfl, rfl, rfl⟩, fun hdesc => absurd hdesc hnd⟩
       | true =>
         have hdesc : DescribesRef h p := hiff.mp rfl
         obtain ⟨r, v', span', out', hrv, -⟩ :=
-          enveloped_read_verified_spec vi hv di hd verifier lastVerified decoder out h p
+          enveloped_read_verified_spec vi hv di hd verifier none decoder out h p
         cases r with
         | Ok _ =>
           exact ⟨.Frame, v', span', out', by simp [hrv],
@@ -715,15 +715,15 @@ theorem enveloped_receive_on_spec {P V D Out : Type} {N T : Usize}
       ∃ pr port1, z.try_receive_loan port route mark = ok (pr, port1) ∧
         match pr with
         | .Err e => r = .Ok (.Failed (.Poll (refusalStatus e))) ∧
-            port' = port1 ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out
+            port' = port1 ∧ v' = verifier ∧ span' = none ∧ out' = out
         | .Ok .Empty => r = .Ok .Empty ∧
-            port' = port1 ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out
+            port' = port1 ∧ v' = verifier ∧ span' = none ∧ out' = out
         | .Ok .WorkLimit => r = .Ok .WorkLimit ∧
-            port' = port1 ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out
+            port' = port1 ∧ v' = verifier ∧ span' = none ∧ out' = out
         | .Ok (.Frame rx) =>
           ∃ dm dv outcome rr,
             z.lease_meta port1 rx = ok dm ∧ z.view port1 rx = ok dv ∧
-            loan.readers.enveloped_inspect_loan vi di verifier lastVerified decoder out dm dv =
+            loan.readers.enveloped_inspect_loan vi di verifier none decoder out dm dv =
               ok (outcome, v', span', out') ∧
             z.return_loan port1 rx = ok (rr, port') ∧
             loan.cursor.finish_return_outcome rr outcome = ok r := by
@@ -732,20 +732,20 @@ theorem enveloped_receive_on_spec {P V D Out : Type} {N T : Usize}
   simp only [hpoll, bind_ok, uncurry_apply_pair]
   cases pr with
   | Err e =>
-    exact ⟨_, port1, verifier, lastVerified, out,
+    exact ⟨_, port1, verifier, none, out,
       by simp [not_exposed_spec, commit_status_spec, notExposed],
       .Err e, port1, rfl, rfl, rfl, rfl, rfl, rfl⟩
   | Ok p =>
     cases p with
     | Empty =>
-      exact ⟨_, port1, verifier, lastVerified, out, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨_, port1, verifier, none, out, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
     | WorkLimit =>
-      exact ⟨_, port1, verifier, lastVerified, out, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨_, port1, verifier, none, out, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
     | Frame rx =>
       obtain ⟨dm, hdm⟩ := hz.lease_meta port1 rx
       obtain ⟨dv, hdv⟩ := hz.view port1 rx
       obtain ⟨outcome, v', span', out', hins, -⟩ :=
-        enveloped_inspect_loan_spec vi hv di hd verifier lastVerified decoder out dm dv
+        enveloped_inspect_loan_spec vi hv di hd verifier none decoder out dm dv
       obtain ⟨⟨rr, port2⟩, hret⟩ := hz.return_loan port1 rx
       exact ⟨_, port2, v', span', out',
         by simp [hdm, hdv, hins, hret, finish_return_outcome_spec],
@@ -765,15 +765,15 @@ theorem enveloped_receive_rx_on_spec {P V D Out : Type}
       ∃ pr port1, rx_inst.try_receive_rx port route mark = ok (pr, port1) ∧
         match pr with
         | .Err e => r = .Ok (.Failed (.Poll (refusalStatus e))) ∧
-            port' = port1 ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out
+            port' = port1 ∧ v' = verifier ∧ span' = none ∧ out' = out
         | .Ok .Empty => r = .Ok .Empty ∧
-            port' = port1 ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out
+            port' = port1 ∧ v' = verifier ∧ span' = none ∧ out' = out
         | .Ok .WorkLimit => r = .Ok .WorkLimit ∧
-            port' = port1 ∧ v' = verifier ∧ span' = lastVerified ∧ out' = out
+            port' = port1 ∧ v' = verifier ∧ span' = none ∧ out' = out
         | .Ok (.Frame rx) =>
           ∃ dm dv outcome rr,
             rx_inst.rx_meta_ref port1 rx = ok dm ∧ rx_inst.rx_view port1 rx = ok dv ∧
-            loan.readers.enveloped_inspect_rx vi di verifier lastVerified decoder out dm dv =
+            loan.readers.enveloped_inspect_rx vi di verifier none decoder out dm dv =
               ok (outcome, v', span', out') ∧
             rx_inst.return_rx port1 rx = ok (rr, port') ∧
             loan.cursor.finish_return_outcome rr outcome = ok r := by
@@ -782,20 +782,20 @@ theorem enveloped_receive_rx_on_spec {P V D Out : Type}
   simp only [hpoll, bind_ok, uncurry_apply_pair]
   cases pr with
   | Err e =>
-    exact ⟨_, port1, verifier, lastVerified, out,
+    exact ⟨_, port1, verifier, none, out,
       by simp [not_exposed_spec, commit_status_spec, notExposed],
       .Err e, port1, rfl, rfl, rfl, rfl, rfl, rfl⟩
   | Ok p =>
     cases p with
     | Empty =>
-      exact ⟨_, port1, verifier, lastVerified, out, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨_, port1, verifier, none, out, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
     | WorkLimit =>
-      exact ⟨_, port1, verifier, lastVerified, out, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨_, port1, verifier, none, out, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
     | Frame rx =>
       obtain ⟨dm, hdm⟩ := hrx.meta_ref port1 rx
       obtain ⟨dv, hdv⟩ := hrx.view port1 rx
       obtain ⟨outcome, v', span', out', hins, -⟩ :=
-        enveloped_inspect_rx_spec vi hv di hd verifier lastVerified decoder out dm dv
+        enveloped_inspect_rx_spec vi hv di hd verifier none decoder out dm dv
       obtain ⟨⟨rr, port2⟩, hret⟩ := hrx.return_rx port1 rx
       exact ⟨_, port2, v', span', out',
         by simp [hdm, hdv, hins, hret, finish_return_outcome_spec],
@@ -1180,18 +1180,18 @@ theorem enveloped_write_slot_spec {E B : Type} (ei : wire.WireEnvelope E) (he : 
         ei.header_len env = ok hlen ∧
         loan.cursor.SlotCursor.impl.reserve_span ⟨0#usize, false⟩ slot hlen = ok (rres, c1, s1) ∧
         match rres with
-        | .Err code => r = .Err code ∧ env' = env ∧ out = s1
+        | .Err code => r = .Err code ∧ env' = env ∧ out = cleared s1
         | .Ok hdrSpan =>
           ∃ pa ral c2 s2,
             ei.payload_align env = ok pa ∧
             loan.cursor.SlotCursor.impl.align_to c1 s1 pa = ok (ral, c2, s2) ∧
             match ral with
-            | .Err code => r = .Err code ∧ env' = env ∧ out = s2
+            | .Err code => r = .Err code ∧ env' = env ∧ out = cleared s2
             | .Ok _ =>
               ∃ rb c3 s3,
                 loan.cursor.SlotCursor.impl.write_tail_with ep c2 s2 body = ok (rb, c3, s3) ∧
                 match rb with
-                | .Err code => r = .Err code ∧ env' = env ∧ out = s3
+                | .Err code => r = .Err code ∧ env' = env ∧ out = cleared s3
                 | .Ok bodySpan =>
                   loan.cursor.seal_cursor_envelope ei env s3 c3 hdrSpan bodySpan = ok (r, env', out) := by
   unfold loan.writers.enveloped_write_slot
@@ -1199,20 +1199,20 @@ theorem enveloped_write_slot_spec {E B : Type} (ei : wire.WireEnvelope E) (he : 
   obtain ⟨rres, c1, s1, hres, -⟩ := slot_cursor_reserve_span_spec ⟨0#usize, false⟩ slot hlen
   cases rres with
   | Err code =>
-    exact ⟨.Err code, env, s1, by simp [slot_cursor_new_spec, hh, hres],
+    exact ⟨.Err code, env, cleared s1, by simp [refuse_slot_spec, slot_cursor_new_spec, hh, hres],
       hlen, .Err code, c1, s1, hh, hres, rfl, rfl, rfl⟩
   | Ok hdrSpan =>
     obtain ⟨pa, hpa, hwf⟩ := he.payload_align env
     obtain ⟨ral, c2, s2, hal, -⟩ := slot_cursor_align_to_spec c1 s1 pa hwf
     cases ral with
     | Err code =>
-      exact ⟨.Err code, env, s2, by simp [slot_cursor_new_spec, hh, hres, hpa, hal],
+      exact ⟨.Err code, env, cleared s2, by simp [refuse_slot_spec, slot_cursor_new_spec, hh, hres, hpa, hal],
         hlen, .Ok hdrSpan, c1, s1, hh, hres, pa, .Err code, c2, s2, hpa, hal, rfl, rfl, rfl⟩
     | Ok pad =>
       obtain ⟨rb, c3, s3, hwt, -⟩ := slot_cursor_write_tail_with_spec ep c2 s2 body (hep body)
       cases rb with
       | Err code =>
-        exact ⟨.Err code, env, s3, by simp [slot_cursor_new_spec, hh, hres, hpa, hal, hwt],
+        exact ⟨.Err code, env, cleared s3, by simp [refuse_slot_spec, slot_cursor_new_spec, hh, hres, hpa, hal, hwt],
           hlen, .Ok hdrSpan, c1, s1, hh, hres, pa, .Ok pad, c2, s2, hpa, hal,
           .Err code, c3, s3, hwt, rfl, rfl, rfl⟩
       | Ok bodySpan =>
@@ -1234,10 +1234,10 @@ theorem enveloped_write_checked_spec {E B : Type} (ei : wire.WireEnvelope E) (he
         if s.val.length ≠ cap.val then
           r = .Err (.Slot (codeOf .Internal)) ∧ env' = env ∧ slot' = .Ok s
         else
-          ∃ wr s1 s2,
+          ∃ wr s1,
             loan.writers.enveloped_write_slot ei ep env body s = ok (wr, env', s1) ∧
-            loan.cursor.settle_slot_write s1 cap wr = ok (r, s2) ∧
-            slot' = .Ok s2 := by
+            slot' = .Ok s1 ∧
+            r = match wr with | .Ok n => .Ok n | .Err e => .Err (.Writer e) := by
   unfold loan.writers.enveloped_write_checked
   cases slot with
   | Err e =>
@@ -1257,9 +1257,8 @@ theorem enveloped_write_checked_spec {E B : Type} (ei : wire.WireEnvelope E) (he
         have h2 := congrArg UScalar.val h1
         rwa [Slice.len_val, cast_u32_usize] at h2
       obtain ⟨wr, env', s1, hws, -⟩ := enveloped_write_slot_spec ei he ep hep env body s
-      obtain ⟨r, s2, hset, -⟩ := settle_slot_write_spec s1 cap wr
-      exact ⟨r, env', .Ok s2, by simp [hne, hws, hset],
-        by simp only [heq, ne_eq, not_true_eq_false, ↓reduceIte]; exact ⟨wr, s1, s2, hws, hset, rfl⟩⟩
+      simp only [hne, heq, ne_eq, not_true_eq_false, ↓reduceIte, hws, bind_ok, uncurry_apply_pair]
+      cases wr <;> exact ⟨_, env', .Ok s1, rfl, _, s1, rfl, rfl, rfl⟩
 
 theorem enveloped_finish_on_spec {P E B : Type} {N T : Usize}
     (z : transport.UZeroCopyTransportCore P N T) (hz : ZcTotal z)
@@ -1499,9 +1498,7 @@ theorem enveloped_native_writer_write_slot_spec {E W N : Type} (ei : wire.WireEn
   obtain ⟨r, env', out, hws, -⟩ :=
     enveloped_write_slot_spec ei he
       (loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
-      (fun b s => by
-        obtain ⟨⟨er, s'⟩, h, -⟩ := write_checked_spec w b.codec b.value s (hw.write_into b.codec b.value s)
-        exact ⟨er, s', h⟩)
+      (fun b s => native_tail_total w b s (hw.write_into b.codec b.value))
       self.envelope { codec := self.codec, value := self.value } slot
   exact ⟨r, { self with envelope := env' }, out, by simp [hws], rfl, rfl, hws⟩
 
@@ -1522,9 +1519,7 @@ theorem enveloped_native_writer_publish_on_spec {E W N P : Type} {TC TR : Usize}
   obtain ⟨r, port', env', hpub, -⟩ :=
     enveloped_publish_on_spec z hz ei he
       (loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
-      (fun b s => by
-        obtain ⟨⟨er, s'⟩, h, -⟩ := write_checked_spec w b.codec b.value s (hw.write_into b.codec b.value s)
-        exact ⟨er, s', h⟩)
+      (fun b s => native_tail_total w b s (hw.write_into b.codec b.value))
       port route m self.envelope { codec := self.codec, value := self.value }
   exact ⟨r, { self with envelope := env' }, port', by simp [hpub], rfl, rfl, hpub⟩
 
@@ -1547,9 +1542,7 @@ theorem enveloped_native_writer_publish_ref_on_spec {E W N P : Type} {TC TR : Us
   obtain ⟨r, port', env', hpub, -⟩ :=
     enveloped_publish_ref_on_spec z hz rs hrs ei he
       (loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
-      (fun b s => by
-        obtain ⟨⟨er, s'⟩, h, -⟩ := write_checked_spec w b.codec b.value s (hw.write_into b.codec b.value s)
-        exact ⟨er, s', h⟩)
+      (fun b s => native_tail_total w b s (hw.write_into b.codec b.value))
       port route m self.envelope { codec := self.codec, value := self.value }
   exact ⟨r, { self with envelope := env' }, port', by simp [hpub], rfl, rfl, hpub⟩
 
@@ -1570,9 +1563,7 @@ theorem enveloped_native_writer_publish_tx_on_spec {E W N P : Type}
   obtain ⟨r, port', env', hpub, -⟩ :=
     enveloped_publish_tx_on_spec t ht ei he
       (loan.cursor.NativeTail.Insts.Up_coreLoanCursorEnvelopedPayload w)
-      (fun b s => by
-        obtain ⟨⟨er, s'⟩, h, -⟩ := write_checked_spec w b.codec b.value s (hw.write_into b.codec b.value s)
-        exact ⟨er, s', h⟩)
+      (fun b s => native_tail_total w b s (hw.write_into b.codec b.value))
       port route m self.envelope { codec := self.codec, value := self.value }
   exact ⟨r, { self with envelope := env' }, port', by simp [hpub], rfl, rfl, hpub⟩
 
@@ -1639,10 +1630,10 @@ def EmitTransformed {E : Type} (ei : wire.WireEnvelope E)
   match envOpt with
   | none =>
     envOpt' = none ∧
-    ∃ rp c1, loan.SlotCursor.impl.put_slice ⟨0#usize, false⟩ output slice = ok (rp, c1, out') ∧
+    ∃ rp c1 copied, loan.SlotCursor.impl.put_slice ⟨0#usize, false⟩ output slice = ok (rp, c1, copied) ∧
       match rp with
-      | .Err code => r = .Err code
-      | .Ok _ => loan.SlotCursor.impl.finish c1 = ok r
+      | .Err code => r = .Err code ∧ out' = cleared copied
+      | .Ok _ => loan.cursor.finish_slot copied c1 = ok (r, out')
   | some env =>
     ∃ env', envOpt' = some env' ∧
       loan.transform.seal_enveloped_payload ei env output slice spans sanitize = ok (r, env', out')
@@ -1658,7 +1649,7 @@ theorem enveloped_transform_apply_slot_spec {V E : Type}
       | none =>
         self1.verifier = none ∧ self1.last_verified = none ∧
         match input with
-        | none => r = .Err (codeOf .InvalidArgument) ∧ self1.envelope = self.envelope ∧ out' = output
+        | none => r = .Err (codeOf .InvalidArgument) ∧ self1.envelope = self.envelope ∧ out' = cleared output
         | some slice =>
           EmitTransformed ei self.envelope self.covered_spans self.sanitize slice output
             r self1.envelope out'
@@ -1667,8 +1658,8 @@ theorem enveloped_transform_apply_slot_spec {V E : Type}
           loan.readers.verify_frame_span vi verifier input none = ok (vr, v', span') ∧
           self1.verifier = some v' ∧ self1.last_verified = span' ∧
           match vr with
-          | .Err code => r = .Err code ∧ self1.envelope = self.envelope ∧ out' = output
-          | .Ok none => self1.envelope = self.envelope ∧ out' = output ∧
+          | .Err code => r = .Err code ∧ self1.envelope = self.envelope ∧ out' = cleared output
+          | .Ok none => self1.envelope = self.envelope ∧ out' = cleared output ∧
               ∃ st, span' = some (.HeaderOnly st) ∧ r = .Err (refusalStatus st)
           | .Ok (some slice) =>
             EmitTransformed ei self.envelope self.covered_spans self.sanitize slice output
@@ -1679,23 +1670,23 @@ theorem enveloped_transform_apply_slot_spec {V E : Type}
   | none =>
     cases input with
     | none =>
-      simp only [from_code_eq, bind_ok]
-      exact ⟨.Err (codeOf .InvalidArgument), ⟨none, e_opt, cs, san, none⟩, _, output,
+      simp only [from_code_eq, refuse_slot_spec, bind_ok, uncurry_apply_pair]
+      exact ⟨.Err (codeOf .InvalidArgument), ⟨none, e_opt, cs, san, none⟩, _, cleared output,
         rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     | some slice =>
       cases e_opt with
       | none =>
         obtain ⟨rp, c1, out1, hp, -⟩ := slot_cursor_put_slice_spec ⟨0#usize, false⟩ output slice
-        simp only [slot_cursor_new_spec, bind_ok, hp, uncurry_apply_pair]
+        simp only [slot_cursor_new_spec, bind_ok, hp, refuse_slot_spec, uncurry_apply_pair]
         cases rp with
         | Err code =>
-          exact ⟨.Err code, ⟨none, none, cs, san, none⟩, _, out1, rfl, rfl, rfl,
-            rfl, rfl, rfl, .Err code, c1, rfl, rfl⟩
+          exact ⟨.Err code, ⟨none, none, cs, san, none⟩, _, cleared out1, rfl, rfl, rfl,
+            rfl, rfl, rfl, .Err code, c1, out1, rfl, rfl, rfl⟩
         | Ok _ =>
-          obtain ⟨rf, hf, -⟩ := slot_cursor_finish_spec c1
-          simp only [hf, bind_ok]
-          exact ⟨rf, ⟨none, none, cs, san, none⟩, _, out1, rfl, rfl, rfl,
-            rfl, rfl, rfl, .Ok (), c1, rfl, hf⟩
+          obtain ⟨rf, out2, hf, -⟩ := finish_slot_spec out1 c1
+          simp only [hf, bind_ok, uncurry_apply_pair]
+          exact ⟨rf, ⟨none, none, cs, san, none⟩, _, out2, rfl, rfl, rfl,
+            rfl, rfl, rfl, .Ok (), c1, out1, rfl, hf⟩
       | some env =>
         obtain ⟨r, env', out', hseal, -⟩ :=
           seal_enveloped_payload_spec ei he env output slice cs san
@@ -1704,10 +1695,10 @@ theorem enveloped_transform_apply_slot_spec {V E : Type}
           rfl, rfl, rfl, rfl, rfl, env', rfl, rfl⟩
   | some verifier =>
     obtain ⟨vr, v', span', hvf, hvspec⟩ := verify_frame_span_spec vi hv verifier input none
-    simp only [hvf, bind_ok, uncurry_apply_pair]
+    simp only [hvf, refuse_slot_spec, bind_ok, uncurry_apply_pair]
     cases vr with
     | Err code =>
-      exact ⟨.Err code, ⟨some v', e_opt, cs, san, span'⟩, _, output,
+      exact ⟨.Err code, ⟨some v', e_opt, cs, san, span'⟩, _, cleared output,
         rfl, rfl, rfl, .Err code, v', span', rfl, rfl, rfl, rfl, rfl, rfl⟩
     | Ok innerOpt =>
       cases innerOpt with
@@ -1733,7 +1724,7 @@ theorem enveloped_transform_apply_slot_spec {V E : Type}
         subst hsp
         simp only [header_only_status_or_internal_spec, bind_ok]
         exact ⟨.Err (refusalStatus st),
-          ⟨some v', e_opt, cs, san, some (.HeaderOnly st)⟩, _, output,
+          ⟨some v', e_opt, cs, san, some (.HeaderOnly st)⟩, _, cleared output,
           rfl, rfl, rfl, .Ok none, v', some (.HeaderOnly st), rfl, rfl, rfl, rfl, rfl, st, rfl, rfl⟩
       | some slice =>
         cases e_opt with
@@ -1742,45 +1733,19 @@ theorem enveloped_transform_apply_slot_spec {V E : Type}
           simp only [slot_cursor_new_spec, bind_ok, hp, uncurry_apply_pair]
           cases rp with
           | Err code =>
-            exact ⟨.Err code, ⟨some v', none, cs, san, span'⟩, _, out1,
-              rfl, rfl, rfl, .Ok (some slice), v', span', rfl, rfl, rfl, rfl, .Err code, c1, hp, rfl⟩
+            exact ⟨.Err code, ⟨some v', none, cs, san, span'⟩, _, cleared out1,
+              rfl, rfl, rfl, .Ok (some slice), v', span', rfl, rfl, rfl, rfl, .Err code, c1, out1, hp, rfl, rfl⟩
           | Ok _ =>
-            obtain ⟨rf, hf, -⟩ := slot_cursor_finish_spec c1
-            simp only [hf, bind_ok]
-            exact ⟨rf, ⟨some v', none, cs, san, span'⟩, _, out1,
-              rfl, rfl, rfl, .Ok (some slice), v', span', rfl, rfl, rfl, rfl, .Ok (), c1, hp, hf⟩
+            obtain ⟨rf, out2, hf, -⟩ := finish_slot_spec out1 c1
+            simp only [hf, bind_ok, uncurry_apply_pair]
+            exact ⟨rf, ⟨some v', none, cs, san, span'⟩, _, out2,
+              rfl, rfl, rfl, .Ok (some slice), v', span', rfl, rfl, rfl, rfl, .Ok (), c1, out1, hp, hf⟩
         | some env =>
           obtain ⟨r, env', out', hseal, -⟩ :=
             seal_enveloped_payload_spec ei he env output slice cs san
           simp only [hseal, bind_ok, uncurry_apply_pair]
           exact ⟨r, ⟨some v', some env', cs, san, span'⟩,
             _, out', rfl, rfl, rfl, .Ok (some slice), v', span', rfl, rfl, rfl, env', rfl, hseal⟩
-
-theorem enveloped_transform_apply_and_settle_spec {V E : Type}
-    (vi : wire.WireEnvelopeVerify V) (hv : ∀ v s, ∃ r v', vi.verify_span v s = ok (r, v'))
-    (ei : wire.WireEnvelope E) (he : EnvTotal ei)
-    (self : loan.transform.EnvelopedTransform V E) (output rxBytes : Slice U8) (rxHasPayload : Bool) :
-    ∃ r self1 back out',
-      loan.transform.EnvelopedTransform.impl.apply_and_settle vi ei self output rxBytes rxHasPayload =
-        ok (r, self1, back, out') ∧
-      ∃ written b1 out1,
-        loan.transform.EnvelopedTransform.impl.apply_slot vi ei self
-          (if rxHasPayload then some rxBytes else none) output = ok (written, self1, b1, out1) ∧
-        loan.transform.settle_transform_output out1 written = ok (r, out') := by
-  unfold loan.transform.EnvelopedTransform.impl.apply_and_settle
-  cases rxHasPayload with
-  | true =>
-    obtain ⟨written, self1, b1, out1, hap, -⟩ :=
-      enveloped_transform_apply_slot_spec vi hv ei he self (some rxBytes) output
-    obtain ⟨r, out2, hset, -⟩ := settle_transform_output_spec out1 written
-    simp only [↓reduceIte, hap, hset, bind_ok, uncurry_apply_pair]
-    exact ⟨r, self1, _, out2, rfl, written, b1, out1, rfl, hset⟩
-  | false =>
-    obtain ⟨written, self1, b1, out1, hap, -⟩ :=
-      enveloped_transform_apply_slot_spec vi hv ei he self none output
-    obtain ⟨r, out2, hset, -⟩ := settle_transform_output_spec out1 written
-    simp only [Bool.false_eq_true, ↓reduceIte, hap, hset, bind_ok, uncurry_apply_pair]
-    exact ⟨r, self1, _, out2, rfl, written, b1, out1, rfl, hset⟩
 
 theorem enveloped_transform_apply_disjoint_on_spec {V E P : Type}
     (vi : wire.WireEnvelopeVerify V) (hv : ∀ v s, ∃ r v', vi.verify_span v s = ok (r, v'))
@@ -1794,11 +1759,11 @@ theorem enveloped_transform_apply_disjoint_on_spec {V E P : Type}
         ok (r, self1, back, port') ∧
       ∃ dr dback, ds.disjoint_slots_mut port rx tx = ok (dr, dback) ∧
         match dr with
-        | .Err e => r = .Err (refusalStatus e) ∧ self1 = self ∧ port' = dback (.Err e)
+        | .Err e => r = .Err (refusalStatus e) ∧ self1 = { self with last_verified := none } ∧ port' = dback (.Err e)
         | .Ok (output, rxBytes, rxHasPayload) =>
           ∃ b1 out',
-            loan.transform.EnvelopedTransform.impl.apply_and_settle vi ei self output rxBytes rxHasPayload =
-              ok (r, self1, b1, out') ∧
+            loan.transform.EnvelopedTransform.impl.apply_slot vi ei { self with last_verified := none }
+              (if rxHasPayload then some rxBytes else none) output = ok (r, self1, b1, out') ∧
             port' = dback (.Ok (out', rxBytes, rxHasPayload)) := by
   unfold loan.transform.EnvelopedTransform.impl.apply_disjoint_on
   obtain ⟨dr, dback, hdm⟩ := hds port rx tx
@@ -1806,14 +1771,16 @@ theorem enveloped_transform_apply_disjoint_on_spec {V E P : Type}
   cases dr with
   | Err e =>
     simp only [not_exposed_spec, commit_status_spec, notExposed, bind_ok]
-    exact ⟨_, self, _, dback (.Err e), rfl, .Err e, dback, rfl, rfl, rfl, rfl⟩
+    exact ⟨_, { self with last_verified := none }, _, dback (.Err e), rfl, .Err e, dback, rfl, rfl, rfl, rfl⟩
   | Ok t =>
     rcases t with ⟨output, rxBytes, rxHasPayload⟩
-    obtain ⟨r, self1, b1, out', has, -⟩ :=
-      enveloped_transform_apply_and_settle_spec vi hv ei he self output rxBytes rxHasPayload
-    simp only [has, bind_ok, uncurry_apply_pair]
-    exact ⟨r, self1, _, dback (.Ok (out', rxBytes, rxHasPayload)), rfl,
-      .Ok (output, rxBytes, rxHasPayload), dback, rfl, b1, out', has, rfl⟩
+    obtain ⟨r, self1, b1, out', hap, -⟩ :=
+      enveloped_transform_apply_slot_spec vi hv ei he { self with last_verified := none }
+        (if rxHasPayload then some rxBytes else none) output
+    cases rxHasPayload <;>
+      simp only [Bool.false_eq_true, ↓reduceIte] at hap <;>
+      simp only [Bool.false_eq_true, ↓reduceIte, hap, bind_ok, uncurry_apply_pair] <;>
+      exact ⟨r, self1, _, _, rfl, _, dback, rfl, b1, out', hap, rfl⟩
 
 theorem enveloped_transform_transform_on_spec {V E P : Type} {TC TR : Usize}
     (vi : wire.WireEnvelopeVerify V) (hv : ∀ v s, ∃ r v', vi.verify_span v s = ok (r, v'))
@@ -1851,19 +1818,19 @@ theorem enveloped_transform_receive_and_transform_on_spec {V E P : Type} {TC TR 
         rxRoute mark txRoute txMeta = ok (r, self1, back, port') ∧
       ∃ pr port1, z.try_receive_loan port rxRoute mark = ok (pr, port1) ∧
         match pr with
-        | .Err e => r = .Err ⟨some (refusalStatus e), none, none⟩ ∧ self1 = self ∧ port' = port1
-        | .Ok .Empty => r = .Ok .Empty ∧ self1 = self ∧ port' = port1
-        | .Ok .WorkLimit => r = .Ok .WorkLimit ∧ self1 = self ∧ port' = port1
+        | .Err e => r = .Err ⟨some (refusalStatus e), none, none⟩ ∧ self1 = { self with last_verified := none } ∧ port' = port1
+        | .Ok .Empty => r = .Ok .Empty ∧ self1 = { self with last_verified := none } ∧ port' = port1
+        | .Ok .WorkLimit => r = .Ok .WorkLimit ∧ self1 = { self with last_verified := none } ∧ port' = port1
         | .Ok (.Frame rx) =>
           ∃ rr port2, z.reserve_loan port1 txRoute txMeta = ok (rr, port2) ∧
             match rr with
             | .Err e =>
-              ∃ ret, z.return_loan port2 rx = ok (ret, port') ∧ self1 = self ∧
+              ∃ ret, z.return_loan port2 rx = ok (ret, port') ∧ self1 = { self with last_verified := none } ∧
                 r = .Err ⟨some (refusalStatus e), none,
                   match ret with | .Ok _ => none | .Err d => some d⟩
             | .Ok tx =>
               ∃ tr b1,
-                loan.transform.EnvelopedTransform.impl.transform_on vi ei z ds self port2 rx tx
+                loan.transform.EnvelopedTransform.impl.transform_on vi ei z ds { self with last_verified := none } port2 rx tx
                   txMeta.payload_len.isSome = ok (tr, self1, b1, port') ∧
                 r = match tr with | .Ok w => .Ok (.Transformed w) | .Err f => .Err f := by
   unfold loan.transform.EnvelopedTransform.impl.receive_and_transform_on
@@ -1873,26 +1840,26 @@ theorem enveloped_transform_receive_and_transform_on_spec {V E P : Type} {TC TR 
   cases pr with
   | Err e =>
     obtain ⟨rfl, rfl⟩ := hspec
-    exact ⟨_, self, _, port1, rfl, .Err e, port1, hpoll, rfl, rfl, rfl⟩
+    exact ⟨_, { self with last_verified := none }, _, port1, rfl, .Err e, port1, hpoll, rfl, rfl, rfl⟩
   | Ok p =>
     cases p with
     | Empty =>
       obtain ⟨rfl, rfl⟩ := hspec
-      exact ⟨.Ok .Empty, self, _, port1, rfl, .Ok .Empty, port1, hpoll, rfl, rfl, rfl⟩
+      exact ⟨.Ok .Empty, { self with last_verified := none }, _, port1, rfl, .Ok .Empty, port1, hpoll, rfl, rfl, rfl⟩
     | WorkLimit =>
       obtain ⟨rfl, rfl⟩ := hspec
-      exact ⟨.Ok .WorkLimit, self, _, port1, rfl, .Ok .WorkLimit, port1, hpoll, rfl, rfl, rfl⟩
+      exact ⟨.Ok .WorkLimit, { self with last_verified := none }, _, port1, rfl, .Ok .WorkLimit, port1, hpoll, rfl, rfl, rfl⟩
     | Frame rx =>
       obtain ⟨rr, port2, hres, hrr⟩ := hspec
       cases rr with
       | Err e =>
         obtain ⟨ret, hret, rfl⟩ := hrr
-        exact ⟨_, self, _, port1, rfl, .Ok (.Frame rx), port0, hpoll, .Err e, port2, hres, ret, hret, rfl, rfl⟩
+        exact ⟨_, { self with last_verified := none }, _, port1, rfl, .Ok (.Frame rx), port0, hpoll, .Err e, port2, hres, ret, hret, rfl, rfl⟩
       | Ok tx =>
         obtain ⟨rfl, hpeq⟩ := hrr
         subst hpeq
         obtain ⟨tr, self1, b1, port3, hto, -⟩ :=
-          enveloped_transform_transform_on_spec vi hv ei he z hz ds hds self port1 rx tx
+          enveloped_transform_transform_on_spec vi hv ei he z hz ds hds { self with last_verified := none } port1 rx tx
             txMeta.payload_len.isSome
         simp only [frame_payload_len_spec, core.option.Option.is_some, hto, bind_ok, uncurry_apply_pair]
         cases tr with
@@ -1915,22 +1882,21 @@ theorem enveloped_transform_bridge_into_slot_spec {V E P1 P2 : Type} {RN RM TN T
         ok (r, self1, back, txPort') ∧
       ∃ dm dv, z1.lease_meta rxPort rx = ok dm ∧ z1.view rxPort rx = ok dv ∧
         match dm with
-        | .Err e => r = .Err (refusalStatus e) ∧ self1 = self ∧ txPort' = txPort
+        | .Err e => r = .Err (refusalStatus e) ∧ self1 = { self with last_verified := none } ∧ txPort' = txPort
         | .Ok m =>
           match dv with
-          | .Err e => r = .Err (refusalStatus e) ∧ self1 = self ∧ txPort' = txPort
+          | .Err e => r = .Err (refusalStatus e) ∧ self1 = { self with last_verified := none } ∧ txPort' = txPort
           | .Ok bytes =>
-            (¬ Describes m bytes → r = .Err (codeOf .Internal) ∧ self1 = self ∧ txPort' = txPort) ∧
+            (¬ Describes m bytes → r = .Err (codeOf .Internal) ∧ self1 = { self with last_verified := none } ∧ txPort' = txPort) ∧
             (Describes m bytes →
               ∃ sr sback, z2.slot_mut txPort tx = ok (sr, sback) ∧
                 match sr with
-                | .Err e => r = .Err (refusalStatus e) ∧ self1 = self ∧ txPort' = sback (.Err e)
+                | .Err e => r = .Err (refusalStatus e) ∧ self1 = { self with last_verified := none } ∧ txPort' = sback (.Err e)
                 | .Ok slot =>
-                  ∃ written b1 slot1 slot2,
-                    loan.transform.EnvelopedTransform.impl.apply_slot vi ei self bytes slot =
-                      ok (written, self1, b1, slot1) ∧
-                    loan.transform.settle_transform_output slot1 written = ok (r, slot2) ∧
-                    txPort' = sback (.Ok slot2)) := by
+                  ∃ b1 slot1,
+                    loan.transform.EnvelopedTransform.impl.apply_slot vi ei
+                      { self with last_verified := none } bytes slot = ok (r, self1, b1, slot1) ∧
+                    txPort' = sback (.Ok slot1)) := by
   unfold loan.transform.EnvelopedTransform.impl.bridge_into_slot
   obtain ⟨dm, hdm⟩ := hz1.lease_meta rxPort rx
   obtain ⟨dv, hdv⟩ := hz1.view rxPort rx
@@ -1938,13 +1904,13 @@ theorem enveloped_transform_bridge_into_slot_spec {V E P1 P2 : Type} {RN RM TN T
   cases dm with
   | Err e =>
     simp only [not_exposed_spec, commit_status_spec, notExposed, bind_ok]
-    exact ⟨_, self, _, txPort, rfl, .Err e, dv, rfl, hdv, rfl, rfl, rfl⟩
+    exact ⟨_, { self with last_verified := none }, _, txPort, rfl, .Err e, dv, rfl, hdv, rfl, rfl, rfl⟩
   | Ok m =>
     simp only [hdv, bind_ok]
     cases dv with
     | Err e =>
       simp only [not_exposed_spec, commit_status_spec, notExposed, bind_ok]
-      exact ⟨_, self, _, txPort, rfl, .Ok m, .Err e, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨_, { self with last_verified := none }, _, txPort, rfl, .Ok m, .Err e, rfl, rfl, rfl, rfl, rfl⟩
     | Ok bytes =>
       obtain ⟨b, hb, hiff⟩ := describes_spec m bytes
       simp only [hb, bind_ok]
@@ -1952,7 +1918,7 @@ theorem enveloped_transform_bridge_into_slot_spec {V E P1 P2 : Type} {RN RM TN T
       | false =>
         have hnd : ¬ Describes m bytes := by intro hdesc; have := hiff.mpr hdesc; cases this
         simp only [from_code_eq, bind_ok]
-        exact ⟨.Err (codeOf .Internal), self, _, txPort, rfl,
+        exact ⟨.Err (codeOf .Internal), { self with last_verified := none }, _, txPort, rfl,
           .Ok m, .Ok bytes, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩, fun hdesc => absurd hdesc hnd⟩
       | true =>
         have hdesc : Describes m bytes := hiff.mp rfl
@@ -1961,17 +1927,16 @@ theorem enveloped_transform_bridge_into_slot_spec {V E P1 P2 : Type} {RN RM TN T
         cases sr with
         | Err e =>
           simp only [not_exposed_spec, commit_status_spec, notExposed, bind_ok]
-          exact ⟨_, self, _, sback (.Err e), rfl,
+          exact ⟨_, { self with last_verified := none }, _, sback (.Err e), rfl,
             .Ok m, .Ok bytes, rfl, rfl, fun hnd => absurd hdesc hnd,
             fun _ => ⟨.Err e, sback, rfl, rfl, rfl, rfl⟩⟩
         | Ok slot =>
-          obtain ⟨written, self1, b1, slot1, hap, -⟩ :=
-            enveloped_transform_apply_slot_spec vi hv ei he self bytes slot
-          obtain ⟨r, slot2, hset, -⟩ := settle_transform_output_spec slot1 written
-          simp only [hap, hset, bind_ok, uncurry_apply_pair]
-          exact ⟨r, self1, _, sback (.Ok slot2), rfl,
+          obtain ⟨r, self1, b1, slot1, hap, -⟩ :=
+            enveloped_transform_apply_slot_spec vi hv ei he { self with last_verified := none } bytes slot
+          simp only [hap, bind_ok, uncurry_apply_pair]
+          exact ⟨r, self1, _, sback (.Ok slot1), rfl,
             .Ok m, .Ok bytes, rfl, rfl, fun hnd => absurd hdesc hnd,
-            fun _ => ⟨.Ok slot, sback, rfl, written, b1, slot1, slot2, hap, hset, rfl⟩⟩
+            fun _ => ⟨.Ok slot, sback, rfl, b1, slot1, hap, rfl⟩⟩
 
 theorem enveloped_transform_bridge_on_spec {V E P1 P2 : Type} {RN RM TN TM : Usize}
     (vi : wire.WireEnvelopeVerify V) (hv : ∀ v s, ∃ r v', vi.verify_span v s = ok (r, v'))

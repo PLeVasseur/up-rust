@@ -958,7 +958,7 @@ structure wire.WireEnvelope (Self : Type _) where
     Std.U8))
 
 /-- [up_core::loan::cursor::WireWriter]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 501:0-504:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 518:0-521:1
     Visibility: public -/
 structure loan.cursor.WireWriter (W : Type _) (Clause0_Message : Type _) where
   codec : W
@@ -989,7 +989,7 @@ structure transport.UZeroCopyRefSubmit (Self : Type _) where
     Self)
 
 /-- [up_core::loan::cursor::RoutePort]
-    Source: 'crates/up-core/src/loan/cursor.rs', lines 631:0-634:1
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 649:0-652:1
     Visibility: public -/
 structure loan.cursor.RoutePort (P : Type _) (TOKEN_CAP : Std.Usize) (TRACE_CAP
   : Std.Usize) where
@@ -1103,7 +1103,7 @@ structure loan.readers.NativeInner (W : Type _) (Clause0_Native : Type _) where
 def loan.readers.SerializedInner (W : Type _) (Clause0_Message : Type _) := W
 
 /-- [up_core::loan::readers::WireInPlaceReader]
-    Source: 'crates/up-core/src/loan/readers.rs', lines 295:0-298:1
+    Source: 'crates/up-core/src/loan/readers.rs', lines 300:0-303:1
     Visibility: public -/
 structure loan.readers.WireInPlaceReader (W : Type _) (Clause0_Message :
   Type _) where
@@ -1117,7 +1117,7 @@ structure loan.readers.WireInPlaceReader (W : Type _) (Clause0_Message :
 def wire.NoEnvelope := Unit
 
 /-- [up_core::loan::readers::VerifiedReader]
-    Source: 'crates/up-core/src/loan/readers.rs', lines 393:0-397:1
+    Source: 'crates/up-core/src/loan/readers.rs', lines 398:0-402:1
     Visibility: public -/
 structure loan.readers.VerifiedReader (V : Type _) (R : Type _) where
   verifier : V
@@ -1125,7 +1125,7 @@ structure loan.readers.VerifiedReader (V : Type _) (R : Type _) where
   last_verified : Option wire.VerifiedSpan
 
 /-- [up_core::loan::readers::EnvelopedNativeReader]
-    Source: 'crates/up-core/src/loan/readers.rs', lines 498:0-504:1
+    Source: 'crates/up-core/src/loan/readers.rs', lines 503:0-509:1
     Visibility: public -/
 structure loan.readers.EnvelopedNativeReader (V : Type _) (W : Type _)
   (Clause1_Native : Type _) where
@@ -1136,7 +1136,7 @@ structure loan.readers.EnvelopedNativeReader (V : Type _) (W : Type _)
   last_verified : Option wire.VerifiedSpan
 
 /-- [up_core::loan::readers::EnvelopedInPlaceReader]
-    Source: 'crates/up-core/src/loan/readers.rs', lines 621:0-626:1
+    Source: 'crates/up-core/src/loan/readers.rs', lines 626:0-631:1
     Visibility: public -/
 structure loan.readers.EnvelopedInPlaceReader (V : Type _) (W : Type _)
   (Clause1_Message : Type _) where
@@ -1185,7 +1185,7 @@ structure loan.transform.EnvelopedTransform (V : Type _) (E : Type _) where
   last_verified : Option wire.VerifiedSpan
 
 /-- [up_core::loan::writers::EnvelopedWriter]
-    Source: 'crates/up-core/src/loan/writers.rs', lines 161:0-165:1
+    Source: 'crates/up-core/src/loan/writers.rs', lines 163:0-167:1
     Visibility: public -/
 structure loan.writers.EnvelopedWriter (E : Type _) (W : Type _)
   (Clause1_Message : Type _) where
@@ -1194,7 +1194,7 @@ structure loan.writers.EnvelopedWriter (E : Type _) (W : Type _)
   message : Clause1_Message
 
 /-- [up_core::loan::writers::EnvelopedNativeWriter]
-    Source: 'crates/up-core/src/loan/writers.rs', lines 260:0-264:1
+    Source: 'crates/up-core/src/loan/writers.rs', lines 263:0-267:1
     Visibility: public -/
 structure loan.writers.EnvelopedNativeWriter (E : Type _) (W : Type _)
   (Clause1_Native : Type _) where
