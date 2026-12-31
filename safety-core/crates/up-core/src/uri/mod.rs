@@ -3,6 +3,13 @@
 //! URI text parsing and canonical rendering, and wildcard pattern matching
 //! (`Spec/Basics/UUri.lean`).
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Basics.UUri`
+//! - **Proof bridge:** `UpCoreUri.Headline`, `UpCoreUri.UriCodec`, `UpCoreUri.Common`
+//! - **Bare-metal ELF probes:** `elf:audit_uri`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, fail-closed
+//!   UTF-8 and host grammar validation, explicit non-`Copy` inline buffers.
+//!
 //! This module is wire-format agnostic. Protobuf or any other serialization
 //! of a `UUri` belongs to a wire crate.
 //!
@@ -87,6 +94,11 @@ pub enum UUriError {
 /// Fixed-capacity authority: `octets[0..byte_len]` is valid UTF-8 of at
 /// most [`MAX_AUTHORITY_LEN`] bytes and the remaining octets are zero.
 ///
+/// # Stack Budget
+///
+/// Inline size is `129 B` (`[u8; 128]` + `u8` length). Borrow via `&AuthorityName`
+/// or [`UUriRef`] rather than passing by value across deep bare-metal call chains.
+///
 /// The fields are private, so safe callers only obtain validated values.
 ///
 /// Not `Copy`, so 129 bytes are never duplicated by an assignment:
@@ -113,6 +125,11 @@ pub struct EntityId {
 }
 
 /// A uProtocol address or filter pattern (`UUri`).
+///
+/// # Stack Budget
+///
+/// Inline size is `140 B` (`AuthorityName` + `EntityId` + major version + resource ID).
+/// Pass by `&UUri` or project a `24 B` `Copy` [`UUriRef`] via [`UUri::to_uri_ref`].
 ///
 /// [`UUri::new`], [`UUri::local`], [`UUri::for_authority`] and [`UUri::parse`]
 /// build addresses that are valid in checked use. Not `Copy`; borrow with
@@ -381,7 +398,8 @@ impl UUri {
     /// `instance_id`) at compile time or run time (`UUri.wellFormed`).
     ///
     /// ```
-    /// use up_core::{UUri, UUriError};
+    /// use up_core::uri::UUriError;
+    /// use up_core::UUri;
     ///
     /// const TOPIC: Result<UUri, UUriError> = UUri::local(0x10A, 2, 1, 0x8001);
     /// assert!(TOPIC.is_ok());
@@ -715,7 +733,8 @@ impl<'a> UUriRef<'a> {
     /// usable in `const` and `static` `.rodata` tables.
     ///
     /// ```
-    /// use up_core::{UUriError, UUriRef};
+    /// use up_core::uri::UUriError;
+    /// use up_core::UUriRef;
     ///
     /// const VIEW: Result<UUriRef<'static>, UUriError> = UUriRef::local(0x10A, 2, 1, 0x8001);
     /// assert!(VIEW.is_ok());
@@ -752,7 +771,8 @@ impl<'a> UUriRef<'a> {
     /// instance.
     ///
     /// ```
-    /// use up_core::{EntityId, UUriError, UUriRef};
+    /// use up_core::uri::UUriError;
+    /// use up_core::{EntityId, UUriRef};
     ///
     /// const VIEW: Result<UUriRef<'static>, UUriError> =
     ///     UUriRef::from_str_parts("vcu-1", EntityId::from_parts(0x10A, 2), 1, 0x8001);

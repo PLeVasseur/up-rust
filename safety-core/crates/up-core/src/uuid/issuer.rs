@@ -14,8 +14,8 @@ use crate::time::{Entropy62, EpochMs};
 /// Persist [`UuidV7State::unix_ms`], [`UuidV7State::counter`] and
 /// [`UuidV7State::entropy`] and rebuild with [`UuidV7State::new`].
 ///
-/// ```compile_fail
-/// use up_core::UuidV7State;
+/// ```compile_fail,E0599
+/// use up_core::uuid::UuidV7State;
 ///
 /// let state = UuidV7State::new(1000, 5, 42).expect("in range");
 /// let fork = state.clone(); // error: `UuidV7State` is not `Clone`
@@ -47,11 +47,12 @@ impl UuidV7State {
     /// `entropy >= 2^62`.
     ///
     /// ```
-    /// use up_core::{UuidError, UuidV7State};
+    /// use up_core::uuid::{UuidError, UuidV7State};
     ///
-    /// let state = UuidV7State::new(1000, 5, 42).expect("in range");
+    /// let state = UuidV7State::new(1000, 5, 42)?;
     /// assert_eq!((state.unix_ms(), state.counter(), state.entropy()), (1000, 5, 42));
     /// assert_eq!(UuidV7State::new(1 << 48, 0, 0), Err(UuidError::OutOfRange));
+    /// # Ok::<(), UuidError>(())
     /// ```
     #[must_use = "the state, or why a field is out of range"]
     pub const fn new(unix_ms: u64, counter: u16, entropy: u64) -> Result<UuidV7State, UuidError> {
@@ -88,12 +89,13 @@ impl UuidV7State {
     /// bits (`V7.pack`).
     ///
     /// ```
-    /// use up_core::UuidV7State;
+    /// use up_core::uuid::{UuidError, UuidV7State};
     ///
-    /// let Ok(state) = UuidV7State::new(1000, 5, 42) else { panic!("valid") };
+    /// let state = UuidV7State::new(1000, 5, 42)?;
     /// let id = state.to_uuid();
     /// assert!(id.is_uprotocol());
     /// assert!(&id.to_hyphenated() == b"00000000-03e8-7005-8000-00000000002a");
+    /// # Ok::<(), UuidError>(())
     /// ```
     #[must_use = "the packed UUIDv7"]
     pub const fn to_uuid(&self) -> UUID {
@@ -145,7 +147,8 @@ impl UuidV7State {
 /// a single live issuer per identity.
 ///
 /// ```
-/// use up_core::{UuidError, UuidIssuer, UuidV7State};
+/// use up_core::uuid::{UuidError, UuidV7State};
+/// use up_core::UuidIssuer;
 ///
 /// let mut issuer = UuidIssuer::empty();
 /// let first = issuer.issue(0, 1000, 7).expect("issued");
@@ -204,7 +207,8 @@ impl UuidIssuer {
     /// The newest issued state, if any, borrowed from the issuer.
     ///
     /// ```
-    /// use up_core::{UuidIssuer, UuidV7State};
+    /// use up_core::uuid::UuidV7State;
+    /// use up_core::UuidIssuer;
     ///
     /// let mut issuer = UuidIssuer::empty();
     /// assert!(issuer.newest().is_none());

@@ -18,12 +18,16 @@ use up_binding_core::{
     read_header, read_header_into, AdmissionError, AlignedSlots, SlotCustody, SlotStorage,
     Snapshot, WriterTrust,
 };
+use up_core::frame::{AdmissionPath, DrainMark, PayloadSizing, TransportOrigin};
+use up_core::lease::{RxLease, TxReservation};
+use up_core::transport::{
+    deliver_copy, deliver_loan, publish_copy, write_at, CommitRefused, DeliveryError, Exposure,
+    ReturnRefused, RxCopy, RxPoll, ServiceReport,
+};
+use up_core::wire::{USerializedWireCore, USerializedWireOwned};
 use up_core::{
-    deliver_copy, publish_copy, write_at, AdmissionPath, CommitRefused, DrainMark, EncodingId,
-    Exposure, FrameMeta, PayloadSizing, RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease,
-    RxPoll, ServiceReport, TopicAddress, TransportOrigin, TxReservation, UAttributes,
-    UAttributesRef, UCode, USerializedWire, USerializedWireInPlace, UStatusCode, UUri,
-    UZeroCopyTransportCore, WireFormatId, UUID,
+    EncodingId, FrameMeta, RouteDirection, RouteHandle, RouteSetup, TopicAddress, UAttributes,
+    UAttributesRef, UCode, UStatusCode, UUri, UZeroCopyTransportCore, WireFormatId, UUID,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -38,7 +42,7 @@ struct FixedTopic {
     topic: UUri,
 }
 
-impl USerializedWire for FixedTopic {
+impl USerializedWireCore for FixedTopic {
     type Message = Header;
 
     fn wire_format(&self) -> WireFormatId {
@@ -57,14 +61,6 @@ impl USerializedWire for FixedTopic {
         Ok(20)
     }
 
-    fn decode(&self, bytes: &[u8]) -> Result<Header, UStatusCode> {
-        let mut out = Header::empty_raw();
-        self.decode_into(bytes, &mut out)?;
-        Ok(out)
-    }
-}
-
-impl USerializedWireInPlace for FixedTopic {
     fn decode_into(&self, bytes: &[u8], out: &mut Header) -> Result<(), UStatusCode> {
         let bytes: &[u8; 20] = bytes.try_into().map_err(|_| UCode::InvalidArgument)?;
         let (id, encoding) = bytes.split_at(16);
@@ -79,6 +75,14 @@ impl USerializedWireInPlace for FixedTopic {
         };
         out.copy_from_raw_ref(&header)
             .map_err(|_| UCode::ResourceExhausted.into())
+    }
+}
+
+impl USerializedWireOwned for FixedTopic {
+    fn decode(&self, bytes: &[u8]) -> Result<Header, UStatusCode> {
+        let mut out = Header::empty_raw();
+        self.decode_into(bytes, &mut out)?;
+        Ok(out)
     }
 }
 
@@ -249,9 +253,9 @@ impl<S: SlotStorage> UZeroCopyTransportCore<0, 0> for Dma<S> {
             .ok_or_else(|| UCode::Internal.into())
     }
 
-    fn return_loan(&mut self, loan: RxLease) -> Result<(), up_core::ReturnRefused> {
+    fn return_loan(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
         if self.slots.payload(&loan).is_err() {
-            return Err(up_core::ReturnRefused::rejected(self.origin, loan));
+            return Err(ReturnRefused::rejected(self.origin, loan));
         }
         let index = loan.slot() as usize;
         if let (Some(frame), Some(entry)) =
@@ -301,7 +305,7 @@ fn setup(align: u32) -> Result<RouteSetup, UStatusCode> {
 #[test]
 fn receive_checks_the_granted_format_before_decoding_and_keeps_the_lease() -> TestResult {
     struct OtherFormat<'a>(&'a FixedTopic, core::cell::Cell<usize>);
-    impl USerializedWire for OtherFormat<'_> {
+    impl USerializedWireCore for OtherFormat<'_> {
         type Message = Header;
 
         fn wire_format(&self) -> WireFormatId {
@@ -312,6 +316,12 @@ fn receive_checks_the_granted_format_before_decoding_and_keeps_the_lease() -> Te
             self.0.encode(header, out)
         }
 
+        fn decode_into(&self, bytes: &[u8], out: &mut Header) -> Result<(), UStatusCode> {
+            self.1.set(self.1.get() + 1);
+            self.0.decode_into(bytes, out)
+        }
+    }
+    impl USerializedWireOwned for OtherFormat<'_> {
         fn decode(&self, bytes: &[u8]) -> Result<Header, UStatusCode> {
             self.1.set(self.1.get() + 1);
             self.0.decode(bytes)
@@ -360,11 +370,10 @@ fn exchange<S: SlotStorage>(dma: &mut Dma<S>, align: u32) -> TestResult {
             let mark = dma.loan_drain_mark();
             // Retry the very same loan on short output before polling again.
             let copied = match deliver_copy(dma, route, mark, &mut meta, &mut []) {
-                Err(up_core::DeliveryError::Retained(status, loan)) => {
+                Err(DeliveryError::Retained(status, loan)) => {
                     assert_eq!(status, UCode::ResourceExhausted.into());
                     assert_eq!(meta, frame(None)?);
-                    up_core::deliver_loan(dma, loan, &mut meta, &mut out)
-                        .map_err(|e| format!("{e}"))?
+                    deliver_loan(dma, loan, &mut meta, &mut out).map_err(|e| format!("{e}"))?
                 }
                 other => other.map_err(|e| format!("{e}"))?,
             };
@@ -486,7 +495,7 @@ fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
 
     // 2. Unwinding codec during grant leaves credit unchanged, storage wiped, and scratch wiped.
     struct PanickingCodec;
-    impl USerializedWire for PanickingCodec {
+    impl USerializedWireCore for PanickingCodec {
         type Message = Header;
         fn wire_format(&self) -> WireFormatId {
             WireFormatId(0x7002)
@@ -495,7 +504,7 @@ fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
             out.fill(0xCC);
             resume_unwind(Box::new("host codec panic"));
         }
-        fn decode(&self, _: &[u8]) -> Result<Header, UStatusCode> {
+        fn decode_into(&self, _: &[u8], _: &mut Header) -> Result<(), UStatusCode> {
             Err(UCode::Unimplemented.into())
         }
     }
@@ -519,7 +528,7 @@ fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
     // 3. Faulty codec writing 0xEE across all scratch bytes and returning Ok(1) leaves bytes
     //    1..slot_len completely zero in the shared slot!
     struct ScribblingCodec;
-    impl USerializedWire for ScribblingCodec {
+    impl USerializedWireCore for ScribblingCodec {
         type Message = Header;
         fn wire_format(&self) -> WireFormatId {
             WireFormatId(0x7002)
@@ -529,7 +538,7 @@ fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
             out[0] = 0x42;
             Ok(1)
         }
-        fn decode(&self, _: &[u8]) -> Result<Header, UStatusCode> {
+        fn decode_into(&self, _: &[u8], _: &mut Header) -> Result<(), UStatusCode> {
             Err(UCode::Unimplemented.into())
         }
     }
@@ -827,7 +836,7 @@ fn ingress_decode_rejects_semantically_invalid_peer_headers() -> TestResult {
         topic: UUri,
         bad_id: UUID,
     }
-    impl USerializedWire for FaultyDecoder {
+    impl USerializedWireCore for FaultyDecoder {
         type Message = Header;
         fn wire_format(&self) -> WireFormatId {
             WireFormatId(0x7002)
@@ -835,7 +844,7 @@ fn ingress_decode_rejects_semantically_invalid_peer_headers() -> TestResult {
         fn encode(&self, _: &Header, _: &mut [u8]) -> Result<usize, UStatusCode> {
             Err(UCode::Unimplemented.into())
         }
-        fn decode(&self, _: &[u8]) -> Result<Header, UStatusCode> {
+        fn decode_into(&self, _: &[u8], out: &mut Header) -> Result<(), UStatusCode> {
             let topic = TopicAddress::new(&self.topic).map_err(|_| UCode::InvalidArgument)?;
             let mut raw = UAttributesRef::publish(
                 UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001),
@@ -844,14 +853,15 @@ fn ingress_decode_rejects_semantically_invalid_peer_headers() -> TestResult {
             .map_err(|_| UCode::InvalidArgument)?;
             raw.id = Some(self.bad_id);
             raw.encoding = Some(EncodingId(1));
-            Ok(UAttributes::from_ref(&raw).map_err(|_| UCode::ResourceExhausted)?)
+            out.copy_from_raw_ref(&raw)
+                .map_err(|_| UCode::ResourceExhausted.into())
         }
     }
-    impl USerializedWireInPlace for FaultyDecoder {
-        fn decode_into(&self, bytes: &[u8], out: &mut Header) -> Result<(), UStatusCode> {
-            let decoded = self.decode(bytes)?;
-            out.copy_from_raw_ref(&decoded.as_attributes_ref())
-                .map_err(|_| UCode::ResourceExhausted.into())
+    impl USerializedWireOwned for FaultyDecoder {
+        fn decode(&self, bytes: &[u8]) -> Result<Header, UStatusCode> {
+            let mut out = Header::empty_raw();
+            self.decode_into(bytes, &mut out)?;
+            Ok(out)
         }
     }
 

@@ -2,7 +2,15 @@
 //! An in-process transport without a heap that implements all three transport
 //! cores: `SLOTS` slots of `MTU` bytes and up to `SLOTS` open routes.
 //!
-//! It is the reference implementation that the proofs and the shell's adapters
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Transport.Core`
+//! - **Proof bridge:** `UpCoreTransport.Loopback`, `UpCoreTransport.LoopbackCores`,
+//!   `UpCoreTransport.LoopbackSlots`, `UpCoreTransport.Refine`
+//! - **Bare-metal ELF probes:** `elf:audit_transports`, `elf:audit_bus_snapshot`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, `.bss`-placeable
+//!   via [`Loopback::EMPTY`], slot wipe on grant/release, immediate `SendOnly` reclaim.
+//!
+//! It is the reference implementation that the proofs and hosted `qm/` adapters
 //! use, and it works as a loopback inside one ECU. There is one trusted writer,
 //! so it admits both admission paths.
 //!
@@ -15,13 +23,14 @@
 //! to do.
 //!
 //! ```
+//! use up_core::frame::{AdmissionPath, TransportOrigin};
+//! use up_core::profiles::{CompactBus, CompactFrame};
+//! use up_core::transport::RxPoll;
 //! use up_core::{
-//!     AdmissionPath, CompactBus, CompactFrame, EncodingId, RouteDirection, RouteSetup, RxPoll,
-//!     TopicAddress, TransportOrigin, UAttributesRef, UUri, UZeroCopyTransportCore, WireFormatId,
-//!     UUID,
+//!     EncodingId, RouteDirection, RouteSetup, TopicAddress, UAttributesRef, UStatusCode, UUri,
+//!     UZeroCopyTransportCore, WireFormatId, UUID,
 //! };
 //!
-//! # fn main() -> Result<(), Box<dyn core::error::Error>> {
 //! let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
 //! let topic: UUri = "/10AB/1/1/8001".parse()?;
 //! let mut header = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?;
@@ -45,8 +54,7 @@
 //!     assert_eq!(bus.return_loan(loan), Ok(()));
 //! }
 //! assert_eq!(bus.free_slots(), 4);
-//! # Ok(())
-//! # }
+//! # Ok::<(), UStatusCode>(())
 //! ```
 
 use crate::frame::{
@@ -54,7 +62,9 @@ use crate::frame::{
     RouteSetup, RxRoute, TransportOrigin, TxRoute, WireFormatId,
 };
 use crate::lease::{LeaseState, LeaseTable, RxLease, TxReservation};
-use crate::loan::{wipe_slice, zero_tail, LoanTransform, UZeroCopyTransformCore};
+use crate::loan::{
+    wipe_slice, zero_tail, LoanTransform, UZeroCopyDisjointSlots, UZeroCopyTransformCore,
+};
 use crate::status::{UCode, UStatusCode};
 use crate::transport::{
     copy_frame, copy_into, publish_copy, CommitRefused, HandoffRefused, ReturnRefused, RxCopy,
@@ -283,11 +293,18 @@ const LAST_GENERATION: u32 = 0xFFFF_FFFF;
 
 /// An in-process transport of `SLOTS` slots of `MTU` bytes.
 ///
+/// # Stack Budget
+///
+/// Inline size is approximately `SLOTS * (MTU + size_of::<FrameMeta<TOKEN_CAP, TRACE_CAP>>() + 112)`
+/// bytes. Always place multi-slot ECU/Standard/LargeToken buses in `static` `.bss`
+/// storage via [`Self::EMPTY`] followed by [`Self::bind_origin`] rather than
+/// constructing them on a `<= 4 KiB` bare-metal stack.
+///
 /// It is neither `Copy` nor `Clone`. `Debug` prints slot states and sizes, and
 /// neither payload bytes nor tokens.
 ///
 /// ```compile_fail,E0599
-/// let bus = up_core::CompactBus::<2, 8>::new(up_core::TransportOrigin(1));
+/// let bus = up_core::profiles::CompactBus::<2, 8>::new(up_core::frame::TransportOrigin(1));
 /// let fork = bus.clone();
 /// ```
 #[must_use]
@@ -1002,7 +1019,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     fn seal(
         &mut self,
         slot: usize,
-        sizing: crate::PayloadSizing,
+        sizing: PayloadSizing,
         route_ok: bool,
         written: Option<u32>,
     ) -> bool {
@@ -1588,6 +1605,82 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
                 tx_cap,
                 op,
             )
+        }
+    }
+}
+
+impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
+    UZeroCopyDisjointSlots for Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>
+{
+    #[inline(never)]
+    fn disjoint_slots_mut(
+        &mut self,
+        rx: &RxLease,
+        tx: &TxReservation,
+    ) -> Result<(&mut [u8], &[u8], bool), UStatusCode> {
+        match self.lanes.ready_len(rx) {
+            Ok(_) => {}
+            Err(refusal) => return Err(refusal),
+        }
+        let tx_cap = match self.lanes.reserved(tx) {
+            Ok(found) => found.1 as usize,
+            Err(refusal) => return Err(refusal),
+        };
+        let rx_idx = rx.slot() as usize;
+        let tx_idx = tx.slot() as usize;
+        if rx_idx == tx_idx {
+            return Err(status(UCode::FailedPrecondition));
+        }
+        if rx_idx >= SLOTS || tx_idx >= SLOTS {
+            return Err(status(UCode::Internal));
+        }
+        let rx_len = match (self.meta_present.get(rx_idx), self.metas.get(rx_idx)) {
+            (Some(true), Some(metadata)) => metadata.payload_len(),
+            _ => return Err(status(UCode::Internal)),
+        };
+        let (rx_slice_len, rx_has_payload) = match rx_len {
+            Some(len) => (len as usize, true),
+            None => (0, false),
+        };
+        let slots = self.slots.as_mut_slice();
+        if rx_idx < tx_idx {
+            let (left, right) = slots.split_at_mut(tx_idx);
+            let rx_slot = match left.get(rx_idx) {
+                Some(slot) => slot,
+                None => return Err(status(UCode::Internal)),
+            };
+            let tx_slot = match right.get_mut(0) {
+                Some(slot) => slot,
+                None => return Err(status(UCode::Internal)),
+            };
+            let rx_bytes = match rx_slot.bytes.get(..rx_slice_len) {
+                Some(bytes) => bytes,
+                None => return Err(status(UCode::Internal)),
+            };
+            let output = match tx_slot.bytes.get_mut(..tx_cap) {
+                Some(bytes) => bytes,
+                None => return Err(status(UCode::Internal)),
+            };
+            Ok((output, rx_bytes, rx_has_payload))
+        } else {
+            let (left, right) = slots.split_at_mut(rx_idx);
+            let tx_slot = match left.get_mut(tx_idx) {
+                Some(slot) => slot,
+                None => return Err(status(UCode::Internal)),
+            };
+            let rx_slot = match right.get(0) {
+                Some(slot) => slot,
+                None => return Err(status(UCode::Internal)),
+            };
+            let rx_bytes = match rx_slot.bytes.get(..rx_slice_len) {
+                Some(bytes) => bytes,
+                None => return Err(status(UCode::Internal)),
+            };
+            let output = match tx_slot.bytes.get_mut(..tx_cap) {
+                Some(bytes) => bytes,
+                None => return Err(status(UCode::Internal)),
+            };
+            Ok((output, rx_bytes, rx_has_payload))
         }
     }
 }

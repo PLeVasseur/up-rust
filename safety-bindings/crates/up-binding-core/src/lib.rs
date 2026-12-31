@@ -22,26 +22,36 @@
 //!
 //! ```
 //! use up_binding_core::{AlignedSlots, SlotCustody, WriterTrust};
-//! # use up_core::{CompactAttributes, CompactFrame, UAttributesRef, USerializedWire, UStatusCode, UUri};
+//! # use up_core::frame::TransportOrigin;
+//! # use up_core::profiles::{CompactAttributes, CompactFrame};
+//! # use up_core::wire::{USerializedWireCore, USerializedWireOwned};
+//! # use up_core::{UAttributesRef, UStatusCode, UUri};
 //! use up_core::{EncodingId, RouteDirection, RouteHandle, RouteSetup, TopicAddress};
-//! use up_core::{TransportOrigin, UUID, WireFormatId};
+//! use up_core::{UUID, WireFormatId};
 //!
 //! # /// Keeps only the fields needed to rebuild a header; a real codec comes from a wire crate.
 //! # struct Codec { id: UUID, topic: UUri, encoding: Option<EncodingId> }
-//! # impl USerializedWire for Codec {
+//! # impl USerializedWireCore for Codec {
 //! #     type Message = CompactAttributes;
 //! #     fn wire_format(&self) -> WireFormatId { WireFormatId(9) }
 //! #     fn encode(&self, _: &CompactAttributes, out: &mut [u8]) -> Result<usize, UStatusCode> {
 //! #         *out.first_mut().ok_or(up_core::UCode::ResourceExhausted)? = 1;
 //! #         Ok(1)
 //! #     }
-//! #     fn decode(&self, _: &[u8]) -> Result<CompactAttributes, UStatusCode> {
+//! #     fn decode_into(&self, _: &[u8], out: &mut CompactAttributes) -> Result<(), UStatusCode> {
 //! #         let topic = TopicAddress::new(&self.topic).map_err(|_| up_core::UCode::InvalidArgument)?;
 //! #         let mut header = UAttributesRef::publish(self.id, topic)
 //! #             .map_err(|_| up_core::UCode::InvalidArgument)?;
 //! #         header.encoding = self.encoding;
-//! #         CompactAttributes::from_ref(&header)
+//! #         out.copy_from_raw_ref(&header)
 //! #             .map_err(|_| UStatusCode::from(up_core::UCode::ResourceExhausted))
+//! #     }
+//! # }
+//! # impl USerializedWireOwned for Codec {
+//! #     fn decode(&self, bytes: &[u8]) -> Result<CompactAttributes, UStatusCode> {
+//! #         let mut out = CompactAttributes::empty_raw();
+//! #         self.decode_into(bytes, &mut out)?;
+//! #         Ok(out)
 //! #     }
 //! # }
 //! # fn main() -> Result<(), Box<dyn core::error::Error>> {

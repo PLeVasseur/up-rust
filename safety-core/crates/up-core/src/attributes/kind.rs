@@ -96,7 +96,8 @@ impl UMessageType {
     /// [`UAttributesError::UnknownMessageType`] for a byte outside `0..=4`.
     ///
     /// ```
-    /// use up_core::{UAttributesError, UMessageType};
+    /// use up_core::attributes::UAttributesError;
+    /// use up_core::UMessageType;
     ///
     /// assert_eq!(UMessageType::from_wire_u8(3), Ok(Some(UMessageType::Response)));
     /// assert_eq!(UMessageType::from_wire_u8(0), Ok(None));
@@ -121,7 +122,8 @@ impl UMessageType {
     /// [`UAttributesError::UnknownMessageType`] for a number outside `0..=4`.
     ///
     /// ```
-    /// use up_core::{UAttributesError, UMessageType};
+    /// use up_core::attributes::UAttributesError;
+    /// use up_core::UMessageType;
     ///
     /// assert_eq!(UMessageType::from_i32(3), Ok(Some(UMessageType::Response)));
     /// assert_eq!(UMessageType::from_i32(0), Ok(None));
@@ -233,7 +235,8 @@ impl UPriority {
     /// [`UAttributesError::UnknownPriority`] for a number outside `0..=7`.
     ///
     /// ```
-    /// use up_core::{UAttributesError, UPriority};
+    /// use up_core::attributes::UAttributesError;
+    /// use up_core::UPriority;
     ///
     /// assert_eq!(UPriority::from_i32(7), Ok(Some(UPriority::CS6)));
     /// assert_eq!(UPriority::from_i32(-1), Err(UAttributesError::UnknownPriority));

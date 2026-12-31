@@ -2,7 +2,8 @@
 //! Who may write to a shared slot, and what follows for its readers.
 #![forbid(unsafe_code)]
 
-use up_core::{AdmissionPath, UCode, UStatusCode};
+use up_core::frame::AdmissionPath;
+use up_core::{UCode, UStatusCode};
 
 /// What the integrator states about the writers of a route.
 ///
@@ -11,7 +12,8 @@ use up_core::{AdmissionPath, UCode, UStatusCode};
 ///
 /// ```
 /// use up_binding_core::WriterTrust;
-/// use up_core::{AdmissionPath, UCode};
+/// use up_core::frame::AdmissionPath;
+/// use up_core::UCode;
 ///
 /// let sealed = WriterTrust::TrustedSealed.admission_path();
 /// assert_eq!(sealed, Ok(AdmissionPath::DirectTrustedSealed));

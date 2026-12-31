@@ -3,7 +3,8 @@
 
 use std::fmt;
 
-use up_core::{UAttributesValidationError, UCode, UUID};
+use up_core::attributes::UAttributesValidationError;
+use up_core::{UCode, UUID};
 
 use crate::attributes::UAttributes;
 use crate::status::UStatus;

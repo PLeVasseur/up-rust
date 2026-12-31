@@ -2,6 +2,13 @@
 //! Checked hexadecimal digits, bytes and fields over ASCII bytes
 //! (`Spec/Basics/Hex.lean`).
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Basics.Hex` (`digit`, `value`, `read?`, `short`)
+//! - **Proof bridge:** `UpCoreStatusHex.Hex`, `UpCoreStatusHex.HexSlice`
+//! - **Bare-metal ELF probes:** `elf:audit_hex`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, panic-free,
+//!   leaves destination untouched on refusal.
+//!
 //! Encoding writes lowercase digits unless a function says otherwise.
 //! Decoding accepts either case. Every refusal is a [`HexError`], and the
 //! slice functions leave their output buffer unchanged when they refuse.
@@ -24,7 +31,7 @@ use crate::status::{RefusalCode, UStatusCode};
 /// Why a hexadecimal conversion was refused.
 ///
 /// ```
-/// use up_core::{hex, HexError};
+/// use up_core::hex::{self, HexError};
 ///
 /// assert_eq!(hex::decode_nibble(b'g'), Err(HexError::InvalidDigit));
 /// assert_ne!(HexError::InvalidDigit, HexError::InvalidLength);
@@ -132,7 +139,7 @@ const fn digit(lower: bool, nibble: u8) -> u8 {
 /// # Examples
 ///
 /// ```
-/// use up_core::{hex, HexError};
+/// use up_core::hex::{self, HexError};
 ///
 /// assert_eq!(hex::encode_nibble_lower(0x0b), Ok(b'b'));
 /// assert_eq!(hex::encode_nibble_lower(0x10), Err(HexError::NibbleOutOfRange));
@@ -155,7 +162,7 @@ pub const fn encode_nibble_lower(nibble: u8) -> Result<u8, HexError> {
 /// # Examples
 ///
 /// ```
-/// use up_core::{hex, HexError};
+/// use up_core::hex::{self, HexError};
 ///
 /// assert_eq!(hex::encode_nibble_upper(0x0b), Ok(b'B'));
 /// assert_eq!(hex::encode_nibble_upper(0xff), Err(HexError::NibbleOutOfRange));
@@ -202,7 +209,7 @@ pub const fn encode_byte_upper(byte: u8) -> [u8; 2] {
 /// # Examples
 ///
 /// ```
-/// use up_core::{hex, HexError};
+/// use up_core::hex::{self, HexError};
 ///
 /// assert_eq!(hex::decode_nibble(b'7'), Ok(7));
 /// assert_eq!(hex::decode_nibble(b'c'), Ok(12));
@@ -229,7 +236,7 @@ pub const fn decode_nibble(byte: u8) -> Result<u8, HexError> {
 /// # Examples
 ///
 /// ```
-/// use up_core::{hex, HexError};
+/// use up_core::hex::{self, HexError};
 ///
 /// assert_eq!(hex::decode_byte(*b"7F"), Ok(0x7f));
 /// assert_eq!(hex::decode_byte(*b"7g"), Err(HexError::InvalidDigit));
@@ -253,7 +260,7 @@ pub const fn decode_byte(pair: [u8; 2]) -> Result<u8, HexError> {
 /// # Examples
 ///
 /// ```
-/// use up_core::{hex, HexError};
+/// use up_core::hex::{self, HexError};
 ///
 /// let mut out = [b'?'; 5];
 /// assert_eq!(hex::encode_lower_into(&[0x00, 0xff], &mut out), Ok(4));
@@ -301,7 +308,7 @@ pub fn encode_lower_into(bytes: &[u8], out: &mut [u8]) -> Result<usize, HexError
 /// # Examples
 ///
 /// ```
-/// use up_core::{hex, HexError};
+/// use up_core::hex::{self, HexError};
 ///
 /// let mut out = [0x55; 3];
 /// assert_eq!(hex::decode_into(b"00Ff", &mut out), Ok(2));
@@ -404,7 +411,7 @@ fn decode_bounded(text: &[u8], max_digits: usize) -> Result<u64, HexError> {
 /// # Examples
 ///
 /// ```
-/// use up_core::{hex, HexError};
+/// use up_core::hex::{self, HexError};
 ///
 /// assert_eq!(hex::decode_u16(b"0"), Ok(0));
 /// assert_eq!(hex::decode_u16(b"fFfF"), Ok(0xffff));
@@ -430,7 +437,7 @@ pub fn decode_u16(text: &[u8]) -> Result<u16, HexError> {
 /// # Examples
 ///
 /// ```
-/// use up_core::{hex, HexError};
+/// use up_core::hex::{self, HexError};
 ///
 /// assert_eq!(hex::decode_u32(b"DEADbeef"), Ok(0xdead_beef));
 /// assert_eq!(hex::decode_u32(b"123456789"), Err(HexError::InvalidLength));

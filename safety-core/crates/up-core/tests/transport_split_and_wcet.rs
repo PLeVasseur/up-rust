@@ -2,11 +2,13 @@
 //! Integration tests for directional routes, split `UZeroCopyTx`/`UZeroCopyRx`,
 //! 1-pass `LeaseTable::take_ready`, and `Loopback::seal` invariant preservation.
 
+mod common;
+
+use common::{bidi_setup, route_setup, Outcome};
+use up_core::lease::{LeaseTable, TxReservation};
+use up_core::loopback::Loopback;
 use up_core::prelude::*;
 use up_core::profiles::{compact, ecu, standard};
-use up_core::Loopback;
-
-type Outcome = Result<(), Box<dyn core::error::Error>>;
 
 fn sample_topic() -> Result<UUri, UUriError> {
     UUri::parse(b"/10AB/1/1/8001")
@@ -60,24 +62,9 @@ fn directional_routes_layout_and_split_semantics() -> Outcome {
     assert_eq!(core::mem::size_of::<TxRoute>(), 12);
 
     let raw = RouteHandle::new(TransportOrigin(3), 1, 7);
-    let send_only = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::SendOnly,
-        8,
-        32,
-    )?;
-    let recv_only = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::ReceiveOnly,
-        8,
-        32,
-    )?;
-    let bidi_setup = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::Bidirectional,
-        8,
-        32,
-    )?;
+    let send_only = route_setup(RouteDirection::SendOnly, 8, 32)?;
+    let recv_only = route_setup(RouteDirection::ReceiveOnly, 8, 32)?;
+    let bidi = bidi_setup(32)?;
 
     assert_eq!(TxRoute::from_setup(raw, send_only)?.handle(), raw);
     assert_eq!(
@@ -98,7 +85,7 @@ fn directional_routes_layout_and_split_semantics() -> Outcome {
         Some(UStatusCode::from_code(UCode::FailedPrecondition))
     );
 
-    let bidi = BidiRoute::from_setup(raw, bidi_setup)?;
+    let bidi = BidiRoute::from_setup(raw, bidi)?;
     let (tx, rx) = bidi.split();
     assert_eq!(tx, bidi.tx());
     assert_eq!(rx, bidi.rx());
@@ -108,16 +95,18 @@ fn directional_routes_layout_and_split_semantics() -> Outcome {
 }
 
 fn sample_routes() -> Result<(RouteSetup, RouteSetup, RouteSetup), UStatusCode> {
-    use RouteDirection::{Bidirectional, ReceiveOnly, SendOnly};
-    let setup = |direction| RouteSetup::new(AdmissionPath::DirectTrustedSealed, direction, 8, 32);
-    Ok((setup(SendOnly)?, setup(ReceiveOnly)?, setup(Bidirectional)?))
+    Ok((
+        route_setup(RouteDirection::SendOnly, 8, 32)?,
+        route_setup(RouteDirection::ReceiveOnly, 8, 32)?,
+        bidi_setup(32)?,
+    ))
 }
 
 #[test]
 fn prepare_directional_routes_enforces_setup_direction() -> Outcome {
     let hdr = sample_header(1, Some(EncodingId(1)))?;
     let meta = FrameMetaRef::for_len(&hdr, Some(8), WireFormatId(1))?;
-    let (send_only, recv_only, bidi_setup) = sample_routes()?;
+    let (send_only, recv_only, bidi) = sample_routes()?;
 
     let mut bus = ecu::Loopback::<4, 32>::new(TransportOrigin(4));
     assert_eq!(
@@ -139,7 +128,7 @@ fn prepare_directional_routes_enforces_setup_direction() -> Outcome {
 
     let tx_only = prepare_tx_route(&mut bus, &meta, send_only)?;
     let rx_only = prepare_rx_route(&mut bus, &meta, recv_only)?;
-    let bidi = prepare_bidi_route(&mut bus, &meta, bidi_setup)?;
+    let bidi = prepare_bidi_route(&mut bus, &meta, bidi)?;
     assert_ne!(tx_only.handle().index(), rx_only.handle().index());
     assert_ne!(rx_only.handle().index(), bidi.handle().index());
     Ok(())
@@ -204,12 +193,7 @@ fn split_tx_rx_works_across_heterogeneous_profiles_without_const_generics() -> O
 
     let hdr = sample_header(9, Some(EncodingId(1)))?;
     let meta = FrameMetaRef::describe(&hdr, Some(b"hello"), WireFormatId(2))?;
-    let setup = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::Bidirectional,
-        8,
-        32,
-    )?;
+    let setup = bidi_setup(32)?;
 
     let mut compact_bus = compact::Loopback::<2, 32>::new(TransportOrigin(1));
     let mut std_bus = standard::Loopback::<2, 32>::new(TransportOrigin(2));
@@ -247,12 +231,7 @@ fn split_tx_rx_works_across_heterogeneous_profiles_without_const_generics() -> O
 
 #[test]
 fn split_tx_absent_and_empty_payloads_stay_distinct() -> Outcome {
-    let setup = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::Bidirectional,
-        8,
-        16,
-    )?;
+    let setup = bidi_setup(16)?;
     let hdr_absent = sample_header(10, None)?;
     let hdr_empty = sample_header(11, Some(EncodingId(1)))?;
     let meta_absent = FrameMetaRef::for_len(&hdr_absent, None, WireFormatId(1))?;
@@ -345,13 +324,7 @@ fn loopback_seal_preserves_sizing_and_route_checks_without_second_validation() -
     hdr.encoding = Some(EncodingId(1));
     let meta = FrameMetaRef::for_len(&hdr, Some(8), WireFormatId(1))?;
 
-    let fixed = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::Bidirectional,
-        8,
-        16,
-    )?
-    .with_sizing(PayloadSizing::Fixed);
+    let fixed = bidi_setup(16)?.with_sizing(PayloadSizing::Fixed);
     let mut bus = ecu::Loopback::<2, 16>::new(TransportOrigin(8));
     let (tx_route, rx_route) = prepare_bidi_route(&mut bus, &meta, fixed)?.split();
 

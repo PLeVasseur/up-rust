@@ -49,7 +49,7 @@ inductive core.sync.atomic.Ordering where
 def attributes.encoding.EncodingId := Std.U16
 
 /-- [up_core::attributes::UAttributesError]
-    Source: 'crates/up-core/src/attributes/mod.rs', lines 79:0-90:1
+    Source: 'crates/up-core/src/attributes/mod.rs', lines 90:0-101:1
     Visibility: public -/
 @[discriminant isize]
 inductive attributes.UAttributesError where
@@ -60,7 +60,7 @@ inductive attributes.UAttributesError where
 | TraceParentTooLong : attributes.UAttributesError
 
 /-- [up_core::attributes::encoding::EncodingClass]
-    Source: 'crates/up-core/src/attributes/encoding.rs', lines 93:0-103:1
+    Source: 'crates/up-core/src/attributes/encoding.rs', lines 95:0-105:1
     Visibility: public -/
 @[discriminant isize]
 inductive attributes.encoding.EncodingClass where
@@ -70,7 +70,7 @@ inductive attributes.encoding.EncodingClass where
 | PrivateUse : attributes.encoding.EncodingClass
 
 /-- [up_core::uri::UUriError]
-    Source: 'crates/up-core/src/uri/mod.rs', lines 70:0-85:1
+    Source: 'crates/up-core/src/uri/mod.rs', lines 77:0-92:1
     Visibility: public -/
 @[discriminant isize]
 inductive uri.UUriError where
@@ -83,7 +83,7 @@ inductive uri.UUriError where
 | TextTooLong : uri.UUriError
 
 /-- [up_core::attributes::endpoint::EndpointError]
-    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 22:0-33:1
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 24:0-35:1
     Visibility: public -/
 @[discriminant isize]
 inductive attributes.endpoint.EndpointError where
@@ -94,7 +94,7 @@ inductive attributes.endpoint.EndpointError where
 | NotReply : attributes.endpoint.EndpointError
 
 /-- [up_core::status::UCode]
-    Source: 'crates/up-core/src/status.rs', lines 130:0-165:1
+    Source: 'crates/up-core/src/status.rs', lines 137:0-172:1
     Visibility: public -/
 @[discriminant isize]
 inductive status.UCode where
@@ -117,19 +117,19 @@ inductive status.UCode where
 | Unauthenticated : status.UCode
 
 /-- [up_core::status::RefusalCode]
-    Source: 'crates/up-core/src/status.rs', lines 711:0-713:1
+    Source: 'crates/up-core/src/status.rs', lines 718:0-720:1
     Visibility: public -/
 structure status.RefusalCode where
   refused_code : status.UCode
 
 /-- [up_core::status::UStatusCode]
-    Source: 'crates/up-core/src/status.rs', lines 371:0-373:1
+    Source: 'crates/up-core/src/status.rs', lines 378:0-380:1
     Visibility: public -/
 structure status.UStatusCode where
   raw : Std.I32
 
 /-- [up_core::status::FaultClass]
-    Source: 'crates/up-core/src/status.rs', lines 37:0-58:1
+    Source: 'crates/up-core/src/status.rs', lines 44:0-65:1
     Visibility: public -/
 @[discriminant u8 [1,2,3,4,5,6]]
 inductive status.FaultClass where
@@ -141,13 +141,13 @@ inductive status.FaultClass where
 | Integrity : status.FaultClass
 
 /-- [up_core::diag::FaultCode]
-    Source: 'crates/up-core/src/diag.rs', lines 110:0-110:26
+    Source: 'crates/up-core/src/diag.rs', lines 117:0-117:26
     Visibility: public -/
 @[reducible]
 def diag.FaultCode := Std.U32
 
 /-- [up_core::attributes::endpoint::EndpointRole]
-    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 60:0-67:1 -/
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 62:0-69:1 -/
 @[discriminant isize]
 inductive attributes.endpoint.EndpointRole where
 | Topic : attributes.endpoint.EndpointRole
@@ -155,20 +155,20 @@ inductive attributes.endpoint.EndpointRole where
 | Reply : attributes.endpoint.EndpointRole
 
 /-- [up_core::uri::EntityId]
-    Source: 'crates/up-core/src/uri/mod.rs', lines 111:0-113:1
+    Source: 'crates/up-core/src/uri/mod.rs', lines 123:0-125:1
     Visibility: public -/
 structure uri.EntityId where
   packed : Std.U32
 
 /-- [up_core::uri::AuthorityName]
-    Source: 'crates/up-core/src/uri/mod.rs', lines 101:0-104:1
+    Source: 'crates/up-core/src/uri/mod.rs', lines 113:0-116:1
     Visibility: public -/
 structure uri.AuthorityName where
   octets : Array Std.U8 128#usize
   byte_len : Std.U8
 
 /-- [up_core::uri::UUri]
-    Source: 'crates/up-core/src/uri/mod.rs', lines 129:0-134:1
+    Source: 'crates/up-core/src/uri/mod.rs', lines 146:0-151:1
     Visibility: public -/
 structure uri.UUri where
   authority_field : uri.AuthorityName
@@ -177,7 +177,7 @@ structure uri.UUri where
   resource_field : Std.U16
 
 /-- [up_core::hex::HexError]
-    Source: 'crates/up-core/src/hex.rs', lines 35:0-44:1
+    Source: 'crates/up-core/src/hex.rs', lines 42:0-51:1
     Visibility: public -/
 @[discriminant isize]
 inductive hex.HexError where
@@ -187,31 +187,31 @@ inductive hex.HexError where
 | OutputTooSmall : hex.HexError
 
 /-- [up_core::attributes::endpoint::TopicAddress]
-    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 126:0-128:1
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 128:0-130:1
     Visibility: public -/
 structure attributes.endpoint.TopicAddress where
   address : uri.UUri
 
 /-- [up_core::attributes::endpoint::MethodAddress]
-    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 174:0-176:1
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 176:0-178:1
     Visibility: public -/
 structure attributes.endpoint.MethodAddress where
   address : uri.UUri
 
 /-- [up_core::attributes::endpoint::ReplyAddress]
-    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 222:0-224:1
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 224:0-226:1
     Visibility: public -/
 structure attributes.endpoint.ReplyAddress where
   address : uri.UUri
 
-/-- [up_core::uuid::UUID]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 59:0-61:1
+/-- [up_core::attributes::endpoint::AuthoritySink]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 273:0-275:1
     Visibility: public -/
-structure uuid.UUID where
-  bytes : Array Std.U8 16#usize
+structure attributes.endpoint.AuthoritySink where
+  address : uri.UUri
 
 /-- [up_core::attributes::trace::TraceParentError]
-    Source: 'crates/up-core/src/attributes/trace.rs', lines 159:0-178:1
+    Source: 'crates/up-core/src/attributes/trace.rs', lines 167:0-186:1
     Visibility: public -/
 @[discriminant isize]
 inductive attributes.trace.TraceParentError where
@@ -259,6 +259,34 @@ inductive attributes.validate.UAttributesValidationError where
 | MissingEncoding : attributes.validate.UAttributesValidationError
 | UnexpectedEncoding : attributes.validate.UAttributesValidationError
 
+/-- [up_core::attributes::endpoint::RpcPriority]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 307:0-314:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.endpoint.RpcPriority where
+| CS4 : attributes.endpoint.RpcPriority
+| CS5 : attributes.endpoint.RpcPriority
+| CS6 : attributes.endpoint.RpcPriority
+
+/-- [up_core::attributes::kind::UPriority]
+    Source: 'crates/up-core/src/attributes/kind.rs', lines 157:0-172:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.kind.UPriority where
+| CS0 : attributes.kind.UPriority
+| CS1 : attributes.kind.UPriority
+| CS2 : attributes.kind.UPriority
+| CS3 : attributes.kind.UPriority
+| CS4 : attributes.kind.UPriority
+| CS5 : attributes.kind.UPriority
+| CS6 : attributes.kind.UPriority
+
+/-- [up_core::uuid::UUID]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 67:0-69:1
+    Visibility: public -/
+structure uuid.UUID where
+  bytes : Array Std.U8 16#usize
+
 /-- [up_core::attributes::kind::UMessageType]
     Source: 'crates/up-core/src/attributes/kind.rs', lines 17:0-26:1
     Visibility: public -/
@@ -286,27 +314,14 @@ structure attributes.header.UAttributesRef where
   traceparent : Option (Slice Std.U8)
   encoding : Option attributes.encoding.EncodingId
 
-/-- [up_core::attributes::kind::UPriority]
-    Source: 'crates/up-core/src/attributes/kind.rs', lines 155:0-170:1
-    Visibility: public -/
-@[discriminant isize]
-inductive attributes.kind.UPriority where
-| CS0 : attributes.kind.UPriority
-| CS1 : attributes.kind.UPriority
-| CS2 : attributes.kind.UPriority
-| CS3 : attributes.kind.UPriority
-| CS4 : attributes.kind.UPriority
-| CS5 : attributes.kind.UPriority
-| CS6 : attributes.kind.UPriority
-
 /-- [up_core::time::TtlMs]
-    Source: 'crates/up-core/src/time.rs', lines 503:0-503:22
+    Source: 'crates/up-core/src/time.rs', lines 512:0-512:22
     Visibility: public -/
 @[reducible]
 def time.TtlMs := Std.U32
 
 /-- [up_core::attributes::trace::ByteClass]
-    Source: 'crates/up-core/src/attributes/trace.rs', lines 208:0-215:1 -/
+    Source: 'crates/up-core/src/attributes/trace.rs', lines 216:0-223:1 -/
 @[discriminant isize]
 inductive attributes.trace.ByteClass where
 | LowerHex : attributes.trace.ByteClass
@@ -314,40 +329,86 @@ inductive attributes.trace.ByteClass where
 | Zero : attributes.trace.ByteClass
 
 /-- [up_core::attributes::trace::TraceRules]
-    Source: 'crates/up-core/src/attributes/trace.rs', lines 147:0-153:1
+    Source: 'crates/up-core/src/attributes/trace.rs', lines 155:0-161:1
     Visibility: public -/
 @[discriminant isize]
 inductive attributes.trace.TraceRules where
 | KnownPrefix : attributes.trace.TraceRules
 | NonEmptyExtension : attributes.trace.TraceRules
 
+/-- [up_core::frame::WireFormatId]
+    Source: 'crates/up-core/src/frame.rs', lines 65:0-65:33
+    Visibility: public -/
+@[reducible]
+def frame.WireFormatId := Std.U16
+
+/-- [up_core::frame::RxHeader]
+    Source: 'crates/up-core/src/frame.rs', lines 193:0-205:1
+    Visibility: public -/
+structure frame.RxHeader where
+  id : uuid.UUID
+  request_id : uuid.UUID
+  priority : Std.I32
+  ttl : Std.U32
+  permission_level : Std.U32
+  commstatus : status.UStatusCode
+  payload_len : Std.U32
+  encoding : attributes.encoding.EncodingId
+  format : frame.WireFormatId
+  kind : Option attributes.kind.UMessageType
+  flags : Std.U8
+
+/-- [up_core::attributes::endpoint::PublishHeader]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 587:0-589:1
+    Visibility: public -/
+structure attributes.endpoint.PublishHeader where
+  header : attributes.header.UAttributesRef
+
+/-- [up_core::attributes::endpoint::NotificationHeader]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 659:0-661:1
+    Visibility: public -/
+structure attributes.endpoint.NotificationHeader where
+  header : attributes.header.UAttributesRef
+
+/-- [up_core::attributes::endpoint::RequestHeader]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 736:0-738:1
+    Visibility: public -/
+structure attributes.endpoint.RequestHeader where
+  header : attributes.header.UAttributesRef
+
+/-- [up_core::attributes::endpoint::ResponseHeader]
+    Source: 'crates/up-core/src/attributes/endpoint.rs', lines 812:0-814:1
+    Visibility: public -/
+structure attributes.endpoint.ResponseHeader where
+  header : attributes.header.UAttributesRef
+
 /-- [up_core::attributes::header::UMessage]
-    Source: 'crates/up-core/src/attributes/header.rs', lines 165:0-170:1
+    Source: 'crates/up-core/src/attributes/header.rs', lines 169:0-174:1
     Visibility: public -/
 structure attributes.header.UMessage where
   attributes : Option attributes.header.UAttributesRef
   payload : Option (Slice Std.U8)
 
 /-- [up_core::time::EpochMs]
-    Source: 'crates/up-core/src/time.rs', lines 64:0-64:24
+    Source: 'crates/up-core/src/time.rs', lines 73:0-73:24
     Visibility: public -/
 @[reducible]
 def time.EpochMs := Std.U64
 
 /-- [up_core::time::EpochDeadline]
-    Source: 'crates/up-core/src/time.rs', lines 674:0-674:34
+    Source: 'crates/up-core/src/time.rs', lines 683:0-683:34
     Visibility: public -/
 @[reducible]
 def time.EpochDeadline := time.EpochMs
 
 /-- [up_core::time::DurationMs]
-    Source: 'crates/up-core/src/time.rs', lines 385:0-385:27
+    Source: 'crates/up-core/src/time.rs', lines 394:0-394:27
     Visibility: public -/
 @[reducible]
 def time.DurationMs := Std.U64
 
 /-- [up_core::time::ExpiryStatus]
-    Source: 'crates/up-core/src/time.rs', lines 963:0-977:1
+    Source: 'crates/up-core/src/time.rs', lines 972:0-986:1
     Visibility: public -/
 @[discriminant isize]
 inductive time.ExpiryStatus where
@@ -377,19 +438,19 @@ structure attributes.text.BoundedText (N : Std.Usize) where
   bytes : Array Std.U8 N
 
 /-- [up_core::attributes::trace::TraceParent]
-    Source: 'crates/up-core/src/attributes/trace.rs', lines 26:0-28:1
+    Source: 'crates/up-core/src/attributes/trace.rs', lines 34:0-36:1
     Visibility: public -/
 structure attributes.trace.TraceParent (N : Std.Usize) where
   text : attributes.text.BoundedText N
 
 /-- [up_core::attributes::text::TokenSlot]
-    Source: 'crates/up-core/src/attributes/text.rs', lines 255:0-258:1 -/
+    Source: 'crates/up-core/src/attributes/text.rs', lines 277:0-280:1 -/
 structure attributes.text.TokenSlot (N : Std.Usize) where
   present : Bool
   text : attributes.text.BoundedText N
 
 /-- [up_core::attributes::owned::UAttributes]
-    Source: 'crates/up-core/src/attributes/owned.rs', lines 120:0-133:1
+    Source: 'crates/up-core/src/attributes/owned.rs', lines 134:0-147:1
     Visibility: public -/
 structure attributes.owned.UAttributes (TOKEN_CAP : Std.Usize) (TRACE_CAP :
   Std.Usize) where
@@ -407,12 +468,12 @@ structure attributes.owned.UAttributes (TOKEN_CAP : Std.Usize) (TRACE_CAP :
   encoding : Option attributes.encoding.EncodingId
 
 /-- Trait declaration: [up_core::profiles::WidensTo]
-    Source: 'crates/up-core/src/profiles.rs', lines 219:0-219:26
+    Source: 'crates/up-core/src/profiles.rs', lines 232:0-232:26
     Visibility: public -/
 structure profiles.WidensTo (Self : Type _) (Dst : Type _) where
 
 /-- [up_core::profiles::Custom]
-    Source: 'crates/up-core/src/profiles.rs', lines 55:0-55:66
+    Source: 'crates/up-core/src/profiles.rs', lines 66:0-66:66
     Visibility: public -/
 @[reducible]
 def profiles.Custom (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) := Unit
@@ -446,19 +507,19 @@ inductive attributes.send.SendDecision where
 | Handed : attributes.header.UMessage → attributes.send.SendDecision
 
 /-- [up_core::attributes::text::TokenBuf]
-    Source: 'crates/up-core/src/attributes/text.rs', lines 137:0-139:1
+    Source: 'crates/up-core/src/attributes/text.rs', lines 159:0-161:1
     Visibility: public -/
 structure attributes.text.TokenBuf (N : Std.Usize) where
   text : attributes.text.BoundedText N
 
 /-- [up_core::status::NonZeroStatusCode]
-    Source: 'crates/up-core/src/status.rs', lines 543:0-545:1
+    Source: 'crates/up-core/src/status.rs', lines 550:0-552:1
     Visibility: public -/
 structure status.NonZeroStatusCode where
   raw : Std.I32
 
 /-- [up_core::diag::FaultCounters]
-    Source: 'crates/up-core/src/diag.rs', lines 338:0-347:1
+    Source: 'crates/up-core/src/diag.rs', lines 345:0-354:1
     Visibility: public -/
 structure diag.FaultCounters where
   counts : Array Std.U32 10#usize
@@ -467,13 +528,13 @@ structure diag.FaultCounters where
   sticky_flags : Std.U16
 
 /-- [up_core::time::MonoMs]
-    Source: 'crates/up-core/src/time.rs', lines 178:0-178:23
+    Source: 'crates/up-core/src/time.rs', lines 187:0-187:23
     Visibility: public -/
 @[reducible]
 def time.MonoMs := Std.U64
 
 /-- Trait declaration: [up_core::diag::RingAnchor]
-    Source: 'crates/up-core/src/diag.rs', lines 423:0-432:1
+    Source: 'crates/up-core/src/diag.rs', lines 430:0-439:1
     Visibility: public -/
 structure diag.RingAnchor (Self : Type _) where
   EMPTY : Result Self
@@ -482,7 +543,7 @@ structure diag.RingAnchor (Self : Type _) where
   clear_timestamp : Self → Result Self
 
 /-- Trait declaration: [up_core::diag::FaultRingEntry]
-    Source: 'crates/up-core/src/diag.rs', lines 459:0-467:1
+    Source: 'crates/up-core/src/diag.rs', lines 466:0-474:1
     Visibility: public -/
 structure diag.FaultRingEntry (Self : Type _) (Self_Anchor : Type _) where
   EMPTY : Result Self
@@ -491,7 +552,7 @@ structure diag.FaultRingEntry (Self : Type _) (Self_Anchor : Type _) where
   encode : time.MonoMs → diag.FaultCode → Std.U32 → Result Self
 
 /-- [up_core::diag::FaultEntry]
-    Source: 'crates/up-core/src/diag.rs', lines 476:0-483:1
+    Source: 'crates/up-core/src/diag.rs', lines 483:0-490:1
     Visibility: public -/
 structure diag.FaultEntry where
   timestamp : time.MonoMs
@@ -499,14 +560,14 @@ structure diag.FaultEntry where
   source_tag : Std.U32
 
 /-- [up_core::diag::CompactFaultEntry]
-    Source: 'crates/up-core/src/diag.rs', lines 512:0-517:1
+    Source: 'crates/up-core/src/diag.rs', lines 519:0-524:1
     Visibility: public -/
 structure diag.CompactFaultEntry where
   at_lo_ms : Std.U32
   code : diag.FaultCode
 
 /-- [up_core::diag::FaultRing]
-    Source: 'crates/up-core/src/diag.rs', lines 555:0-561:1
+    Source: 'crates/up-core/src/diag.rs', lines 562:0-568:1
     Visibility: public -/
 structure diag.FaultRing (E : Type _) (Clause0_Anchor : Type _) (N : Std.Usize)
   where
@@ -517,7 +578,7 @@ structure diag.FaultRing (E : Type _) (Clause0_Anchor : Type _) (N : Std.Usize)
   len : Std.U16
 
 /-- [up_core::diag::FaultTelemetry]
-    Source: 'crates/up-core/src/diag.rs', lines 726:0-731:1
+    Source: 'crates/up-core/src/diag.rs', lines 733:0-738:1
     Visibility: public -/
 structure diag.FaultTelemetry (E : Type _) (Clause0_Anchor : Type _) (N :
   Std.Usize) where
@@ -525,42 +586,87 @@ structure diag.FaultTelemetry (E : Type _) (Clause0_Anchor : Type _) (N :
   ring : diag.FaultRing E Clause0_Anchor N
 
 /-- Trait declaration: [up_core::diag::FaultObserver]
-    Source: 'crates/up-core/src/diag.rs', lines 777:0-783:1
+    Source: 'crates/up-core/src/diag.rs', lines 784:0-790:1
     Visibility: public -/
 structure diag.FaultObserver (Self : Type _) where
   on_fault : Self → time.MonoMs → diag.FaultCode → Std.U32 → Result
     Self
 
 /-- [up_core::diag::NoopObserver]
-    Source: 'crates/up-core/src/diag.rs', lines 789:0-789:24
+    Source: 'crates/up-core/src/diag.rs', lines 796:0-796:24
     Visibility: public -/
 @[reducible]
 def diag.NoopObserver := Unit
 
-/-- [up_core::frame::WireFormatId]
-    Source: 'crates/up-core/src/frame.rs', lines 47:0-47:33
-    Visibility: public -/
-@[reducible]
-def frame.WireFormatId := Std.U16
-
 /-- [up_core::frame::FrameMeta]
-    Source: 'crates/up-core/src/frame.rs', lines 80:0-84:1
+    Source: 'crates/up-core/src/frame.rs', lines 106:0-110:1
     Visibility: public -/
 structure frame.FrameMeta (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) where
   attributes : attributes.owned.UAttributes TOKEN_CAP TRACE_CAP
   payload_len : Option Std.U32
   format : frame.WireFormatId
 
+/-- [up_core::frame::RouteSpec]
+    Source: 'crates/up-core/src/frame.rs', lines 143:0-150:1
+    Visibility: public -/
+structure frame.RouteSpec where
+  source : uri.UUri
+  sink : Option uri.UUri
+  format : frame.WireFormatId
+
 /-- [up_core::frame::FrameMetaRef]
-    Source: 'crates/up-core/src/frame.rs', lines 119:0-123:1
+    Source: 'crates/up-core/src/frame.rs', lines 435:0-439:1
     Visibility: public -/
 structure frame.FrameMetaRef where
   attributes : attributes.header.UAttributesRef
   payload_len : Option Std.U32
   format : frame.WireFormatId
 
+/-- Trait declaration: [up_core::wire::USerializedWireCore]
+    Source: 'crates/up-core/src/wire.rs', lines 80:0-103:1
+    Visibility: public -/
+structure wire.USerializedWireCore (Self : Type _) (Self_Message : Type _)
+  where
+  wire_format : Self → Result frame.WireFormatId
+  encode : Self → Self_Message → Slice Std.U8 → Result
+    ((core.result.Result Std.Usize status.UStatusCode) × (Slice Std.U8))
+  decode_into : Self → Slice Std.U8 → Self_Message → Result
+    ((core.result.Result Unit status.UStatusCode) × Self_Message)
+
+/-- [up_core::transport::Exposure]
+    Source: 'crates/up-core/src/transport.rs', lines 70:0-75:1
+    Visibility: public -/
+@[discriminant isize]
+inductive transport.Exposure where
+| NotExposed : transport.Exposure
+| Uncertain : transport.Exposure
+
+/-- [up_core::frame::TransportOrigin]
+    Source: 'crates/up-core/src/frame.rs', lines 1175:0-1175:36
+    Visibility: public -/
+@[reducible]
+def frame.TransportOrigin := Std.U32
+
+/-- [up_core::lease::TxReservation]
+    Source: 'crates/up-core/src/lease.rs', lines 103:0-109:1
+    Visibility: public -/
+structure lease.TxReservation where
+  is_local : Bool
+  origin : frame.TransportOrigin
+  slot : Std.U32
+  generation : Std.U64
+  capacity : Std.U32
+
+/-- [up_core::transport::CommitRefused]
+    Source: 'crates/up-core/src/transport.rs', lines 175:0-179:1
+    Visibility: public -/
+structure transport.CommitRefused where
+  status : status.UStatusCode
+  exposure : transport.Exposure
+  reservation : Option lease.TxReservation
+
 /-- [up_core::frame::PayloadSizing]
-    Source: 'crates/up-core/src/frame.rs', lines 638:0-643:1
+    Source: 'crates/up-core/src/frame.rs', lines 1007:0-1012:1
     Visibility: public -/
 @[discriminant isize]
 inductive frame.PayloadSizing where
@@ -568,7 +674,7 @@ inductive frame.PayloadSizing where
 | Fixed : frame.PayloadSizing
 
 /-- [up_core::frame::AdmissionPath]
-    Source: 'crates/up-core/src/frame.rs', lines 592:0-599:1
+    Source: 'crates/up-core/src/frame.rs', lines 961:0-968:1
     Visibility: public -/
 @[discriminant isize]
 inductive frame.AdmissionPath where
@@ -576,7 +682,7 @@ inductive frame.AdmissionPath where
 | SnapshotUntrustedWriter : frame.AdmissionPath
 
 /-- [up_core::frame::RouteDirection]
-    Source: 'crates/up-core/src/frame.rs', lines 605:0-612:1
+    Source: 'crates/up-core/src/frame.rs', lines 974:0-981:1
     Visibility: public -/
 @[discriminant isize]
 inductive frame.RouteDirection where
@@ -585,7 +691,7 @@ inductive frame.RouteDirection where
 | Bidirectional : frame.RouteDirection
 
 /-- [up_core::frame::RouteSetup]
-    Source: 'crates/up-core/src/frame.rs', lines 684:0-691:1
+    Source: 'crates/up-core/src/frame.rs', lines 1054:0-1061:1
     Visibility: public -/
 structure frame.RouteSetup where
   path : frame.AdmissionPath
@@ -595,14 +701,8 @@ structure frame.RouteSetup where
   max_metadata_len : Option Std.U32
   sizing : frame.PayloadSizing
 
-/-- [up_core::frame::TransportOrigin]
-    Source: 'crates/up-core/src/frame.rs', lines 805:0-805:36
-    Visibility: public -/
-@[reducible]
-def frame.TransportOrigin := Std.U32
-
 /-- [up_core::frame::RouteHandle]
-    Source: 'crates/up-core/src/frame.rs', lines 820:0-824:1
+    Source: 'crates/up-core/src/frame.rs', lines 1190:0-1194:1
     Visibility: public -/
 structure frame.RouteHandle where
   origin : frame.TransportOrigin
@@ -610,31 +710,31 @@ structure frame.RouteHandle where
   generation : Std.U32
 
 /-- [up_core::frame::TxRoute]
-    Source: 'crates/up-core/src/frame.rs', lines 889:0-889:32
+    Source: 'crates/up-core/src/frame.rs', lines 1259:0-1259:32
     Visibility: public -/
 @[reducible]
 def frame.TxRoute := frame.RouteHandle
 
 /-- [up_core::frame::RxRoute]
-    Source: 'crates/up-core/src/frame.rs', lines 955:0-955:32
+    Source: 'crates/up-core/src/frame.rs', lines 1326:0-1326:32
     Visibility: public -/
 @[reducible]
 def frame.RxRoute := frame.RouteHandle
 
 /-- [up_core::frame::BidiRoute]
-    Source: 'crates/up-core/src/frame.rs', lines 1004:0-1004:34
+    Source: 'crates/up-core/src/frame.rs', lines 1375:0-1375:34
     Visibility: public -/
 @[reducible]
 def frame.BidiRoute := frame.RouteHandle
 
 /-- [up_core::frame::DrainMark]
-    Source: 'crates/up-core/src/frame.rs', lines 1075:0-1075:30
+    Source: 'crates/up-core/src/frame.rs', lines 1446:0-1446:30
     Visibility: public -/
 @[reducible]
 def frame.DrainMark := Std.U64
 
 /-- [up_core::lease::LeaseState]
-    Source: 'crates/up-core/src/lease.rs', lines 53:0-62:1
+    Source: 'crates/up-core/src/lease.rs', lines 61:0-70:1
     Visibility: public -/
 @[discriminant isize]
 inductive lease.LeaseState where
@@ -643,18 +743,8 @@ inductive lease.LeaseState where
 | Ready : lease.LeaseState
 | Loaned : lease.LeaseState
 
-/-- [up_core::lease::TxReservation]
-    Source: 'crates/up-core/src/lease.rs', lines 94:0-100:1
-    Visibility: public -/
-structure lease.TxReservation where
-  is_local : Bool
-  origin : frame.TransportOrigin
-  slot : Std.U32
-  generation : Std.U64
-  capacity : Std.U32
-
 /-- [up_core::lease::RxLease]
-    Source: 'crates/up-core/src/lease.rs', lines 183:0-188:1
+    Source: 'crates/up-core/src/lease.rs', lines 193:0-198:1
     Visibility: public -/
 structure lease.RxLease where
   is_local : Bool
@@ -663,7 +753,7 @@ structure lease.RxLease where
   generation : Std.U64
 
 /-- [up_core::lease::Cell]
-    Source: 'crates/up-core/src/lease.rs', lines 244:0-251:1 -/
+    Source: 'crates/up-core/src/lease.rs', lines 254:0-261:1 -/
 structure lease.Cell where
   state : lease.LeaseState
   generation : Std.U64
@@ -673,66 +763,78 @@ structure lease.Cell where
   sequence : Std.U64
 
 /-- [up_core::lease::LeaseTable]
-    Source: 'crates/up-core/src/lease.rs', lines 275:0-279:1
+    Source: 'crates/up-core/src/lease.rs', lines 291:0-295:1
     Visibility: public -/
 structure lease.LeaseTable (N : Std.Usize) where
   origin : frame.TransportOrigin
   cells : Array lease.Cell N
   next_sequence : Std.U64
 
-/-- [up_core::transport::Exposure]
-    Source: 'crates/up-core/src/transport.rs', lines 61:0-66:1
-    Visibility: public -/
-@[discriminant isize]
-inductive transport.Exposure where
-| NotExposed : transport.Exposure
-| Uncertain : transport.Exposure
-
-/-- [up_core::transport::CommitRefused]
-    Source: 'crates/up-core/src/transport.rs', lines 166:0-170:1
-    Visibility: public -/
-structure transport.CommitRefused where
-  status : status.UStatusCode
-  exposure : transport.Exposure
-  reservation : Option lease.TxReservation
-
 /-- [up_core::transport::ReturnRefused]
-    Source: 'crates/up-core/src/transport.rs', lines 284:0-287:1
+    Source: 'crates/up-core/src/transport.rs', lines 294:0-297:1
     Visibility: public -/
 structure transport.ReturnRefused where
   status : status.UStatusCode
   loan : Option lease.RxLease
 
-/-- Trait declaration: [up_core::loan::LoanWriter]
-    Source: 'crates/up-core/src/loan.rs', lines 54:0-63:1
+/-- [up_core::loan::cursor::ReservedSpan]
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 30:0-33:1
     Visibility: public -/
-structure loan.LoanWriter (Self : Type _) where
-  write : Self → Slice Std.U8 → Result ((core.result.Result Std.U32
-    status.UStatusCode) × Self × (Slice Std.U8))
+structure loan.cursor.ReservedSpan where
+  start : Std.Usize
+  len : Std.Usize
 
-/-- [up_core::loan::SliceWriter]
-    Source: 'crates/up-core/src/loan.rs', lines 68:0-68:41
+/-- [up_core::loan::cursor::WrittenSpan]
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 56:0-59:1
     Visibility: public -/
-@[reducible]
-def loan.SliceWriter := Slice Std.U8
+structure loan.cursor.WrittenSpan where
+  start : Std.Usize
+  len : Std.Usize
+
+/-- Trait declaration: [up_core::loan::cursor::EnvelopedPayload]
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 76:0-78:1 -/
+structure loan.cursor.EnvelopedPayload (Self : Type _) where
+  write_tail : Self → Slice Std.U8 → Result ((core.result.Result Std.Usize
+    status.UStatusCode) × (Slice Std.U8))
+
+/-- [up_core::loan::cursor::SerializedTail]
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 81:0-84:1 -/
+structure loan.cursor.SerializedTail (W : Type _) (Clause0_Message : Type _)
+  where
+  codec : W
+  message : Clause0_Message
+
+/-- [up_core::loan::cursor::NativeTail]
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 93:0-96:1 -/
+structure loan.cursor.NativeTail (W : Type _) (Clause0_Native : Type _) where
+  codec : W
+  value : Clause0_Native
+
+/-- Trait declaration: [up_core::wire::UNativeWire]
+    Source: 'crates/up-core/src/wire.rs', lines 156:0-179:1
+    Visibility: public -/
+structure wire.UNativeWire (Self : Type _) (Self_Native : Type _) where
+  layout_id : Self → Result Std.U32
+  inspect : Self → Slice Std.U8 → Result (core.result.Result Self_Native
+    status.UStatusCode)
+  write_into : Self → Self_Native → Slice Std.U8 → Result
+    ((core.result.Result Std.Usize status.UStatusCode) × (Slice Std.U8))
 
 /-- [up_core::loan::SlotCursor]
-    Source: 'crates/up-core/src/loan.rs', lines 89:0-92:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 149:0-152:1
     Visibility: public -/
 structure loan.SlotCursor where
   written : Std.Usize
   overrun : Bool
 
-/-- [up_core::platform::Endian]
-    Source: 'crates/up-core/src/platform.rs', lines 76:0-81:1
+/-- [up_core::platform::PowerOfTwoAlign]
+    Source: 'crates/up-core/src/platform.rs', lines 150:0-150:32
     Visibility: public -/
-@[discriminant isize]
-inductive platform.Endian where
-| Little : platform.Endian
-| Big : platform.Endian
+@[reducible]
+def platform.PowerOfTwoAlign := Std.U32
 
 /-- [up_core::loan::WriteFault]
-    Source: 'crates/up-core/src/loan.rs', lines 255:0-267:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 315:0-327:1
     Visibility: public -/
 @[discriminant isize]
 inductive loan.WriteFault where
@@ -740,27 +842,17 @@ inductive loan.WriteFault where
 | Writer : status.UStatusCode → loan.WriteFault
 | Overclaim : Std.U32 → Std.U32 → loan.WriteFault
 
-/-- [up_core::loan::PublishFailure]
-    Source: 'crates/up-core/src/loan.rs', lines 320:0-332:1
+/-- [up_core::loan::ReceiveFault]
+    Source: 'crates/up-core/src/loan/mod.rs', lines 542:0-549:1
     Visibility: public -/
 @[discriminant isize]
-inductive loan.PublishFailure where
-| Reserve : status.UStatusCode → loan.PublishFailure
-| Write :
-  loan.WriteFault →
-  Option transport.CommitRefused →
-  loan.PublishFailure
-| Commit : transport.CommitRefused → loan.PublishFailure
-
-/-- [up_core::transport::SettledCommitError]
-    Source: 'crates/up-core/src/transport.rs', lines 76:0-79:1
-    Visibility: public -/
-structure transport.SettledCommitError where
-  status : status.NonZeroStatusCode
-  exposure : transport.Exposure
+inductive loan.ReceiveFault where
+| Poll : status.UStatusCode → loan.ReceiveFault
+| Access : status.UStatusCode → loan.ReceiveFault
+| Reader : status.UStatusCode → loan.ReceiveFault
 
 /-- [up_core::transport::ServiceReport]
-    Source: 'crates/up-core/src/transport.rs', lines 499:0-507:1
+    Source: 'crates/up-core/src/transport.rs', lines 510:0-518:1
     Visibility: public -/
 structure transport.ServiceReport where
   completed : Std.U32
@@ -768,7 +860,7 @@ structure transport.ServiceReport where
   more_work : Bool
 
 /-- [up_core::transport::RxPoll]
-    Source: 'crates/up-core/src/transport.rs', lines 468:0-476:1
+    Source: 'crates/up-core/src/transport.rs', lines 479:0-487:1
     Visibility: public -/
 @[discriminant isize]
 inductive transport.RxPoll where
@@ -777,7 +869,7 @@ inductive transport.RxPoll where
 | WorkLimit : transport.RxPoll
 
 /-- Trait declaration: [up_core::transport::UZeroCopyTransportCore]
-    Source: 'crates/up-core/src/transport.rs', lines 649:0-789:1
+    Source: 'crates/up-core/src/transport.rs', lines 660:0-800:1
     Visibility: public -/
 structure transport.UZeroCopyTransportCore (Self : Type _) (TOKEN_CAP :
   Std.Usize) (TRACE_CAP : Std.Usize) where
@@ -810,18 +902,70 @@ structure transport.UZeroCopyTransportCore (Self : Type _) (TOKEN_CAP :
   service : Self → Std.U32 → Result ((core.result.Result
     transport.ServiceReport status.UStatusCode) × Self)
 
-/-- Trait declaration: [up_core::transport::UZeroCopyRefSubmit]
-    Source: 'crates/up-core/src/transport.rs', lines 798:0-823:1
+/-- [up_core::loan::PublishFailure]
+    Source: 'crates/up-core/src/loan/mod.rs', lines 348:0-360:1
     Visibility: public -/
-structure transport.UZeroCopyRefSubmit (Self : Type _) where
-  prepare_loan_route_ref : Self → frame.FrameMetaRef → frame.RouteSetup →
-    Result ((core.result.Result frame.RouteHandle status.UStatusCode) × Self)
-  reserve_loan_ref : Self → frame.RouteHandle → frame.FrameMetaRef →
-    Result ((core.result.Result lease.TxReservation status.UStatusCode) ×
-    Self)
+@[discriminant isize]
+inductive loan.PublishFailure where
+| Reserve : status.UStatusCode → loan.PublishFailure
+| Write :
+  loan.WriteFault →
+  Option transport.CommitRefused →
+  loan.PublishFailure
+| Commit : transport.CommitRefused → loan.PublishFailure
+
+/-- Trait declaration: [up_core::loan::LoanWriter]
+    Source: 'crates/up-core/src/loan/mod.rs', lines 114:0-123:1
+    Visibility: public -/
+structure loan.LoanWriter (Self : Type _) where
+  write : Self → Slice Std.U8 → Result ((core.result.Result Std.U32
+    status.UStatusCode) × Self × (Slice Std.U8))
+
+/-- [up_core::loan::AcquiredOutcome]
+    Source: 'crates/up-core/src/loan/mod.rs', lines 584:0-591:1
+    Visibility: public -/
+@[discriminant isize]
+inductive loan.AcquiredOutcome where
+| Frame : loan.AcquiredOutcome
+| AccessFailed : status.UStatusCode → loan.AcquiredOutcome
+| ReaderFailed : status.UStatusCode → loan.AcquiredOutcome
+
+/-- [up_core::loan::ReceiveFailure]
+    Source: 'crates/up-core/src/loan/mod.rs', lines 599:0-602:1
+    Visibility: public -/
+structure loan.ReceiveFailure where
+  outcome : loan.AcquiredOutcome
+  return_refused : transport.ReturnRefused
+
+/-- [up_core::loan::ReceiveOutcome]
+    Source: 'crates/up-core/src/loan/mod.rs', lines 569:0-578:1
+    Visibility: public -/
+@[discriminant isize]
+inductive loan.ReceiveOutcome where
+| Frame : loan.ReceiveOutcome
+| Empty : loan.ReceiveOutcome
+| WorkLimit : loan.ReceiveOutcome
+| Failed : loan.ReceiveFault → loan.ReceiveOutcome
+
+/-- Trait declaration: [up_core::wire::WireEnvelope]
+    Source: 'crates/up-core/src/wire.rs', lines 271:0-296:1
+    Visibility: public -/
+structure wire.WireEnvelope (Self : Type _) where
+  header_len : Self → Result Std.Usize
+  payload_align : Self → Result platform.PowerOfTwoAlign
+  seal_in_place : Self → Slice Std.U8 → Slice Std.U8 → Std.Usize →
+    Result ((core.result.Result Unit status.UStatusCode) × Self × (Slice
+    Std.U8))
+
+/-- [up_core::loan::cursor::WireWriter]
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 501:0-504:1
+    Visibility: public -/
+structure loan.cursor.WireWriter (W : Type _) (Clause0_Message : Type _) where
+  codec : W
+  message : Clause0_Message
 
 /-- Trait declaration: [up_core::transport::UZeroCopyTx]
-    Source: 'crates/up-core/src/transport.rs', lines 832:0-869:1
+    Source: 'crates/up-core/src/transport.rs', lines 843:0-880:1
     Visibility: public -/
 structure transport.UZeroCopyTx (Self : Type _) where
   reserve_tx_ref : Self → frame.TxRoute → frame.FrameMetaRef → Result
@@ -834,58 +978,33 @@ structure transport.UZeroCopyTx (Self : Type _) where
   abort_tx : Self → lease.TxReservation → Result ((core.result.Result Unit
     transport.CommitRefused) × Self)
 
-/-- [up_core::loan::RoutePort]
-    Source: 'crates/up-core/src/loan.rs', lines 618:0-621:1
+/-- Trait declaration: [up_core::transport::UZeroCopyRefSubmit]
+    Source: 'crates/up-core/src/transport.rs', lines 809:0-834:1
     Visibility: public -/
-structure loan.RoutePort (P : Type _) (TOKEN_CAP : Std.Usize) (TRACE_CAP :
-  Std.Usize) where
+structure transport.UZeroCopyRefSubmit (Self : Type _) where
+  prepare_loan_route_ref : Self → frame.FrameMetaRef → frame.RouteSetup →
+    Result ((core.result.Result frame.RouteHandle status.UStatusCode) × Self)
+  reserve_loan_ref : Self → frame.RouteHandle → frame.FrameMetaRef →
+    Result ((core.result.Result lease.TxReservation status.UStatusCode) ×
+    Self)
+
+/-- [up_core::loan::cursor::RoutePort]
+    Source: 'crates/up-core/src/loan/cursor.rs', lines 631:0-634:1
+    Visibility: public -/
+structure loan.cursor.RoutePort (P : Type _) (TOKEN_CAP : Std.Usize) (TRACE_CAP
+  : Std.Usize) where
   port : P
   route : frame.RouteHandle
 
-/-- [up_core::loan::AcquiredOutcome]
-    Source: 'crates/up-core/src/loan.rs', lines 790:0-797:1
-    Visibility: public -/
-@[discriminant isize]
-inductive loan.AcquiredOutcome where
-| Frame : loan.AcquiredOutcome
-| AccessFailed : status.UStatusCode → loan.AcquiredOutcome
-| ReaderFailed : status.UStatusCode → loan.AcquiredOutcome
-
 /-- Trait declaration: [up_core::loan::LoanReader]
-    Source: 'crates/up-core/src/loan.rs', lines 698:0-710:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 524:0-536:1
     Visibility: public -/
 structure loan.LoanReader (Self : Type _) where
   read : Self → frame.FrameMetaRef → Option (Slice Std.U8) → Result
     ((core.result.Result Unit status.UStatusCode) × Self)
 
-/-- [up_core::loan::ReceiveFailure]
-    Source: 'crates/up-core/src/loan.rs', lines 805:0-808:1
-    Visibility: public -/
-structure loan.ReceiveFailure where
-  outcome : loan.AcquiredOutcome
-  return_refused : transport.ReturnRefused
-
-/-- [up_core::loan::ReceiveFault]
-    Source: 'crates/up-core/src/loan.rs', lines 716:0-723:1
-    Visibility: public -/
-@[discriminant isize]
-inductive loan.ReceiveFault where
-| Poll : status.UStatusCode → loan.ReceiveFault
-| Access : status.UStatusCode → loan.ReceiveFault
-| Reader : status.UStatusCode → loan.ReceiveFault
-
-/-- [up_core::loan::ReceiveOutcome]
-    Source: 'crates/up-core/src/loan.rs', lines 775:0-784:1
-    Visibility: public -/
-@[discriminant isize]
-inductive loan.ReceiveOutcome where
-| Frame : loan.ReceiveOutcome
-| Empty : loan.ReceiveOutcome
-| WorkLimit : loan.ReceiveOutcome
-| Failed : loan.ReceiveFault → loan.ReceiveOutcome
-
 /-- Trait declaration: [up_core::transport::UZeroCopyRx]
-    Source: 'crates/up-core/src/transport.rs', lines 877:0-908:1
+    Source: 'crates/up-core/src/transport.rs', lines 888:0-919:1
     Visibility: public -/
 structure transport.UZeroCopyRx (Self : Type _) where
   rx_drain_mark : Self → Result frame.DrainMark
@@ -898,8 +1017,29 @@ structure transport.UZeroCopyRx (Self : Type _) where
   return_rx : Self → lease.RxLease → Result ((core.result.Result Unit
     transport.ReturnRefused) × Self)
 
+/-- [up_core::loan::SliceWriter]
+    Source: 'crates/up-core/src/loan/mod.rs', lines 128:0-128:41
+    Visibility: public -/
+@[reducible]
+def loan.SliceWriter := Slice Std.U8
+
+/-- [up_core::platform::Endian]
+    Source: 'crates/up-core/src/platform.rs', lines 83:0-88:1
+    Visibility: public -/
+@[discriminant isize]
+inductive platform.Endian where
+| Little : platform.Endian
+| Big : platform.Endian
+
+/-- [up_core::transport::SettledCommitError]
+    Source: 'crates/up-core/src/transport.rs', lines 85:0-88:1
+    Visibility: public -/
+structure transport.SettledCommitError where
+  status : status.NonZeroStatusCode
+  exposure : transport.Exposure
+
 /-- Trait declaration: [up_core::loan::LoanTransform]
-    Source: 'crates/up-core/src/loan.rs', lines 1009:0-1022:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 748:0-761:1
     Visibility: public -/
 structure loan.LoanTransform (Self : Type _) where
   apply : Self → frame.FrameMetaRef → Option (Slice Std.U8) → Slice
@@ -907,7 +1047,7 @@ structure loan.LoanTransform (Self : Type _) where
     × (Slice Std.U8))
 
 /-- Trait declaration: [up_core::loan::UZeroCopyTransformCore]
-    Source: 'crates/up-core/src/loan.rs', lines 1026:0-1045:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 765:0-784:1
     Visibility: public -/
 structure loan.UZeroCopyTransformCore (Self : Type _) (TOKEN_CAP : Std.Usize)
   (TRACE_CAP : Std.Usize) where
@@ -918,20 +1058,157 @@ structure loan.UZeroCopyTransformCore (Self : Type _) (TOKEN_CAP : Std.Usize)
     ((core.result.Result Std.U32 status.UStatusCode) × Self × X)
 
 /-- [up_core::loan::TransformFailure]
-    Source: 'crates/up-core/src/loan.rs', lines 1051:0-1055:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 790:0-794:1
     Visibility: public -/
 structure loan.TransformFailure where
   cause : Option status.UStatusCode
   tx_refused : Option transport.CommitRefused
   rx_refused : Option transport.ReturnRefused
 
+/-- [up_core::wire::VerifiedSpan]
+    Source: 'crates/up-core/src/wire.rs', lines 230:0-240:1
+    Visibility: public -/
+@[discriminant isize]
+inductive wire.VerifiedSpan where
+| Payload : Std.Usize → Std.Usize → wire.VerifiedSpan
+| HeaderOnly : status.UStatusCode → wire.VerifiedSpan
+
+/-- Trait declaration: [up_core::wire::WireEnvelopeVerify]
+    Source: 'crates/up-core/src/wire.rs', lines 332:0-339:1
+    Visibility: public -/
+structure wire.WireEnvelopeVerify (Self : Type _) where
+  verify_span : Self → Slice Std.U8 → Result ((core.result.Result
+    wire.VerifiedSpan status.UStatusCode) × Self)
+
+/-- Trait declaration: [up_core::loan::readers::VerifiedInner]
+    Source: 'crates/up-core/src/loan/readers.rs', lines 70:0-77:1 -/
+structure loan.readers.VerifiedInner (Self : Type _) (Out : Type _) where
+  apply_verified : Self → frame.FrameMetaRef → Slice Std.U8 → Out →
+    Result ((core.result.Result Unit status.UStatusCode) × Out)
+
+/-- [up_core::loan::readers::LoanReaderInner]
+    Source: 'crates/up-core/src/loan/readers.rs', lines 79:0-79:23 -/
+@[reducible]
+def loan.readers.LoanReaderInner := Unit
+
+/-- [up_core::loan::readers::NativeInner]
+    Source: 'crates/up-core/src/loan/readers.rs', lines 95:0-98:1 -/
+structure loan.readers.NativeInner (W : Type _) (Clause0_Native : Type _) where
+  codec : W
+  layout_id : Std.U32
+
+/-- [up_core::loan::readers::SerializedInner]
+    Source: 'crates/up-core/src/loan/readers.rs', lines 120:0-120:58 -/
+@[reducible]
+def loan.readers.SerializedInner (W : Type _) (Clause0_Message : Type _) := W
+
+/-- [up_core::loan::readers::WireInPlaceReader]
+    Source: 'crates/up-core/src/loan/readers.rs', lines 295:0-298:1
+    Visibility: public -/
+structure loan.readers.WireInPlaceReader (W : Type _) (Clause0_Message :
+  Type _) where
+  codec : W
+  out : Clause0_Message
+
+/-- [up_core::wire::NoEnvelope]
+    Source: 'crates/up-core/src/wire.rs', lines 389:0-389:22
+    Visibility: public -/
+@[reducible]
+def wire.NoEnvelope := Unit
+
+/-- [up_core::loan::readers::VerifiedReader]
+    Source: 'crates/up-core/src/loan/readers.rs', lines 393:0-397:1
+    Visibility: public -/
+structure loan.readers.VerifiedReader (V : Type _) (R : Type _) where
+  verifier : V
+  inner : R
+  last_verified : Option wire.VerifiedSpan
+
+/-- [up_core::loan::readers::EnvelopedNativeReader]
+    Source: 'crates/up-core/src/loan/readers.rs', lines 498:0-504:1
+    Visibility: public -/
+structure loan.readers.EnvelopedNativeReader (V : Type _) (W : Type _)
+  (Clause1_Native : Type _) where
+  verifier : V
+  codec : W
+  layout_id : Std.U32
+  out : Clause1_Native
+  last_verified : Option wire.VerifiedSpan
+
+/-- [up_core::loan::readers::EnvelopedInPlaceReader]
+    Source: 'crates/up-core/src/loan/readers.rs', lines 621:0-626:1
+    Visibility: public -/
+structure loan.readers.EnvelopedInPlaceReader (V : Type _) (W : Type _)
+  (Clause1_Message : Type _) where
+  verifier : V
+  codec : W
+  out : Clause1_Message
+  last_verified : Option wire.VerifiedSpan
+
+/-- Trait declaration: [up_core::loan::transform::UZeroCopyDisjointSlots]
+    Source: 'crates/up-core/src/loan/transform.rs', lines 17:0-32:1
+    Visibility: public -/
+structure loan.transform.UZeroCopyDisjointSlots (Self : Type _) where
+  disjoint_slots_mut : Self → lease.RxLease → lease.TxReservation →
+    Result ((core.result.Result ((Slice Std.U8) × (Slice Std.U8) × Bool)
+    status.UStatusCode) × (core.result.Result ((Slice Std.U8) × (Slice
+    Std.U8) × Bool) status.UStatusCode → Self))
+
+/-- [up_core::loan::transform::TransformOutcome]
+    Source: 'crates/up-core/src/loan/transform.rs', lines 38:0-45:1
+    Visibility: public -/
+@[discriminant isize]
+inductive loan.transform.TransformOutcome where
+| Transformed : Std.U32 → loan.transform.TransformOutcome
+| Empty : loan.transform.TransformOutcome
+| WorkLimit : loan.transform.TransformOutcome
+
+/-- [up_core::loan::transform::PollReserveOutcome]
+    Source: 'crates/up-core/src/loan/transform.rs', lines 168:0-172:1 -/
+@[discriminant isize]
+inductive loan.transform.PollReserveOutcome where
+| Ready :
+  lease.RxLease →
+  lease.TxReservation →
+  loan.transform.PollReserveOutcome
+| Empty : loan.transform.PollReserveOutcome
+| WorkLimit : loan.transform.PollReserveOutcome
+
+/-- [up_core::loan::transform::EnvelopedTransform]
+    Source: 'crates/up-core/src/loan/transform.rs', lines 431:0-437:1
+    Visibility: public -/
+structure loan.transform.EnvelopedTransform (V : Type _) (E : Type _) where
+  verifier : Option V
+  envelope : Option E
+  covered_spans : Slice (Std.Usize × Std.Usize)
+  sanitize : Bool
+  last_verified : Option wire.VerifiedSpan
+
+/-- [up_core::loan::writers::EnvelopedWriter]
+    Source: 'crates/up-core/src/loan/writers.rs', lines 161:0-165:1
+    Visibility: public -/
+structure loan.writers.EnvelopedWriter (E : Type _) (W : Type _)
+  (Clause1_Message : Type _) where
+  envelope : E
+  codec : W
+  message : Clause1_Message
+
+/-- [up_core::loan::writers::EnvelopedNativeWriter]
+    Source: 'crates/up-core/src/loan/writers.rs', lines 260:0-264:1
+    Visibility: public -/
+structure loan.writers.EnvelopedNativeWriter (E : Type _) (W : Type _)
+  (Clause1_Native : Type _) where
+  envelope : E
+  codec : W
+  value : Clause1_Native
+
 /-- [up_core::loopback::Slot]
-    Source: 'crates/up-core/src/loopback.rs', lines 71:0-73:1 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 81:0-83:1 -/
 structure loopback.Slot (MTU : Std.Usize) where
   bytes : Array Std.U8 MTU
 
 /-- [up_core::loopback::RouteEntry]
-    Source: 'crates/up-core/src/loopback.rs', lines 114:0-124:1 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 124:0-134:1 -/
 structure loopback.RouteEntry where
   generation : Std.U32
   active : Bool
@@ -944,7 +1221,7 @@ structure loopback.RouteEntry where
   sink : Option uri.UUri
 
 /-- [up_core::loopback::LoopbackSnapshot]
-    Source: 'crates/up-core/src/loopback.rs', lines 166:0-187:1
+    Source: 'crates/up-core/src/loopback.rs', lines 176:0-197:1
     Visibility: public -/
 structure loopback.LoopbackSnapshot where
   slots_total : Std.U16
@@ -959,7 +1236,7 @@ structure loopback.LoopbackSnapshot where
   frames_discarded : Std.U32
 
 /-- [up_core::loopback::Loopback]
-    Source: 'crates/up-core/src/loopback.rs', lines 295:0-312:1
+    Source: 'crates/up-core/src/loopback.rs', lines 312:0-329:1
     Visibility: public -/
 structure loopback.Loopback (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP :
   Std.Usize) (TRACE_CAP : Std.Usize) where
@@ -975,28 +1252,28 @@ structure loopback.Loopback (SLOTS : Std.Usize) (MTU : Std.Usize) (TOKEN_CAP :
   frames_discarded : Std.U32
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#2}]
-    Source: 'crates/up-core/src/loopback.rs', lines 407:41-407:62 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 424:41-424:62 -/
 @[reducible]
 def loopback.Loopback.new.closure_2 (SLOTS : Std.Usize) (MTU : Std.Usize)
   (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) :=
 Unit
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure#1}]
-    Source: 'crates/up-core/src/loopback.rs', lines 404:40-404:84 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 421:40-421:84 -/
 @[reducible]
 def loopback.Loopback.new.closure_1 (SLOTS : Std.Usize) (MTU : Std.Usize)
   (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) :=
 Unit
 
 /-- [up_core::loopback::{up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>}::new::{closure}]
-    Source: 'crates/up-core/src/loopback.rs', lines 403:40-403:62 -/
+    Source: 'crates/up-core/src/loopback.rs', lines 420:40-420:62 -/
 @[reducible]
 def loopback.Loopback.new.closure (SLOTS : Std.Usize) (MTU : Std.Usize)
   (TOKEN_CAP : Std.Usize) (TRACE_CAP : Std.Usize) :=
 Unit
 
 /-- [up_core::transport::RxCopy]
-    Source: 'crates/up-core/src/transport.rs', lines 482:0-493:1
+    Source: 'crates/up-core/src/transport.rs', lines 493:0-504:1
     Visibility: public -/
 @[discriminant isize]
 inductive transport.RxCopy where
@@ -1005,7 +1282,7 @@ inductive transport.RxCopy where
 | WorkLimit : transport.RxCopy
 
 /-- [up_core::transport::HandoffRefused]
-    Source: 'crates/up-core/src/transport.rs', lines 355:0-359:1
+    Source: 'crates/up-core/src/transport.rs', lines 365:0-369:1
     Visibility: public -/
 structure transport.HandoffRefused where
   status : status.UStatusCode
@@ -1013,7 +1290,7 @@ structure transport.HandoffRefused where
   reservation : Option lease.TxReservation
 
 /-- Trait declaration: [up_core::transport::UTransportCore]
-    Source: 'crates/up-core/src/transport.rs', lines 514:0-556:1
+    Source: 'crates/up-core/src/transport.rs', lines 525:0-567:1
     Visibility: public -/
 structure transport.UTransportCore (Self : Type _) (TOKEN_CAP : Std.Usize)
   (TRACE_CAP : Std.Usize) where
@@ -1030,7 +1307,7 @@ structure transport.UTransportCore (Self : Type _) (TOKEN_CAP : Std.Usize)
     (frame.FrameMeta TOKEN_CAP TRACE_CAP) × (Slice Std.U8))
 
 /-- Trait declaration: [up_core::transport::UOwnedTransportCore]
-    Source: 'crates/up-core/src/transport.rs', lines 563:0-623:1
+    Source: 'crates/up-core/src/transport.rs', lines 574:0-634:1
     Visibility: public -/
 structure transport.UOwnedTransportCore (Self : Type _) (TOKEN_CAP : Std.Usize)
   (TRACE_CAP : Std.Usize) where
@@ -1050,8 +1327,153 @@ structure transport.UOwnedTransportCore (Self : Type _) (TOKEN_CAP : Std.Usize)
     ((core.result.Result transport.RxCopy status.UStatusCode) × Self ×
     (frame.FrameMeta TOKEN_CAP TRACE_CAP) × (Slice Std.U8))
 
+/-- [up_core::messaging::SendOpts]
+    Source: 'crates/up-core/src/messaging.rs', lines 52:0-56:1
+    Visibility: public -/
+structure messaging.SendOpts where
+  ttl : Option time.TtlMs
+  priority : Option attributes.kind.UPriority
+  traceparent : Option (Slice Std.U8)
+
+/-- [up_core::messaging::Publisher]
+    Source: 'crates/up-core/src/messaging.rs', lines 94:0-102:1
+    Visibility: public -/
+structure messaging.Publisher where
+  route : frame.RouteHandle
+  topic : attributes.endpoint.TopicAddress
+  sink : Option attributes.endpoint.AuthoritySink
+  encoding : attributes.encoding.EncodingId
+  format : frame.WireFormatId
+  default_ttl : Option time.TtlMs
+  default_priority : attributes.kind.UPriority
+
+/-- [up_core::messaging::Notifier]
+    Source: 'crates/up-core/src/messaging.rs', lines 164:0-172:1
+    Visibility: public -/
+structure messaging.Notifier where
+  route : frame.RouteHandle
+  topic : attributes.endpoint.TopicAddress
+  sink : attributes.endpoint.ReplyAddress
+  encoding : attributes.encoding.EncodingId
+  format : frame.WireFormatId
+  default_ttl : Option time.TtlMs
+  default_priority : attributes.kind.UPriority
+
+/-- [up_core::messaging::Subscriber]
+    Source: 'crates/up-core/src/messaging.rs', lines 218:0-222:1
+    Visibility: public -/
+structure messaging.Subscriber where
+  route : frame.RouteHandle
+  expected_encoding : Option attributes.encoding.EncodingId
+  format : frame.WireFormatId
+
+/-- [up_core::messaging::RpcServer]
+    Source: 'crates/up-core/src/messaging.rs', lines 260:0-267:1
+    Visibility: public -/
+structure messaging.RpcServer where
+  req_route : frame.RouteHandle
+  resp_route : frame.RouteHandle
+  method : attributes.endpoint.MethodAddress
+  caller : attributes.endpoint.ReplyAddress
+  encoding : attributes.encoding.EncodingId
+  format : frame.WireFormatId
+
+/-- [up_core::messaging::RpcClient]
+    Source: 'crates/up-core/src/messaging.rs', lines 313:0-322:1
+    Visibility: public -/
+structure messaging.RpcClient where
+  req_route : frame.RouteHandle
+  resp_route : frame.RouteHandle
+  caller : attributes.endpoint.ReplyAddress
+  method : attributes.endpoint.MethodAddress
+  encoding : attributes.encoding.EncodingId
+  format : frame.WireFormatId
+  default_ttl : time.TtlMs
+  default_priority : attributes.endpoint.RpcPriority
+
+/-- [up_core::uuid::UuidError]
+    Source: 'crates/up-core/src/uuid/mod.rs', lines 75:0-94:1
+    Visibility: public -/
+@[discriminant isize]
+inductive uuid.UuidError where
+| InvalidLength : uuid.UuidError
+| MisplacedHyphen : uuid.UuidError
+| InvalidDigit : uuid.UuidError
+| WrongVersion : uuid.UuidError
+| WrongVariant : uuid.UuidError
+| OutOfRange : uuid.UuidError
+| StaleRevision : uuid.UuidError
+| ClockRollback : uuid.UuidError
+| CounterExhausted : uuid.UuidError
+
+/-- [up_core::messaging::MessagingError]
+    Source: 'crates/up-core/src/messaging.rs', lines 374:0-383:1
+    Visibility: public -/
+@[discriminant isize]
+inductive messaging.MessagingError where
+| Uuid : uuid.UuidError → messaging.MessagingError
+| Header :
+  attributes.validate.UAttributesValidationError →
+  messaging.MessagingError
+| Frame : status.UStatusCode → messaging.MessagingError
+| Transport : loan.PublishFailure → messaging.MessagingError
+
+/-- [up_core::messaging::RxBytesOutcome]
+    Source: 'crates/up-core/src/messaging.rs', lines 425:0-434:1
+    Visibility: public -/
+@[discriminant isize]
+inductive messaging.RxBytesOutcome where
+| Frame : frame.RxHeader → messaging.RxBytesOutcome
+| Empty : messaging.RxBytesOutcome
+| WorkLimit : messaging.RxBytesOutcome
+| Failed : loan.ReceiveFault → messaging.RxBytesOutcome
+
+/-- [up_core::messaging::RpcServeError]
+    Source: 'crates/up-core/src/messaging.rs', lines 439:0-444:1
+    Visibility: public -/
+@[discriminant isize]
+inductive messaging.RpcServeError where
+| Receive : loan.ReceiveFailure → messaging.RpcServeError
+| Send : messaging.MessagingError → messaging.RpcServeError
+
+/-- [up_core::messaging::RxFilter]
+    Source: 'crates/up-core/src/messaging.rs', lines 447:0-451:1 -/
+structure messaging.RxFilter where
+  kind : Option attributes.kind.UMessageType
+  encoding : Option attributes.encoding.EncodingId
+  format : frame.WireFormatId
+
+/-- [up_core::uuid::issuer::UuidV7State]
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 25:0-29:1
+    Visibility: public -/
+structure uuid.issuer.UuidV7State where
+  unix_time_ms : Std.U64
+  sequence : Std.U16
+  random_bits : Std.U64
+
+/-- [up_core::uuid::issuer::UuidIssuer]
+    Source: 'crates/up-core/src/uuid/issuer.rs', lines 171:0-174:1
+    Visibility: public -/
+structure uuid.issuer.UuidIssuer where
+  last_issued : Option uuid.issuer.UuidV7State
+  issued_count : Std.U64
+
+/-- [up_core::messaging::McuEndpoint]
+    Source: 'crates/up-core/src/messaging.rs', lines 607:0-612:1
+    Visibility: public -/
+structure messaging.McuEndpoint (T : Type _) (TOKEN_CAP : Std.Usize) (TRACE_CAP
+  : Std.Usize) where
+  transport : T
+  issuer : uuid.issuer.UuidIssuer
+
+/-- [up_core::time::Entropy62]
+    Source: 'crates/up-core/src/time.rs', lines 929:0-929:26
+    Visibility: public -/
+@[reducible]
+def time.Entropy62 := Std.U64
+
 /-- [up_core::platform::WordWidth]
-    Source: 'crates/up-core/src/platform.rs', lines 20:0-25:1
+    Source: 'crates/up-core/src/platform.rs', lines 27:0-32:1
     Visibility: public -/
 @[discriminant isize]
 inductive platform.WordWidth where
@@ -1059,20 +1481,14 @@ inductive platform.WordWidth where
 | Bits64 : platform.WordWidth
 
 /-- [up_core::platform::TargetProfile]
-    Source: 'crates/up-core/src/platform.rs', lines 123:0-128:1
+    Source: 'crates/up-core/src/platform.rs', lines 130:0-135:1
     Visibility: public -/
 structure platform.TargetProfile where
   width : platform.WordWidth
   endian : platform.Endian
 
-/-- [up_core::platform::PowerOfTwoAlign]
-    Source: 'crates/up-core/src/platform.rs', lines 143:0-143:32
-    Visibility: public -/
-@[reducible]
-def platform.PowerOfTwoAlign := Std.U32
-
 /-- [up_core::platform::NativeAbiDescriptor]
-    Source: 'crates/up-core/src/platform.rs', lines 418:0-435:1
+    Source: 'crates/up-core/src/platform.rs', lines 428:0-445:1
     Visibility: public -/
 structure platform.NativeAbiDescriptor where
   layout_id : Std.U32
@@ -1085,7 +1501,7 @@ structure platform.NativeAbiDescriptor where
   native_abi : Option Std.U64
 
 /-- Trait declaration: [up_core::wire::UpNativeLayout]
-    Source: 'crates/up-core/src/wire.rs', lines 121:0-134:1
+    Source: 'crates/up-core/src/wire.rs', lines 207:0-220:1
     Visibility: public -/
 structure wire.UpNativeLayout (Self : Type _) where
   LAYOUT_ID : Result Std.U32
@@ -1096,7 +1512,7 @@ structure wire.UpNativeLayout (Self : Type _) where
   INITIALIZED : Result Std.Usize
 
 /-- [up_core::platform::CapacityProfile]
-    Source: 'crates/up-core/src/platform.rs', lines 543:0-558:1
+    Source: 'crates/up-core/src/platform.rs', lines 553:0-568:1
     Visibility: public -/
 structure platform.CapacityProfile where
   token : Std.U32
@@ -1108,7 +1524,7 @@ structure platform.CapacityProfile where
   stack_bytes : Std.U32
 
 /-- Trait declaration: [up_core::profiles::HeaderProfile]
-    Source: 'crates/up-core/src/profiles.rs', lines 62:0-116:1
+    Source: 'crates/up-core/src/profiles.rs', lines 73:0-127:1
     Visibility: public -/
 structure profiles.HeaderProfile (Self : Type _) (Self_Attributes : Type _)
   (Self_FrameMeta : Type _) (Self_TokenBuf : Type _) (Self_TraceParent :
@@ -1132,7 +1548,7 @@ structure profiles.HeaderProfile (Self : Type _) (Self_Attributes : Type _)
   clear_frame : Self_FrameMeta → Result Self_FrameMeta
 
 /-- [up_core::status::UStatus]
-    Source: 'crates/up-core/src/status.rs', lines 886:0-890:1
+    Source: 'crates/up-core/src/status.rs', lines 893:0-897:1
     Visibility: public -/
 structure status.UStatus where
   status_code : status.UStatusCode
@@ -1140,36 +1556,30 @@ structure status.UStatus where
   detail_payloads : Slice (Slice Std.U8)
 
 /-- Trait declaration: [up_core::status::DetailEq]
-    Source: 'crates/up-core/src/status.rs', lines 1043:0-1045:1 -/
+    Source: 'crates/up-core/src/status.rs', lines 1050:0-1052:1 -/
 structure status.DetailEq (Self : Type _) where
   detail_pair_eq : Self → Self → Std.Usize → Result Bool
 
 /-- [up_core::time::BootMs]
-    Source: 'crates/up-core/src/time.rs', lines 282:0-282:23
+    Source: 'crates/up-core/src/time.rs', lines 291:0-291:23
     Visibility: public -/
 @[reducible]
 def time.BootMs := Std.U64
 
 /-- [up_core::time::MonoDeadline]
-    Source: 'crates/up-core/src/time.rs', lines 584:0-584:32
+    Source: 'crates/up-core/src/time.rs', lines 593:0-593:32
     Visibility: public -/
 @[reducible]
 def time.MonoDeadline := time.MonoMs
 
 /-- [up_core::time::BootDeadline]
-    Source: 'crates/up-core/src/time.rs', lines 774:0-774:32
+    Source: 'crates/up-core/src/time.rs', lines 783:0-783:32
     Visibility: public -/
 @[reducible]
 def time.BootDeadline := time.BootMs
 
-/-- [up_core::time::Entropy62]
-    Source: 'crates/up-core/src/time.rs', lines 920:0-920:26
-    Visibility: public -/
-@[reducible]
-def time.Entropy62 := Std.U64
-
 /-- [up_core::transport::DeliveryError]
-    Source: 'crates/up-core/src/transport.rs', lines 1135:0-1142:1
+    Source: 'crates/up-core/src/transport.rs', lines 1146:0-1153:1
     Visibility: public -/
 @[discriminant isize]
 inductive transport.DeliveryError where
@@ -1177,8 +1587,15 @@ inductive transport.DeliveryError where
 | Retained : status.UStatusCode → lease.RxLease → transport.DeliveryError
 | Return : transport.ReturnRefused → transport.DeliveryError
 
+/-- Trait declaration: [up_core::transport::ResultCustodyExt]
+    Source: 'crates/up-core/src/transport.rs', lines 1324:0-1333:1
+    Visibility: public -/
+structure transport.ResultCustodyExt (Self : Type _) (Ok : Type _) (Settled :
+  Type _) where
+  abandon_err : Self → Result (core.result.Result Ok Settled)
+
 /-- [up_core::uri::UUriRef]
-    Source: 'crates/up-core/src/uri/mod.rs', lines 143:0-148:1
+    Source: 'crates/up-core/src/uri/mod.rs', lines 160:0-165:1
     Visibility: public -/
 structure uri.UUriRef where
   authority_slice : Slice Std.U8
@@ -1187,41 +1604,11 @@ structure uri.UUriRef where
   resource_field : Std.U16
 
 /-- [up_core::uri::render::UriTextBuf]
-    Source: 'crates/up-core/src/uri/render.rs', lines 22:0-25:1
+    Source: 'crates/up-core/src/uri/render.rs', lines 27:0-30:1
     Visibility: public -/
 structure uri.render.UriTextBuf where
   octets : Array Std.U8 160#usize
   byte_len : Std.U8
-
-/-- [up_core::uuid::issuer::UuidV7State]
-    Source: 'crates/up-core/src/uuid/issuer.rs', lines 25:0-29:1
-    Visibility: public -/
-structure uuid.issuer.UuidV7State where
-  unix_time_ms : Std.U64
-  sequence : Std.U16
-  random_bits : Std.U64
-
-/-- [up_core::uuid::UuidError]
-    Source: 'crates/up-core/src/uuid/mod.rs', lines 67:0-86:1
-    Visibility: public -/
-@[discriminant isize]
-inductive uuid.UuidError where
-| InvalidLength : uuid.UuidError
-| MisplacedHyphen : uuid.UuidError
-| InvalidDigit : uuid.UuidError
-| WrongVersion : uuid.UuidError
-| WrongVariant : uuid.UuidError
-| OutOfRange : uuid.UuidError
-| StaleRevision : uuid.UuidError
-| ClockRollback : uuid.UuidError
-| CounterExhausted : uuid.UuidError
-
-/-- [up_core::uuid::issuer::UuidIssuer]
-    Source: 'crates/up-core/src/uuid/issuer.rs', lines 168:0-171:1
-    Visibility: public -/
-structure uuid.issuer.UuidIssuer where
-  last_issued : Option uuid.issuer.UuidV7State
-  issued_count : Std.U64
 
 /-- [up_core::uuid::safety::SafetySeed74]
     Source: 'crates/up-core/src/uuid/safety.rs', lines 39:0-42:1
@@ -1249,33 +1636,46 @@ structure uuid.safety.SafetyIdIssuer where
   seed_hi : Std.U16
   exhausted : Bool
 
-/-- Trait declaration: [up_core::wire::USerializedWire]
-    Source: 'crates/up-core/src/wire.rs', lines 45:0-67:1
+/-- Trait declaration: [up_core::wire::USerializedWireLen]
+    Source: 'crates/up-core/src/wire.rs', lines 107:0-114:1
     Visibility: public -/
-structure wire.USerializedWire (Self : Type _) (Self_Message : Type _) where
-  wire_format : Self → Result frame.WireFormatId
-  encode : Self → Self_Message → Slice Std.U8 → Result
-    ((core.result.Result Std.Usize status.UStatusCode) × (Slice Std.U8))
-  decode : Self → Slice Std.U8 → Result (core.result.Result Self_Message
-    status.UStatusCode)
-
-/-- Trait declaration: [up_core::wire::USerializedWireInPlace]
-    Source: 'crates/up-core/src/wire.rs', lines 75:0-83:1
-    Visibility: public -/
-structure wire.USerializedWireInPlace (Self : Type _) (Self_Clause0_Message :
+structure wire.USerializedWireLen (Self : Type _) (Self_Clause0_Message :
   Type _) where
-  USerializedWireInst : wire.USerializedWire Self Self_Clause0_Message
-  decode_into : Self → Slice Std.U8 → Self_Clause0_Message → Result
-    ((core.result.Result Unit status.UStatusCode) × Self_Clause0_Message)
+  USerializedWireCoreInst : wire.USerializedWireCore Self Self_Clause0_Message
+  encoded_len : Self → Self_Clause0_Message → Result (core.result.Result
+    Std.Usize status.UStatusCode)
 
-/-- Trait declaration: [up_core::wire::UNativeWire]
-    Source: 'crates/up-core/src/wire.rs', lines 90:0-113:1
+/-- Trait declaration: [up_core::wire::USerializedWireOwned]
+    Source: 'crates/up-core/src/wire.rs', lines 122:0-129:1
     Visibility: public -/
-structure wire.UNativeWire (Self : Type _) (Self_Native : Type _) where
-  layout_id : Self → Result Std.U32
-  inspect : Self → Slice Std.U8 → Result (core.result.Result Self_Native
+structure wire.USerializedWireOwned (Self : Type _) (Self_Clause0_Message :
+  Type _) where
+  USerializedWireCoreInst : wire.USerializedWireCore Self Self_Clause0_Message
+  decode : Self → Slice Std.U8 → Result (core.result.Result
+    Self_Clause0_Message status.UStatusCode)
+
+/-- Trait declaration: [up_core::wire::USerializedWireView]
+    Source: 'crates/up-core/src/wire.rs', lines 136:0-149:1
+    Visibility: public -/
+structure wire.USerializedWireView (Self : Type _) (Self_View : Type _) where
+  wire_format : Self → Result frame.WireFormatId
+  decode_view : Self → Slice Std.U8 → Result (core.result.Result Self_View
     status.UStatusCode)
-  write_into : Self → Self_Native → Slice Std.U8 → Result
-    ((core.result.Result Std.Usize status.UStatusCode) × (Slice Std.U8))
+
+/-- Trait declaration: [up_core::wire::UNativeWireView]
+    Source: 'crates/up-core/src/wire.rs', lines 186:0-199:1
+    Visibility: public -/
+structure wire.UNativeWireView (Self : Type _) (Self_View : Type _) where
+  layout_id : Self → Result Std.U32
+  inspect_view : Self → Slice Std.U8 → Result (core.result.Result Self_View
+    status.UStatusCode)
+
+/-- [up_core::wire::VerifiedView]
+    Source: 'crates/up-core/src/wire.rs', lines 246:0-251:1
+    Visibility: public -/
+@[discriminant isize]
+inductive wire.VerifiedView (T : Type _) where
+| Value : T → wire.VerifiedView T
+| HeaderOnly : status.UStatusCode → wire.VerifiedView T
 
 end UpCoreStatusHex

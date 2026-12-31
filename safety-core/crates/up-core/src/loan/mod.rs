@@ -1,26 +1,55 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Scoped zero-copy loan helpers, checked slot writers, and disjoint gateway transform.
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Transport.Core`
+//! - **Proof bridge:** `UpCoreTransport.Loan` (`publish_with_spec`, `receive_with_spec`,
+//!   `slot_cursor_put_slice_spec`, `slot_cursor_finish_spec`, `transform_with_spec`)
+//! - **Bare-metal ELF probes:** `elf:audit_zero_copy`, `elf:audit_split_tx_rx`,
+//!   `elf:audit_bridge_and_scoped`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, linear move-only
+//!   custody failures, unused tail wiping and fail-closed overclaim erasure.
+//!
 //! All live-custody failure carriers here ([`PublishFailure`], [`ReceiveFailure`],
 //! [`TransformFailure`]) are move-only (`!Copy`, `!Clone`, `!Error`) so callers
 //! must inspect and settle retained slot tokens explicitly.
 
-use crate::diag::{FaultCode, DOMAIN_TRANSPORT};
-use crate::frame::{DrainMark, FrameMeta, FrameMetaRef, RouteHandle, RxRoute, TxRoute};
+mod cursor;
+mod readers;
+mod transform;
+mod writers;
+
+#[cfg(not(charon))]
+mod cold;
+
+pub use cursor::{
+    publish_ref_with, publish_tx_with, receive_rx_with, ReservedSpan, RoutePort, WireWriter,
+    WrittenSpan,
+};
+pub use readers::{
+    EnvelopedInPlaceReader, EnvelopedNativeReader, VerifiedReader, WireInPlaceReader,
+};
+pub use transform::{
+    bridge_with, receive_and_transform_with, EnvelopedTransform, TransformOutcome,
+    UZeroCopyDisjointSlots,
+};
+pub use writers::{EnvelopedNativeWriter, EnvelopedWriter};
+
+use crate::frame::{DrainMark, FrameMeta, FrameMetaRef, RouteHandle};
 use crate::lease::{RxLease, TxReservation};
 use crate::platform::Endian;
-use crate::status::{NonZeroStatusCode, UCode, UStatusCode};
+use crate::status::{UCode, UStatusCode};
 use crate::transport::{
     copy_into, CommitRefused, Exposure, ReturnRefused, RxPoll, SettledCommitError,
-    UZeroCopyRefSubmit, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx,
+    UZeroCopyTransportCore,
 };
 
 /// Largest payload length expressible as a `u32` byte count (`2^32 - 1`).
-const MAX_LOAN_LEN: usize = 4_294_967_295;
+pub(super) const MAX_LOAN_LEN: usize = 4_294_967_295;
 
 /// Normalize a raw [`UCode::Ok`] (`0`) refusal status to [`UCode::Internal`],
 /// preserving every nonzero signed status code verbatim.
-const fn refusal_status(code: UStatusCode) -> UStatusCode {
+pub(crate) const fn refusal_status(code: UStatusCode) -> UStatusCode {
     if code.is_ok() {
         UStatusCode::from_code(UCode::Internal)
     } else {
@@ -51,6 +80,37 @@ pub(crate) fn zero_tail(slot: &mut [u8], start: usize) {
 }
 
 /// Encode a present payload into a reserved zero-copy slot without owning the reservation.
+///
+/// Scoped `&mut`-borrowing writers such as [`EnvelopedWriter`] and
+/// [`EnvelopedNativeWriter`] do not implement `LoanWriter`; call their inherent
+/// `.publish_on(...)`, `.publish_ref_on(...)`, or `.publish_tx_on(...)` methods
+/// directly instead:
+///
+/// ```compile_fail,E0277
+/// use up_core::frame::TransportOrigin;
+/// use up_core::loan::{publish_with, EnvelopedWriter};
+/// use up_core::profiles::{CompactBus, CompactFrame};
+/// use up_core::wire::{NoEnvelope, USerializedWireCore};
+/// use up_core::{RouteHandle, UStatusCode, WireFormatId};
+///
+/// struct DummyCodec;
+/// impl USerializedWireCore for DummyCodec {
+///     type Message = u8;
+///     fn wire_format(&self) -> WireFormatId { WireFormatId(1) }
+///     fn encode(&self, _: &u8, _: &mut [u8]) -> Result<usize, UStatusCode> { Ok(0) }
+///     fn decode_into(&self, _: &[u8], _: &mut u8) -> Result<(), UStatusCode> { Ok(()) }
+/// }
+///
+/// fn misuse(bus: &mut CompactBus<2, 32>, route: RouteHandle, meta: &CompactFrame) {
+///     let mut env = NoEnvelope;
+///     let mut writer = EnvelopedWriter::new(&mut env, &DummyCodec, &1u8);
+///     let _ = publish_with(bus, route, meta, &mut writer);
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not implement `LoanWriter`",
+    note = "scoped `&mut`-borrowing writers such as `EnvelopedWriter` and `EnvelopedNativeWriter` expose inherent `.publish_on(...)`, `.publish_ref_on(...)`, and `.publish_tx_on(...)` methods instead of implementing `LoanWriter`"
+)]
 pub trait LoanWriter {
     /// Write into `slot` and return the initialized prefix length in bytes
     /// (including `0` for a present empty payload).
@@ -87,8 +147,8 @@ impl LoanWriter for SliceWriter<'_> {
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
 pub struct SlotCursor {
-    written: usize,
-    overrun: bool,
+    pub(super) written: usize,
+    pub(super) overrun: bool,
 }
 
 impl SlotCursor {
@@ -277,38 +337,6 @@ impl WriteFault {
             WriteFault::Overclaim { .. } => UStatusCode::from_code(UCode::OutOfRange),
         }
     }
-
-    /// Canonical non-success status code for this fault (alias of [`Self::status`]).
-    pub const fn to_status_code(self) -> UStatusCode {
-        self.status()
-    }
-
-    /// The open non-success status corresponding to this write fault.
-    pub const fn nonzero_status(self) -> NonZeroStatusCode {
-        NonZeroStatusCode::from_status_or_internal(self.status())
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_TRANSPORT`] (`detail 0x11..=0x13`).
-    pub const fn fault_code(self) -> FaultCode {
-        let detail = match self {
-            WriteFault::Slot(_) => 0x11,
-            WriteFault::Writer(_) => 0x12,
-            WriteFault::Overclaim { .. } => 0x13,
-        };
-        FaultCode::for_domain_nonzero(DOMAIN_TRANSPORT, detail, self.nonzero_status())
-    }
-}
-
-impl From<WriteFault> for NonZeroStatusCode {
-    fn from(fault: WriteFault) -> Self {
-        fault.nonzero_status()
-    }
-}
-
-impl From<WriteFault> for UStatusCode {
-    fn from(fault: WriteFault) -> Self {
-        fault.to_status_code()
-    }
 }
 
 /// Live-custody failure of [`publish_with`].
@@ -412,7 +440,7 @@ impl PublishFailure {
 
 /// Write a present payload through `writer` inside `slot`, wiping unused tails
 /// on short writes and wiping the entire offer on error or overclaim.
-fn write_into_slot<W: LoanWriter>(
+pub(super) fn write_into_slot<W: LoanWriter>(
     writer: &mut W,
     slot: &mut [u8],
     capacity: u32,
@@ -420,70 +448,8 @@ fn write_into_slot<W: LoanWriter>(
     if slot.len() != capacity as usize {
         return Err(WriteFault::Slot(UStatusCode::from_code(UCode::Internal)));
     }
-    match writer.write(slot) {
-        Ok(written) => {
-            if written <= capacity {
-                zero_tail(slot, written as usize);
-                Ok(written)
-            } else {
-                wipe_slice(slot);
-                Err(WriteFault::Overclaim {
-                    claimed: written,
-                    capacity,
-                })
-            }
-        }
-        Err(refusal) => {
-            wipe_slice(slot);
-            Err(WriteFault::Writer(
-                CommitRefused::not_exposed(refusal).status(),
-            ))
-        }
-    }
-}
-
-/// Run `writer` (when `payload_len` is `Some`) on an already-reserved slot and settle once.
-fn finish_publish<P, W, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
-    port: &mut P,
-    tx: TxReservation,
-    payload_len: Option<u32>,
-    writer: &mut W,
-) -> Result<(), PublishFailure>
-where
-    P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>,
-    W: LoanWriter,
-{
-    let capacity = match payload_len {
-        None => {
-            return match port.commit_loan(tx, None) {
-                Ok(()) => Ok(()),
-                Err(debt) => Err(PublishFailure::Commit(debt)),
-            };
-        }
-        Some(len) => len,
-    };
-    let outcome = match port.slot_mut(&tx) {
-        Ok(slot) => write_into_slot(writer, slot, capacity),
-        Err(refusal) => Err(WriteFault::Slot(
-            CommitRefused::not_exposed(refusal).status(),
-        )),
-    };
-    match outcome {
-        Ok(written) => match port.commit_loan(tx, Some(written)) {
-            Ok(()) => Ok(()),
-            Err(debt) => Err(PublishFailure::Commit(debt)),
-        },
-        Err(fault) => match port.abort_loan(tx) {
-            Ok(()) => Err(PublishFailure::Write {
-                fault,
-                abort_refused: None,
-            }),
-            Err(debt) => Err(PublishFailure::Write {
-                fault,
-                abort_refused: Some(debt),
-            }),
-        },
-    }
+    let result = writer.write(slot);
+    cursor::settle_slot_write(slot, capacity, result)
 }
 
 /// Reserve a slot, run `writer` for present payloads, and settle once.
@@ -516,178 +482,7 @@ where
             ))
         }
     };
-    finish_publish(port, tx, metadata.payload_len(), writer)
-}
-
-/// Reserve a slot from capacity-erased [`FrameMetaRef`], run `writer` for present
-/// payloads, and settle once without allocating an owned [`FrameMeta`] on the caller's stack.
-///
-/// # Errors
-///
-/// [`PublishFailure`] preserving reserve, write/abort, or commit custody.
-#[must_use = "handle publication failure and recover any retained reservation"]
-pub fn publish_ref_with<P, W, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
-    port: &mut P,
-    route: RouteHandle,
-    metadata: &FrameMetaRef<'_>,
-    writer: &mut W,
-) -> Result<(), PublishFailure>
-where
-    P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> + UZeroCopyRefSubmit,
-    W: LoanWriter,
-{
-    let tx = match port.reserve_loan_ref(route, metadata) {
-        Ok(tx) => tx,
-        Err(refusal) => {
-            return Err(PublishFailure::Reserve(
-                CommitRefused::not_exposed(refusal).status(),
-            ))
-        }
-    };
-    finish_publish(port, tx, metadata.payload_len(), writer)
-}
-
-/// Run `writer` (when `payload_len` is `Some`) on an already-reserved split TX slot and settle once.
-fn finish_tx_publish<P: UZeroCopyTx, W: LoanWriter>(
-    port: &mut P,
-    tx: TxReservation,
-    payload_len: Option<u32>,
-    writer: &mut W,
-) -> Result<(), PublishFailure> {
-    let capacity = match payload_len {
-        None => {
-            return match port.commit_tx(tx, None) {
-                Ok(()) => Ok(()),
-                Err(debt) => Err(PublishFailure::Commit(debt)),
-            };
-        }
-        Some(len) => len,
-    };
-    let outcome = match port.tx_slot_mut(&tx) {
-        Ok(slot) => write_into_slot(writer, slot, capacity),
-        Err(refusal) => Err(WriteFault::Slot(
-            CommitRefused::not_exposed(refusal).status(),
-        )),
-    };
-    match outcome {
-        Ok(written) => match port.commit_tx(tx, Some(written)) {
-            Ok(()) => Ok(()),
-            Err(debt) => Err(PublishFailure::Commit(debt)),
-        },
-        Err(fault) => match port.abort_tx(tx) {
-            Ok(()) => Err(PublishFailure::Write {
-                fault,
-                abort_refused: None,
-            }),
-            Err(debt) => Err(PublishFailure::Write {
-                fault,
-                abort_refused: Some(debt),
-            }),
-        },
-    }
-}
-
-/// Reserve a slot on a split [`UZeroCopyTx`] handle using a directional [`TxRoute`]
-/// and capacity-erased [`FrameMetaRef`], run `writer` for present payloads, and settle once.
-///
-/// # Errors
-///
-/// [`PublishFailure`] preserving reserve, write/abort, or commit custody.
-#[must_use = "handle publication failure and recover any retained reservation"]
-pub fn publish_tx_with<P: UZeroCopyTx, W: LoanWriter>(
-    port: &mut P,
-    route: TxRoute,
-    metadata: &FrameMetaRef<'_>,
-    writer: &mut W,
-) -> Result<(), PublishFailure> {
-    let tx = match port.reserve_tx_ref(route, metadata) {
-        Ok(tx) => tx,
-        Err(refusal) => {
-            return Err(PublishFailure::Reserve(
-                CommitRefused::not_exposed(refusal).status(),
-            ))
-        }
-    };
-    finish_tx_publish(port, tx, metadata.payload_len(), writer)
-}
-
-/// Borrowed handle pairing a zero-copy transport port with one prepared
-/// [`RouteHandle`], eliminating repeated `(port, route)` arguments.
-#[must_use]
-#[cfg_attr(not(charon), derive(Debug))]
-pub struct RoutePort<'p, P, const TOKEN_CAP: usize, const TRACE_CAP: usize> {
-    port: &'p mut P,
-    route: RouteHandle,
-}
-
-impl<'p, P, const TOKEN_CAP: usize, const TRACE_CAP: usize> RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>
-where
-    P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>,
-{
-    /// Bind `port` to a prepared `route`.
-    pub fn new(port: &'p mut P, route: RouteHandle) -> Self {
-        Self { port, route }
-    }
-
-    /// The bound prepared route handle.
-    #[must_use = "the bound route handle"]
-    pub const fn route(&self) -> RouteHandle {
-        self.route
-    }
-
-    /// Current drain mark on the underlying zero-copy transport.
-    #[must_use = "pass the mark to receive_with"]
-    pub fn drain_mark(&self) -> DrainMark {
-        self.port.loan_drain_mark()
-    }
-
-    /// Scoped zero-copy publish using owned [`FrameMeta`].
-    ///
-    /// # Errors
-    ///
-    /// As [`publish_with`].
-    #[must_use = "handle publication failure and recover any retained reservation"]
-    pub fn publish_with<W: LoanWriter>(
-        &mut self,
-        metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
-        writer: &mut W,
-    ) -> Result<(), PublishFailure> {
-        publish_with(self.port, self.route, metadata, writer)
-    }
-
-    /// Scoped zero-copy receive and automatic return on the bound route.
-    ///
-    /// # Errors
-    ///
-    /// As [`receive_with`].
-    #[must_use = "handle return refusal before handling the receive outcome"]
-    pub fn receive_with<Rd: LoanReader>(
-        &mut self,
-        mark: DrainMark,
-        reader: &mut Rd,
-    ) -> Result<ReceiveOutcome, ReceiveFailure> {
-        receive_with(self.port, self.route, mark, reader)
-    }
-}
-
-impl<'p, P, const TOKEN_CAP: usize, const TRACE_CAP: usize> RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>
-where
-    P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> + UZeroCopyRefSubmit,
-{
-    /// Scoped zero-copy publish using borrowed [`FrameMetaRef`] without a
-    /// caller-side owned [`FrameMeta`] temporary.
-    ///
-    /// # Errors
-    ///
-    /// As [`publish_ref_with`].
-    #[must_use = "handle publication failure and recover any retained reservation"]
-    pub fn publish_ref_with<W: LoanWriter>(
-        &mut self,
-        metadata: &FrameMetaRef<'_>,
-        writer: &mut W,
-    ) -> Result<(), PublishFailure> {
-        publish_ref_with(self.port, self.route, metadata, writer)
-    }
+    cursor::finish_publish(port, tx, metadata.payload_len(), writer)
 }
 
 /// Inspect a borrowed received frame without owning the [`RxLease`].
@@ -695,6 +490,37 @@ where
 /// Carries zero const-generic capacity parameters: the same reader implementation
 /// works across `Compact`, `Traced`, `Narrow`, `Ecu`, `Standard`, and `LargeToken`
 /// transports.
+///
+/// Scoped `&mut`-borrowing readers such as [`WireInPlaceReader`],
+/// [`VerifiedReader`], [`EnvelopedNativeReader`], and [`EnvelopedInPlaceReader`]
+/// expose inherent `.receive_on(...)` and `.receive_rx_on(...)` methods instead
+/// of implementing `LoanReader`:
+///
+/// ```compile_fail,E0277
+/// use up_core::frame::DrainMark;
+/// use up_core::loan::{receive_with, LoanReader, VerifiedReader};
+/// use up_core::profiles::CompactBus;
+/// use up_core::wire::NoEnvelope;
+/// use up_core::{FrameMetaRef, RouteHandle, UStatusCode};
+///
+/// struct Noop;
+/// impl LoanReader for Noop {
+///     fn read(&mut self, _: &FrameMetaRef<'_>, _: Option<&[u8]>) -> Result<(), UStatusCode> {
+///         Ok(())
+///     }
+/// }
+///
+/// fn misuse(bus: &mut CompactBus<2, 32>, route: RouteHandle, mark: DrainMark) {
+///     let mut verifier = NoEnvelope;
+///     let mut inner = Noop;
+///     let mut reader = VerifiedReader::new(&mut verifier, &mut inner);
+///     let _ = receive_with(bus, route, mark, &mut reader);
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not implement `LoanReader`",
+    note = "scoped `&mut`-borrowing readers such as `WireInPlaceReader`, `VerifiedReader`, `EnvelopedNativeReader`, and `EnvelopedInPlaceReader` expose inherent `.receive_on(...)` and `.receive_rx_on(...)` methods instead of implementing `LoanReader`"
+)]
 pub trait LoanReader {
     /// Observe the capacity-erased frame metadata (`8` B reference) and optional
     /// payload bytes (`None` absent, `Some(&[])` present empty).
@@ -734,38 +560,6 @@ impl ReceiveFault {
             }
         }
     }
-
-    /// Canonical non-success status code for this fault (alias of [`Self::status`]).
-    pub const fn to_status_code(self) -> UStatusCode {
-        self.status()
-    }
-
-    /// The open non-success status corresponding to this receive fault.
-    pub const fn nonzero_status(self) -> NonZeroStatusCode {
-        NonZeroStatusCode::from_status_or_internal(self.status())
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_TRANSPORT`] (`detail 0x21..=0x23`).
-    pub const fn fault_code(self) -> FaultCode {
-        let detail = match self {
-            ReceiveFault::Poll(_) => 0x21,
-            ReceiveFault::Access(_) => 0x22,
-            ReceiveFault::Reader(_) => 0x23,
-        };
-        FaultCode::for_domain_nonzero(DOMAIN_TRANSPORT, detail, self.nonzero_status())
-    }
-}
-
-impl From<ReceiveFault> for NonZeroStatusCode {
-    fn from(fault: ReceiveFault) -> Self {
-        fault.nonzero_status()
-    }
-}
-
-impl From<ReceiveFault> for UStatusCode {
-    fn from(fault: ReceiveFault) -> Self {
-        fault.to_status_code()
-    }
 }
 
 /// Outcome of [`receive_with`] when no unreturned lease custody remains.
@@ -803,11 +597,19 @@ pub enum AcquiredOutcome {
 #[must_use = "handle return refusal and recover any retained lease"]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct ReceiveFailure {
-    outcome: AcquiredOutcome,
-    return_refused: ReturnRefused,
+    pub(super) outcome: AcquiredOutcome,
+    pub(super) return_refused: ReturnRefused,
 }
 
 impl ReceiveFailure {
+    /// Construct a receive failure preserving both observation outcome and return refusal.
+    pub(crate) const fn new(outcome: AcquiredOutcome, return_refused: ReturnRefused) -> Self {
+        Self {
+            outcome,
+            return_refused,
+        }
+    }
+
     /// What happened before `return_loan` was refused.
     pub const fn outcome(&self) -> AcquiredOutcome {
         self.outcome
@@ -884,33 +686,6 @@ where
     }
 }
 
-#[inline(never)]
-fn inspect_loan_ref<R: LoanReader>(
-    reader: &mut R,
-    metadata: &Result<FrameMetaRef<'_>, UStatusCode>,
-    payload: Result<Option<&[u8]>, UStatusCode>,
-) -> AcquiredOutcome {
-    let header = match metadata {
-        Ok(header) => header,
-        Err(refusal) => {
-            return AcquiredOutcome::AccessFailed(CommitRefused::not_exposed(*refusal).status())
-        }
-    };
-    let bytes = match payload {
-        Ok(bytes) => bytes,
-        Err(refusal) => {
-            return AcquiredOutcome::AccessFailed(CommitRefused::not_exposed(refusal).status())
-        }
-    };
-    if !header.describes(bytes) {
-        return AcquiredOutcome::AccessFailed(UStatusCode::from_code(UCode::Internal));
-    }
-    match reader.read(header, bytes) {
-        Ok(()) => AcquiredOutcome::Frame,
-        Err(refusal) => AcquiredOutcome::ReaderFailed(CommitRefused::not_exposed(refusal).status()),
-    }
-}
-
 /// Poll once, observe any acquired frame at most once, and attempt `return_loan`
 /// once on the same lease.
 ///
@@ -941,64 +716,7 @@ where
         }
     };
     let outcome = inspect_loan(reader, port.lease_meta(&rx), port.view(&rx));
-    match port.return_loan(rx) {
-        Ok(()) => match outcome {
-            AcquiredOutcome::Frame => Ok(ReceiveOutcome::Frame),
-            AcquiredOutcome::AccessFailed(code) => {
-                Ok(ReceiveOutcome::Failed(ReceiveFault::Access(code)))
-            }
-            AcquiredOutcome::ReaderFailed(code) => {
-                Ok(ReceiveOutcome::Failed(ReceiveFault::Reader(code)))
-            }
-        },
-        Err(return_refused) => Err(ReceiveFailure {
-            outcome,
-            return_refused,
-        }),
-    }
-}
-
-/// Poll once on a split [`UZeroCopyRx`] handle using a directional [`RxRoute`],
-/// observe any acquired frame via a capacity-erased [`LoanReader`], and attempt
-/// `return_rx` once on the same lease.
-///
-/// # Errors
-///
-/// [`ReceiveFailure`] when `return_rx` is refused on an acquired lease.
-#[must_use = "handle return refusal before handling the receive outcome"]
-pub fn receive_rx_with<P: UZeroCopyRx, R: LoanReader>(
-    port: &mut P,
-    route: RxRoute,
-    mark: DrainMark,
-    reader: &mut R,
-) -> Result<ReceiveOutcome, ReceiveFailure> {
-    let rx = match port.try_receive_rx(route, mark) {
-        Ok(RxPoll::Frame(rx)) => rx,
-        Ok(RxPoll::Empty) => return Ok(ReceiveOutcome::Empty),
-        Ok(RxPoll::WorkLimit) => return Ok(ReceiveOutcome::WorkLimit),
-        Err(refusal) => {
-            return Ok(ReceiveOutcome::Failed(ReceiveFault::Poll(
-                CommitRefused::not_exposed(refusal).status(),
-            )))
-        }
-    };
-    let metadata = port.rx_meta_ref(&rx);
-    let outcome = inspect_loan_ref(reader, &metadata, port.rx_view(&rx));
-    match port.return_rx(rx) {
-        Ok(()) => match outcome {
-            AcquiredOutcome::Frame => Ok(ReceiveOutcome::Frame),
-            AcquiredOutcome::AccessFailed(code) => {
-                Ok(ReceiveOutcome::Failed(ReceiveFault::Access(code)))
-            }
-            AcquiredOutcome::ReaderFailed(code) => {
-                Ok(ReceiveOutcome::Failed(ReceiveFault::Reader(code)))
-            }
-        },
-        Err(return_refused) => Err(ReceiveFailure {
-            outcome,
-            return_refused,
-        }),
-    }
+    cursor::finish_return_outcome(port.return_loan(rx), outcome)
 }
 
 /// Transform a loaned RX frame directly into a reserved TX slot without
@@ -1006,6 +724,27 @@ pub fn receive_rx_with<P: UZeroCopyRx, R: LoanReader>(
 ///
 /// Carries zero const-generic capacity parameters: the same transform works
 /// across all capacity profiles.
+///
+/// Scoped `&mut`-borrowing transforms such as [`EnvelopedTransform`] expose
+/// inherent `.transform_on(...)`, `.receive_and_transform_on(...)`, and
+/// `.bridge_on(...)` methods instead of implementing `LoanTransform`:
+///
+/// ```compile_fail,E0277
+/// use up_core::lease::{RxLease, TxReservation};
+/// use up_core::loan::{transform_with, EnvelopedTransform};
+/// use up_core::profiles::CompactBus;
+/// use up_core::wire::NoEnvelope;
+///
+/// fn misuse(bus: &mut CompactBus<2, 32>, rx: RxLease, tx: TxReservation) {
+///     let mut verifier = NoEnvelope;
+///     let mut transform = EnvelopedTransform::strip(&mut verifier);
+///     let _ = transform_with(bus, rx, tx, true, &mut transform);
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not implement `LoanTransform`",
+    note = "scoped `&mut`-borrowing transforms such as `EnvelopedTransform` expose inherent `.transform_on(...)`, `.receive_and_transform_on(...)`, and `.bridge_on(...)` methods instead of implementing `LoanTransform`"
+)]
 pub trait LoanTransform {
     /// Read capacity-erased `rx_meta` (`8` B reference) and `input`, write into
     /// `output`, and return the written byte count (`<= output.len()`).
@@ -1049,9 +788,9 @@ pub trait UZeroCopyTransformCore<const TOKEN_CAP: usize, const TRACE_CAP: usize>
 #[must_use = "handle transform failure and recover any retained tokens"]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct TransformFailure {
-    cause: Option<UStatusCode>,
-    tx_refused: Option<CommitRefused>,
-    rx_refused: Option<ReturnRefused>,
+    pub(super) cause: Option<UStatusCode>,
+    pub(super) tx_refused: Option<CommitRefused>,
+    pub(super) rx_refused: Option<ReturnRefused>,
 }
 
 impl TransformFailure {
@@ -1171,152 +910,5 @@ where
     X: LoanTransform,
 {
     let answer = port.transform_into(&rx, &tx, op);
-    let (cause, written, tx_refused) = match answer {
-        Ok(len) => {
-            let commit_len = if tx_has_payload { Some(len) } else { None };
-            let tx_err = match port.commit_loan(tx, commit_len) {
-                Ok(()) => None,
-                Err(debt) => Some(debt),
-            };
-            (None, len, tx_err)
-        }
-        Err(refusal) => {
-            let normalized = CommitRefused::not_exposed(refusal).status();
-            let tx_err = match port.abort_loan(tx) {
-                Ok(()) => None,
-                Err(debt) => Some(debt),
-            };
-            (Some(normalized), 0, tx_err)
-        }
-    };
-    let rx_refused = match port.return_loan(rx) {
-        Ok(()) => None,
-        Err(debt) => Some(debt),
-    };
-    if cause.is_none() && tx_refused.is_none() && rx_refused.is_none() {
-        Ok(written)
-    } else {
-        Err(TransformFailure {
-            cause,
-            tx_refused,
-            rx_refused,
-        })
-    }
-}
-
-/// Formatting, default, and error traits for scoped loan types.
-/// Non-custodial faults (`WriteFault`, `ReceiveFault`) implement `core::error::Error`.
-/// Live custody carriers (`PublishFailure`, `ReceiveFailure`, `TransformFailure`)
-/// intentionally do NOT implement `core::error::Error`.
-#[cfg(not(charon))]
-mod cold {
-    use super::{
-        refusal_status, AcquiredOutcome, PublishFailure, ReceiveFailure, ReceiveFault,
-        ReceiveOutcome, SlotCursor, TransformFailure, WriteFault,
-    };
-    use core::fmt;
-
-    impl Default for SlotCursor {
-        #[inline]
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl fmt::Display for WriteFault {
-        #[inline]
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
-                Self::Slot(code) => write!(f, "slot access failed: {}", refusal_status(*code)),
-                Self::Writer(code) => write!(f, "writer failed: {}", refusal_status(*code)),
-                Self::Overclaim { .. } => f.write_str("writer claimed more bytes than reserved"),
-            }
-        }
-    }
-
-    impl core::error::Error for WriteFault {}
-
-    impl fmt::Display for PublishFailure {
-        #[inline]
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
-                Self::Reserve(code) => write!(f, "reserve failed: {}", refusal_status(*code)),
-                Self::Write {
-                    fault,
-                    abort_refused: None,
-                } => write!(f, "write aborted: {fault}"),
-                Self::Write {
-                    fault,
-                    abort_refused: Some(debt),
-                } => write!(f, "write failed ({fault}) and abort refused: {debt}"),
-                Self::Commit(debt) => write!(f, "{debt}"),
-            }
-        }
-    }
-
-    impl fmt::Display for ReceiveFault {
-        #[inline]
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
-                Self::Poll(code) => write!(f, "poll failed: {}", refusal_status(*code)),
-                Self::Access(code) => write!(f, "loan access failed: {}", refusal_status(*code)),
-                Self::Reader(code) => write!(f, "reader failed: {}", refusal_status(*code)),
-            }
-        }
-    }
-
-    impl core::error::Error for ReceiveFault {}
-
-    impl fmt::Display for ReceiveOutcome {
-        #[inline]
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
-                Self::Frame => f.write_str("frame read and returned"),
-                Self::Empty => f.write_str("queue empty"),
-                Self::WorkLimit => f.write_str("work limit reached"),
-                Self::Failed(fault) => write!(f, "{fault}"),
-            }
-        }
-    }
-
-    impl fmt::Display for AcquiredOutcome {
-        #[inline]
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
-                Self::Frame => f.write_str("frame observed"),
-                Self::AccessFailed(code) => {
-                    write!(f, "loan access failed: {}", refusal_status(*code))
-                }
-                Self::ReaderFailed(code) => write!(f, "reader failed: {}", refusal_status(*code)),
-            }
-        }
-    }
-
-    impl fmt::Display for ReceiveFailure {
-        #[inline]
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(
-                f,
-                "return refused ({}) after {}",
-                self.return_refused, self.outcome
-            )
-        }
-    }
-
-    impl fmt::Display for TransformFailure {
-        #[inline]
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("transform failed")?;
-            if let Some(code) = self.cause {
-                write!(f, " (cause: {})", refusal_status(code))?;
-            }
-            if let Some(debt) = &self.tx_refused {
-                write!(f, " (tx: {debt})")?;
-            }
-            if let Some(debt) = &self.rx_refused {
-                write!(f, " (rx: {debt})")?;
-            }
-            Ok(())
-        }
-    }
+    transform::settle_transform_loans(port, rx, tx, tx_has_payload, answer)
 }

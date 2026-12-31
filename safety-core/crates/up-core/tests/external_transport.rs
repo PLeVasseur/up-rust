@@ -8,55 +8,36 @@
 // A test transport: an overflow should stop the test.
 #![allow(clippy::arithmetic_side_effects)]
 
+mod common;
+
+use common::{
+    addressed_frame as addressed, bidi_setup as both_ways, checked_error, ok, pre_fill,
+    pub_frame as frame, refused, topic, CompactWire, Outcome,
+};
 use core::error::Error;
 use std::collections::VecDeque;
+use up_core::frame::{AdmissionPath, DrainMark, PayloadSizing, TransportOrigin};
+use up_core::lease::{RxLease, TxReservation};
+use up_core::loopback::Loopback;
+use up_core::transport::{
+    deliver_copy, publish_copy, write_at, CommitRefused, Exposure, ReturnRefused, RxCopy, RxPoll,
+    ServiceReport,
+};
+use up_core::wire::{
+    encode_checked, write_checked, UNativeWire, USerializedWireCore, USerializedWireOwned,
+};
 use up_core::{
-    deliver_copy, encode_checked, publish_copy, write_at, write_checked, AdmissionPath,
-    CommitRefused, DrainMark, EncodingId, Exposure, FrameMeta, Loopback, PayloadSizing,
-    RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, ServiceReport, TopicAddress,
-    TransportOrigin, TxReservation, UAttributes, UAttributesRef, UCode, UMessageType, UNativeWire,
-    USerializedWire, UStatusCode, UUri, UZeroCopyTransportCore, WireFormatId, UUID,
+    FrameMeta, RouteDirection, RouteHandle, RouteSetup, UAttributes, UCode, UStatusCode, UUri,
+    UZeroCopyTransportCore, WireFormatId, UUID,
 };
 
-type Outcome = Result<(), Box<dyn Error>>;
 type Header = UAttributes<TOKEN, 128>;
 type Frame = FrameMeta<TOKEN, 128>;
+type Compact = CompactWire<TOKEN, 128>;
 
 const TOKEN: usize = 16;
 const SLOT_LEN: usize = 256;
 const SLOTS: usize = 3;
-
-fn ok<T, E: core::fmt::Display>(result: Result<T, E>) -> Result<T, Box<dyn Error>> {
-    result.map_err(|error| error.to_string().into())
-}
-
-// A zero status here would be a bug in the test transport itself.
-#[expect(
-    clippy::expect_used,
-    reason = "assert the test transport's own invariant"
-)]
-fn checked_error(status: UStatusCode, exposure: Exposure) -> CommitRefused {
-    CommitRefused::new(status, exposure).expect("test transport refused with OK")
-}
-
-fn pre_fill(status: UStatusCode) -> CommitRefused {
-    checked_error(status, Exposure::NotExposed)
-}
-
-fn refused<T>(code: UCode) -> Result<T, UStatusCode> {
-    Err(code.into())
-}
-
-// --- A metadata codec of this crate's own ----------------------------------
-
-/// Kind, identifier, encoding, then a length-prefixed source and an optional sink URI.
-/// `mask` stands for a format difference: two codecs share no bytes, and
-/// nothing may look at the format number to tell them apart.
-#[derive(Clone, Copy)]
-struct Compact {
-    format: WireFormatId,
-    mask: u8,
-}
 
 const PLAIN: Compact = Compact {
     format: WireFormatId(0x7001),
@@ -66,82 +47,6 @@ const MASKED: Compact = Compact {
     format: WireFormatId(3),
     mask: 0x5A,
 };
-
-impl USerializedWire for Compact {
-    type Message = Header;
-
-    fn wire_format(&self) -> WireFormatId {
-        self.format
-    }
-
-    fn encode(&self, header: &Header, out: &mut [u8]) -> Result<usize, UStatusCode> {
-        let view = header.as_attributes_ref();
-        let supported = UAttributesRef {
-            kind: Some(UMessageType::Publish),
-            id: view.id,
-            source: view.source,
-            sink: view.sink,
-            encoding: view.encoding,
-            ..UAttributesRef::empty()
-        };
-        if view != supported || view.id.is_none() {
-            return refused(UCode::InvalidArgument);
-        }
-        let mut bytes = Vec::new();
-        bytes.push(u8::try_from(header.kind().map_or(0, UMessageType::to_i32)).unwrap_or(0));
-        bytes.extend(header.id().map_or([0; 16], |id| id.to_be_bytes()));
-        let encoding = header.encoding().map_or(0, |id| u32::from(id.0) + 1);
-        bytes.extend(encoding.to_be_bytes());
-        let source = header.source().ok_or(UCode::InvalidArgument)?.to_string();
-        bytes.push(u8::try_from(source.len()).map_err(|_| UCode::OutOfRange)?);
-        bytes.extend(source.as_bytes());
-        if let Some(sink) = header.sink() {
-            bytes.extend(sink.to_string().as_bytes());
-        }
-        // The last check comes before the first write.
-        let room = out.get_mut(..bytes.len()).ok_or(UCode::ResourceExhausted)?;
-        for (to, from) in room.iter_mut().zip(&bytes) {
-            *to = from ^ self.mask;
-        }
-        Ok(bytes.len())
-    }
-
-    fn decode(&self, input: &[u8]) -> Result<Header, UStatusCode> {
-        let bytes: Vec<u8> = input.iter().map(|byte| byte ^ self.mask).collect();
-        let bad = UStatusCode::from(UCode::InvalidArgument);
-        let kind = i32::from(*bytes.first().ok_or(bad)?);
-        let id: [u8; 16] = bytes
-            .get(1..17)
-            .and_then(|b| b.try_into().ok())
-            .ok_or(bad)?;
-        let encoding: [u8; 4] = bytes
-            .get(17..21)
-            .and_then(|b| b.try_into().ok())
-            .ok_or(bad)?;
-        let source_len = usize::from(*bytes.get(21).ok_or(bad)?);
-        let (source, tail) = bytes
-            .get(22..)
-            .and_then(|b| b.split_at_checked(source_len))
-            .ok_or(bad)?;
-        let source = UUri::parse(source).map_err(|_| bad)?;
-        let sink = match tail {
-            [] => None,
-            bytes => Some(UUri::parse(bytes).map_err(|_| bad)?),
-        };
-        let header = UAttributesRef {
-            kind: UMessageType::from_i32(kind).map_err(|_| bad)?,
-            id: Some(UUID::from_be_bytes(id)),
-            source: Some(&source),
-            sink: sink.as_ref(),
-            encoding: match u32::from_be_bytes(encoding).checked_sub(1) {
-                Some(number) => Some(EncodingId::from_u32(number).map_err(|_| bad)?),
-                None => None,
-            },
-            ..UAttributesRef::empty()
-        };
-        UAttributes::from_ref(&header).map_err(|_| bad)
-    }
-}
 
 // --- The transport ---------------------------------------------------------
 
@@ -220,7 +125,7 @@ struct Pool<C> {
     link: Link,
 }
 
-impl<C: USerializedWire<Message = Header>> Pool<C> {
+impl<C: USerializedWireCore<Message = Header>> Pool<C> {
     fn new(origin: TransportOrigin, codec: C) -> Self {
         let slot = || Slot {
             generation: 0,
@@ -285,7 +190,7 @@ impl<C: USerializedWire<Message = Header>> Pool<C> {
     }
 }
 
-impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN, 128> for Pool<C> {
+impl<C: USerializedWireCore<Message = Header>> UZeroCopyTransportCore<TOKEN, 128> for Pool<C> {
     fn prepare_loan_route(
         &mut self,
         metadata: &Frame,
@@ -505,7 +410,8 @@ impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN, 128> fo
             // The receiver trusts nothing but the slot, so it decodes the header.
             let encoded = slot.bytes.get(..slot.metadata_len).ok_or(UCode::Internal)?;
             let len = payload_len.map(|len| len as usize);
-            let frame = self.codec.decode(encoded).and_then(|header| {
+            let mut header = Header::empty_raw();
+            let frame = self.codec.decode_into(encoded, &mut header).and_then(|()| {
                 let frame = Frame::from_attributes(header, len, self.codec.wire_format())?;
                 self.prepared(route)?.check(&frame)?;
                 frame.validate_for_send()?;
@@ -557,12 +463,12 @@ impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN, 128> fo
         }
     }
 
-    fn return_loan(&mut self, loan: RxLease) -> Result<(), up_core::ReturnRefused> {
+    fn return_loan(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
         if self.lease_meta(&loan).is_err() {
-            return Err(up_core::ReturnRefused::rejected(self.origin, loan));
+            return Err(ReturnRefused::rejected(self.origin, loan));
         }
         let slot = self.slots.get_mut(loan.slot() as usize);
-        slot.ok_or_else(|| up_core::ReturnRefused::consumed(UCode::Internal.into()))?
+        slot.ok_or_else(|| ReturnRefused::consumed(UCode::Internal.into()))?
             .state = State::Returned;
         Ok(())
     }
@@ -589,24 +495,6 @@ impl<C: USerializedWire<Message = Header>> UZeroCopyTransportCore<TOKEN, 128> fo
 
 // --- What every zero-copy transport must do --------------------------------
 
-fn topic() -> Result<UUri, Box<dyn Error>> {
-    Ok("//vehicle-1/10AB/1/1/8001".parse()?)
-}
-
-/// A frame of `len` bytes. No payload is needed to describe it.
-fn frame(topic: &UUri, len: Option<usize>, format: WireFormatId) -> Result<Frame, Box<dyn Error>> {
-    let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
-    let mut header = UAttributesRef::publish(id, TopicAddress::new(topic)?)?;
-    header.encoding = len.map(|_| EncodingId(1));
-    header.validate(len.is_some())?;
-    Ok(FrameMeta::for_len(&header, len, format)?)
-}
-
-fn both_ways(max_payload_len: u32) -> Result<RouteSetup, UStatusCode> {
-    let path = AdmissionPath::DirectTrustedSealed;
-    RouteSetup::new(path, RouteDirection::Bidirectional, 8, max_payload_len)
-}
-
 fn loan<T: UZeroCopyTransportCore<TOKEN, 128>>(
     bus: &mut T,
     route: RouteHandle,
@@ -624,20 +512,6 @@ fn settle<T: UZeroCopyTransportCore<TOKEN, 128>>(bus: &mut T) -> Result<(), USta
     Ok(())
 }
 
-fn addressed(
-    source: &UUri,
-    sink: Option<&UUri>,
-    format: WireFormatId,
-    serial: u64,
-) -> Result<Frame, Box<dyn Error>> {
-    let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0000 | serial);
-    let mut header = UAttributesRef::publish(id, TopicAddress::new(source)?)?;
-    header.sink = sink;
-    header.encoding = Some(EncodingId(1));
-    header.validate(true)?;
-    Ok(Frame::for_len(&header, Some(4), format)?)
-}
-
 /// Measure credit through the trait. All writers must remain live at saturation.
 fn endpoint_contract<T: UZeroCopyTransportCore<TOKEN, 128>>(
     bus: &mut T,
@@ -653,8 +527,8 @@ fn endpoint_contract<T: UZeroCopyTransportCore<TOKEN, 128>>(
         (Some(&sink), &source, None),
         (Some(&sink), &source, Some(&second)),
     ] {
-        let template = addressed(&source, bound, format, 1)?;
-        let wrong = addressed(offered, destination, format, 1)?;
+        let template = addressed(&source, bound, 4, format, 1)?;
+        let wrong = addressed(offered, destination, 4, format, 1)?;
         let route = bus.prepare_loan_route(&template, both_ways(32)?)?;
         let mut held = Vec::new();
         for serial in [2, 3] {
@@ -695,7 +569,7 @@ fn endpoint_contract<T: UZeroCopyTransportCore<TOKEN, 128>>(
                 assert_eq!(bus.slot_mut(&tx)?, b"held");
                 ok(bus.abort_loan(tx))?;
             }
-            let retry = addressed(&source, bound, format, serial)?;
+            let retry = addressed(&source, bound, 4, format, serial)?;
             ok(publish_copy(bus, route, &retry, Some(b"lane")))?;
             let rx = loan(bus, route)?;
             assert_eq!(bus.lease_meta(&rx)?, &retry);
@@ -719,11 +593,11 @@ fn a_valid_but_misrouted_decoded_frame_is_discarded() -> Outcome {
     let sink: UUri = "//first/FFFF/FFFF/FF/FFFF".parse()?;
     for codec in [PLAIN, MASKED] {
         let mut bus = Pool::new(ONE, codec);
-        let template = addressed(&source, None, codec.format, 1)?;
+        let template = addressed(&source, None, 4, codec.format, 1)?;
         let route = bus.prepare_loan_route(&template, both_ways(32)?)?;
         for wrong in [
-            addressed(&other, None, codec.format, 1)?,
-            addressed(&source, Some(&sink), codec.format, 1)?,
+            addressed(&other, None, 4, codec.format, 1)?,
+            addressed(&source, Some(&sink), 4, codec.format, 1)?,
         ] {
             ok(publish_copy(&mut bus, route, &template, Some(b"lane")))?;
             let (_, i, _) = *bus.queue.front().ok_or("missing publication")?;
@@ -993,7 +867,7 @@ fn a_receiver_never_sleeps_while_frames_are_queued() -> Outcome {
         assert_eq!(decoded.id().map(|id| id.version()), Some(6));
         assert_eq!(
             decoded.validate(true),
-            Err(up_core::UAttributesValidationError::InvalidId)
+            Err(up_core::attributes::UAttributesValidationError::InvalidId)
         );
         ok(publish_copy(&mut bus, route, &frame, Some(b"good")))?;
         let (rx, retries) = receive_or_sleep(&mut bus, route)?.ok_or("slept on a queued frame")?;
@@ -1104,11 +978,17 @@ fn a_metadata_codec_needs_no_new_trait() -> Outcome {
     let used = encode_checked(&PLAIN, frame.attributes(), &mut out)?;
     let encoded = out.get(..used).ok_or("length")?;
     assert!(PLAIN.decode(encoded)? == *frame.attributes());
-    assert!(MASKED.decode(encoded).is_err());
+    assert_eq!(MASKED.decode(encoded), refused(UCode::InvalidArgument));
     let mut short = vec![0xA5; used - 1];
-    assert!(PLAIN.encode(frame.attributes(), &mut short).is_err());
+    assert_eq!(
+        PLAIN.encode(frame.attributes(), &mut short),
+        refused(UCode::ResourceExhausted)
+    );
     assert!(short.iter().all(|byte| *byte == 0xA5));
-    assert!(encode_checked(&PLAIN, frame.attributes(), &mut short).is_err());
+    assert_eq!(
+        encode_checked(&PLAIN, frame.attributes(), &mut short),
+        refused(UCode::ResourceExhausted)
+    );
     assert!(short.iter().all(|byte| *byte == 0));
     Ok(())
 }
@@ -1237,7 +1117,7 @@ fn fixed_mark_excludes_replenishment_and_slots_keep_alignment() -> Outcome {
 
 #[test]
 fn malformed_success_on_error_preserves_the_loan_and_outputs() -> Outcome {
-    use up_core::{deliver_loan, DeliveryError};
+    use up_core::transport::{deliver_loan, DeliveryError};
     let topic = topic()?;
     let f = frame(&topic, Some(4), PLAIN.format)?;
     let mut out = frame(&topic, None, PLAIN.format)?;

@@ -364,15 +364,4 @@ theorem ustatus_from_and_hex_error_spec (sc : status.UStatusCode) (msg : Str) (h
        obtain ⟨p, hp, hval⟩ := fault_code_pack_val _ _ _ _
        exact ⟨p, hp, fun h0 => by rw [h0] at hval; revert hval; decide⟩)
 
-theorem error_from_lattice_spec (wf : loan.WriteFault) (rf : loan.ReceiveFault) :
-    ((status.NonZeroStatusCode.Insts.CoreConvertFromWriteFault).1 wf = loan.WriteFault.impl.nonzero_status wf ∧
-      status.NonZeroStatusCode.Insts.CoreConvertFromWriteFault.from wf = loan.WriteFault.impl.nonzero_status wf) ∧
-    ((status.UStatusCode.Insts.CoreConvertFromWriteFault).1 wf = loan.WriteFault.impl.to_status_code wf ∧
-      status.UStatusCode.Insts.CoreConvertFromWriteFault.from wf = loan.WriteFault.impl.to_status_code wf) ∧
-    ((status.NonZeroStatusCode.Insts.CoreConvertFromReceiveFault).1 rf = loan.ReceiveFault.impl.nonzero_status rf ∧
-      status.NonZeroStatusCode.Insts.CoreConvertFromReceiveFault.from rf = loan.ReceiveFault.impl.nonzero_status rf) ∧
-    ((status.UStatusCode.Insts.CoreConvertFromReceiveFault).1 rf = loan.ReceiveFault.impl.to_status_code rf ∧
-      status.UStatusCode.Insts.CoreConvertFromReceiveFault.from rf = loan.ReceiveFault.impl.to_status_code rf) :=
-  ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
-
 end UpCoreStatusHex.ValuePack

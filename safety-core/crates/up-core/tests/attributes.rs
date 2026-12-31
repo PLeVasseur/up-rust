@@ -4,6 +4,9 @@
 //! fit, and every row of the up-spec `uattributes_uuid_validation.feature`.
 #![allow(clippy::panic, clippy::indexing_slicing)]
 
+mod common;
+
+use common::{TRACE_00, V4_ID, V7_ID, V7_REPLY_ID};
 use std::sync::Mutex;
 use up_core::attributes::{
     EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, SendDecision,
@@ -11,32 +14,23 @@ use up_core::attributes::{
     UAttributesError, UAttributesRef, UAttributesValidationError as E, UMessage, UMessageType,
     UPriority,
 };
-use up_core::{
-    AuthorityName, EcuAttributes, EcuFrame, EcuTraceParent, LargeTokenAttributes, RefusalCode,
-    StandardAttributes, StandardFrame, UCode, UStatusCode, UUri, UUriError, WireFormatId, UUID,
+use up_core::profiles::{
+    EcuAttributes, EcuFrame, EcuTraceParent, LargeTokenAttributes, StandardAttributes,
+    StandardFrame,
 };
+use up_core::uri::UUriError;
+use up_core::{AuthorityName, RefusalCode, UCode, UStatusCode, UUri, WireFormatId, UUID};
 
-const TRACE_00: &[u8] = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-
-fn v7() -> UUID {
-    match UUID::parse_uprotocol(b"01900000-0000-7abc-8000-000000000001") {
-        Ok(id) => id,
-        Err(_) => panic!("valid uProtocol UUID"),
-    }
+const fn v7() -> UUID {
+    V7_ID
 }
 
-fn v7_reply() -> UUID {
-    match UUID::parse_uprotocol(b"01900000-0000-7abc-8000-000000000002") {
-        Ok(id) => id,
-        Err(_) => panic!("valid uProtocol reply UUID"),
-    }
+const fn v7_reply() -> UUID {
+    V7_REPLY_ID
 }
 
-fn v4() -> UUID {
-    match UUID::parse_hyphenated(b"01900000-0000-4abc-8000-000000000001") {
-        Ok(id) => id,
-        Err(_) => panic!("valid UUID"),
-    }
+const fn v4() -> UUID {
+    V4_ID
 }
 
 /// Every address of these tests. Headers borrow their addresses, so the helpers
@@ -193,152 +187,140 @@ fn gherkin_uattributes_uuid_validation() {
     );
 }
 
+fn check_invalid(
+    base: fn() -> UAttributesRef<'static>,
+    mutate: fn(&mut UAttributesRef<'static>),
+    expected: E,
+) {
+    let mut view = base();
+    mutate(&mut view);
+    assert_eq!(view.validate(false), Err(expected));
+    assert!(!view.is_valid(false));
+}
+
+type AttrCase = (fn(&mut UAttributesRef<'static>), E);
+
+fn check_invalid_cases(base: fn() -> UAttributesRef<'static>, cases: &[AttrCase]) {
+    for &(mutate, expected) in cases {
+        check_invalid(base, mutate, expected);
+    }
+}
+
 #[test]
 fn refuses_the_unset_kind_and_a_missing_or_wrong_identifier() {
-    assert!(!UAttributesRef {
-        kind: None,
-        ..publish()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        id: None,
-        ..publish()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        id: Some(v4()),
-        ..publish()
-    }
-    .is_valid(false));
+    check_invalid_cases(
+        publish,
+        &[
+            (|h| h.kind = None, E::MissingMessageType),
+            (|h| h.id = None, E::MissingId),
+            (|h| h.id = Some(v4()), E::InvalidId),
+        ],
+    );
 }
 
 #[test]
 fn publish_rules() {
-    let any_sink = uri(b"//vcu.my_vin/FFFF/FFFF/FF/FFFF");
-    assert!(UAttributesRef {
-        sink: Some(any_sink),
-        ..publish()
-    }
-    .is_valid(false));
-    for sink in [uri(b"/FFFF/FFFF/FF/FFFF"), uri(b"//*/FFFF/FFFF/FF/FFFF")] {
-        assert!(!UAttributesRef {
-            sink: Some(sink),
-            ..publish()
-        }
-        .is_valid(false));
-    }
-    assert!(!UAttributesRef {
-        sink: Some(address(0)),
-        ..publish()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        source: Some(address(1)),
-        ..publish()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        commstatus: Some(UStatusCode::from_raw(0)),
-        ..publish()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        request_id: Some(v7()),
-        ..publish()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        permission_level: Some(0),
-        ..publish()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        token: Some(b""),
-        ..publish()
-    }
-    .is_valid(false));
+    let mut ok_sink = publish();
+    ok_sink.sink = Some(uri(b"//vcu.my_vin/FFFF/FFFF/FF/FFFF"));
+    assert_eq!(ok_sink.validate(false), Ok(()));
+    check_invalid_cases(
+        publish,
+        &[
+            (
+                |h| h.sink = Some(uri(b"/FFFF/FFFF/FF/FFFF")),
+                E::SinkNotAuthorityOnly,
+            ),
+            (
+                |h| h.sink = Some(uri(b"//*/FFFF/FFFF/FF/FFFF")),
+                E::SinkNotAuthorityOnly,
+            ),
+            (|h| h.sink = Some(address(0)), E::SinkNotAuthorityOnly),
+            (
+                |h| h.source = Some(address(1)),
+                E::InvalidSource(EndpointError::NotTopic),
+            ),
+            (
+                |h| h.commstatus = Some(UStatusCode::from_raw(0)),
+                E::UnexpectedCommstatus,
+            ),
+            (|h| h.request_id = Some(v7()), E::UnexpectedRequestId),
+            (
+                |h| h.permission_level = Some(0),
+                E::UnexpectedPermissionLevel,
+            ),
+            (|h| h.token = Some(b""), E::UnexpectedToken),
+        ],
+    );
 }
 
 #[test]
 fn notification_rules() {
-    assert!(!UAttributesRef {
-        sink: None,
-        ..notification()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        sink: Some(address(1)),
-        ..notification()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        commstatus: Some(UStatusCode::from_raw(3)),
-        ..notification()
-    }
-    .is_valid(false));
+    check_invalid_cases(
+        notification,
+        &[
+            (|h| h.sink = None, E::MissingSink),
+            (
+                |h| h.sink = Some(address(1)),
+                E::InvalidSink(EndpointError::NotReply),
+            ),
+            (
+                |h| h.commstatus = Some(UStatusCode::from_raw(3)),
+                E::UnexpectedCommstatus,
+            ),
+        ],
+    );
 }
 
 #[test]
 fn request_rules() {
     for priority in [5, 6, 7] {
-        assert!(UAttributesRef {
-            priority,
-            ..request()
-        }
+        let mut h = request();
+        h.priority = priority;
+        assert_eq!(h.validate(false), Ok(()));
+    }
+    for (priority, expected) in [
+        (-1, E::PriorityOutOfRange),
+        (0, E::PriorityBelowRpc),
+        (4, E::PriorityBelowRpc),
+        (8, E::PriorityOutOfRange),
+    ] {
+        let mut h = request();
+        h.priority = priority;
+        assert_eq!(h.validate(false), Err(expected));
+    }
+    check_invalid_cases(
+        request,
+        &[
+            (|h| h.ttl = 0, E::MissingTtl),
+            (
+                |h| h.sink = Some(address(0x8000)),
+                E::InvalidSink(EndpointError::NotMethod),
+            ),
+            (
+                |h| h.commstatus = Some(UStatusCode::from_raw(0)),
+                E::UnexpectedCommstatus,
+            ),
+        ],
+    );
+    assert!(request()
+        .with_permission_level(0)
+        .with_token(b"t")
         .is_valid(false));
-    }
-    for priority in [-1, 0, 4, 8] {
-        assert!(!UAttributesRef {
-            priority,
-            ..request()
-        }
-        .is_valid(false));
-    }
-    assert!(!UAttributesRef {
-        ttl: 0,
-        ..request()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        sink: Some(address(0x8000)),
-        ..request()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        commstatus: Some(UStatusCode::from_raw(0)),
-        ..request()
-    }
-    .is_valid(false));
-    assert!(UAttributesRef {
-        permission_level: Some(0),
-        token: Some(b"t"),
-        ..request()
-    }
-    .is_valid(false));
 }
 
 #[test]
 fn response_rules() {
-    assert!(!UAttributesRef {
-        request_id: None,
-        ..response()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        request_id: Some(v4()),
-        ..response()
-    }
-    .is_valid(false));
-    assert!(!UAttributesRef {
-        token: Some(b"t"),
-        ..response()
-    }
-    .is_valid(false));
-    assert!(UAttributesRef {
-        commstatus: Some(UStatusCode::from_raw(99)),
-        ..response()
-    }
-    .is_valid(false));
+    check_invalid_cases(
+        response,
+        &[
+            (|h| h.request_id = None, E::MissingRequestId),
+            (|h| h.request_id = Some(v4()), E::InvalidRequestId),
+            (|h| h.token = Some(b"t"), E::UnexpectedToken),
+        ],
+    );
+    assert!(response()
+        .with_commstatus(UStatusCode::from_raw(99))
+        .is_valid(false));
 }
 
 #[test]
@@ -392,24 +374,19 @@ fn address_rules_use_the_real_uri_module() {
 
 #[test]
 fn priority_domain_and_payload_presence() {
-    for priority in [0, 7] {
-        assert!(UAttributesRef {
-            priority,
-            ..publish()
-        }
-        .is_valid(false));
+    for (priority, valid) in [
+        (0, true),
+        (7, true),
+        (-1, false),
+        (8, false),
+        (i32::MAX, false),
+        (i32::MIN, false),
+    ] {
+        let mut h = publish();
+        h.priority = priority;
+        assert_eq!(h.is_valid(false), valid);
     }
-    for priority in [-1, 8, i32::MAX, i32::MIN] {
-        assert!(!UAttributesRef {
-            priority,
-            ..publish()
-        }
-        .is_valid(false));
-    }
-    let encoded = UAttributesRef {
-        encoding: Some(EncodingId(1)),
-        ..publish()
-    };
+    let encoded = publish().with_encoding(EncodingId(1));
     assert!(encoded.is_valid(true) && !encoded.is_valid(false));
     assert!(!publish().is_valid(true));
 }
@@ -431,7 +408,7 @@ fn traceparent_rules() {
         b"00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
         b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01x",
     ];
-    use up_core::TraceParentError as T;
+    use up_core::attributes::TraceParentError as T;
     let causes = [
         T::MalformedSyntax,
         T::BadLength,
@@ -574,7 +551,11 @@ fn explicit_profile_token_capacities_are_exact() {
     assert_eq!(std_owned.as_attributes_ref(), std_fits);
     let large_jwt = [b'l'; 4096];
     let large_fits = request().with_token(&large_jwt);
-    assert!(LargeTokenAttributes::from_ref(&large_fits).is_ok());
+    let Ok(large_owned) = LargeTokenAttributes::from_ref(&large_fits) else {
+        panic!("a 4096-byte token fits the LargeToken profile");
+    };
+    assert_eq!(large_owned.as_attributes_ref(), large_fits);
+    assert_eq!(large_owned.token(), Some(&large_jwt[..]));
 }
 
 #[test]
@@ -584,17 +565,27 @@ fn token_capacity_is_generic() {
         token: Some(&text[..n]),
         ..request()
     };
-    assert!(UAttributes::<32, 128>::from_ref(&view(32)).is_ok());
+    let Ok(fit_32) = UAttributes::<32, 128>::from_ref(&view(32)) else {
+        panic!("32-byte token fits cap 32");
+    };
+    assert_eq!(fit_32.as_attributes_ref(), view(32));
     assert_eq!(
         UAttributes::<32, 128>::from_ref(&view(33)),
         Err(UAttributesError::TokenTooLong)
     );
-    assert!(UAttributes::<0, 128>::from_ref(&view(0)).is_ok());
+    let Ok(fit_0) = UAttributes::<0, 128>::from_ref(&view(0)) else {
+        panic!("empty token fits cap 0");
+    };
+    assert_eq!(fit_0.as_attributes_ref(), view(0));
+    assert_eq!(fit_0.token(), Some(&b""[..]));
     assert_eq!(
         UAttributes::<0, 128>::from_ref(&view(1)),
         Err(UAttributesError::TokenTooLong)
     );
-    assert!(UAttributes::<8192, 128>::from_ref(&view(33)).is_ok());
+    let Ok(fit_8k) = UAttributes::<8192, 128>::from_ref(&view(33)) else {
+        panic!("33-byte token fits cap 8192");
+    };
+    assert_eq!(fit_8k.as_attributes_ref(), view(33));
     let Ok(token) = TokenBuf::<4>::from_bytes(b"abcd") else {
         panic!("fits");
     };
@@ -607,7 +598,14 @@ fn token_capacity_is_generic() {
         panic!("fits")
     };
     assert_eq!(token, other);
-    assert!(TokenBuf::<4>::from_bytes(b"abc").is_ok());
+    let Ok(short) = TokenBuf::<4>::from_bytes(b"abc") else {
+        panic!("3-byte token fits cap 4");
+    };
+    assert_eq!(short.as_bytes(), b"abc");
+    assert_eq!(
+        (short.len(), short.is_empty(), short.capacity()),
+        (3, false, 4)
+    );
     assert!(!format!("{token:?}").contains("abcd"));
 }
 
@@ -698,30 +696,9 @@ fn owned_header_round_trips_and_has_getters() {
 fn equality_is_field_wise() {
     assert_eq!(publish(), publish());
     assert_ne!(publish(), notification());
-    assert_ne!(
-        UAttributesRef {
-            token: Some(b"a"),
-            ..request()
-        },
-        UAttributesRef {
-            token: Some(b"b"),
-            ..request()
-        }
-    );
-    assert_ne!(
-        UAttributesRef {
-            token: Some(b""),
-            ..request()
-        },
-        request()
-    );
-    assert_ne!(
-        UAttributesRef {
-            sink: Some(address(2)),
-            ..request()
-        },
-        request()
-    );
+    assert_ne!(request().with_token(b"a"), request().with_token(b"b"));
+    assert_ne!(request().with_token(b""), request());
+    assert_ne!(request().with_sink(address(2)), request());
     let message = UMessage {
         attributes: Some(publish()),
         payload: Some(b"x"),
@@ -882,7 +859,7 @@ fn send_decisions_follow_the_refusal_order() {
     assert_eq!(
         SendDecision::decide_with(TraceRules::NonEmptyExtension, &traced, outcomes),
         SendDecision::Invalid(E::InvalidTraceparent(
-            up_core::TraceParentError::EmptyExtension
+            up_core::attributes::TraceParentError::EmptyExtension
         ))
     );
 }
@@ -939,7 +916,7 @@ fn validation_names_the_first_broken_rule() {
     step!(E::MissingId, id = Some(v4()));
     step!(E::InvalidId, id = Some(v7()));
     step!(
-        E::InvalidTraceparent(up_core::TraceParentError::BadLength),
+        E::InvalidTraceparent(up_core::attributes::TraceParentError::BadLength),
         traceparent = Some(b"")
     );
     step!(E::MissingEncoding, encoding = Some(EncodingId(1)));

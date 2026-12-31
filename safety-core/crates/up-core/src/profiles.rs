@@ -2,11 +2,22 @@
 //! Explicit `#![no_std]` capacity profiles, scoped profile modules, ZST markers,
 //! size upper bounds, and compile-time widening proofs.
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Platform.Capacity`
+//! - **Proof bridge:** `UpCorePlatform.Capacity`, `UpCoreAttributes.Owned`
+//! - **Bare-metal ELF probes:** `elf:audit_profiles_and_widening`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, zero implicit
+//!   default capacities, compile-time `WidensTo` monotonicity proofs.
+//!
+//! # Stack Budget
+//!
 //! `up-core` has no implicit default const capacities: every owned buffer
 //! declares its token and traceparent bounds explicitly, either through a scoped
 //! profile module (`use up_core::prelude::*; use up_core::profiles::ecu::*;`),
 //! flat prefixed aliases ([`CompactAttributes`]..[`LargeTokenAttributes`]), or
-//! explicit const generic arguments.
+//! explicit const generic arguments. Only profiles with `STACK_SAFE_BY_VALUE == true`
+//! ([`compact`], [`traced`]) should be returned by value across nested bare-metal calls;
+//! initialize larger profiles in `.bss` via `EMPTY` and populate in place.
 //!
 //! | Profile family | Module | `(TOKEN_CAP, TRACE_CAP)` | `MAX_FRAME_META_BYTES` | By-value stack safe |
 //! |---|---|---|---|---|
@@ -204,15 +215,17 @@ pub type LargeTokenProfile = Custom<4096, 128>;
 /// Narrowing pairs intentionally do not implement this trait and fail to compile (`E0277`):
 ///
 /// ```compile_fail,E0277
-/// use up_core::profiles::{Ecu, Standard, widen_frame_into};
+/// use up_core::profiles::{widen_frame_into, Ecu, EcuFrame, Standard, StandardFrame};
 ///
-/// fn reject_narrowing(src: &up_core::StandardFrame, dst: &mut up_core::EcuFrame) {
+/// fn reject_narrowing(src: &StandardFrame, dst: &mut EcuFrame) {
 ///     widen_frame_into::<Standard, Ecu>(src, dst);
 /// }
 /// ```
 ///
 /// ```compile_fail,E0277
-/// fn reject_narrowing_method(src: &up_core::StandardFrame, dst: &mut up_core::EcuFrame) {
+/// use up_core::profiles::{EcuFrame, StandardFrame};
+///
+/// fn reject_narrowing_method(src: &StandardFrame, dst: &mut EcuFrame) {
 ///     dst.widen_from(src);
 /// }
 /// ```
@@ -274,6 +287,8 @@ macro_rules! define_profile_mod {
                 crate::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>;
             /// Loopback transport sized for 1500-byte Ethernet payloads.
             pub type EthernetLoopback<const SLOTS: usize> = Loopback<SLOTS, 1500>;
+            /// Bare-metal MCU messaging endpoint for this capacity profile.
+            pub type McuEndpoint<T> = crate::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>;
         }
     };
 }

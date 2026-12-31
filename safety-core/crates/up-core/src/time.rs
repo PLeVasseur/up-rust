@@ -3,6 +3,15 @@
 //! entropy (`Spec/Platform/Clock.lean`, `Spec/Platform/Entropy.lean`,
 //! `Spec/Safety/Deadlines.lean`).
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Platform.Clock`,
+//!   `UPProtocol.Spec.Platform.Entropy`, `UPProtocol.Spec.Safety.Deadlines`
+//! - **Proof bridge:** `UpCoreTime`, `UpCoreBootDeadline` (`0` division/modulo,
+//!   reducible erasure to `Std.U64` / `Std.U32`)
+//! - **Bare-metal ELF probes:** `elf:audit_value_types`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, compile-time
+//!   clock-domain separation (`EpochMs` != `MonoMs` != `BootMs`), fail-closed TTL expiry.
+//!
 //! Every scalar wrapper is a 1-field tuple struct with a private field so Rust
 //! enforces compile-time clock-domain isolation while Charon/Aeneas erases each
 //! type to `@[reducible] def ... := Std.U64` / `Std.U32` with `+0 B` stack and

@@ -7,10 +7,10 @@
 //! `up-core` object code itself references no `core::fmt` routine.
 
 use super::{
-    BudgetExceeded, EncodingId, EndpointError, HeaderTextField, MethodAddress, ReplyAddress,
-    SendRefusal, TokenBuf, TopicAddress, TraceParent, TraceParentError, UAttributes,
-    UAttributesError, UAttributesRef, UAttributesValidationError, UMessage, UMessageType,
-    UPriority,
+    BudgetExceeded, EncodingId, EndpointError, HeaderTextField, MethodAddress, NotificationHeader,
+    PublishHeader, ReplyAddress, RequestHeader, ResponseHeader, SendRefusal, TokenBuf,
+    TopicAddress, TraceParent, TraceParentError, UAttributes, UAttributesError, UAttributesRef,
+    UAttributesValidationError, UMessage, UMessageType, UPriority,
 };
 use crate::uri::UUri;
 use core::fmt;
@@ -138,11 +138,25 @@ impl fmt::Debug for Length {
 /// Prints every field except the token, of which only the presence is shown.
 ///
 /// ```
+/// use core::fmt::Write as _;
 /// use up_core::UAttributesRef;
 ///
+/// # struct StackBuf { bytes: [u8; 320], len: usize }
+/// # impl core::fmt::Write for StackBuf {
+/// #     fn write_str(&mut self, s: &str) -> core::fmt::Result {
+/// #         let end = self.len + s.len();
+/// #         let dst = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+/// #         dst.copy_from_slice(s.as_bytes());
+/// #         self.len = end;
+/// #         Ok(())
+/// #     }
+/// # }
 /// let header = UAttributesRef { token: Some(b"secret"), ..UAttributesRef::empty() };
-/// let shown = format!("{header:?}");
+/// let mut buf = StackBuf { bytes: [0; 320], len: 0 };
+/// let _ = write!(&mut buf, "{header:?}");
+/// let shown = core::str::from_utf8(&buf.bytes[..buf.len]).unwrap_or("");
 /// assert!(shown.contains("token: Some(<redacted>)"));
+/// assert!(!shown.contains("secret"));
 /// ```
 impl fmt::Debug for UAttributesRef<'_> {
     #[inline]
@@ -158,6 +172,34 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> fmt::Debug
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_header("UAttributes", &self.as_attributes_ref(), f)
+    }
+}
+
+impl fmt::Debug for PublishHeader<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_header("PublishHeader", self.as_attributes_ref(), f)
+    }
+}
+
+impl fmt::Debug for NotificationHeader<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_header("NotificationHeader", self.as_attributes_ref(), f)
+    }
+}
+
+impl fmt::Debug for RequestHeader<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_header("RequestHeader", self.as_attributes_ref(), f)
+    }
+}
+
+impl fmt::Debug for ResponseHeader<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_header("ResponseHeader", self.as_attributes_ref(), f)
     }
 }
 

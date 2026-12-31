@@ -6,12 +6,14 @@
 //! redaction contract tests.
 #![allow(clippy::arithmetic_side_effects)]
 
+mod common;
+
+use common::{bidi_setup, V7_ID};
 use core::error::Error;
 use core::mem::size_of;
 use up_core::attributes::{
     BudgetExceeded, EncodingId, EndpointError, HeaderTextField, SendRefusal, TokenBuf,
-    TopicAddress, TraceParentError, TraceRules, UAttributesError, UAttributesRef,
-    UAttributesValidationError,
+    TopicAddress, TraceParentError, UAttributesError, UAttributesRef, UAttributesValidationError,
 };
 use up_core::diag::{
     CompactFaultEntry, CompactFaultRing, CompactFaultTelemetry, FaultCode, FaultCounters,
@@ -24,8 +26,8 @@ use up_core::diag::{
     SAT_INTEGRITY, SAT_PROTOCOL_VIOLATION, SAT_SECURITY, SAT_TRANSIENT, SAT_TTL_EXPIRED,
     SAT_UNSUPPORTED,
 };
-use up_core::frame::{AdmissionPath, RouteDirection, RouteSetup, TransportOrigin, WireFormatId};
-use up_core::hex::{self, HexError};
+use up_core::frame::{TransportOrigin, WireFormatId};
+use up_core::hex::HexError;
 use up_core::loan::{ReceiveFault, WriteFault};
 use up_core::loopback::LoopbackSnapshot;
 use up_core::profiles::compact::{FrameMeta as CompactFrame, Loopback as CompactBus};
@@ -33,7 +35,7 @@ use up_core::status::{FaultClass, NonZeroStatusCode, RefusalCode, UCode, UStatus
 use up_core::time::MonoMs;
 use up_core::transport::{Exposure, RxPoll, SettledCommitError, UZeroCopyTransportCore};
 use up_core::uri::{AuthorityName, EntityId, UUri, UUriError};
-use up_core::uuid::{SafetyIdRefusal, UuidError, UUID};
+use up_core::uuid::{SafetyIdRefusal, UuidError};
 
 // Compile-time size assertions for bare-metal .bss telemetry layout.
 const _: () = assert!(size_of::<NonZeroStatusCode>() == 4);
@@ -65,103 +67,33 @@ fn nonzero_status_and_refusal_constants_cover_all_16_codes() {
     assert_eq!(UStatusCode::OK.fault_class(), None);
     assert_eq!(UStatusCode::OK.fault_code(), FaultCode::NONE);
 
+    macro_rules! code_row {
+        ($v:ident, $c:ident) => {
+            (
+                UCode::$v,
+                RefusalCode::$c,
+                NonZeroStatusCode::$c,
+                UStatusCode::$c,
+            )
+        };
+    }
     let pairs: [(UCode, RefusalCode, NonZeroStatusCode, UStatusCode); 16] = [
-        (
-            UCode::Cancelled,
-            RefusalCode::CANCELLED,
-            NonZeroStatusCode::CANCELLED,
-            UStatusCode::CANCELLED,
-        ),
-        (
-            UCode::Unknown,
-            RefusalCode::UNKNOWN,
-            NonZeroStatusCode::UNKNOWN,
-            UStatusCode::UNKNOWN,
-        ),
-        (
-            UCode::InvalidArgument,
-            RefusalCode::INVALID_ARGUMENT,
-            NonZeroStatusCode::INVALID_ARGUMENT,
-            UStatusCode::INVALID_ARGUMENT,
-        ),
-        (
-            UCode::DeadlineExceeded,
-            RefusalCode::DEADLINE_EXCEEDED,
-            NonZeroStatusCode::DEADLINE_EXCEEDED,
-            UStatusCode::DEADLINE_EXCEEDED,
-        ),
-        (
-            UCode::NotFound,
-            RefusalCode::NOT_FOUND,
-            NonZeroStatusCode::NOT_FOUND,
-            UStatusCode::NOT_FOUND,
-        ),
-        (
-            UCode::AlreadyExists,
-            RefusalCode::ALREADY_EXISTS,
-            NonZeroStatusCode::ALREADY_EXISTS,
-            UStatusCode::ALREADY_EXISTS,
-        ),
-        (
-            UCode::PermissionDenied,
-            RefusalCode::PERMISSION_DENIED,
-            NonZeroStatusCode::PERMISSION_DENIED,
-            UStatusCode::PERMISSION_DENIED,
-        ),
-        (
-            UCode::ResourceExhausted,
-            RefusalCode::RESOURCE_EXHAUSTED,
-            NonZeroStatusCode::RESOURCE_EXHAUSTED,
-            UStatusCode::RESOURCE_EXHAUSTED,
-        ),
-        (
-            UCode::FailedPrecondition,
-            RefusalCode::FAILED_PRECONDITION,
-            NonZeroStatusCode::FAILED_PRECONDITION,
-            UStatusCode::FAILED_PRECONDITION,
-        ),
-        (
-            UCode::Aborted,
-            RefusalCode::ABORTED,
-            NonZeroStatusCode::ABORTED,
-            UStatusCode::ABORTED,
-        ),
-        (
-            UCode::OutOfRange,
-            RefusalCode::OUT_OF_RANGE,
-            NonZeroStatusCode::OUT_OF_RANGE,
-            UStatusCode::OUT_OF_RANGE,
-        ),
-        (
-            UCode::Unimplemented,
-            RefusalCode::UNIMPLEMENTED,
-            NonZeroStatusCode::UNIMPLEMENTED,
-            UStatusCode::UNIMPLEMENTED,
-        ),
-        (
-            UCode::Internal,
-            RefusalCode::INTERNAL,
-            NonZeroStatusCode::INTERNAL,
-            UStatusCode::INTERNAL,
-        ),
-        (
-            UCode::Unavailable,
-            RefusalCode::UNAVAILABLE,
-            NonZeroStatusCode::UNAVAILABLE,
-            UStatusCode::UNAVAILABLE,
-        ),
-        (
-            UCode::DataLoss,
-            RefusalCode::DATA_LOSS,
-            NonZeroStatusCode::DATA_LOSS,
-            UStatusCode::DATA_LOSS,
-        ),
-        (
-            UCode::Unauthenticated,
-            RefusalCode::UNAUTHENTICATED,
-            NonZeroStatusCode::UNAUTHENTICATED,
-            UStatusCode::UNAUTHENTICATED,
-        ),
+        code_row!(Cancelled, CANCELLED),
+        code_row!(Unknown, UNKNOWN),
+        code_row!(InvalidArgument, INVALID_ARGUMENT),
+        code_row!(DeadlineExceeded, DEADLINE_EXCEEDED),
+        code_row!(NotFound, NOT_FOUND),
+        code_row!(AlreadyExists, ALREADY_EXISTS),
+        code_row!(PermissionDenied, PERMISSION_DENIED),
+        code_row!(ResourceExhausted, RESOURCE_EXHAUSTED),
+        code_row!(FailedPrecondition, FAILED_PRECONDITION),
+        code_row!(Aborted, ABORTED),
+        code_row!(OutOfRange, OUT_OF_RANGE),
+        code_row!(Unimplemented, UNIMPLEMENTED),
+        code_row!(Internal, INTERNAL),
+        code_row!(Unavailable, UNAVAILABLE),
+        code_row!(DataLoss, DATA_LOSS),
+        code_row!(Unauthenticated, UNAUTHENTICATED),
     ];
 
     for (code, refusal, nz, status) in pairs {
@@ -208,183 +140,136 @@ fn nonzero_status_and_refusal_constants_cover_all_16_codes() {
 
 #[test]
 fn bare_metal_question_mark_lattice_across_all_12_settled_errors() {
-    fn all_to_nonzero(case: u8) -> Result<(), NonZeroStatusCode> {
-        match case {
-            1 => {
-                let _ = hex::decode_nibble(b'z')?;
-            }
-            2 => {
-                let _ = UUID::parse_hyphenated(b"short")?;
-            }
-            3 => {
-                Err(SafetyIdRefusal::PeriodExhausted)?;
-            }
-            4 => {
-                let _ = UUri::parse(b"not-a-uri")?;
-            }
-            5 => {
-                let method = UUri::parse(b"/A/1/1/7")?;
-                let _ = TopicAddress::new(&method)?;
-            }
-            6 => {
-                TraceRules::KnownPrefix.validate(b"short")?;
-            }
-            7 => {
-                let _ = TokenBuf::<2>::from_bytes(b"too-long")?;
-            }
-            8 => {
-                Err(BudgetExceeded {
-                    field: HeaderTextField::Token,
-                    capacity: 512,
-                })?;
-            }
-            9 => {
-                UAttributesRef::empty().validate(false)?;
-            }
-            10 => {
-                Err(SendRefusal {
-                    code: RefusalCode::UNAVAILABLE,
-                    cause: 7,
-                })?;
-            }
-            11 => {
-                Err(WriteFault::Overclaim {
-                    claimed: 10,
-                    capacity: 4,
-                })?;
-            }
-            12 => {
-                Err(ReceiveFault::Reader(UStatusCode::from_raw(77)))?;
-            }
-            13 => {
-                Err(RefusalCode::ABORTED)?;
-            }
-            _ => {}
-        }
+    fn q_nz<E>(err: E) -> Result<(), NonZeroStatusCode>
+    where
+        NonZeroStatusCode: From<E>,
+    {
+        Err(err)?;
         Ok(())
     }
-
-    fn all_to_status_code(case: u8) -> Result<(), UStatusCode> {
-        all_to_nonzero(case)?;
-        if case == 100 {
-            let _ = hex::decode_nibble(b'z')?;
-            let _ = UUID::parse_hyphenated(b"x")?;
-            Err(SafetyIdRefusal::PeriodExhausted)?;
-            let _ = UUri::parse(b"x")?;
-            let topic = UUri::parse(b"/A/1/1/8001")?;
-            let _ = TopicAddress::new(&topic)?;
-            TraceRules::KnownPrefix.validate(b"x")?;
-            let _ = TokenBuf::<1>::from_bytes(b"xx")?;
-            Err(BudgetExceeded {
-                field: HeaderTextField::TraceParent,
-                capacity: 55,
-            })?;
-            UAttributesRef::empty().validate(false)?;
-            Err(SendRefusal {
-                code: RefusalCode::INTERNAL,
-                cause: 1,
-            })?;
-            Err(WriteFault::Slot(UStatusCode::UNAVAILABLE))?;
-            Err(ReceiveFault::Poll(UStatusCode::UNAVAILABLE))?;
-            Err(RefusalCode::DATA_LOSS)?;
-        }
+    fn q_sc<E>(err: E) -> Result<(), UStatusCode>
+    where
+        UStatusCode: From<E>,
+    {
+        Err(err)?;
         Ok(())
     }
-
-    fn canonical_to_refusal(case: u8) -> Result<(), RefusalCode> {
-        match case {
-            1 => {
-                let _ = hex::decode_nibble(b'z')?;
-            }
-            2 => {
-                let _ = UUID::parse_hyphenated(b"short")?;
-            }
-            3 => {
-                Err(SafetyIdRefusal::PeriodExhausted)?;
-            }
-            4 => {
-                let _ = UUri::parse(b"bad")?;
-            }
-            5 => {
-                Err(EndpointError::NotTopic)?;
-            }
-            6 => {
-                Err(TraceParentError::BadLength)?;
-            }
-            7 => {
-                Err(UAttributesError::TokenTooLong)?;
-            }
-            8 => {
-                Err(BudgetExceeded {
-                    field: HeaderTextField::Token,
-                    capacity: 256,
-                })?;
-            }
-            9 => {
-                Err(UAttributesValidationError::MissingId)?;
-            }
-            10 => {
-                Err(SendRefusal {
-                    code: RefusalCode::PERMISSION_DENIED,
-                    cause: 9,
-                })?;
-            }
-            _ => {}
-        }
+    fn q_rc<E>(err: E) -> Result<(), RefusalCode>
+    where
+        RefusalCode: From<E>,
+    {
+        Err(err)?;
         Ok(())
     }
+    fn check_all<E: Copy>(err: E, want: RefusalCode)
+    where
+        NonZeroStatusCode: From<E>,
+        UStatusCode: From<E>,
+        RefusalCode: From<E>,
+    {
+        assert_eq!(q_nz(err), Err(NonZeroStatusCode::from_refusal(want)));
+        assert_eq!(q_sc(err), Err(want.to_status_code()));
+        assert_eq!(q_rc(err), Err(want));
+    }
 
-    let expected_nz = [
-        (1, NonZeroStatusCode::INVALID_ARGUMENT),
-        (2, NonZeroStatusCode::INVALID_ARGUMENT),
-        (3, NonZeroStatusCode::RESOURCE_EXHAUSTED),
-        (4, NonZeroStatusCode::INVALID_ARGUMENT),
-        (5, NonZeroStatusCode::INVALID_ARGUMENT),
-        (6, NonZeroStatusCode::INVALID_ARGUMENT),
-        (7, NonZeroStatusCode::RESOURCE_EXHAUSTED),
-        (8, NonZeroStatusCode::RESOURCE_EXHAUSTED),
-        (9, NonZeroStatusCode::INVALID_ARGUMENT),
-        (10, NonZeroStatusCode::UNAVAILABLE),
-        (11, NonZeroStatusCode::OUT_OF_RANGE),
-        (12, NonZeroStatusCode::from_raw(77).expect("77")),
-        (13, NonZeroStatusCode::ABORTED),
-    ];
-    for (case, want) in expected_nz {
-        assert_eq!(all_to_nonzero(case), Err(want), "case {case}");
-        assert_eq!(all_to_status_code(case), Err(want.as_status_code()));
+    check_all(HexError::InvalidDigit, RefusalCode::INVALID_ARGUMENT);
+    check_all(UuidError::InvalidLength, RefusalCode::INVALID_ARGUMENT);
+    check_all(
+        SafetyIdRefusal::PeriodExhausted,
+        RefusalCode::RESOURCE_EXHAUSTED,
+    );
+    check_all(UUriError::InvalidSyntax, RefusalCode::INVALID_ARGUMENT);
+    check_all(EndpointError::NotTopic, RefusalCode::INVALID_ARGUMENT);
+    check_all(TraceParentError::BadLength, RefusalCode::INVALID_ARGUMENT);
+    check_all(
+        UAttributesError::TokenTooLong,
+        RefusalCode::RESOURCE_EXHAUSTED,
+    );
+    check_all(
+        BudgetExceeded {
+            field: HeaderTextField::Token,
+            capacity: 512,
+        },
+        RefusalCode::RESOURCE_EXHAUSTED,
+    );
+    check_all(
+        UAttributesValidationError::MissingMessageType,
+        RefusalCode::INVALID_ARGUMENT,
+    );
+    check_all(
+        UAttributesValidationError::MissingId,
+        RefusalCode::INVALID_ARGUMENT,
+    );
+    check_all(
+        SendRefusal {
+            code: RefusalCode::UNAVAILABLE,
+            cause: 7,
+        },
+        RefusalCode::UNAVAILABLE,
+    );
+    check_all(
+        SendRefusal {
+            code: RefusalCode::PERMISSION_DENIED,
+            cause: 9,
+        },
+        RefusalCode::PERMISSION_DENIED,
+    );
+
+    let wf = WriteFault::Overclaim {
+        claimed: 10,
+        capacity: 4,
+    };
+    assert_eq!(q_nz(wf), Err(NonZeroStatusCode::OUT_OF_RANGE));
+    assert_eq!(q_sc(wf), Err(UStatusCode::OUT_OF_RANGE));
+    assert_eq!(
+        q_sc(WriteFault::Slot(UStatusCode::UNAVAILABLE)),
+        Err(UStatusCode::UNAVAILABLE)
+    );
+
+    let rf = ReceiveFault::Reader(UStatusCode::from_raw(77));
+    let nz77 = NonZeroStatusCode::from_raw(77).expect("77");
+    assert_eq!(q_nz(rf), Err(nz77));
+    assert_eq!(q_sc(rf), Err(nz77.as_status_code()));
+    assert_eq!(
+        q_sc(ReceiveFault::Poll(UStatusCode::UNAVAILABLE)),
+        Err(UStatusCode::UNAVAILABLE)
+    );
+
+    assert_eq!(q_nz(RefusalCode::ABORTED), Err(NonZeroStatusCode::ABORTED));
+    assert_eq!(q_sc(RefusalCode::DATA_LOSS), Err(UStatusCode::DATA_LOSS));
+
+    for (got, want) in [
+        (
+            RefusalCode::from(UuidError::ClockRollback),
+            RefusalCode::FAILED_PRECONDITION,
+        ),
+        (
+            RefusalCode::from(UuidError::StaleRevision),
+            RefusalCode::ABORTED,
+        ),
+        (
+            RefusalCode::from(UuidError::CounterExhausted),
+            RefusalCode::RESOURCE_EXHAUSTED,
+        ),
+        (
+            RefusalCode::from(UuidError::OutOfRange),
+            RefusalCode::OUT_OF_RANGE,
+        ),
+        (
+            RefusalCode::from(SafetyIdRefusal::PeriodExhausted),
+            RefusalCode::RESOURCE_EXHAUSTED,
+        ),
+        (
+            RefusalCode::from(HexError::OutputTooSmall),
+            RefusalCode::OUT_OF_RANGE,
+        ),
+        (
+            RefusalCode::from(HexError::NibbleOutOfRange),
+            RefusalCode::INVALID_ARGUMENT,
+        ),
+    ] {
+        assert_eq!(got, want);
     }
-    assert_eq!(all_to_status_code(100), Err(UStatusCode::INVALID_ARGUMENT));
-    for case in 1..=10 {
-        assert!(canonical_to_refusal(case).is_err(), "refusal case {case}");
-    }
-    assert_eq!(
-        RefusalCode::from(UuidError::ClockRollback),
-        RefusalCode::FAILED_PRECONDITION
-    );
-    assert_eq!(
-        RefusalCode::from(UuidError::StaleRevision),
-        RefusalCode::ABORTED
-    );
-    assert_eq!(
-        RefusalCode::from(UuidError::CounterExhausted),
-        RefusalCode::RESOURCE_EXHAUSTED
-    );
-    assert_eq!(
-        RefusalCode::from(UuidError::OutOfRange),
-        RefusalCode::OUT_OF_RANGE
-    );
-    assert_eq!(
-        RefusalCode::from(SafetyIdRefusal::PeriodExhausted),
-        RefusalCode::RESOURCE_EXHAUSTED
-    );
-    assert_eq!(
-        RefusalCode::from(HexError::OutputTooSmall),
-        RefusalCode::OUT_OF_RANGE
-    );
-    assert_eq!(
-        RefusalCode::from(HexError::NibbleOutOfRange),
-        RefusalCode::INVALID_ARGUMENT
-    );
     // WriteFault/ReceiveFault fail closed on raw 0.
     assert_eq!(
         NonZeroStatusCode::from(WriteFault::Writer(UStatusCode::OK)),
@@ -547,7 +432,7 @@ fn fault_counters_generic_ring_telemetry_and_observers() {
         FaultCode::for_domain_refusal(DOMAIN_WIRE_E2E, 0x01, RefusalCode::DATA_LOSS);
     let c_e2e_replay = FaultCode::for_domain_refusal(DOMAIN_WIRE_E2E, 0x23, RefusalCode::ABORTED);
 
-    for code in [
+    let sample_faults = [
         c_trans,
         c_cap,
         c_proto,
@@ -557,20 +442,26 @@ fn fault_counters_generic_ring_telemetry_and_observers() {
         c_ttl,
         c_e2e_corrupt,
         c_e2e_replay,
-    ] {
+    ];
+    for code in sample_faults {
         counters.record(code);
     }
-    assert_eq!(counters.transient(), 3);
-    assert_eq!(counters.capacity(), 1);
-    assert_eq!(counters.protocol_violation(), 1);
-    assert_eq!(counters.security(), 1);
-    assert_eq!(counters.unsupported(), 1);
-    assert_eq!(counters.integrity(), 2);
-    assert_eq!(counters.exposure_uncertain(), 1);
-    assert_eq!(counters.ttl_expired(), 1);
-    assert_eq!(counters.e2e_corrupt(), 1);
-    assert_eq!(counters.e2e_replay(), 1);
-    assert_eq!(counters.last_fault, c_e2e_replay);
+    assert_eq!(
+        (
+            counters.transient(),
+            counters.capacity(),
+            counters.protocol_violation(),
+            counters.security(),
+            counters.unsupported(),
+            counters.integrity(),
+            counters.exposure_uncertain(),
+            counters.ttl_expired(),
+            counters.e2e_corrupt(),
+            counters.e2e_replay(),
+            counters.last_fault,
+        ),
+        (3, 1, 1, 1, 1, 2, 1, 1, 1, 1, c_e2e_replay)
+    );
     assert!(!counters.has_saturated());
     assert_eq!(
         FaultCounters::from_le_bytes(counters.to_le_bytes()),
@@ -578,17 +469,7 @@ fn fault_counters_generic_ring_telemetry_and_observers() {
     );
 
     counters.counts = [u32::MAX; FaultCounters::BUCKET_COUNT];
-    for code in [
-        c_trans,
-        c_cap,
-        c_proto,
-        c_sec,
-        c_unsup,
-        c_unc,
-        c_ttl,
-        c_e2e_corrupt,
-        c_e2e_replay,
-    ] {
+    for code in sample_faults {
         counters.record(code);
     }
     assert_eq!(counters.transient(), u32::MAX);
@@ -742,33 +623,32 @@ fn ustatus_debug_redacts_raw_detail_bytes_and_keeps_display_code_only() {
 #[test]
 fn loopback_snapshot_tracks_occupancy_peaks_exhaustion_discards_and_clear_all(
 ) -> Result<(), Box<dyn Error>> {
-    let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
     let topic = UUri::new(
         AuthorityName::empty(),
         EntityId::from_parts(0x10AB, 1),
         1,
         0x8001,
     )?;
-    let mut hdr = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?;
+    let mut hdr = UAttributesRef::publish(V7_ID, TopicAddress::new(&topic)?)?;
     hdr.encoding = Some(EncodingId(1));
     let frame = CompactFrame::for_len(&hdr, Some(4), WireFormatId(1))?;
 
     let mut bus = CompactBus::<2, 16>::new(TransportOrigin(1));
     let initial = bus.snapshot();
-    assert_eq!(initial.slots_total, 2);
-    assert_eq!(initial.slots_free, 2);
-    assert_eq!(initial.peak_in_use, 0);
-    assert_eq!(initial.open_routes, 0);
-    assert_eq!(initial.peak_routes, 0);
-    assert_eq!(initial.reserve_exhausted, 0);
-    assert_eq!(initial.frames_discarded, 0);
+    assert_eq!(
+        (
+            initial.slots_total,
+            initial.slots_free,
+            initial.peak_in_use,
+            initial.open_routes,
+            initial.peak_routes,
+            initial.reserve_exhausted,
+            initial.frames_discarded,
+        ),
+        (2, 2, 0, 0, 0, 0, 0)
+    );
 
-    let setup = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::Bidirectional,
-        8,
-        16,
-    )?;
+    let setup = bidi_setup(16)?;
     let r1 = bus.prepare_loan_route(&frame, setup)?;
     let _r2 = bus.prepare_loan_route(&frame, setup)?;
 

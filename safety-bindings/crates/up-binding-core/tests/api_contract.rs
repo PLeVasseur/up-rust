@@ -10,10 +10,10 @@ use up_binding_core::{
     read_header, read_header_into, AdmissionError, AlignedSlots, DisjointSlotStorage, SlotCustody,
     SlotLayout, SlotStorage, Snapshot, StaticOnce, WriterTrust,
 };
-use up_core::{
-    CommitRefused, DeliveryError, HandoffRefused, ReturnRefused, TransportOrigin, UAttributes,
-    UAttributesRef, UCode, USerializedWire, USerializedWireInPlace, UStatusCode, WireFormatId,
-};
+use up_core::frame::TransportOrigin;
+use up_core::transport::{CommitRefused, DeliveryError, HandoffRefused, ReturnRefused};
+use up_core::wire::{USerializedWireCore, USerializedWireOwned};
+use up_core::{UAttributes, UAttributesRef, UCode, UStatusCode, WireFormatId};
 
 /// Fails to compile unless each type meets every listed bound.
 macro_rules! assert_impl {
@@ -155,7 +155,8 @@ mod platform_contract {
 
     #[test]
     fn slot_round_up_and_end_are_independently_checked() -> Result<(), UStatusCode> {
-        use up_core::{AdmissionPath, RouteDirection, RouteSetup};
+        use up_core::frame::AdmissionPath;
+        use up_core::{RouteDirection, RouteSetup};
         let setup = RouteSetup::new(
             AdmissionPath::DirectTrustedSealed,
             RouteDirection::Bidirectional,
@@ -178,7 +179,7 @@ mod platform_contract {
         struct StatusCodec {
             decode_err: UStatusCode,
         }
-        impl USerializedWire for StatusCodec {
+        impl USerializedWireCore for StatusCodec {
             type Message = UAttributes<16, 16>;
             fn wire_format(&self) -> WireFormatId {
                 WireFormatId(7)
@@ -190,14 +191,14 @@ mod platform_contract {
                 *first = 0x5A;
                 Ok(1)
             }
-            fn decode(&self, _: &[u8]) -> Result<Self::Message, UStatusCode> {
-                Err(self.decode_err)
-            }
-        }
-        impl USerializedWireInPlace for StatusCodec {
             fn decode_into(&self, _: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode> {
                 let _ =
                     out.copy_from_raw_ref(&UAttributesRef::empty().with_token(b"partial-secret"));
+                Err(self.decode_err)
+            }
+        }
+        impl USerializedWireOwned for StatusCodec {
+            fn decode(&self, _: &[u8]) -> Result<Self::Message, UStatusCode> {
                 Err(self.decode_err)
             }
         }

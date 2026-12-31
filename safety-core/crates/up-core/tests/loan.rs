@@ -4,16 +4,31 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use core::error::Error;
-use up_core::platform::Endian;
+use up_core::frame::{AdmissionPath, DrainMark, PayloadSizing, TransportOrigin};
+use up_core::lease::{RxLease, TxReservation};
+use up_core::loan::{
+    bridge_with, publish_with, receive_and_transform_with, receive_with, transform_with,
+    AcquiredOutcome, EnvelopedInPlaceReader, EnvelopedNativeReader, EnvelopedNativeWriter,
+    EnvelopedTransform, EnvelopedWriter, LoanReader, LoanTransform, LoanWriter, PublishFailure,
+    ReceiveFailure, ReceiveFault, ReceiveOutcome, SliceWriter, SlotCursor, TransformFailure,
+    TransformOutcome, UZeroCopyTransformCore, VerifiedReader, WireInPlaceReader, WireWriter,
+    WriteFault,
+};
+use up_core::loopback::Loopback;
+use up_core::platform::{Endian, PowerOfTwoAlign};
+use up_core::profiles::{CompactBus, CompactFrame, StandardBus, StandardFrame};
+use up_core::transport::{
+    prepare_bidi_route, CommitRefused, DeliveryError, Exposure, HandoffRefused, ReturnRefused,
+    RxPoll, ServiceReport, SettledCommitError,
+};
+use up_core::wire::{
+    inspect_view_checked, open_native_view, wire_outer_extent, UNativeWire, UNativeWireView,
+    USerializedWireCore, VerifiedSpan, VerifiedView, WireEnvelope, WireEnvelopeVerify,
+};
 use up_core::{
-    publish_with, receive_with, transform_with, AcquiredOutcome, AdmissionPath, CommitRefused,
-    CompactBus, CompactFrame, DrainMark, EncodingId, Exposure, FrameMeta, FrameMetaRef,
-    HandoffRefused, LoanReader, LoanTransform, LoanWriter, Loopback, PayloadSizing, PublishFailure,
-    ReceiveFailure, ReceiveFault, ReceiveOutcome, ReturnRefused, RouteDirection, RouteHandle,
-    RouteSetup, RxLease, RxPoll, ServiceReport, SettledCommitError, SliceWriter, SlotCursor,
-    TopicAddress, TransformFailure, TransportOrigin, TxReservation, UAttributes, UAttributesRef,
-    UCode, UMessageType, USerializedWire, USerializedWireInPlace, UStatusCode, UUri,
-    UZeroCopyTransformCore, UZeroCopyTransportCore, WireFormatId, WriteFault, UUID,
+    EncodingId, FrameMeta, FrameMetaRef, RouteDirection, RouteHandle, RouteSetup, TopicAddress,
+    UAttributes, UAttributesRef, UCode, UMessageType, UStatusCode, UUri, UZeroCopyTransportCore,
+    WireFormatId, UUID,
 };
 
 type Outcome = Result<(), Box<dyn Error>>;
@@ -732,7 +747,7 @@ fn disjoint_zero_copy_transform_covers_both_slot_orders_and_faults() -> Outcome 
 
 struct InPlaceCodec;
 
-impl USerializedWire for InPlaceCodec {
+impl USerializedWireCore for InPlaceCodec {
     type Message = UAttributes<8, 55>;
 
     fn wire_format(&self) -> WireFormatId {
@@ -746,14 +761,6 @@ impl USerializedWire for InPlaceCodec {
         Ok(token.len())
     }
 
-    fn decode(&self, bytes: &[u8]) -> Result<Self::Message, UStatusCode> {
-        let mut out = UAttributes::empty_raw();
-        self.decode_into(bytes, &mut out)?;
-        Ok(out)
-    }
-}
-
-impl USerializedWireInPlace for InPlaceCodec {
     fn decode_into(&self, bytes: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode> {
         let view = UAttributesRef {
             kind: Some(UMessageType::Publish),
@@ -1007,11 +1014,11 @@ fn loan_display_formats_outcomes_and_normalizes_zero() -> Outcome {
             format!("reader failed: {label}")
         );
         assert_eq!(
-            up_core::DeliveryError::Poll(input).to_string(),
+            DeliveryError::Poll(input).to_string(),
             format!("poll failed: {label}")
         );
         assert_eq!(
-            up_core::DeliveryError::Retained(input, RxLease::issue(ONE, 0, 1)).to_string(),
+            DeliveryError::Retained(input, RxLease::issue(ONE, 0, 1)).to_string(),
             format!("loan retained: {label}")
         );
     }
@@ -1142,5 +1149,882 @@ fn wipe_slice_and_uniform_loan_failure_settlement() -> Outcome {
     let (cause, tx_r, rx_r) = held_tf.into_parts();
     assert!(cause.is_none() && tx_r.is_none());
     assert!(rx_r.and_then(ReturnRefused::into_loan).is_some());
+    Ok(())
+}
+
+struct MockEnvelope {
+    tag: u8,
+    header: usize,
+    align: PowerOfTwoAlign,
+    counter: u8,
+    fail_seal: Option<UStatusCode>,
+}
+
+impl WireEnvelope for MockEnvelope {
+    fn header_len(&self) -> usize {
+        self.header
+    }
+
+    fn payload_align(&self) -> PowerOfTwoAlign {
+        self.align
+    }
+
+    fn seal_in_place(
+        &mut self,
+        header_slot: &mut [u8],
+        body: &[u8],
+        outer_len: usize,
+    ) -> Result<(), UStatusCode> {
+        if let Some(code) = self.fail_seal {
+            return Err(code);
+        }
+        if header_slot.len() != self.header || self.header < 4 {
+            return Err(UCode::InvalidArgument.into());
+        }
+        self.counter = self.counter.wrapping_add(1);
+        let mut chk = self.tag ^ self.counter ^ (outer_len as u8);
+        for &b in body {
+            chk ^= b;
+        }
+        let dst = header_slot.get_mut(..4).ok_or(UCode::InvalidArgument)?;
+        dst.copy_from_slice(&[self.tag, self.counter, outer_len as u8, chk]);
+        Ok(())
+    }
+}
+
+struct MockVerifier {
+    tag: u8,
+    header: usize,
+    align: PowerOfTwoAlign,
+    last_counter: u8,
+    header_only_reply: Option<UStatusCode>,
+    overclaim: bool,
+}
+
+impl WireEnvelopeVerify for MockVerifier {
+    fn verify_span(&mut self, bytes: &[u8]) -> Result<VerifiedSpan, UStatusCode> {
+        if let Some(status) = self.header_only_reply {
+            return Ok(VerifiedSpan::HeaderOnly(status));
+        }
+        if self.overclaim {
+            return Ok(VerifiedSpan::Payload {
+                offset: bytes.len(),
+                len: 4,
+            });
+        }
+        let body_off = self
+            .align
+            .round_up_usize(self.header)
+            .ok_or(UCode::OutOfRange)?;
+        if bytes.len() < body_off || self.header < 4 {
+            return Err(UCode::InvalidArgument.into());
+        }
+        let hdr = bytes.get(..4).ok_or(UCode::InvalidArgument)?;
+        let (Some(&h0), Some(&h1), Some(&h2), Some(&h3)) =
+            (hdr.first(), hdr.get(1), hdr.get(2), hdr.get(3))
+        else {
+            return Err(UCode::InvalidArgument.into());
+        };
+        if h0 != self.tag || usize::from(h2) != bytes.len() {
+            return Err(UCode::DataLoss.into());
+        }
+        let body = bytes.get(body_off..).ok_or(UCode::InvalidArgument)?;
+        let mut chk = self.tag ^ h1 ^ h2;
+        for &b in body {
+            chk ^= b;
+        }
+        if chk != h3 {
+            return Err(UCode::DataLoss.into());
+        }
+        if h1 <= self.last_counter {
+            return Err(UCode::AlreadyExists.into());
+        }
+        self.last_counter = h1;
+        Ok(VerifiedSpan::Payload {
+            offset: body_off,
+            len: body.len(),
+        })
+    }
+}
+
+struct NativeU32Wire;
+
+impl UNativeWire for NativeU32Wire {
+    type Native = u32;
+
+    fn layout_id(&self) -> u32 {
+        0x77
+    }
+
+    fn inspect(&self, bytes: &[u8]) -> Result<u32, UStatusCode> {
+        let arr: [u8; 4] = bytes.try_into().map_err(|_| UCode::InvalidArgument)?;
+        Ok(u32::from_le_bytes(arr))
+    }
+
+    fn write_into(&self, value: &u32, out: &mut [u8]) -> Result<usize, UStatusCode> {
+        let dst = out.get_mut(..4).ok_or(UCode::OutOfRange)?;
+        dst.copy_from_slice(&value.to_le_bytes());
+        Ok(4)
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct NativeU32View<'a>(&'a [u8]);
+
+impl NativeU32View<'_> {
+    fn value(self) -> Result<u32, UStatusCode> {
+        let arr: [u8; 4] = self.0.try_into().map_err(|_| UCode::InvalidArgument)?;
+        Ok(u32::from_le_bytes(arr))
+    }
+}
+
+impl<'a> UNativeWireView<'a> for NativeU32Wire {
+    type View = NativeU32View<'a>;
+
+    fn layout_id(&self) -> u32 {
+        0x77
+    }
+
+    fn inspect_view(&self, bytes: &'a [u8]) -> Result<NativeU32View<'a>, UStatusCode> {
+        if bytes.len() == 4 {
+            Ok(NativeU32View(bytes))
+        } else {
+            Err(UCode::InvalidArgument.into())
+        }
+    }
+}
+
+/// First-order zero-copy `LoanReader` (pairs with `VerifiedReader`).
+struct NativeViewCatcher {
+    last: Option<u32>,
+    calls: usize,
+}
+
+impl LoanReader for NativeViewCatcher {
+    fn read(&mut self, _meta: &FrameMetaRef<'_>, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
+        self.calls += 1;
+        let payload = bytes.ok_or(UCode::InvalidArgument)?;
+        let view = inspect_view_checked(&NativeU32Wire, 0x77, payload)?;
+        self.last = Some(view.value()?);
+        Ok(())
+    }
+}
+
+/// Concrete 0-HRTB closure adapter over `open_native_view` (compiles cleanly on 1.88 and 1.100).
+struct ConcreteNativeViewReader<'a, V, F> {
+    verifier: &'a mut V,
+    on_view: F,
+    header_only: Option<UStatusCode>,
+}
+
+impl<'a, V, F> ConcreteNativeViewReader<'a, V, F>
+where
+    V: WireEnvelopeVerify,
+    F: FnMut(NativeU32View<'_>) -> Result<(), UStatusCode>,
+{
+    fn new(verifier: &'a mut V, on_view: F) -> Self {
+        Self {
+            verifier,
+            on_view,
+            header_only: None,
+        }
+    }
+}
+
+impl<V, F> LoanReader for ConcreteNativeViewReader<'_, V, F>
+where
+    V: WireEnvelopeVerify,
+    F: FnMut(NativeU32View<'_>) -> Result<(), UStatusCode>,
+{
+    fn read(&mut self, _meta: &FrameMetaRef<'_>, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
+        self.header_only = None;
+        let frame = bytes.ok_or(UCode::InvalidArgument)?;
+        match open_native_view(self.verifier, &NativeU32Wire, 0x77, frame)? {
+            VerifiedView::Value(view) => (self.on_view)(view),
+            VerifiedView::HeaderOnly(status) => {
+                self.header_only = Some(status);
+                Err(status)
+            }
+        }
+    }
+}
+
+#[test]
+fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> Outcome {
+    let align_4 = PowerOfTwoAlign::new(4).ok_or("align 4")?;
+    let align_8 = PowerOfTwoAlign::new(8).ok_or("align 8")?;
+    let align_8192 = PowerOfTwoAlign::new(8192).ok_or("align 8192")?;
+
+    // 1. SlotCursor ReservedSpan / WrittenSpan + align_to + split_reserved_and_body + backfill
+    let mut slot = [0xAAu8; 32];
+    let mut cur = SlotCursor::new();
+    let res = cur.reserve_span(&mut slot, 5)?;
+    assert_eq!(res.len(), 5);
+    assert!(!res.is_empty());
+    assert_eq!(slot.get(..5), Some(&[0; 5][..]));
+    assert_eq!(cur.align_to(&mut slot, align_8), Ok(8));
+    assert_eq!(slot.get(5..8), Some(&[0; 3][..]));
+    let body = cur.write_native_tail(&mut slot, &NativeU32Wire, &0x1234_5678)?;
+    assert_eq!(body.len(), 4);
+    assert!(!body.is_empty());
+    assert_eq!(slot.get(8..12), Some(&0x1234_5678u32.to_le_bytes()[..]));
+    {
+        let (hdr_mut, body_ro, outer_len) = cur.split_reserved_and_body(&mut slot, res, body)?;
+        assert_eq!(hdr_mut.len(), 5);
+        assert_eq!(body_ro, &0x1234_5678u32.to_le_bytes()[..]);
+        assert_eq!(outer_len, 12);
+        hdr_mut.copy_from_slice(&[1, 2, 3, 4, 5]);
+    }
+    cur.backfill(&mut slot, res, &[9, 8, 7, 6, 5])?;
+    assert_eq!(slot.get(..5), Some(&[9, 8, 7, 6, 5][..]));
+    assert_eq!(cur.written(), 12);
+    assert_eq!(cur.finish(), Ok(12));
+
+    let mut cur_bad = cur;
+    assert_eq!(
+        cur_bad.backfill(&mut slot, res, &[1, 2]),
+        Err(UCode::InvalidArgument.into())
+    );
+    assert!(cur_bad.is_overrun());
+    assert_eq!(cur_bad.finish(), Err(UCode::OutOfRange.into()));
+
+    let late_res = cur.reserve_span(&mut slot, 2)?;
+    assert_eq!(
+        cur.split_reserved_and_body(&mut slot, late_res, body),
+        Err(UCode::InvalidArgument.into())
+    );
+
+    assert_eq!(
+        cur.align_to(&mut slot, align_8192),
+        Err(UCode::InvalidArgument.into())
+    );
+    assert!(cur.is_overrun());
+
+    // 2. WireWriter + WireInPlaceReader over Loopback
+    let mut bus = Loopback::<4, 64, 8, 55>::new(ONE);
+    let route_meta = FrameMeta::<8, 55>::for_len(&header(true), Some(32), WireFormatId(0x42))?;
+    let route = bus.prepare_loan_route(&route_meta, bidi(64)?)?;
+    let mut msg = UAttributes::<8, 55>::empty_raw();
+    InPlaceCodec.decode_into(b"hello", &mut msg)?;
+
+    let mut ww = WireWriter::new(&InPlaceCodec, &msg);
+    ok(publish_with(&mut bus, route, &route_meta, &mut ww))?;
+    let mut rx_out = UAttributes::<8, 55>::empty_raw();
+    let mut wir = WireInPlaceReader::new(&InPlaceCodec, &mut rx_out);
+    assert_eq!(
+        ok(wir.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(rx_out.token(), Some(&b"hello"[..]));
+
+    // 3. EnvelopedWriter + EnvelopedInPlaceReader over Loopback
+    let mut env_tx = MockEnvelope {
+        tag: 0xE1,
+        header: 6,
+        align: align_8,
+        counter: 0,
+        fail_seal: None,
+    };
+    let mut env_rx = MockVerifier {
+        tag: 0xE1,
+        header: 6,
+        align: align_8,
+        last_counter: 0,
+        header_only_reply: None,
+        overclaim: false,
+    };
+    let exact_outer = wire_outer_extent(&env_tx, 5)?;
+    assert_eq!(exact_outer, 13);
+    let tx_meta =
+        FrameMeta::<8, 55>::for_len(&header(true), Some(exact_outer), WireFormatId(0x42))?;
+    let mut ew = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &msg);
+    ok(ew.publish_on(&mut bus, route, &tx_meta))?;
+    assert_eq!(env_tx.counter, 1);
+
+    let mut dec_out = UAttributes::<8, 55>::empty_raw();
+    let mut eir_ser = EnvelopedInPlaceReader::new(&mut env_rx, &InPlaceCodec, &mut dec_out);
+    assert_eq!(
+        ok(eir_ser.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(
+        eir_ser.last_verified(),
+        Some(VerifiedSpan::Payload { offset: 8, len: 5 })
+    );
+    assert_eq!(eir_ser.header_only_status(), None);
+    assert_eq!(dec_out.token(), Some(&b"hello"[..]));
+
+    // 4. EnvelopedNativeWriter + VerifiedReader + EnvelopedNativeReader + concrete closure
+    let val = 0xCAFE_BABEu32;
+    let mut enw = EnvelopedNativeWriter::new(&mut env_tx, &NativeU32Wire, &val);
+    ok(enw.publish_on(&mut bus, route, &route_meta))?;
+    let mut catcher = NativeViewCatcher {
+        last: None,
+        calls: 0,
+    };
+    let mut vr_nat = VerifiedReader::new(&mut env_rx, &mut catcher);
+    assert_eq!(
+        ok(vr_nat.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(
+        vr_nat.last_verified(),
+        Some(VerifiedSpan::Payload { offset: 8, len: 4 })
+    );
+    assert_eq!(catcher.last, Some(0xCAFE_BABE));
+    assert_eq!(catcher.calls, 1);
+
+    let val2 = 0xDEAD_BEEFu32;
+    let mut enw2 = EnvelopedNativeWriter::new(&mut env_tx, &NativeU32Wire, &val2);
+    ok(enw2.publish_on(&mut bus, route, &route_meta))?;
+    let mut nat_out = 0u32;
+    let mut enr = EnvelopedNativeReader::new(&mut env_rx, &NativeU32Wire, 0x77, &mut nat_out);
+    assert_eq!(
+        ok(enr.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(nat_out, 0xDEAD_BEEF);
+
+    let val3 = 0x1357_9BDFu32;
+    let mut enw3 = EnvelopedNativeWriter::new(&mut env_tx, &NativeU32Wire, &val3);
+    ok(enw3.publish_on(&mut bus, route, &route_meta))?;
+    let mut seen_by_closure = None;
+    let mut closure_reader = ConcreteNativeViewReader::new(&mut env_rx, |view| {
+        seen_by_closure = Some(view.value()?);
+        Ok(())
+    });
+    assert_eq!(
+        ok(receive_with(&mut bus, route, ALL, &mut closure_reader))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(seen_by_closure, Some(0x1357_9BDF));
+
+    // Verified HeaderOnly replies fail closed without touching destination or calling inner reader.
+    let mut ew2 = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &msg);
+    ok(ew2.publish_on(&mut bus, route, &route_meta))?;
+    env_rx.header_only_reply = Some(UCode::PermissionDenied.into());
+    let mut untouched = UAttributes::<8, 55>::empty_raw();
+    InPlaceCodec.decode_into(b"stay", &mut untouched)?;
+    let mut eir_hdr = EnvelopedInPlaceReader::new(&mut env_rx, &InPlaceCodec, &mut untouched);
+    assert_eq!(
+        ok(eir_hdr.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Failed(ReceiveFault::Reader(UCode::PermissionDenied.into()))
+    );
+    assert_eq!(
+        eir_hdr.last_verified(),
+        Some(VerifiedSpan::HeaderOnly(UCode::PermissionDenied.into()))
+    );
+    assert_eq!(
+        eir_hdr.header_only_status(),
+        Some(UCode::PermissionDenied.into())
+    );
+    assert_eq!(untouched.token(), Some(&b"stay"[..]));
+
+    let mut ew3 = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &msg);
+    ok(ew3.publish_on(&mut bus, route, &route_meta))?;
+    let calls_before = catcher.calls;
+    let mut vr_hdr = VerifiedReader::new(&mut env_rx, &mut catcher);
+    assert_eq!(
+        ok(vr_hdr.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Failed(ReceiveFault::Reader(UCode::PermissionDenied.into()))
+    );
+    assert_eq!(
+        vr_hdr.header_only_status(),
+        Some(UCode::PermissionDenied.into())
+    );
+    assert_eq!(catcher.calls, calls_before);
+
+    let mut ew3b = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &msg);
+    ok(ew3b.publish_on(&mut bus, route, &route_meta))?;
+    let mut keep_val = 0x5555_AAAAu32;
+    let mut enr_hdr = EnvelopedNativeReader::new(&mut env_rx, &NativeU32Wire, 0x77, &mut keep_val);
+    assert_eq!(
+        ok(enr_hdr.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Failed(ReceiveFault::Reader(UCode::PermissionDenied.into()))
+    );
+    assert_eq!(
+        enr_hdr.header_only_status(),
+        Some(UCode::PermissionDenied.into())
+    );
+    assert_eq!(keep_val, 0x5555_AAAA);
+    env_rx.header_only_reply = None;
+
+    // Verifier overclaim fails closed with Internal.
+    let mut ew4 = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &msg);
+    ok(ew4.publish_on(&mut bus, route, &route_meta))?;
+    env_rx.overclaim = true;
+    let mut eir_bad = EnvelopedInPlaceReader::new(&mut env_rx, &InPlaceCodec, &mut untouched);
+    assert_eq!(
+        ok(eir_bad.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Failed(ReceiveFault::Reader(UCode::Internal.into()))
+    );
+
+    // Seal error wipes slot and aborts reservation cleanly.
+    env_tx.fail_seal = Some(UCode::Ok.into());
+    let mut ew_fail = EnvelopedWriter::new(&mut env_tx, &InPlaceCodec, &msg);
+    let pf = ew_fail
+        .publish_on(&mut bus, route, &route_meta)
+        .err()
+        .ok_or("expected seal failure")?;
+    assert_eq!(pf.status(), UCode::Internal.into());
+    assert_eq!(bus.free_slots(), 4);
+
+    // 5. EnvelopedTransform: same-transport receive_and_transform_on
+    let out_route = bus.prepare_loan_route(&route_meta, bidi(64)?)?;
+    let mut p4_tx = MockEnvelope {
+        tag: 0xA4,
+        header: 4,
+        align: align_4,
+        counter: 0,
+        fail_seal: None,
+    };
+    let mut p4_rx = MockVerifier {
+        tag: 0xA4,
+        header: 4,
+        align: align_4,
+        last_counter: 0,
+        header_only_reply: None,
+        overclaim: false,
+    };
+    let mut p1_tx = MockEnvelope {
+        tag: 0xE1,
+        header: 6,
+        align: align_8,
+        counter: 10,
+        fail_seal: None,
+    };
+    let mut p1_rx = MockVerifier {
+        tag: 0xE1,
+        header: 6,
+        align: align_8,
+        last_counter: 0,
+        header_only_reply: None,
+        overclaim: false,
+    };
+    let mut reseal_empty = EnvelopedTransform::re_seal(&mut p4_rx, &mut p1_tx);
+    assert_eq!(
+        ok(reseal_empty.receive_and_transform_on(&mut bus, route, ALL, out_route, &route_meta))?,
+        TransformOutcome::Empty
+    );
+
+    let mut p4_writer = EnvelopedWriter::new(&mut p4_tx, &InPlaceCodec, &msg);
+    ok(p4_writer.publish_on(&mut bus, route, &route_meta))?;
+    let mut reseal = EnvelopedTransform::re_seal(&mut p4_rx, &mut p1_tx);
+    assert_eq!(
+        ok(reseal.receive_and_transform_on(&mut bus, route, ALL, out_route, &route_meta))?,
+        TransformOutcome::Transformed(13)
+    );
+    assert_eq!(
+        reseal.last_verified(),
+        Some(VerifiedSpan::Payload { offset: 4, len: 5 })
+    );
+    let mut p1_out = UAttributes::<8, 55>::empty_raw();
+    let mut p1_reader = EnvelopedInPlaceReader::new(&mut p1_rx, &InPlaceCodec, &mut p1_out);
+    assert_eq!(
+        ok(p1_reader.receive_on(&mut bus, out_route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(p1_out.token(), Some(&b"hello"[..]));
+
+    // Strip + Protect roundtrip via receive_and_transform_on.
+    let mut p4_writer2 = EnvelopedWriter::new(&mut p4_tx, &InPlaceCodec, &msg);
+    ok(p4_writer2.publish_on(&mut bus, route, &route_meta))?;
+    let mut strip = EnvelopedTransform::strip(&mut p4_rx);
+    assert_eq!(
+        ok(strip.receive_and_transform_on(&mut bus, route, ALL, out_route, &route_meta))?,
+        TransformOutcome::Transformed(5)
+    );
+    let mut prot = EnvelopedTransform::protect(&mut p1_tx);
+    assert_eq!(
+        ok(prot.receive_and_transform_on(&mut bus, out_route, ALL, route, &route_meta))?,
+        TransformOutcome::Transformed(13)
+    );
+    let mut prot_out = UAttributes::<8, 55>::empty_raw();
+    let mut p1_reader2 = EnvelopedInPlaceReader::new(&mut p1_rx, &InPlaceCodec, &mut prot_out);
+    assert_eq!(
+        ok(p1_reader2.receive_on(&mut bus, route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(prot_out.token(), Some(&b"hello"[..]));
+    assert_eq!(bus.free_slots(), 4);
+    Ok(())
+}
+
+#[test]
+fn cross_transport_bridge_and_zero_leak_receive_and_transform_enforce_custody() -> Outcome {
+    let align_4 = PowerOfTwoAlign::new(4).ok_or("align 4")?;
+    let align_8 = PowerOfTwoAlign::new(8).ok_or("align 8")?;
+
+    // 1. Cross-transport zero-offset bridge across heterogeneous header profiles (Compact -> Standard).
+    let mut can_bus = CompactBus::<4, 64>::new(ONE);
+    let mut eth_bus = StandardBus::<4, 128>::new(TWO);
+    let can_meta = CompactFrame::for_len(&header(true), Some(32), WireFormatId(0x42))?;
+    let eth_meta = StandardFrame::for_len(&header(true), Some(64), WireFormatId(0x42))?;
+    let can_route = can_bus.prepare_loan_route(&can_meta, bidi(64)?)?;
+    let eth_route = eth_bus.prepare_loan_route(&eth_meta, bidi(128)?)?;
+
+    let mut payload_msg = UAttributes::<8, 55>::empty_raw();
+    InPlaceCodec.decode_into(b"can2eth", &mut payload_msg)?;
+
+    let mut p4_tx = MockEnvelope {
+        tag: 0xA4,
+        header: 4,
+        align: align_4,
+        counter: 0,
+        fail_seal: None,
+    };
+    let mut p4_rx = MockVerifier {
+        tag: 0xA4,
+        header: 4,
+        align: align_4,
+        last_counter: 0,
+        header_only_reply: None,
+        overclaim: false,
+    };
+    let mut p1_tx = MockEnvelope {
+        tag: 0xE1,
+        header: 6,
+        align: align_8,
+        counter: 0,
+        fail_seal: None,
+    };
+    let mut p1_rx = MockVerifier {
+        tag: 0xE1,
+        header: 6,
+        align: align_8,
+        last_counter: 0,
+        header_only_reply: None,
+        overclaim: false,
+    };
+
+    let can_outer = wire_outer_extent(&p4_tx, 7)?;
+    let can_tx_meta = CompactFrame::for_len(&header(true), Some(can_outer), WireFormatId(0x42))?;
+    let mut can_writer = EnvelopedWriter::new(&mut p4_tx, &InPlaceCodec, &payload_msg);
+    ok(can_writer.publish_on(&mut can_bus, can_route, &can_tx_meta))?;
+
+    let RxPoll::Frame(can_rx) = can_bus.try_receive_loan(can_route, ALL)? else {
+        return Err("missing CAN-FD frame".into());
+    };
+    let eth_outer = wire_outer_extent(&p1_tx, 7)?;
+    let eth_tx_meta = StandardFrame::for_len(&header(true), Some(eth_outer), WireFormatId(0x42))?;
+    let eth_tx = eth_bus.reserve_loan(eth_route, &eth_tx_meta)?;
+    let mut bridge_op = EnvelopedTransform::re_seal(&mut p4_rx, &mut p1_tx);
+    let written = ok(bridge_op.bridge_on(&mut can_bus, can_rx, &mut eth_bus, eth_tx, true))?;
+    assert_eq!(written as usize, eth_outer);
+    assert_eq!(can_bus.free_slots(), 4);
+    assert_eq!(eth_bus.free_slots(), 3);
+
+    let mut eth_out = UAttributes::<8, 55>::empty_raw();
+    let mut eth_eir = EnvelopedInPlaceReader::new(&mut p1_rx, &InPlaceCodec, &mut eth_out);
+    assert_eq!(
+        ok(eth_eir.receive_on(&mut eth_bus, eth_route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(eth_out.token(), Some(&b"can2eth"[..]));
+    assert_eq!(eth_bus.free_slots(), 4);
+
+    // 2. bridge_with fault paths: overclaim & error wipe TX, abort TX, and return RX cleanly.
+    let mut rx_spy = SpyPort::new(Bus::new(ONE));
+    let mut tx_spy = SpyPort::new(Bus::new(TWO));
+    let r_in = rx_spy.prepare_loan_route(&frame(None, 2)?, bidi(16)?)?;
+    let r_out = tx_spy.prepare_loan_route(&frame(None, 3)?, bidi(16)?)?;
+    publish_bytes(&mut rx_spy, r_in, 2, b"over")?;
+    let rx_over = recv_frame(&mut rx_spy, r_in)?;
+    let tx_over = tx_spy.reserve_loan(r_out, &frame(Some(4), 3)?)?;
+    let mut over_op = XorTransform {
+        mask: 0xAA,
+        fail: None,
+        overclaim: true,
+    };
+    let over_err = bridge_with(
+        &mut rx_spy,
+        rx_over,
+        &mut tx_spy,
+        tx_over,
+        true,
+        &mut over_op,
+    )
+    .err()
+    .ok_or("expected overclaim failure")?;
+    assert_eq!(over_err.cause(), Some(UCode::OutOfRange.into()));
+    assert_eq!(over_err.exposure(), Exposure::NotExposed);
+    assert!(over_err.tx_refused().is_none());
+    assert!(over_err.rx_refused().is_none());
+    assert_eq!(rx_spy.inner.free_slots(), 4);
+    assert_eq!(tx_spy.inner.free_slots(), 4);
+
+    publish_bytes(&mut rx_spy, r_in, 2, b"keep")?;
+    let rx_unc = recv_frame(&mut rx_spy, r_in)?;
+    let tx_unc = tx_spy.reserve_loan(r_out, &frame(Some(4), 3)?)?;
+    let mut xor = XorTransform {
+        mask: 0x11,
+        fail: None,
+        overclaim: false,
+    };
+    rx_spy.fault = SpyFault::FailReturnConsumed;
+    let unc_err = bridge_with(&mut rx_spy, rx_unc, &mut tx_spy, tx_unc, true, &mut xor)
+        .err()
+        .ok_or("expected uncertain bridge failure")?;
+    assert_eq!(unc_err.cause(), None);
+    assert_eq!(unc_err.exposure(), Exposure::Uncertain);
+    assert_eq!(unc_err.status(), UCode::DataLoss.into());
+    let delivered = recv_frame(&mut tx_spy.inner, r_out)?;
+    assert_eq!(
+        tx_spy.inner.view(&delivered)?,
+        Some(&[b'k' ^ 0x11, b'e' ^ 0x11, b'e' ^ 0x11, b'p' ^ 0x11][..])
+    );
+    ok(tx_spy.inner.return_loan(delivered))?;
+
+    // 3. Zero-leak receive_and_transform_with under 1-slot pool exhaustion.
+    let mut one_slot = CompactBus::<1, 32>::new(ONE);
+    let compact_meta = CompactFrame::for_len(&header(true), Some(4), WireFormatId(1))?;
+    let solo_route = one_slot.prepare_loan_route(&compact_meta, bidi(32)?)?;
+    ok(publish_with(
+        &mut one_slot,
+        solo_route,
+        &compact_meta,
+        &mut SliceWriter(b"solo"),
+    ))?;
+    assert_eq!(one_slot.free_slots(), 0);
+    let mut xor_solo = XorTransform {
+        mask: 0x55,
+        fail: None,
+        overclaim: false,
+    };
+    let exhaust_err = receive_and_transform_with(
+        &mut one_slot,
+        solo_route,
+        ALL,
+        solo_route,
+        &compact_meta,
+        &mut xor_solo,
+    )
+    .err()
+    .ok_or("expected ResourceExhausted on 1-slot pool")?;
+    assert_eq!(exhaust_err.cause(), Some(UCode::ResourceExhausted.into()));
+    assert_eq!(exhaust_err.exposure(), Exposure::NotExposed);
+    assert!(exhaust_err.tx_refused().is_none());
+    assert!(exhaust_err.rx_refused().is_none());
+    assert_eq!(one_slot.free_slots(), 1);
+
+    // 4. receive_and_transform_with: reserve failure + foreign RX return preserves lease.
+    let mut spy = SpyPort::new(Bus::new(ONE));
+    let sr_in = spy.prepare_loan_route(&frame(None, 2)?, bidi(16)?)?;
+    let sr_bad = RouteHandle::new(TWO, 0, 0);
+    publish_bytes(&mut spy, sr_in, 2, b"fg")?;
+    spy.fault = SpyFault::FailReturnForeign;
+    let foreign_err =
+        receive_and_transform_with(&mut spy, sr_in, ALL, sr_bad, &frame(Some(2), 2)?, &mut xor)
+            .err()
+            .ok_or("expected foreign RX return failure on reserve failure")?;
+    assert_eq!(foreign_err.cause(), Some(UCode::NotFound.into()));
+    assert_eq!(foreign_err.exposure(), Exposure::NotExposed);
+    let (_, tx_ref, rx_ref) = foreign_err.into_parts();
+    assert!(tx_ref.is_none());
+    let recovered_rx = rx_ref
+        .and_then(ReturnRefused::into_loan)
+        .ok_or("lost foreign RX lease")?;
+    ok(spy.inner.return_loan(recovered_rx))?;
+    assert_eq!(spy.inner.free_slots(), 4);
+    assert_eq!(
+        TransformOutcome::Transformed(7).to_string(),
+        "transformed 7 bytes"
+    );
+    assert_eq!(TransformOutcome::Empty.to_string(), "queue empty");
+    assert_eq!(
+        TransformOutcome::WorkLimit.to_string(),
+        "work limit reached"
+    );
+    Ok(())
+}
+
+#[test]
+fn enveloped_transform_re_seal_sanitized_zeros_padding_and_rejects_bad_spans() -> Outcome {
+    let align_4 = PowerOfTwoAlign::new(4).ok_or("align 4")?;
+    let align_8 = PowerOfTwoAlign::new(8).ok_or("align 8")?;
+    let mut bus = Loopback::<4, 64, 8, 55>::new(ONE);
+    let route_meta = FrameMeta::<8, 55>::for_len(&header(true), Some(32), WireFormatId(0x42))?;
+    let in_route = bus.prepare_loan_route(&route_meta, bidi(64)?)?;
+    let out_route = bus.prepare_loan_route(&route_meta, bidi(64)?)?;
+
+    // Raw 12-byte foreign inner payload with dirty padding at [2..4] and [8..12].
+    let raw_foreign = [
+        0x11, 0x22, 0xDE, 0xAD, 0x33, 0x44, 0x55, 0x66, 0xBE, 0xEF, 0xCA, 0xFE,
+    ];
+    let mut p4_tx = MockEnvelope {
+        tag: 0xA4,
+        header: 4,
+        align: align_4,
+        counter: 0,
+        fail_seal: None,
+    };
+    let mut p4_rx = MockVerifier {
+        tag: 0xA4,
+        header: 4,
+        align: align_4,
+        last_counter: 0,
+        header_only_reply: None,
+        overclaim: false,
+    };
+    let mut p1_tx = MockEnvelope {
+        tag: 0xE1,
+        header: 6,
+        align: align_8,
+        counter: 0,
+        fail_seal: None,
+    };
+    let mut p1_rx = MockVerifier {
+        tag: 0xE1,
+        header: 6,
+        align: align_8,
+        last_counter: 0,
+        header_only_reply: None,
+        overclaim: false,
+    };
+
+    // Publish foreign frame wrapped in P4.
+    let mut foreign_buf = [0u8; 32];
+    let mut cur = SlotCursor::new();
+    let res = cur.reserve_span(&mut foreign_buf, p4_tx.header_len())?;
+    let _ = cur.align_to(&mut foreign_buf, p4_tx.payload_align())?;
+    let body = cur.put_slice_span(&mut foreign_buf, &raw_foreign)?;
+    let outer_len = {
+        let (hdr_slot, body_ro, outer) =
+            cur.split_reserved_and_body(&mut foreign_buf, res, body)?;
+        p4_tx.seal_in_place(hdr_slot, body_ro, outer)?;
+        outer
+    };
+    let foreign_slice = foreign_buf.get(..outer_len).ok_or("outer slice")?;
+    ok(publish_with(
+        &mut bus,
+        in_route,
+        &route_meta,
+        &mut SliceWriter(foreign_slice),
+    ))?;
+
+    // Re-seal sanitized keeping only covered spans (0, 2) and (4, 4); gaps become 0x00.
+    let covered = [(0usize, 2usize), (4, 4)];
+    let mut sanitized = EnvelopedTransform::re_seal_sanitized(&mut p4_rx, &mut p1_tx, &covered);
+    assert_eq!(
+        ok(sanitized.receive_and_transform_on(&mut bus, in_route, ALL, out_route, &route_meta))?,
+        TransformOutcome::Transformed(20)
+    );
+
+    // Inspect re-sealed inner payload via VerifiedReader.
+    let mut captured = RecordingReader {
+        observed: Vec::new(),
+        fail: None,
+    };
+    let mut vr = VerifiedReader::new(&mut p1_rx, &mut captured);
+    assert_eq!(
+        ok(vr.receive_on(&mut bus, out_route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(
+        captured.observed,
+        vec![Some(vec![
+            0x11, 0x22, 0x00, 0x00, 0x33, 0x44, 0x55, 0x66, 0x00, 0x00, 0x00, 0x00,
+        ])]
+    );
+
+    // Out-of-bounds span fails closed with InvalidArgument and wipes TX cleanly.
+    let mut foreign_buf2 = [0u8; 32];
+    let mut cur2 = SlotCursor::new();
+    let res2 = cur2.reserve_span(&mut foreign_buf2, p4_tx.header_len())?;
+    let _ = cur2.align_to(&mut foreign_buf2, p4_tx.payload_align())?;
+    let body2 = cur2.put_slice_span(&mut foreign_buf2, &raw_foreign)?;
+    let outer_len2 = {
+        let (hdr_slot, body_ro, outer) =
+            cur2.split_reserved_and_body(&mut foreign_buf2, res2, body2)?;
+        p4_tx.seal_in_place(hdr_slot, body_ro, outer)?;
+        outer
+    };
+    ok(publish_with(
+        &mut bus,
+        in_route,
+        &route_meta,
+        &mut SliceWriter(foreign_buf2.get(..outer_len2).ok_or("outer slice 2")?),
+    ))?;
+    let bad_spans = [(10usize, 4usize)];
+    let mut bad_sanitized =
+        EnvelopedTransform::re_seal_sanitized(&mut p4_rx, &mut p1_tx, &bad_spans);
+    let err = bad_sanitized
+        .receive_and_transform_on(&mut bus, in_route, ALL, out_route, &route_meta)
+        .err()
+        .ok_or("expected out-of-bounds span refusal")?;
+    assert_eq!(err.cause(), Some(UCode::InvalidArgument.into()));
+    assert_eq!(bus.free_slots(), 4);
+
+    // Empty covered_spans zeroes the entire inner body while preserving outer framing.
+    let mut foreign_buf3 = [0u8; 32];
+    let mut cur3 = SlotCursor::new();
+    let res3 = cur3.reserve_span(&mut foreign_buf3, p4_tx.header_len())?;
+    let _ = cur3.align_to(&mut foreign_buf3, p4_tx.payload_align())?;
+    let body3 = cur3.put_slice_span(&mut foreign_buf3, &raw_foreign)?;
+    let outer_len3 = {
+        let (hdr_slot, body_ro, outer) =
+            cur3.split_reserved_and_body(&mut foreign_buf3, res3, body3)?;
+        p4_tx.seal_in_place(hdr_slot, body_ro, outer)?;
+        outer
+    };
+    ok(publish_with(
+        &mut bus,
+        in_route,
+        &route_meta,
+        &mut SliceWriter(foreign_buf3.get(..outer_len3).ok_or("outer slice 3")?),
+    ))?;
+    let mut zero_all = EnvelopedTransform::re_seal_sanitized(&mut p4_rx, &mut p1_tx, &[]);
+    assert_eq!(
+        ok(zero_all.receive_and_transform_on(&mut bus, in_route, ALL, out_route, &route_meta))?,
+        TransformOutcome::Transformed(20)
+    );
+    captured.observed.clear();
+    let mut vr2 = VerifiedReader::new(&mut p1_rx, &mut captured);
+    assert_eq!(
+        ok(vr2.receive_on(&mut bus, out_route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(captured.observed, vec![Some(vec![0u8; 12])]);
+
+    // Also exercise publish_tx_on, receive_rx_on, publish_ref_on, and direct transform_on (both slot orders).
+    let raw_ref = route_meta.as_frame_ref();
+    let bidi_route = prepare_bidi_route(&mut bus, &raw_ref, bidi(64)?)?;
+    let (tx_r, rx_r) = bidi_route.split();
+    let mut msg_ref = UAttributes::<8, 55>::empty_raw();
+    InPlaceCodec.decode_into(b"txrx", &mut msg_ref)?;
+    let mut ew_tx = EnvelopedWriter::new(&mut p4_tx, &InPlaceCodec, &msg_ref);
+    ok(ew_tx.publish_tx_on(&mut bus, tx_r, &raw_ref))?;
+    let mut rx_dec = UAttributes::<8, 55>::empty_raw();
+    let mut eir_rx = EnvelopedInPlaceReader::new(&mut p4_rx, &InPlaceCodec, &mut rx_dec);
+    assert_eq!(
+        ok(eir_rx.receive_rx_on(&mut bus, rx_r, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(rx_dec.token(), Some(&b"txrx"[..]));
+    // Publish via publish_ref_on and exercise both slot orders (rx_idx < tx_idx and tx_idx < rx_idx) via transform_on.
+    let mut ew_ref = EnvelopedWriter::new(&mut p4_tx, &InPlaceCodec, &msg_ref);
+    ok(ew_ref.publish_ref_on(&mut bus, in_route, &raw_ref))?;
+    let RxPoll::Frame(rx_a) = bus.try_receive_loan(in_route, ALL)? else {
+        return Err("expected frame for transform_on".into());
+    };
+    let tx_a = bus.reserve_loan(out_route, &route_meta)?;
+    let mut xf_a = EnvelopedTransform::re_seal(&mut p4_rx, &mut p1_tx);
+    let _ = ok(xf_a.transform_on(&mut bus, rx_a, tx_a, true))?;
+    // Second pass flips slot indices (rx at slot 1, tx at slot 0).
+    let RxPoll::Frame(rx_b) = bus.try_receive_loan(out_route, ALL)? else {
+        return Err("expected second frame for reverse slot order transform_on".into());
+    };
+    let tx_b = bus.reserve_loan(in_route, &route_meta)?;
+    let mut xf_b = EnvelopedTransform::strip(&mut p1_rx);
+    let stripped = ok(xf_b.transform_on(&mut bus, rx_b, tx_b, true))?;
+    assert_eq!(stripped, 4);
+    let mut plain_out = UAttributes::<8, 55>::empty_raw();
+    let mut wir_plain = WireInPlaceReader::new(&InPlaceCodec, &mut plain_out);
+    assert_eq!(
+        ok(wir_plain.receive_on(&mut bus, in_route, ALL))?,
+        ReceiveOutcome::Frame
+    );
+    assert_eq!(plain_out.token(), Some(&b"txrx"[..]));
+    assert_eq!(bus.free_slots(), 4);
     Ok(())
 }

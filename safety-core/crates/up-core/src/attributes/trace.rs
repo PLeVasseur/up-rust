@@ -12,8 +12,16 @@ use crate::status::{bytes_eq, RefusalCode, UStatusCode};
 /// An owned traceparent of at most `N` bytes. Holding one does not mean it is valid: check it
 /// with [`TraceParent::validate`].
 ///
+/// # Stack Budget
+///
+/// Inline size is `N + 4` bytes (rounded up to 4-byte alignment): `4 B` for
+/// `profiles::compact::TraceParent` (`N = 0`), `60 B` for
+/// `profiles::traced::TraceParent` (`N = 55`), and `132 B` for
+/// `profiles::ecu::TraceParent` (`N = 128`).
+///
 /// ```
-/// use up_core::{EcuTraceParent, TraceParent, TraceRules, UAttributesError};
+/// use up_core::attributes::{TraceParent, TraceRules, UAttributesError};
+/// use up_core::profiles::EcuTraceParent;
 ///
 /// let text = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 /// let trace = EcuTraceParent::from_bytes(text)?;

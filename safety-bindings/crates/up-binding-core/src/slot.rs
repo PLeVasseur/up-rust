@@ -3,11 +3,11 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
-use up_core::{
-    encode_checked, CommitRefused, DrainMark, FrameMeta, LeaseState, LeaseTable, PayloadSizing,
-    ReturnRefused, RouteHandle, RouteSetup, RxLease, TransportOrigin, TxReservation, UAttributes,
-    UCode, USerializedWire, USerializedWireInPlace, UStatusCode, WireFormatId,
-};
+use up_core::frame::{DrainMark, PayloadSizing, TransportOrigin};
+use up_core::lease::{LeaseState, LeaseTable, RxLease, TxReservation};
+use up_core::transport::{CommitRefused, ReturnRefused};
+use up_core::wire::{encode_checked, USerializedWireCore, USerializedWireOwned};
+use up_core::{FrameMeta, RouteHandle, RouteSetup, UAttributes, UCode, UStatusCode, WireFormatId};
 
 use crate::metadata::{read_header, read_header_into, SlotLayout};
 pub use crate::platform::region::StaticOnce;
@@ -452,7 +452,7 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
         header_scratch: &mut [u8],
     ) -> Result<TxReservation, UStatusCode>
     where
-        C: USerializedWire<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
+        C: USerializedWireCore<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
     {
         let scratch = WipeSlice(header_scratch);
         if SLOTS == 0 {
@@ -644,7 +644,7 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
         codec: &C,
     ) -> Result<FrameMeta<TOKEN_CAP, TRACE_CAP>, UStatusCode>
     where
-        C: USerializedWire<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
+        C: USerializedWireOwned<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
     {
         let (slot, binding) = self.loaned(loan)?;
         if codec.wire_format() != binding.wire_format {
@@ -661,7 +661,7 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
     }
 
     /// Decodes and validates the loaned frame's header directly into caller-owned `out` without a
-    /// stack temporary (`USerializedWireInPlace`).
+    /// stack temporary (`USerializedWireCore`).
     ///
     /// # Errors
     ///
@@ -675,7 +675,7 @@ impl<S: SlotStorage, const SLOTS: usize> SlotCustody<S, SLOTS> {
         out: &mut UAttributes<TOKEN_CAP, TRACE_CAP>,
     ) -> Result<(), UStatusCode>
     where
-        C: USerializedWireInPlace<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
+        C: USerializedWireCore<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
     {
         let (slot, binding) = self.loaned(loan)?;
         if codec.wire_format() != binding.wire_format {
@@ -894,9 +894,10 @@ impl<S: SlotStorage, const SLOTS: usize> fmt::Debug for SlotCustody<S, SLOTS> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use up_core::frame::AdmissionPath;
+    use up_core::profiles::{CompactAttributes, CompactFrame};
     use up_core::{
-        AdmissionPath, CompactAttributes, CompactFrame, EncodingId, RouteDirection, TopicAddress,
-        UAttributesRef, UUri, WireFormatId, UUID,
+        EncodingId, RouteDirection, TopicAddress, UAttributesRef, UUri, WireFormatId, UUID,
     };
 
     macro_rules! assert_not_impl {
@@ -921,7 +922,7 @@ mod tests {
         topic: UUri,
         id: UUID,
     }
-    impl USerializedWire for OneByteCodec {
+    impl USerializedWireCore for OneByteCodec {
         type Message = CompactAttributes;
         fn wire_format(&self) -> WireFormatId {
             WireFormatId(1)
@@ -933,13 +934,6 @@ mod tests {
             *first = 0x5A;
             Ok(1)
         }
-        fn decode(&self, bytes: &[u8]) -> Result<Self::Message, UStatusCode> {
-            let mut out = CompactAttributes::empty_raw();
-            self.decode_into(bytes, &mut out)?;
-            Ok(out)
-        }
-    }
-    impl USerializedWireInPlace for OneByteCodec {
         fn decode_into(&self, bytes: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode> {
             if bytes != [0x5A] {
                 return Err(invalid());
@@ -949,6 +943,13 @@ mod tests {
             view.encoding = Some(EncodingId(1));
             out.copy_from_raw_ref(&view)
                 .map_err(|_| UStatusCode::from_code(UCode::ResourceExhausted))
+        }
+    }
+    impl USerializedWireOwned for OneByteCodec {
+        fn decode(&self, bytes: &[u8]) -> Result<Self::Message, UStatusCode> {
+            let mut out = CompactAttributes::empty_raw();
+            self.decode_into(bytes, &mut out)?;
+            Ok(out)
         }
     }
 

@@ -3,6 +3,13 @@
 //! borrowed status carrier (`Spec/Prelude.lean` `UCode`, and
 //! `Spec/Basics/Status.lean` `RefusalCode` and domain `UStatus`).
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Prelude`, `UPProtocol.Spec.Basics.Status`
+//! - **Proof bridge:** `UpCoreStatusHex.Status` (`ucode_round_trip`, `refusal_nonzero`)
+//! - **Bare-metal ELF probes:** `elf:audit_status`, `elf:audit_diag`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, open signed
+//!   `UStatusCode` preservation, redacted `UStatus::Debug`.
+//!
 //! No wire encoding is defined here. Codecs live in the wire crates.
 //!
 //! ```

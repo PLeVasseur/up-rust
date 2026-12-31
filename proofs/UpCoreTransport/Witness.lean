@@ -27,10 +27,10 @@ theorem short : ∀ n ∈ (some 4#usize : Option Usize), n.val ≤ 4294967295 :=
   intro n hn; cases hn; decide
 
 /-- A codec that reports nine bytes, whatever the output holds. -/
-def wordCodec : wire.USerializedWire Unit U8 where
+def wordCodec : wire.USerializedWireCore Unit U8 where
   wire_format _ := ok 1#u16
   encode _ _ out := ok (.Ok 9#usize, out)
-  decode _ _ := ok (.Ok 5#u8)
+  decode_into _ _ _ := ok (.Ok (), 5#u8)
 def wordNative : wire.UNativeWire Unit U8 where
   layout_id _ := ok 4#u32
   inspect _ _ := ok (.Ok 5#u8)

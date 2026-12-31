@@ -4,8 +4,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-use up_core::uri::{WILDCARD_ENTITY_INSTANCE_ID, WILDCARD_RESOURCE_ID};
-use up_core::{AuthorityName, UCode, UMessageType, UUri, UUriError};
+use up_core::uri::{UUriError, WILDCARD_ENTITY_INSTANCE_ID, WILDCARD_RESOURCE_ID};
+use up_core::{AuthorityName, UCode, UMessageType, UUri};
 
 use crate::attributes::UAttributes;
 use crate::status::UStatus;

@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use up_core::{PayloadSizing, RouteHandle, RouteSetup, TransportOrigin, UCode};
+use up_core::frame::{PayloadSizing, TransportOrigin};
+use up_core::{RouteHandle, RouteSetup, UCode};
 
 use super::lock;
 use crate::attributes::UAttributes;
@@ -728,7 +729,8 @@ impl Drop for Lent<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use up_core::{AdmissionPath, RouteDirection, UUri, UuidIssuer};
+    use up_core::frame::AdmissionPath;
+    use up_core::{RouteDirection, UUri, UuidIssuer};
 
     #[test]
     fn slot_retires_at_u32_max_instead_of_wrapping() {

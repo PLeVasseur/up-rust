@@ -17,12 +17,15 @@
     clippy::unreachable
 )]
 
+use up_core::attributes::{EndpointError, UAttributesValidationError};
+use up_core::frame::{AdmissionPath, PayloadSizing};
 use up_core::time::TtlMs;
+use up_core::uri::UUriError;
+use up_core::uuid::UuidError;
 use up_core::{
     local_method, local_reply, local_topic, local_uuri, local_uuri_ref, route_setup, uuid_v7,
-    AdmissionPath, AuthorityName, EndpointError, EntityId, MethodAddress, PayloadSizing,
-    ReplyAddress, RouteDirection, RouteSetup, TopicAddress, UAttributesRef,
-    UAttributesValidationError, UUri, UUriError, UUriRef, UuidError, UUID,
+    AuthorityName, EntityId, MethodAddress, ReplyAddress, RouteDirection, RouteSetup, TopicAddress,
+    UAttributesRef, UUri, UUriRef, UUID,
 };
 
 // Verify absolute path hygiene by shadowing prelude items locally.

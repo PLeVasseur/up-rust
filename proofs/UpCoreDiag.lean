@@ -724,12 +724,12 @@ theorem loopback_snapshot_and_transport_faults_spec {S B N M : Usize}
     (∃ c8, loopback.LoopbackSnapshot.impl.compact_8b snap = ok c8) ∧
     (∃ sn, loopback.Loopback.impl.snapshot lb = ok sn) ∧
     (∃ lb1, loopback.Loopback.impl.reset_peaks lb = ok lb1) ∧
-    (∃ sc, loan.WriteFault.impl.to_status_code wf = ok sc) ∧
-    (∃ nzw, loan.WriteFault.impl.nonzero_status wf = ok nzw) ∧
-    (∃ fcw, loan.WriteFault.impl.fault_code wf = ok fcw) ∧
-    (∃ sc, loan.ReceiveFault.impl.to_status_code rf = ok sc) ∧
-    (∃ nzr, loan.ReceiveFault.impl.nonzero_status rf = ok nzr) ∧
-    (∃ fcr, loan.ReceiveFault.impl.fault_code rf = ok fcr) ∧
+    (∃ sc, loan.cursor.WriteFault.impl.to_status_code wf = ok sc) ∧
+    (∃ nzw, loan.cursor.WriteFault.impl.nonzero_status wf = ok nzw) ∧
+    (∃ fcw, loan.cursor.WriteFault.impl.fault_code wf = ok fcw) ∧
+    (∃ sc, loan.cursor.ReceiveFault.impl.to_status_code rf = ok sc) ∧
+    (∃ nzr, loan.cursor.ReceiveFault.impl.nonzero_status rf = ok nzr) ∧
+    (∃ fcr, loan.cursor.ReceiveFault.impl.fault_code rf = ok fcr) ∧
     transport.SettledCommitError.impl.from_nonzero nz exp = ok { status := nz, exposure := exp } ∧
     (∃ b, transport.SettledCommitError.impl.is_safe_to_retry sce = ok b) ∧
     (∃ fc, transport.SettledCommitError.impl.fault_class sce = ok fc) ∧
@@ -772,8 +772,8 @@ theorem loopback_snapshot_and_transport_faults_spec {S B N M : Usize}
   have hnzr : status.NonZeroStatusCode.impl.from_status_or_internal rsc = ok nzr :=
     nonzero_from_status_or_internal_spec rsc
   refine ⟨hcl8 n16, by simp [loopback.LoopbackSnapshot.impl.EMPTY], ?_, ?_, ?_, ?_, ?_,
-    ⟨wsc, hwsc⟩, ⟨nzw, by simp [loan.WriteFault.impl.nonzero_status, hwsc, hnzw]⟩, ?_,
-    ⟨rsc, hrsc⟩, ⟨nzr, by simp [loan.ReceiveFault.impl.nonzero_status, hrsc, hnzr]⟩, ?_,
+    ⟨wsc, hwsc⟩, ⟨nzw, by simp [loan.cursor.WriteFault.impl.nonzero_status, hwsc, hnzw]⟩, ?_,
+    ⟨rsc, hrsc⟩, ⟨nzr, by simp [loan.cursor.ReceiveFault.impl.nonzero_status, hrsc, hnzr]⟩, ?_,
     rfl, ?_, ?_, ?_⟩
   · have hwp : loopback.LoopbackSnapshot.impl.to_le_bytes snap ⦃ _ => True ⦄ := by
       unfold loopback.LoopbackSnapshot.impl.to_le_bytes; repeat' step
@@ -846,17 +846,17 @@ theorem loopback_snapshot_and_transport_faults_spec {S B N M : Usize}
     rw [hc16]; simp only [bind_ok]
     rw [horc]; simp only [bind_ok]
     exact ⟨_, rfl⟩
-  · unfold loan.WriteFault.impl.fault_code
-    have hnz : loan.WriteFault.impl.nonzero_status wf = ok nzw := by
-      simp [loan.WriteFault.impl.nonzero_status, hwsc, hnzw]
+  · unfold loan.cursor.WriteFault.impl.fault_code
+    have hnz : loan.cursor.WriteFault.impl.nonzero_status wf = ok nzw := by
+      simp [loan.cursor.WriteFault.impl.nonzero_status, hwsc, hnzw]
     cases wf <;> (
       simp only [bind_ok]
       rw [hnz]; simp only [bind_ok]
       exact (fault_code_pack_and_accessors_spec diag.DOMAIN_TRANSPORT _ 0#u8 0#u8 0#u32
         status.RefusalCode.impl.INTERNAL nzw { raw := 0#i32 }).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1)
-  · unfold loan.ReceiveFault.impl.fault_code
-    have hnz : loan.ReceiveFault.impl.nonzero_status rf = ok nzr := by
-      simp [loan.ReceiveFault.impl.nonzero_status, hrsc, hnzr]
+  · unfold loan.cursor.ReceiveFault.impl.fault_code
+    have hnz : loan.cursor.ReceiveFault.impl.nonzero_status rf = ok nzr := by
+      simp [loan.cursor.ReceiveFault.impl.nonzero_status, hrsc, hnzr]
     cases rf <;> (
       simp only [bind_ok]
       rw [hnz]; simp only [bind_ok]

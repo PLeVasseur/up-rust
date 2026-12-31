@@ -166,9 +166,14 @@ pub use wire::{AttributesCodec, WireDecoder, WireEncoder};
 pub use up_core;
 pub use up_core::hex;
 // The value types of the core, unchanged. The QM workspace defines none of them again.
+pub use up_core::attributes::UAttributesValidationError;
+pub use up_core::frame::{AdmissionPath, PayloadSizing, TransportOrigin};
+pub use up_core::hex::HexError;
+pub use up_core::transport::{Exposure, ServiceReport};
+pub use up_core::uri::UUriError;
+pub use up_core::uuid::{UuidError, UuidV7State};
+pub use up_core::wire::UpNativeLayout;
 pub use up_core::{
-    AdmissionPath, AuthorityName, EncodingId, EntityId, Exposure, HexError, PayloadSizing,
-    RefusalCode, RouteDirection, RouteHandle, RouteSetup, ServiceReport, TransportOrigin,
-    UAttributesValidationError, UCode, UMessageType, UPriority, UStatusCode, UUID, UUri, UUriError,
-    UpNativeLayout, UuidError, UuidIssuer, UuidV7State, WireFormatId,
+    AuthorityName, EncodingId, EntityId, RefusalCode, RouteDirection, RouteHandle, RouteSetup,
+    UCode, UMessageType, UPriority, UStatusCode, UUID, UUri, UuidIssuer, WireFormatId,
 };

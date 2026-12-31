@@ -174,8 +174,22 @@ impl Default for AuthorityName {
 /// Prints the text, not the 128-byte storage.
 ///
 /// ```
+/// use core::fmt::Write as _;
+///
+/// # struct StackBuf { bytes: [u8; 32], len: usize }
+/// # impl core::fmt::Write for StackBuf {
+/// #     fn write_str(&mut self, s: &str) -> core::fmt::Result {
+/// #         let end = self.len + s.len();
+/// #         let dst = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+/// #         dst.copy_from_slice(s.as_bytes());
+/// #         self.len = end;
+/// #         Ok(())
+/// #     }
+/// # }
 /// let host = up_core::AuthorityName::wildcard();
-/// assert_eq!(format!("{host:?}"), r#"AuthorityName("*")"#);
+/// let mut buf = StackBuf { bytes: [0; 32], len: 0 };
+/// let _ = write!(&mut buf, "{host:?}");
+/// assert_eq!(core::str::from_utf8(&buf.bytes[..buf.len]), Ok(r#"AuthorityName("*")"#));
 /// ```
 impl fmt::Debug for AuthorityName {
     #[inline]
@@ -314,17 +328,30 @@ fn write_parts(address: &UUriRef<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result
 /// that text.
 ///
 /// ```
+/// use core::fmt::Write as _;
 /// use up_core::uri::{AuthorityName, EntityId, UUri, UUriError};
 ///
+/// # struct StackBuf { bytes: [u8; 64], len: usize }
+/// # impl core::fmt::Write for StackBuf {
+/// #     fn write_str(&mut self, s: &str) -> core::fmt::Result {
+/// #         let end = self.len + s.len();
+/// #         let dst = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+/// #         dst.copy_from_slice(s.as_bytes());
+/// #         self.len = end;
+/// #         Ok(())
+/// #     }
+/// # }
 /// let address: UUri = "//vehicle-1/10A/2/1/8001".parse()?;
-/// assert_eq!(address.to_string(), "up://vehicle-1/10A/2/1/8001");
+/// assert_eq!(address.to_uri_text()?.as_str(), "up://vehicle-1/10A/2/1/8001");
 ///
 /// let local: UUri = "/a/1/1/0".parse()?;
-/// assert_eq!(local.to_string(), "up:/A/1/1/0");
+/// assert_eq!(local.to_uri_text()?.as_str(), "up:/A/1/1/0");
 ///
 /// let zero = UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10A, 0), 1, 0x8001);
-/// assert_eq!(zero.to_string(), "up:/10A/0/1/8001");
-/// assert_eq!(zero.to_string().parse::<UUri>(), Err(UUriError::ZeroInstanceId));
+/// let mut buf = StackBuf { bytes: [0; 64], len: 0 };
+/// let _ = write!(&mut buf, "{zero}");
+/// assert_eq!(&buf.bytes[..buf.len], b"up:/10A/0/1/8001");
+/// assert_eq!(UUri::parse(&buf.bytes[..buf.len]), Err(UUriError::ZeroInstanceId));
 /// # Ok::<(), UUriError>(())
 /// ```
 impl fmt::Display for UUri {

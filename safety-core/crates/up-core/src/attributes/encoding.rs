@@ -40,7 +40,8 @@ impl EncodingId {
     /// truncated.
     ///
     /// ```
-    /// use up_core::{EncodingId, UAttributesError};
+    /// use up_core::attributes::UAttributesError;
+    /// use up_core::EncodingId;
     ///
     /// assert_eq!(EncodingId::from_u32(0xFFFF), Ok(EncodingId(0xFFFF)));
     /// assert_eq!(EncodingId::from_u32(0x1_0000), Err(UAttributesError::EncodingTooWide));
@@ -64,7 +65,8 @@ impl EncodingId {
     /// Transports accept every class.
     ///
     /// ```
-    /// use up_core::{EncodingClass, EncodingId};
+    /// use up_core::attributes::EncodingClass;
+    /// use up_core::EncodingId;
     ///
     /// assert_eq!(EncodingId::CONTRACT.class(), EncodingClass::Contract);
     /// assert_eq!(EncodingId(0xDFFF).class(), EncodingClass::Registry);

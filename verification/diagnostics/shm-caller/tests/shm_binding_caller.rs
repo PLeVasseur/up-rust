@@ -26,11 +26,12 @@ use up_binding_core::platform::atomic::SeqLockCopy;
 use up_binding_core::{AlignedSlots, SlotCustody, WriterTrust};
 use up_rust::rt::block_on;
 use up_rust::transport::spi::{self, FillRefused, LoanPort, LoanToken, TokenRefused, WaiterSlab};
-use up_rust::up_core::{
-    self, AdmissionPath, CommitRefused, DrainMark, EcuAttributes, EcuFrame, FrameMeta,
-    LargeTokenAttributes, RouteSetup, RxLease, RxPoll, ServiceReport, TransportOrigin,
-    TxReservation, USerializedWire, UStatusCode, UZeroCopyTransportCore, WireFormatId,
-};
+use up_rust::up_core::frame::{AdmissionPath, DrainMark, TransportOrigin};
+use up_rust::up_core::lease::{RxLease, TxReservation};
+use up_rust::up_core::profiles::{EcuAttributes, EcuFrame, LargeTokenAttributes};
+use up_rust::up_core::transport::{CommitRefused, ReturnRefused, RxPoll, ServiceReport};
+use up_rust::up_core::wire::{USerializedWireCore, USerializedWireOwned};
+use up_rust::up_core::{FrameMeta, RouteSetup, UStatusCode, UZeroCopyTransportCore, WireFormatId};
 use up_rust::{
     AttributesCodec, AuthToken, BoxFuture, CommitError, EncodingId, ForwardPath, InMemoryTransport,
     LoanRequest, ReadLoan, RouteDirection, RouteHandle, TransportHandle, TransportId,
@@ -116,7 +117,7 @@ impl WireDecoder<UAttributes> for TestCodec {
 
 struct CoreCodec(Arc<dyn AttributesCodec>);
 
-impl USerializedWire for CoreCodec {
+impl USerializedWireCore for CoreCodec {
     type Message = CoreHeader;
 
     fn wire_format(&self) -> WireFormatId {
@@ -134,11 +135,19 @@ impl USerializedWire for CoreCodec {
         Ok(bytes.len())
     }
 
-    fn decode(&self, bytes: &[u8]) -> Result<CoreHeader, UStatusCode> {
+    fn decode_into(&self, bytes: &[u8], out: &mut CoreHeader) -> Result<(), UStatusCode> {
         let header = self.0.decode(bytes).map_err(|status| status.code())?;
-        header
-            .to_core()
+        let core_hdr: CoreHeader = header.to_core().map_err(|_| UCode::ResourceExhausted)?;
+        out.copy_from_raw_ref(&core_hdr.as_attributes_ref())
             .map_err(|_| UCode::ResourceExhausted.into())
+    }
+}
+
+impl USerializedWireOwned for CoreCodec {
+    fn decode(&self, bytes: &[u8]) -> Result<CoreHeader, UStatusCode> {
+        let mut out = CoreHeader::empty_raw();
+        self.decode_into(bytes, &mut out)?;
+        Ok(out)
     }
 }
 
@@ -268,9 +277,9 @@ impl<const SLOTS: usize> UZeroCopyTransportCore<TOKEN, TRACE> for Engine<SLOTS> 
             .ok_or_else(|| UCode::Internal.into())
     }
 
-    fn return_loan(&mut self, loan: RxLease) -> Result<(), up_core::ReturnRefused> {
+    fn return_loan(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
         if self.slots.payload(&loan).is_err() {
-            return Err(up_core::ReturnRefused::rejected(self.origin, loan));
+            return Err(ReturnRefused::rejected(self.origin, loan));
         }
         self.loaned.remove(&loan.slot());
         self.returned.push(loan);

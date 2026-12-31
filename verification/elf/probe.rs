@@ -3,37 +3,69 @@
 //! platform, profiles, transport, scoped loans, in-place decode, and disjoint transform).
 //! Both public text accessors are reached from opaque linked-image inputs. The stack audit
 //! must account for the linked `core::str::from_utf8` leaf.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use core::hint::black_box;
 use core::str::FromStr;
-use up_core::attributes::ct_eq_bytes;
-use up_core::hex;
-use up_core::loan::wipe_slice;
-use up_core::platform::{CapacityProfile, Endian};
+use up_core::attributes::{
+    ct_eq_bytes, AuthoritySink, EncodingClass, EndpointError, NotificationHeader, PublishHeader,
+    RequestHeader, ResponseHeader, RpcPriority, SendDecision, SendOutcomes, SendRefusal, TokenBuf,
+    TraceParent, TraceParentError, TraceRules, UAttributesError, UMessage,
+};
 use up_core::diag::{
     CompactFaultTelemetry, FaultCode, FaultEntry, FaultObserver, FaultTelemetry, NoopObserver,
 };
-use up_core::loopback::LoopbackSnapshot;
+use up_core::frame::{
+    AdmissionPath, BidiRoute, DrainMark, PayloadSizing, RouteSpec, RxHeader, RxRoute,
+    TransportOrigin, TxRoute,
+};
+use up_core::hex;
+use up_core::lease::{LeaseState, LeaseTable, RxLease, TxReservation};
+use up_core::loan::{
+    bridge_with, publish_ref_with, publish_tx_with, publish_with, receive_and_transform_with,
+    receive_rx_with, receive_with, transform_with, wipe_slice, EnvelopedInPlaceReader,
+    EnvelopedNativeReader, EnvelopedNativeWriter, EnvelopedTransform, EnvelopedWriter, LoanReader,
+    LoanTransform, LoanWriter, PublishFailure, ReceiveOutcome, RoutePort, SliceWriter, SlotCursor,
+    TransformOutcome, UZeroCopyDisjointSlots, UZeroCopyTransformCore, VerifiedReader,
+    WireInPlaceReader, WireWriter,
+};
+use up_core::loopback::{Loopback, LoopbackSnapshot};
+use up_core::messaging::{
+    McuEndpoint, MessagingError, RpcClient, RpcServeError, RpcServer, RxBytesOutcome, SendOpts,
+    Subscriber,
+};
+use up_core::platform::{CapacityProfile, Endian, PowerOfTwoAlign};
+use up_core::profiles::{
+    capacity_profile, widen_attributes_into, widen_frame_into, Compact, CompactAttributes,
+    CompactBus, CompactFrame, Ecu, EcuAttributes, EcuBus, HeaderProfile, LargeTokenAttributes,
+    LargeTokenBus, LargeTokenProfile, NarrowAttributes, Standard, StandardAttributes, StandardBus,
+    Traced, TracedAttributes, TracedBus, TracedFrame,
+};
 use up_core::status::{FaultClass, NonZeroStatusCode};
 use up_core::time::{
     BootDeadline, BootMs, DurationMs, Entropy62, EpochDeadline, EpochMs, ExpiryStatus,
     MonoDeadline, MonoMs, TtlMs,
 };
-use up_core::{CompactBus, EcuAttributes, EcuBus, LargeTokenAttributes, NarrowAttributes, StandardAttributes, TracedBus, TracedFrame};
-use up_core::{EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, TopicAddress};
-use up_core::{SendDecision, SendOutcomes, SendRefusal, TokenBuf, TraceParent, TraceRules};
-use up_core::{UAttributes, UAttributesError, UAttributesRef, UMessage, UMessageType, UPriority};
-use up_core::{RefusalCode, UCode, UStatus, UStatusCode};
-use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
-use up_core::{SafetyIdIssuer, SafetyIdRefusal, SafetySeed74, UuidError, UuidIssuer, UuidV7State, UUID};
-use up_core::{deliver_copy, prepare_bidi_route, publish_copy, write_at, write_tx_at, CommitRefused, DeliveryError, Exposure, HandoffRefused, SettledCommitError};
-use up_core::{encode_checked, inspect_checked, layout_admits, write_checked};
-use up_core::{AdmissionPath, BidiRoute, DrainMark, FrameMeta, FrameMetaRef, PayloadSizing, RouteDirection, RouteHandle, RxRoute, TxRoute};
-use up_core::{LeaseState, LeaseTable, Loopback, RouteSetup, RxCopy, RxLease, RxPoll, ServiceReport};
-use up_core::{TransportOrigin, TxReservation, UNativeWire, USerializedWire, USerializedWireInPlace, UpNativeLayout, WireFormatId};
-use up_core::{UOwnedTransportCore, UTransportCore, UZeroCopyRefSubmit, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx};
-use up_core::{publish_ref_with, publish_tx_with, publish_with, receive_rx_with, receive_with, transform_with, LoanReader, LoanTransform, LoanWriter, PublishFailure, ReceiveOutcome, RoutePort, SliceWriter, SlotCursor, UZeroCopyTransformCore};
-use up_core::profiles::{capacity_profile, widen_attributes_into, widen_frame_into, Compact, Ecu, HeaderProfile, LargeTokenProfile, Standard, Traced};
+use up_core::transport::{
+    deliver_copy, prepare_bidi_route, publish_copy, write_at, write_tx_at, CommitRefused,
+    DeliveryError, Exposure, HandoffRefused, ReturnRefused, RxCopy, RxPoll, ServiceReport,
+    SettledCommitError, UOwnedTransportCore, UZeroCopyRefSubmit,
+};
+use up_core::uri::{UUriError, UriTextBuf};
+use up_core::uuid::{SafetyIdIssuer, SafetyIdRefusal, SafetySeed74, UuidError, UuidV7State};
+use up_core::wire::{
+    check_view_layout, check_wire_format, decode_into_checked, decode_view_checked, encode_checked,
+    inspect_checked, inspect_view_checked, layout_admits, open_native_view, wire_outer_extent,
+    write_checked, NoEnvelope, UNativeWire, UNativeWireView, USerializedWireCore,
+    USerializedWireLen, USerializedWireOwned, USerializedWireView, UpNativeLayout, VerifiedSpan,
+    VerifiedView, WireEnvelope, WireEnvelopeVerify,
+};
+use up_core::{
+    AuthorityName, EncodingId, EntityId, FrameMeta, FrameMetaRef, MethodAddress, RefusalCode,
+    ReplyAddress, RouteDirection, RouteHandle, RouteSetup, TopicAddress, UAttributes,
+    UAttributesRef, UCode, UMessageType, UPriority, UStatus, UStatusCode, UTransportCore, UUri,
+    UUriRef, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx, UuidIssuer, WireFormatId, UUID,
+};
 
 #[no_mangle]
 pub fn audit_code(raw: i32) -> i32 {
@@ -492,7 +524,7 @@ pub fn audit_text(text: &[u8]) -> u32 {
         acc ^= u32::from(t.is_valid(TraceRules::KnownPrefix));
         let result = black_box(t.validate(TraceRules::NonEmptyExtension));
         acc ^= u32::from(result.is_ok()) << 1;
-        acc ^= u32::from(result == Err(up_core::TraceParentError::EmptyExtension)) << 2;
+        acc ^= u32::from(result == Err(TraceParentError::EmptyExtension)) << 2;
     }
     acc
 }
@@ -954,7 +986,7 @@ fn audit_handoff(bus: &mut Bus, route: RouteHandle, meta: &Meta, payload: &[u8])
 }
 
 struct Word;
-impl USerializedWire for Word {
+impl USerializedWireCore for Word {
     type Message = u8;
     fn wire_format(&self) -> WireFormatId {
         WireFormatId(9)
@@ -962,14 +994,32 @@ impl USerializedWire for Word {
     fn encode(&self, message: &u8, out: &mut [u8]) -> Result<usize, UStatusCode> {
         self.write_into(message, out)
     }
+    fn decode_into(&self, bytes: &[u8], out: &mut u8) -> Result<(), UStatusCode> {
+        *out = self.inspect(bytes)?;
+        Ok(())
+    }
+}
+impl USerializedWireLen for Word {
+    fn encoded_len(&self, _message: &u8) -> Result<usize, UStatusCode> {
+        Ok(1)
+    }
+}
+impl USerializedWireOwned for Word {
     fn decode(&self, bytes: &[u8]) -> Result<u8, UStatusCode> {
         self.inspect(bytes)
     }
 }
-impl USerializedWireInPlace for Word {
-    fn decode_into(&self, bytes: &[u8], out: &mut u8) -> Result<(), UStatusCode> {
-        *out = self.inspect(bytes)?;
-        Ok(())
+impl<'a> USerializedWireView<'a> for Word {
+    type View = &'a [u8];
+    fn wire_format(&self) -> WireFormatId {
+        WireFormatId(9)
+    }
+    fn decode_view(&self, bytes: &'a [u8]) -> Result<&'a [u8], UStatusCode> {
+        if bytes.is_empty() {
+            Err(UStatusCode::from_code(UCode::InvalidArgument))
+        } else {
+            Ok(bytes)
+        }
     }
 }
 impl UNativeWire for Word {
@@ -988,6 +1038,75 @@ impl UNativeWire for Word {
             }
             None => Err(UStatusCode::from_code(UCode::OutOfRange)),
         }
+    }
+}
+impl<'a> UNativeWireView<'a> for Word {
+    type View = &'a [u8];
+    fn layout_id(&self) -> u32 {
+        4
+    }
+    fn inspect_view(&self, bytes: &'a [u8]) -> Result<&'a [u8], UStatusCode> {
+        if bytes.is_empty() {
+            Err(UStatusCode::from_code(UCode::InvalidArgument))
+        } else {
+            Ok(bytes)
+        }
+    }
+}
+struct TinyEnvelope(u8);
+impl WireEnvelope for TinyEnvelope {
+    fn header_len(&self) -> usize {
+        2
+    }
+    fn payload_align(&self) -> PowerOfTwoAlign {
+        match PowerOfTwoAlign::new(4) {
+            Some(a) => a,
+            None => PowerOfTwoAlign::ONE,
+        }
+    }
+    fn seal_in_place(&mut self, header_slot: &mut [u8], body: &[u8], outer_len: usize) -> Result<(), UStatusCode> {
+        if header_slot.len() != 2 {
+            return Err(UStatusCode::from_code(UCode::InvalidArgument));
+        }
+        self.0 = self.0.wrapping_add(1);
+        header_slot[0] = self.0;
+        header_slot[1] = (outer_len as u8) ^ body.first().copied().unwrap_or(0);
+        Ok(())
+    }
+}
+impl WireEnvelopeVerify for TinyEnvelope {
+    fn verify_span(&mut self, bytes: &[u8]) -> Result<VerifiedSpan, UStatusCode> {
+        if bytes.len() < 4 {
+            return Err(UStatusCode::from_code(UCode::InvalidArgument));
+        }
+        Ok(VerifiedSpan::Payload { offset: 4, len: bytes.len() - 4 })
+    }
+}
+struct TinyViewSink(u8);
+impl LoanReader for TinyViewSink {
+    fn read(&mut self, _meta: &FrameMetaRef<'_>, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
+        let slice = bytes.ok_or(UStatusCode::from_code(UCode::InvalidArgument))?;
+        let view = inspect_view_checked(&Word, 4, slice)?;
+        self.0 ^= view[0];
+        Ok(())
+    }
+}
+struct CompactAttrCodec;
+impl USerializedWireCore for CompactAttrCodec {
+    type Message = UAttributes<0, 0>;
+    fn wire_format(&self) -> WireFormatId {
+        WireFormatId(9)
+    }
+    fn encode(&self, _message: &Self::Message, _out: &mut [u8]) -> Result<usize, UStatusCode> {
+        Ok(0)
+    }
+    fn decode_into(&self, bytes: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode> {
+        let mut view = UAttributesRef::empty();
+        if !bytes.is_empty() {
+            view.encoding = Some(EncodingId(1));
+        }
+        out.copy_from_raw_ref(&view)
+            .map_err(|_| UStatusCode::from_code(UCode::ResourceExhausted))
     }
 }
 impl UpNativeLayout for Word {
@@ -1010,13 +1129,270 @@ impl UpNativeLayout for FullWord {
 }
 
 #[no_mangle]
+#[inline(never)]
 pub fn audit_wire(bytes: &[u8], out: &mut [u8], len: usize, align: usize) -> u32 {
     let mut acc = u32::from(layout_admits::<Word>(black_box(len), black_box(align)));
+    acc ^= Word.encoded_len(black_box(&5)).map_or_else(code, |n| n as u32);
     acc ^= encode_checked(&Word, black_box(&5), out).map_or_else(code, |n| n as u32);
     acc ^= write_checked(&Word, black_box(&6), out).map_or_else(code, |n| n as u32) << 1;
     let mut decoded = 0u8;
-    acc ^= Word.decode_into(black_box(bytes), &mut decoded).map_or_else(code, |()| u32::from(decoded)) << 2;
+    acc ^= decode_into_checked(&Word, WireFormatId(9), black_box(bytes), &mut decoded)
+        .map_or_else(code, |()| u32::from(decoded)) << 2;
+    acc ^= Word.decode(black_box(bytes)).map_or_else(code, u32::from) << 3;
+    acc ^= decode_view_checked(&Word, WireFormatId(9), black_box(bytes))
+        .map_or_else(code, |v| u32::from(v[0])) << 4;
+    acc ^= inspect_view_checked(&Word, black_box(4), black_box(bytes))
+        .map_or_else(code, |v| u32::from(v[0])) << 5;
+    acc ^= check_wire_format(&Word, WireFormatId(9)).map_or_else(code, |()| 1);
+    acc ^= check_view_layout(&Word, black_box(4)).map_or_else(code, |()| 2);
+    let mut env = TinyEnvelope(black_box(1));
+    acc ^= wire_outer_extent(&env, 1).map_or_else(code, |n| n as u32);
+    let mut env_buf = [0u8; 8];
+    let mut cur = SlotCursor::new();
+    if let Ok(res) = cur.reserve_span(&mut env_buf, 2) {
+        let _ = cur.align_to(&mut env_buf, env.payload_align());
+        if let Ok(body) = cur.write_native_tail(&mut env_buf, &Word, black_box(&7)) {
+            if let Ok((hdr, slice, outer)) = cur.split_reserved_and_body(&mut env_buf, res, body) {
+                acc ^= u32::from(hdr.len() as u8) ^ u32::from(slice.first().copied().unwrap_or(0)) ^ (outer as u32);
+            }
+            let _ = cur.backfill(&mut env_buf, res, &[1, 2]);
+        }
+    }
+    let mut ew = EnvelopedWriter::new(&mut env, &Word, black_box(&7));
+    acc ^= ew.write_slot(&mut env_buf).map_or_else(code, |n| n);
+    let mut enw = EnvelopedNativeWriter::new(&mut env, &Word, black_box(&8));
+    acc ^= enw.write_slot(&mut env_buf).map_or_else(code, |n| n);
+    let mut ww = WireWriter::new(&Word, black_box(&9));
+    acc ^= ww.write(&mut env_buf).map_or_else(code, |n| n);
+    let mut sink = TinyViewSink(0);
+    let mut meta = FrameMeta::<0, 0>::empty_raw();
+    acc ^= meta.decode_attributes_into(&CompactAttrCodec, black_box(bytes), Some(1)).map_or_else(code, |()| 3);
+    let meta_ref = meta.as_frame_ref();
+    let mut vr = VerifiedReader::new(&mut env, &mut sink);
+    acc ^= vr.read_verified(&meta_ref, Some(&env_buf[..5])).map_or_else(code, |()| u32::from(sink.0));
+    let mut nat_val = 0u8;
+    let mut enr = EnvelopedNativeReader::new(&mut env, &Word, 4, &mut nat_val);
+    acc ^= enr.read_native(Some(&env_buf[..5])).map_or_else(code, |()| u32::from(nat_val));
+    acc ^= match open_native_view(&mut env, &Word, 4, &env_buf[..5]) {
+        Ok(VerifiedView::Value(v)) => u32::from(v.first().copied().unwrap_or(0)),
+        Ok(VerifiedView::HeaderOnly(s)) => code(s),
+        Err(s) => code(s),
+    };
+    let mut eir = EnvelopedInPlaceReader::new(&mut env, &Word, &mut decoded);
+    acc ^= eir.read_into(&meta_ref, Some(&env_buf[..5])).map_or_else(code, |()| u32::from(decoded));
+    let mut wir = WireInPlaceReader::new(&Word, &mut decoded);
+    acc ^= wir.read_into(&meta_ref, Some(&env_buf[..1])).map_or_else(code, |()| u32::from(decoded));
+    let mut tx_env = TinyEnvelope(2);
+    let mut out_buf = [0u8; 8];
+    let mut xform = EnvelopedTransform::re_seal(&mut env, &mut tx_env);
+    acc ^= xform.apply_slot(Some(&env_buf[..5]), &mut out_buf).map_or_else(code, |n| n);
+    let spans = [(0usize, 1usize)];
+    let mut san = EnvelopedTransform::re_seal_sanitized(&mut env, &mut tx_env, &spans);
+    acc ^= san.apply_slot(Some(&env_buf[..5]), &mut out_buf).map_or_else(code, |n| n);
+    let mut strip = EnvelopedTransform::strip(&mut env);
+    acc ^= strip.apply_slot(Some(&env_buf[..5]), &mut out_buf).map_or_else(code, |n| n);
+    let mut prot = EnvelopedTransform::protect(&mut tx_env);
+    acc ^= prot.apply_slot(Some(&env_buf[..1]), &mut out_buf).map_or_else(code, |n| n);
+    let mut no_env = NoEnvelope;
+    acc ^= no_env.verify_span(&env_buf[..1]).map_or_else(code, |_| 1);
     acc ^ inspect_checked(&Word, black_box(4), bytes).map_or_else(code, u32::from)
+}
+
+struct MiniPort<const MTU: usize> {
+    origin: TransportOrigin,
+    route: RouteHandle,
+    rx_meta: FrameMeta<0, 0>,
+    tx_meta: FrameMeta<0, 0>,
+    rx_buf: [u8; MTU],
+    tx_buf: [u8; MTU],
+    rx_len: u32,
+    tx_cap: u32,
+}
+
+impl<const MTU: usize> MiniPort<MTU> {
+    fn new(origin: TransportOrigin) -> Self {
+        Self {
+            origin,
+            route: RouteHandle::new(origin, 0, 1),
+            rx_meta: FrameMeta::empty_raw(),
+            tx_meta: FrameMeta::empty_raw(),
+            rx_buf: [0u8; MTU],
+            tx_buf: [0u8; MTU],
+            rx_len: 0,
+            tx_cap: 0,
+        }
+    }
+}
+
+impl<const MTU: usize> UZeroCopyTransportCore<0, 0> for MiniPort<MTU> {
+    fn prepare_loan_route(&mut self, _meta: &FrameMeta<0, 0>, _setup: RouteSetup) -> Result<RouteHandle, UStatusCode> {
+        Ok(self.route)
+    }
+    fn close_route(&mut self, _route: RouteHandle) -> Result<(), UStatusCode> {
+        Ok(())
+    }
+    fn admission(&self, _route: RouteHandle) -> Result<AdmissionPath, UStatusCode> {
+        Ok(AdmissionPath::DirectTrustedSealed)
+    }
+    fn reserve_loan(&mut self, _route: RouteHandle, meta: &FrameMeta<0, 0>) -> Result<TxReservation, UStatusCode> {
+        let cap = meta.payload_len().unwrap_or(0);
+        if (cap as usize) > MTU {
+            return Err(UStatusCode::from_code(UCode::OutOfRange));
+        }
+        let _ = self.tx_meta.copy_from_raw_ref(&meta.attributes().as_attributes_ref(), Some(cap as usize), meta.wire_format());
+        self.tx_cap = cap;
+        Ok(TxReservation::issue(self.origin, 1, 1, cap))
+    }
+    fn slot_mut(&mut self, _reservation: &TxReservation) -> Result<&mut [u8], UStatusCode> {
+        self.tx_buf.get_mut(..self.tx_cap as usize).ok_or(UStatusCode::from_code(UCode::Internal))
+    }
+    fn commit_loan(&mut self, _reservation: TxReservation, written: Option<u32>) -> Result<(), CommitRefused> {
+        let n = written.unwrap_or(0);
+        if (n as usize) <= MTU {
+            if let (Some(dst), Some(src)) = (self.rx_buf.get_mut(..n as usize), self.tx_buf.get(..n as usize)) {
+                dst.copy_from_slice(src);
+            }
+            let _ = self.rx_meta.copy_from_raw_ref(&self.tx_meta.attributes().as_attributes_ref(), Some(n as usize), self.tx_meta.wire_format());
+            self.rx_len = n;
+        }
+        Ok(())
+    }
+    fn abort_loan(&mut self, _reservation: TxReservation) -> Result<(), CommitRefused> {
+        self.tx_buf.fill(0);
+        Ok(())
+    }
+    fn loan_drain_mark(&self) -> DrainMark {
+        DrainMark(u64::MAX)
+    }
+    fn try_receive_loan(&mut self, _route: RouteHandle, _mark: DrainMark) -> Result<RxPoll, UStatusCode> {
+        if self.rx_len == 0 {
+            Ok(RxPoll::Empty)
+        } else {
+            Ok(RxPoll::Frame(RxLease::issue(self.origin, 0, 1)))
+        }
+    }
+    fn view(&self, _loan: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+        Ok(self.rx_buf.get(..self.rx_len as usize))
+    }
+    fn lease_meta(&self, _loan: &RxLease) -> Result<&FrameMeta<0, 0>, UStatusCode> {
+        Ok(&self.rx_meta)
+    }
+    fn return_loan(&mut self, _loan: RxLease) -> Result<(), ReturnRefused> {
+        self.rx_len = 0;
+        Ok(())
+    }
+    fn service(&mut self, _work_limit: u32) -> Result<ServiceReport, UStatusCode> {
+        Ok(ServiceReport { completed: 0, faulted: 0, more_work: false })
+    }
+}
+
+impl<const MTU: usize> UZeroCopyTransformCore<0, 0> for MiniPort<MTU> {
+    fn transform_into<X: LoanTransform>(&mut self, _rx: &RxLease, _tx: &TxReservation, op: &mut X) -> Result<u32, UStatusCode> {
+        let input = self.rx_buf.get(..self.rx_len as usize);
+        let output = self.tx_buf.get_mut(..self.tx_cap as usize).ok_or(UStatusCode::from_code(UCode::Internal))?;
+        let rx_ref = self.rx_meta.as_frame_ref();
+        op.apply(&rx_ref, input, output)
+    }
+}
+
+impl<const MTU: usize> UZeroCopyDisjointSlots for MiniPort<MTU> {
+    fn disjoint_slots_mut(&mut self, _rx: &RxLease, _tx: &TxReservation) -> Result<(&mut [u8], &[u8], bool), UStatusCode> {
+        let input = self.rx_buf.get(..self.rx_len as usize).ok_or(UStatusCode::from_code(UCode::Internal))?;
+        let output = self.tx_buf.get_mut(..self.tx_cap as usize).ok_or(UStatusCode::from_code(UCode::Internal))?;
+        Ok((output, input, true))
+    }
+}
+
+struct MiniCopyTransform;
+
+impl LoanTransform for MiniCopyTransform {
+    fn apply(&mut self, _rx_meta: &FrameMetaRef<'_>, input: Option<&[u8]>, output: &mut [u8]) -> Result<u32, UStatusCode> {
+        let Some(src) = input else {
+            return Err(UStatusCode::from_code(UCode::InvalidArgument));
+        };
+        let Some(dst) = output.get_mut(..src.len()) else {
+            return Err(UStatusCode::from_code(UCode::OutOfRange));
+        };
+        dst.copy_from_slice(src);
+        Ok(src.len() as u32)
+    }
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_bridge_and_scoped(seed: u32) -> u32 {
+    static TOPIC: UUri = UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10AB, 1), 1, 0x8001);
+    let id = UUID::from_words(0x0189_c7a6_8a3c_7123, 0x8000_0000_0000_0000 | u64::from(seed));
+    let hdr = UAttributesRef {
+        id: Some(id),
+        kind: Some(UMessageType::Publish),
+        source: Some(&TOPIC),
+        encoding: Some(EncodingId(1)),
+        ..UAttributesRef::empty()
+    };
+    let Ok(meta) = FrameMeta::<0, 0>::for_len(&hdr, Some(8), WireFormatId(9)) else {
+        return 1;
+    };
+    let Ok(setup) = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 4, 8) else {
+        return 2;
+    };
+    let mut rx_port = MiniPort::<8>::new(TransportOrigin(1));
+    let mut tx_port = MiniPort::<16>::new(TransportOrigin(2));
+    let (Ok(r_in), Ok(r_out)) = (
+        rx_port.prepare_loan_route(&meta, setup),
+        tx_port.prepare_loan_route(&meta, setup),
+    ) else {
+        return 3;
+    };
+    let mut acc = 0u32;
+    let mut env_a = TinyEnvelope(1);
+    let mut env_b = TinyEnvelope(2);
+    let mut ew = EnvelopedWriter::new(&mut env_a, &Word, black_box(&7));
+    if ew.publish_on(&mut rx_port, r_in, &meta).is_ok() {
+        let mut xform = EnvelopedTransform::re_seal(&mut env_a, &mut env_b);
+        if let Ok(TransformOutcome::Transformed(n)) = xform.receive_and_transform_on(
+            &mut rx_port,
+            r_in,
+            DrainMark(u64::MAX),
+            r_in,
+            &meta,
+        ) {
+            acc ^= n;
+        }
+        let mut copy_op = MiniCopyTransform;
+        if let Ok(TransformOutcome::Transformed(n)) = receive_and_transform_with(
+            &mut rx_port,
+            r_in,
+            DrainMark(u64::MAX),
+            r_in,
+            &meta,
+            &mut copy_op,
+        ) {
+            acc ^= n << 2;
+        }
+        if let Ok(RxPoll::Frame(rx_lease)) = rx_port.try_receive_loan(r_in, DrainMark(u64::MAX)) {
+            if let Ok(tx_res) = tx_port.reserve_loan(r_out, &meta) {
+                let mut xform2 = EnvelopedTransform::re_seal(&mut env_b, &mut env_a);
+                if let Ok(n) = xform2.bridge_on(&mut rx_port, rx_lease, &mut tx_port, tx_res, true) {
+                    acc ^= n << 4;
+                }
+            } else {
+                let _ = rx_port.return_loan(rx_lease);
+            }
+        }
+        if publish_with(&mut rx_port, r_in, &meta, &mut SliceWriter(&[1, 2])).is_ok() {
+            if let Ok(RxPoll::Frame(rx_lease)) = rx_port.try_receive_loan(r_in, DrainMark(u64::MAX)) {
+                if let Ok(tx_res) = tx_port.reserve_loan(r_out, &meta) {
+                    if let Ok(n) = bridge_with(&mut rx_port, rx_lease, &mut tx_port, tx_res, true, &mut copy_op) {
+                        acc ^= n << 8;
+                    }
+                } else {
+                    let _ = rx_port.return_loan(rx_lease);
+                }
+            }
+        }
+    }
+    acc
 }
 
 /// Builds one frame in its caller's storage, so its stack is not held by the
@@ -1290,8 +1666,8 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UZeroCopyTransportCore<TOKE
     fn lease_meta(&self, _loan: &RxLease) -> Result<&FrameMeta<TOKEN_CAP, TRACE_CAP>, UStatusCode> {
         Err(UStatusCode::from_code(UCode::FailedPrecondition))
     }
-    fn return_loan(&mut self, loan: RxLease) -> Result<(), up_core::ReturnRefused> {
-        Err(up_core::ReturnRefused::rejected(self.origin, loan))
+    fn return_loan(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
+        Err(ReturnRefused::rejected(self.origin, loan))
     }
     fn service(&mut self, _work_limit: u32) -> Result<ServiceReport, UStatusCode> {
         Ok(ServiceReport {
@@ -1361,15 +1737,15 @@ pub fn audit_profiles_and_widening(seed: u32) -> u32 {
     let header = UAttributesRef::empty().with_ttl(seed);
     let mut acc = capacity_profile::<Ecu>(2, 64, 0, 0, 4096).map_or(0, |p| p.token ^ p.trace);
     acc ^= Standard::MAX_FRAME_META_BYTES as u32 ^ u32::from(Compact::STACK_SAFE_BY_VALUE);
-    let mut compact_attrs = up_core::CompactAttributes::empty_raw();
-    let mut traced_attrs = up_core::TracedAttributes::empty_raw();
+    let mut compact_attrs = CompactAttributes::empty_raw();
+    let mut traced_attrs = TracedAttributes::empty_raw();
     if let Err(err) = compact_attrs.copy_from_ref_budget(black_box(&header)) {
         acc ^= code(err.to_status_code()) ^ u32::from(matches!(err.to_attributes_error(), UAttributesError::TokenTooLong));
     }
     widen_attributes_into::<Compact, Traced>(&compact_attrs, &mut traced_attrs);
     traced_attrs.widen_from(&compact_attrs);
-    let mut compact_frame = up_core::CompactFrame::empty_raw();
-    let mut traced_frame = up_core::TracedFrame::empty_raw();
+    let mut compact_frame = CompactFrame::empty_raw();
+    let mut traced_frame = TracedFrame::empty_raw();
     if let Ok(mref) = FrameMetaRef::for_len(black_box(&header), Some(4), WireFormatId(1)) {
         let _ = compact_frame.copy_from_meta_ref(&mref);
         acc ^= u32::from(mref.describes(Some(b"abcd")));
@@ -1428,7 +1804,7 @@ pub fn audit_split_tx_rx(seed: u32) -> u32 {
 }
 
 struct BssCell<T>(core::cell::UnsafeCell<T>);
-// Single-threaded bare-metal audit harness only.
+// SAFETY: Bare-metal ELF audit executes single-threaded under `_start` (`uvh_audit_entry`).
 unsafe impl<T> Sync for BssCell<T> {}
 
 static ECU_TELEMETRY: BssCell<FaultTelemetry<FaultEntry, 8>> =
@@ -1512,8 +1888,7 @@ pub fn audit_diag(raw: i32, step: u8) -> u32 {
     }
     acc ^= audit_batch_plain(black_box(4), black_box(raw));
     acc ^= audit_batch_noop(black_box(4), black_box(raw));
-    // Exercise static .bss FaultTelemetry<FaultEntry, 8> and CompactFaultTelemetry<16>
-    // without core::fmt or as_static_str.
+    // SAFETY: Single-threaded bare-metal audit entry exclusively accesses these `.bss` statics.
     unsafe {
         let tel = &mut *ECU_TELEMETRY.0.get();
         tel.record(MonoMs::from_millis(u64::from(step)), fc, u32::from(step));
@@ -1547,6 +1922,7 @@ pub fn uvh_audit_entry() {
     let low = black_box(0xb456_789a_bcde_f012);
     black_box(exercise_bus(black_box(0x0189_c7a6_8a3c_7123), low, black_box(b"dma!")));
     black_box(exercise_bus(black_box(0x16000), low, black_box(b"dma!")));
+    black_box(audit_realistic_ecu_loop(black_box(9)));
 }
 
 // Keep scratch buffers for scalar probes out of the transport call paths.
@@ -1591,6 +1967,301 @@ fn audit_primitives() {
     black_box(audit_standard_ref_tx(black_box(b"bearer-jwt"), black_box(b"dma!")));
     black_box(audit_profiles_and_widening(black_box(1)));
     black_box(audit_split_tx_rx(black_box(1)));
+    black_box(audit_bridge_and_scoped(black_box(1)));
+}
+
+static BSS_COMPACT_EP: BssCell<McuEndpoint<CompactBus<4, 32>, 0, 0>> =
+    BssCell(core::cell::UnsafeCell::new(McuEndpoint {
+        transport: CompactBus::<4, 32>::EMPTY,
+        issuer: UuidIssuer::EMPTY,
+    }));
+static BSS_ECU_EP: BssCell<McuEndpoint<EcuBus<4, 32>, 512, 128>> =
+    BssCell(core::cell::UnsafeCell::new(McuEndpoint {
+        transport: EcuBus::<4, 32>::EMPTY,
+        issuer: UuidIssuer::EMPTY,
+    }));
+static BSS_STANDARD_EP: BssCell<McuEndpoint<StandardBus<2, 32>, 2048, 128>> =
+    BssCell(core::cell::UnsafeCell::new(McuEndpoint {
+        transport: StandardBus::<2, 32>::EMPTY,
+        issuer: UuidIssuer::EMPTY,
+    }));
+static BSS_LARGE_TOKEN_EP: BssCell<McuEndpoint<LargeTokenBus<2, 32>, 4096, 128>> =
+    BssCell(core::cell::UnsafeCell::new(McuEndpoint {
+        transport: LargeTokenBus::<2, 32>::EMPTY,
+        issuer: UuidIssuer::EMPTY,
+    }));
+
+static MCU_TOPIC_URI: UUri =
+    UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10AB, 1), 1, 0x8001);
+static MCU_METHOD_URI: UUri =
+    UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10AB, 1), 1, 0x0001);
+static MCU_REPLY_URI: UUri =
+    UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10AC, 1), 1, 0x0000);
+
+#[inline(never)]
+fn audit_mcu_pubsub_step<const S: usize, const T: usize, const R: usize>(
+    ep: &mut McuEndpoint<Loopback<S, 32, T, R>, T, R>,
+    setup: RouteSetup,
+    seed: u32,
+) -> u32 {
+    let Ok(topic) = TopicAddress::local(&MCU_TOPIC_URI) else {
+        return 1;
+    };
+    let Ok(pub_h) = ep.open_publisher(topic, EncodingId(1), WireFormatId(1), setup) else {
+        return 2;
+    };
+    let sub_h = Subscriber::from_route(pub_h.route(), Some(EncodingId(1)), WireFormatId(1));
+    let mut acc = 0u32;
+    let payload = [seed as u8, (seed >> 8) as u8, 0x5A, 0xA5];
+    let opts = SendOpts::new()
+        .with_ttl(TtlMs::MS_100)
+        .with_priority(UPriority::CS2);
+    let stamp0 = (
+        EpochMs::from_millis(1_000),
+        Entropy62::from_u64_masked(u64::from(seed)),
+    );
+    if ep.send_bytes_opts(pub_h, stamp0, opts, &payload).is_ok() {
+        let mut rx_buf = [0u8; 8];
+        let mark = ep.drain_mark();
+        if let Ok(RxBytesOutcome::Frame(hdr)) = ep.receive_into(sub_h, mark, &mut rx_buf) {
+            acc ^= hdr.ttl() ^ hdr.payload_len().unwrap_or(0) ^ u32::from(rx_buf[0]);
+            acc ^= u32::from(hdr.is_expired_at(EpochMs::from_millis(1_010)));
+        }
+    }
+    let stamp1 = (
+        EpochMs::from_millis(1_001),
+        Entropy62::from_u64_masked(u64::from(seed) ^ 1),
+    );
+    let _ = ep.send_empty(pub_h, stamp1);
+    let _ = ep.transport_mut().close_route(pub_h.route());
+    // First-order wire publish + receive (`Word` codec, format 9).
+    if let Ok(wpub) = ep.open_publisher(topic, EncodingId(1), WireFormatId(9), setup) {
+        let wsub = Subscriber::from_route(wpub.route(), Some(EncodingId(1)), WireFormatId(9));
+        let msg = (seed as u8) ^ 0x33;
+        let stamp2 = (
+            EpochMs::from_millis(1_002),
+            Entropy62::from_u64_masked(u64::from(seed) ^ 2),
+        );
+        if ep.send_wire(wpub, stamp2, 4, &Word, &msg).is_ok() {
+            let mut decoded = 0u8;
+            let mark = ep.drain_mark();
+            if let Ok(RxBytesOutcome::Frame(hdr)) =
+                ep.receive_wire_into(wsub, mark, &Word, &mut decoded)
+            {
+                acc ^= u32::from(decoded) ^ u32::from(hdr.wire_format().0);
+            }
+        }
+        let _ = ep.transport_mut().close_route(wpub.route());
+    }
+    acc
+}
+
+#[inline(never)]
+fn audit_mcu_rpc_serve<const S: usize, const T: usize, const R: usize>(
+    ep: &mut McuEndpoint<Loopback<S, 32, T, R>, T, R>,
+    srv: RpcServer<'_>,
+    seed: u32,
+) -> u32 {
+    let mut rx_buf = [0u8; 8];
+    let mark = ep.drain_mark();
+    if let Ok(RxBytesOutcome::Frame(req_hdr)) = ep.poll_request(srv, mark, &mut rx_buf) {
+        let reply_stamp = (
+            EpochMs::from_millis(2_011),
+            Entropy62::from_u64_masked(u64::from(seed) ^ 3),
+        );
+        if req_hdr.is_expired_at(EpochMs::from_millis(2_010)) {
+            let _ = ep.reply_status(srv, req_hdr, reply_stamp, UStatusCode::DEADLINE_EXCEEDED);
+        } else {
+            let reply_byte = rx_buf[0].wrapping_add(1);
+            let _ = ep.reply_ok(srv, req_hdr, reply_stamp, &[reply_byte]);
+        }
+        return 1;
+    }
+    0
+}
+
+#[inline(never)]
+fn audit_mcu_rpc_step<const S: usize, const T: usize, const R: usize>(
+    ep: &mut McuEndpoint<Loopback<S, 32, T, R>, T, R>,
+    setup: RouteSetup,
+    seed: u32,
+) -> u32 {
+    let Ok(method) = MethodAddress::local(&MCU_METHOD_URI) else {
+        return 3;
+    };
+    let Ok(caller) = ReplyAddress::local(&MCU_REPLY_URI) else {
+        return 4;
+    };
+    let Ok(srv) = ep.open_rpc_server(method, caller, EncodingId(1), WireFormatId(1), setup) else {
+        return 5;
+    };
+    let cli = RpcClient::from_routes(
+        (srv.req_route(), srv.resp_route()),
+        caller,
+        method,
+        EncodingId(1),
+        WireFormatId(1),
+    )
+    .with_ttl(TtlMs::MS_500)
+    .with_priority(RpcPriority::CS5);
+    let mut acc = 0u32;
+    let req_bytes = [seed as u8, 0x42];
+    let call_stamp = (
+        EpochMs::from_millis(2_000),
+        Entropy62::from_u64_masked(u64::from(seed)),
+    );
+    if let Ok(req_id) = ep.call_bytes(cli, call_stamp, &req_bytes) {
+        acc ^= audit_mcu_rpc_serve(ep, srv, seed);
+        let mut rx_buf = [0u8; 8];
+        let mark2 = ep.drain_mark();
+        if let Ok(RxBytesOutcome::Frame(resp_hdr)) = ep.poll_response(cli, mark2, &mut rx_buf) {
+            acc ^= u32::from(resp_hdr.request_id() == Some(req_id));
+            acc ^= u32::from(rx_buf[0]) << 8;
+            acc ^= resp_hdr.commstatus().map_or(0, code);
+        }
+    }
+    let _ = ep.transport_mut().close_route(srv.req_route());
+    let _ = ep.transport_mut().close_route(srv.resp_route());
+    acc
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_mcu_pubsub_rpc_compact(seed: u32) -> u32 {
+    // SAFETY: Single-threaded bare-metal audit entry owns `BSS_COMPACT_EP`.
+    let ep = unsafe { &mut *BSS_COMPACT_EP.0.get() };
+    if ep.transport().is_pristine() {
+        let _ = ep.transport_mut().bind_origin(TransportOrigin(11));
+    }
+    let Ok(setup) = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        8,
+        32,
+    ) else {
+        return 1;
+    };
+    audit_mcu_pubsub_step(ep, setup, black_box(seed))
+        ^ audit_mcu_rpc_step(ep, setup, black_box(seed))
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_mcu_pubsub_rpc_ecu(seed: u32) -> u32 {
+    // SAFETY: Single-threaded bare-metal audit entry owns `BSS_ECU_EP`.
+    let ep = unsafe { &mut *BSS_ECU_EP.0.get() };
+    if ep.transport().is_pristine() {
+        let _ = ep.transport_mut().bind_origin(TransportOrigin(12));
+    }
+    let Ok(setup) = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        8,
+        32,
+    ) else {
+        return 1;
+    };
+    audit_mcu_pubsub_step(ep, setup, black_box(seed))
+        ^ audit_mcu_rpc_step(ep, setup, black_box(seed))
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_mcu_pubsub_rpc_standard(seed: u32) -> u32 {
+    // SAFETY: Single-threaded bare-metal audit entry owns `BSS_STANDARD_EP`.
+    let ep = unsafe { &mut *BSS_STANDARD_EP.0.get() };
+    if ep.transport().is_pristine() {
+        let _ = ep.transport_mut().bind_origin(TransportOrigin(13));
+    }
+    let Ok(setup) = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        8,
+        32,
+    ) else {
+        return 1;
+    };
+    audit_mcu_pubsub_step(ep, setup, black_box(seed))
+        ^ audit_mcu_rpc_step(ep, setup, black_box(seed))
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_mcu_pubsub_rpc_large_token(seed: u32) -> u32 {
+    // SAFETY: Single-threaded bare-metal audit entry owns `BSS_LARGE_TOKEN_EP`.
+    let ep = unsafe { &mut *BSS_LARGE_TOKEN_EP.0.get() };
+    if ep.transport().is_pristine() {
+        let _ = ep.transport_mut().bind_origin(TransportOrigin(14));
+    }
+    let Ok(setup) = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        8,
+        32,
+    ) else {
+        return 1;
+    };
+    audit_mcu_pubsub_step(ep, setup, black_box(seed))
+        ^ audit_mcu_rpc_step(ep, setup, black_box(seed))
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_typed_headers(seed: u32) -> u32 {
+    let id = UUID::from_words(
+        0x0189_c7a6_8a3c_7123,
+        0x8000_0000_0000_0000 | u64::from(seed),
+    );
+    let id2 = UUID::from_words(
+        0x0189_c7a6_8a3d_7123,
+        0x8000_0000_0000_0001 | u64::from(seed),
+    );
+    let mut acc = UStatusCode::DEADLINE_EXCEEDED.raw_code() as u32;
+    if let Ok(local_u) = UUri::local(0x10AB, 1, 1, 0x8001) {
+        acc ^= local_u.uentity_id();
+    }
+    let ttl = TtlMs::new(seed | 1).unwrap_or(TtlMs::MS_100);
+    if let Ok(topic) = TopicAddress::local(&MCU_TOPIC_URI) {
+        if let Ok(ph) = PublishHeader::new(id, topic) {
+            let ph = ph
+                .with_ttl(ttl)
+                .with_priority(UPriority::CS2)
+                .with_encoding(EncodingId(1));
+            acc ^= ph.as_attributes_ref().ttl;
+        }
+        if let Ok(reply) = ReplyAddress::local(&MCU_REPLY_URI) {
+            if let Ok(nh) = NotificationHeader::new(id, topic, reply) {
+                acc ^= nh.with_ttl(ttl).into_attributes_ref().ttl;
+            }
+        }
+    }
+    if let (Ok(method), Ok(reply)) = (
+        MethodAddress::local(&MCU_METHOD_URI),
+        ReplyAddress::local(&MCU_REPLY_URI),
+    ) {
+        if let Ok(qh) = RequestHeader::new(id, reply, method, TtlMs::MS_500) {
+            let qref = qh
+                .with_priority(RpcPriority::CS6)
+                .with_encoding(EncodingId(1))
+                .into_attributes_ref();
+            if let Ok(meta) = FrameMetaRef::for_len(&qref, Some(4), WireFormatId(1)) {
+                let rxh = RxHeader::from_meta_ref(&meta);
+                acc ^= u32::from(rxh.is_expired_at(EpochMs::ZERO));
+                if let Ok(rh) = ResponseHeader::from_header(id2, rxh, method, reply) {
+                    acc ^= rh.with_ucode(UCode::Ok).into_attributes_ref().ttl;
+                }
+            }
+            if let Ok(rh2) = ResponseHeader::to_request(&qref, id2) {
+                acc ^= rh2.with_commstatus(UStatusCode::OK).into_attributes_ref().ttl;
+            }
+        }
+    }
+    let spec = RouteSpec::new(&MCU_TOPIC_URI, None, WireFormatId(1));
+    acc ^= u32::from(spec.as_frame_meta_ref().wire_format().0);
+    let err = MessagingError::Frame(UStatusCode::OUT_OF_RANGE);
+    let srv_err = RpcServeError::from(err);
+    let _ = black_box(AuthoritySink::new(&MCU_TOPIC_URI).is_err());
+    acc ^ u32::from(matches!(srv_err, RpcServeError::Send(_)))
 }
 
 #[inline(never)]
@@ -1600,4 +2271,322 @@ fn audit_routes() {
     audit_transports(black_box(&header), black_box(b"dma!"));
     header.id = Some(UUID::from_words(black_box(0x16000), low));
     audit_transports(black_box(&header), black_box(b"dma!"));
+    black_box(audit_typed_headers(black_box(7)));
+    black_box(audit_mcu_pubsub_rpc_compact(black_box(1)));
+    black_box(audit_mcu_pubsub_rpc_ecu(black_box(2)));
+    black_box(audit_mcu_pubsub_rpc_standard(black_box(3)));
+    black_box(audit_mcu_pubsub_rpc_large_token(black_box(4)));
+}
+
+static BSS_ECU_LOOP_EP: BssCell<McuEndpoint<EcuBus<4, 160>, 512, 128>> =
+    BssCell(core::cell::UnsafeCell::new(McuEndpoint {
+        transport: EcuBus::<4, 160>::EMPTY,
+        issuer: UuidIssuer::EMPTY,
+    }));
+static BSS_ECU_LOOP_TELEMETRY: BssCell<FaultTelemetry<FaultEntry, 8>> =
+    BssCell(core::cell::UnsafeCell::new(FaultTelemetry::EMPTY));
+
+const ECU_WIRE_FORMAT: WireFormatId = WireFormatId(17);
+const ECU_WIRE_MAGIC: [u8; 4] = *b"UPE1";
+const ECU_WIRE_FIXED_HDR: usize = 42;
+
+/// Realistic `#![no_std]` header/payload wire codec for the composed ECU probe.
+struct EcuWireCodec;
+
+impl USerializedWireCore for EcuWireCodec {
+    type Message = EcuAttributes;
+
+    fn wire_format(&self) -> WireFormatId {
+        ECU_WIRE_FORMAT
+    }
+
+    fn encode(&self, msg: &EcuAttributes, out: &mut [u8]) -> Result<usize, UStatusCode> {
+        let token = msg.token().unwrap_or(&[]);
+        let trace = msg.traceparent().unwrap_or(&[]);
+        let total = ECU_WIRE_FIXED_HDR
+            .checked_add(token.len())
+            .and_then(|n| n.checked_add(trace.len()))
+            .and_then(|n| n.checked_add(4))
+            .ok_or(UStatusCode::OUT_OF_RANGE)?;
+        if total > out.len() || token.len() > u16::MAX as usize || trace.len() > u8::MAX as usize {
+            return Err(UStatusCode::OUT_OF_RANGE);
+        }
+        let id = msg.id().ok_or(UStatusCode::INVALID_ARGUMENT)?;
+        let src = msg.source().ok_or(UStatusCode::INVALID_ARGUMENT)?;
+        let kind = msg.kind().map_or(0i32, UMessageType::to_i32);
+        let enc = msg.encoding().map_or(0u32, EncodingId::to_u32);
+        out[0..4].copy_from_slice(&ECU_WIRE_MAGIC);
+        out[4..8].copy_from_slice(&kind.to_le_bytes());
+        out[8..12].copy_from_slice(&msg.priority().to_le_bytes());
+        out[12..16].copy_from_slice(&msg.ttl().to_le_bytes());
+        out[16..20].copy_from_slice(&enc.to_le_bytes());
+        out[20..28].copy_from_slice(&id.msb().to_le_bytes());
+        out[28..36].copy_from_slice(&id.lsb().to_le_bytes());
+        out[36..38].copy_from_slice(&src.uentity_type_id().to_le_bytes());
+        out[38..40].copy_from_slice(&(token.len() as u16).to_le_bytes());
+        out[40] = trace.len() as u8;
+        out[41] = src.uentity_major_version();
+        let tok_end = ECU_WIRE_FIXED_HDR + token.len();
+        out[ECU_WIRE_FIXED_HDR..tok_end].copy_from_slice(token);
+        let trc_end = tok_end + trace.len();
+        out[tok_end..trc_end].copy_from_slice(trace);
+        let mut crc = 0x5A5A_A5A5u32;
+        let mut idx = 0usize;
+        while idx < trc_end {
+            crc = crc.rotate_left(5) ^ u32::from(out[idx]);
+            idx += 1;
+        }
+        out[trc_end..trc_end + 4].copy_from_slice(&crc.to_le_bytes());
+        Ok(total)
+    }
+
+    fn decode_into(&self, bytes: &[u8], out: &mut EcuAttributes) -> Result<(), UStatusCode> {
+        if bytes.len() < ECU_WIRE_FIXED_HDR + 4 || bytes[0..4] != ECU_WIRE_MAGIC {
+            return Err(UStatusCode::INVALID_ARGUMENT);
+        }
+        let kind_raw = i32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let prio_raw = i32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        let ttl = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+        let enc_raw = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let msb = u64::from_le_bytes([
+            bytes[20], bytes[21], bytes[22], bytes[23], bytes[24], bytes[25], bytes[26], bytes[27],
+        ]);
+        let lsb = u64::from_le_bytes([
+            bytes[28], bytes[29], bytes[30], bytes[31], bytes[32], bytes[33], bytes[34], bytes[35],
+        ]);
+        let ue_type = u16::from_le_bytes([bytes[36], bytes[37]]);
+        let tok_len = usize::from(u16::from_le_bytes([bytes[38], bytes[39]]));
+        let trc_len = usize::from(bytes[40]);
+        let major = bytes[41];
+        let tok_end = ECU_WIRE_FIXED_HDR
+            .checked_add(tok_len)
+            .ok_or(UStatusCode::OUT_OF_RANGE)?;
+        let trc_end = tok_end
+            .checked_add(trc_len)
+            .ok_or(UStatusCode::OUT_OF_RANGE)?;
+        if trc_end + 4 != bytes.len() {
+            return Err(UStatusCode::INVALID_ARGUMENT);
+        }
+        let expected_crc = u32::from_le_bytes([
+            bytes[trc_end],
+            bytes[trc_end + 1],
+            bytes[trc_end + 2],
+            bytes[trc_end + 3],
+        ]);
+        let mut crc = 0x5A5A_A5A5u32;
+        let mut idx = 0usize;
+        while idx < trc_end {
+            crc = crc.rotate_left(5) ^ u32::from(bytes[idx]);
+            idx += 1;
+        }
+        if crc != expected_crc {
+            return Err(UStatusCode::DATA_LOSS);
+        }
+        let kind = UMessageType::from_i32(kind_raw)
+            .map_err(|_| UStatusCode::INVALID_ARGUMENT)?
+            .ok_or(UStatusCode::INVALID_ARGUMENT)?;
+        let priority = UPriority::originate(
+            UPriority::from_i32(prio_raw).map_err(|_| UStatusCode::INVALID_ARGUMENT)?,
+        );
+        let source = UUri::local(ue_type, 1, major, 0x8001).map_err(UStatusCode::from)?;
+        let topic = TopicAddress::local(&source).map_err(UStatusCode::from)?;
+        let id = UUID::from_words(msb, lsb);
+        let mut view = match kind {
+            UMessageType::Publish => {
+                UAttributesRef::publish(id, topic).map_err(UStatusCode::from)?
+            }
+            _ => return Err(UStatusCode::INVALID_ARGUMENT),
+        };
+        view = view.with_priority(priority).with_ttl(ttl);
+        if enc_raw != 0 {
+            let enc = EncodingId::from_u32(enc_raw).map_err(|_| UStatusCode::INVALID_ARGUMENT)?;
+            view = view.with_encoding(enc);
+        }
+        if tok_len > 0 {
+            view = view.with_token(&bytes[ECU_WIRE_FIXED_HDR..tok_end]);
+        }
+        if trc_len > 0 {
+            view = view.with_traceparent(&bytes[tok_end..trc_end]);
+        }
+        out.copy_from_raw_ref(&view).map_err(UStatusCode::from)
+    }
+}
+
+/// Realistic composed bare-metal ECU control loop with zero internal `#[inline(never)]` splits.
+///
+/// Composes `McuEndpoint` (`Ecu` profile), `128 B` RX scratch + stack-resident `EcuAttributes`
+/// decode via `EcuWireCodec`, `WireWriter` + `Loopback`, `UAttributes::validate_with`, and
+/// `FaultTelemetry::record` in a single unsplit call chain.
+#[no_mangle]
+#[inline(never)]
+pub fn audit_realistic_ecu_loop(seed: u32) -> u32 {
+    // SAFETY: Single-threaded bare-metal audit entry (`uvh_audit_entry`) owns these statics.
+    let ep = unsafe { &mut *BSS_ECU_LOOP_EP.0.get() };
+    // SAFETY: Single-threaded bare-metal audit entry owns `BSS_ECU_LOOP_TELEMETRY`.
+    let tel = unsafe { &mut *BSS_ECU_LOOP_TELEMETRY.0.get() };
+    if ep.transport().is_pristine() {
+        let _ = ep.transport_mut().bind_origin(TransportOrigin(21));
+    }
+    let Ok(setup) = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        8,
+        160,
+    ) else {
+        tel.record(
+            MonoMs::from_millis(u64::from(seed)),
+            FaultCode::from_refusal(RefusalCode::INVALID_ARGUMENT),
+            seed,
+        );
+        return 1;
+    };
+    let Ok(topic) = TopicAddress::local(&MCU_TOPIC_URI) else {
+        return 2;
+    };
+    let Ok(pub_h) = ep.open_publisher(topic, EncodingId(1), ECU_WIRE_FORMAT, setup) else {
+        tel.record(
+            MonoMs::from_millis(u64::from(seed)),
+            FaultCode::from_refusal(RefusalCode::RESOURCE_EXHAUSTED),
+            seed,
+        );
+        return 3;
+    };
+    let sub_h = Subscriber::from_route(pub_h.route(), Some(EncodingId(1)), ECU_WIRE_FORMAT);
+    let mut acc = 0u32;
+
+    let mut decoded_header = EcuAttributes::EMPTY;
+    let mut rx_scratch = [0u8; 128];
+
+    let msg_id = UUID::from_words(
+        0x0189_c7a6_8a3c_7123,
+        0x8000_0000_0000_0000 | u64::from(seed),
+    );
+    let trace = black_box(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    let token = black_box(b"ecu-sess-01");
+    if let Ok(tx_view) = UAttributesRef::publish(msg_id, topic) {
+        let tx_view = tx_view
+            .with_priority(UPriority::CS3)
+            .with_ttl_ms(TtlMs::MS_100)
+            .with_encoding(EncodingId(1))
+            .with_token(token)
+            .with_traceparent(trace);
+        if let Err(err) =
+            decoded_header.init_validated(&tx_view, TraceRules::NonEmptyExtension, true)
+        {
+            tel.record(MonoMs::from_millis(u64::from(seed)), err.fault_code(), seed);
+        }
+    }
+
+    let stamp = (
+        EpochMs::from_millis(10_000),
+        Entropy62::from_u64_masked(u64::from(seed)),
+    );
+    if let Err(err) = ep.send_wire(pub_h, stamp, 128, &EcuWireCodec, &decoded_header) {
+        let fc = match err.into_settled() {
+            Ok(settled) => settled.fault_code(),
+            Err(held) => NonZeroStatusCode::from_status_or_internal(held.status()).fault_code(),
+        };
+        tel.record(MonoMs::from_millis(u64::from(seed)), fc, seed);
+    }
+
+    let direct_view = decoded_header.as_attributes_ref();
+    if let Ok(direct_meta) = FrameMetaRef::for_len(&direct_view, Some(128), ECU_WIRE_FORMAT) {
+        let mut writer = WireWriter::new(&EcuWireCodec, &decoded_header);
+        if let Err(fail) = publish_ref_with(
+            ep.transport_mut(),
+            pub_h.route(),
+            &direct_meta,
+            &mut writer,
+        ) {
+            let fc = match fail.into_settled() {
+                Ok(settled) => settled.fault_code(),
+                Err(held) => {
+                    NonZeroStatusCode::from_status_or_internal(held.status()).fault_code()
+                }
+            };
+            tel.record(
+                MonoMs::from_millis(u64::from(seed).wrapping_add(1)),
+                fc,
+                seed,
+            );
+        }
+    }
+
+    decoded_header.clear();
+
+    let mark = ep.drain_mark();
+    match ep.receive_into(sub_h, mark, &mut rx_scratch) {
+        Ok(RxBytesOutcome::Frame(rx_hdr)) => {
+            let rx_len = rx_hdr.payload_len().unwrap_or(0) as usize;
+            let capped = if rx_len <= rx_scratch.len() { rx_len } else { 0 };
+            if rx_hdr.is_expired_at(EpochMs::from_millis(10_500)) {
+                tel.record(
+                    MonoMs::from_millis(u64::from(seed).wrapping_add(2)),
+                    FaultCode::ttl_expired(),
+                    rx_len as u32,
+                );
+            }
+            match decode_into_checked(
+                &EcuWireCodec,
+                ECU_WIRE_FORMAT,
+                &rx_scratch[..capped],
+                &mut decoded_header,
+            ) {
+                Ok(()) => match decoded_header.validate_with(TraceRules::NonEmptyExtension, true) {
+                    Ok(()) => {
+                        acc ^= decoded_header.ttl()
+                            ^ decoded_header.token().map_or(0, <[u8]>::len) as u32
+                            ^ decoded_header.traceparent().map_or(0, <[u8]>::len) as u32;
+                    }
+                    Err(err) => {
+                        tel.record(
+                            MonoMs::from_millis(u64::from(seed).wrapping_add(3)),
+                            err.fault_code(),
+                            seed,
+                        );
+                    }
+                },
+                Err(status) => {
+                    tel.record(
+                        MonoMs::from_millis(u64::from(seed).wrapping_add(4)),
+                        NonZeroStatusCode::from_status_or_internal(status).fault_code(),
+                        seed,
+                    );
+                }
+            }
+        }
+        Ok(RxBytesOutcome::Failed(fault)) => {
+            tel.record(
+                MonoMs::from_millis(u64::from(seed).wrapping_add(5)),
+                fault.fault_code(),
+                seed,
+            );
+        }
+        Ok(RxBytesOutcome::Empty | RxBytesOutcome::WorkLimit) => {}
+        Err(refused) => {
+            tel.record(
+                MonoMs::from_millis(u64::from(seed).wrapping_add(6)),
+                NonZeroStatusCode::from_status_or_internal(refused.status()).fault_code(),
+                seed,
+            );
+        }
+    }
+
+    let mark2 = ep.drain_mark();
+    if let Ok(RxBytesOutcome::Frame(hdr2)) =
+        ep.receive_wire_into(sub_h, mark2, &EcuWireCodec, &mut decoded_header)
+    {
+        acc ^= hdr2.ttl()
+            ^ u32::from(
+                decoded_header
+                    .validate_with(TraceRules::NonEmptyExtension, true)
+                    .is_ok(),
+            );
+    }
+    if let Some(entry) = tel.ring.entry_from_newest(0) {
+        acc ^= entry.code.to_u32();
+    }
+    decoded_header.clear();
+    let _ = ep.transport_mut().close_route(pub_h.route());
+    acc
 }

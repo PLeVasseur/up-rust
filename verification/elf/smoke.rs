@@ -4,28 +4,41 @@
 //! callback (`check(name, ok)`). Emulator results are classified QEMU_EMULATED_ONLY.
 #![forbid(unsafe_code)]
 
+use up_core::attributes::{
+    EncodingClass, EndpointError, SendDecision, SendOutcomes, SendRefusal, TokenBuf, TraceParent,
+    TraceParentError, TraceRules, UAttributesError, UAttributesValidationError as Reason, UMessage,
+};
+use up_core::frame::{AdmissionPath, DrainMark, PayloadSizing, TransportOrigin};
 use up_core::hex::{
     decode_byte, decode_into, decode_nibble, decode_u16, decode_u32, encode_byte_lower,
     encode_byte_upper, encode_lower_into, encode_nibble_lower, encode_nibble_upper,
-    encode_u16_short_upper,
+    encode_u16_short_upper, HexError,
 };
+use up_core::lease::{LeaseState, LeaseTable, RxLease, TxReservation};
+use up_core::loan::{
+    publish_with, receive_with, transform_with, LoanReader, LoanTransform, ReceiveOutcome,
+    SliceWriter, SlotCursor,
+};
+use up_core::profiles::{CompactBus, CompactFrame, EcuToken};
 use up_core::time::{
     BootDeadline, BootMs, DurationMs, Entropy62, EpochMs, ExpiryStatus, MonoDeadline, MonoMs, TtlMs,
 };
-use up_core::{HexError, RefusalCode, UCode, UStatus, UStatusCode};
-use up_core::attributes::UAttributesValidationError as Reason;
-use up_core::{EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, TopicAddress};
-use up_core::{SendDecision, SendOutcomes, SendRefusal, TokenBuf, TraceParent, TraceRules};
-use up_core::{UAttributes, UAttributesError, UAttributesRef, UMessage, UMessageType, UPriority};
-use up_core::uri::{MAX_AUTHORITY_LEN, MAX_URI_TEXT_LEN};
-use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
-use up_core::{SafetyIdIssuer, SafetySeed74, UuidError, UuidIssuer, UuidV7State, UUID};
-use up_core::{deliver_copy, deliver_loan, DeliveryError, HandoffRefused, SettledCommitError, encode_checked, layout_admits, publish_copy, write_at, write_checked};
-use up_core::{AdmissionPath, CommitRefused, CompactBus, CompactFrame, DrainMark, Exposure, FrameMeta, FrameMetaRef, LeaseState, LeaseTable};
-use up_core::{PayloadSizing, RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, TransportOrigin};
-use up_core::{TxReservation, UNativeWire, USerializedWire, USerializedWireInPlace, UpNativeLayout, WireFormatId};
-use up_core::{UOwnedTransportCore, UTransportCore, UZeroCopyTransportCore};
-use up_core::{publish_with, receive_with, transform_with, LoanReader, LoanTransform, ReceiveOutcome, SliceWriter, SlotCursor};
+use up_core::transport::{
+    deliver_copy, deliver_loan, publish_copy, write_at, CommitRefused, DeliveryError, Exposure,
+    HandoffRefused, RxCopy, RxPoll, SettledCommitError, UOwnedTransportCore,
+};
+use up_core::uri::{UUriError, UriTextBuf, MAX_AUTHORITY_LEN, MAX_URI_TEXT_LEN};
+use up_core::uuid::{SafetyIdIssuer, SafetySeed74, UuidError, UuidV7State};
+use up_core::wire::{
+    encode_checked, layout_admits, write_checked, UNativeWire, USerializedWireCore,
+    USerializedWireOwned, UpNativeLayout,
+};
+use up_core::{
+    AuthorityName, EncodingId, EntityId, FrameMeta, FrameMetaRef, MethodAddress, RefusalCode,
+    ReplyAddress, RouteDirection, RouteHandle, RouteSetup, TopicAddress, UAttributes,
+    UAttributesRef, UCode, UMessageType, UPriority, UStatus, UStatusCode, UTransportCore, UUri,
+    UUriRef, UZeroCopyTransportCore, UuidIssuer, WireFormatId, UUID,
+};
 
 const NAMES: [&str; 17] = [
     "OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND",
@@ -146,6 +159,7 @@ pub fn uvh_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     attributes_smoke(check);
     platform_smoke(check);
     time_and_value_smoke(check);
+    messaging_smoke(check);
 }
 
 /// `uuid_string_serialization.feature` scenario 2 rows: well-formed text, not a uProtocol UUID.
@@ -636,7 +650,7 @@ fn attributes_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     check("explicit zero fields", marked.permission_level == Some(0)
         && marked.commstatus == Some(UStatusCode::from_raw(0)));
     let bad = request.clone().with_traceparent(b"ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
-    check("typed trace cause", bad.validate(true) == Err(Reason::InvalidTraceparent(up_core::TraceParentError::ForbiddenVersion)));
+    check("typed trace cause", bad.validate(true) == Err(Reason::InvalidTraceparent(TraceParentError::ForbiddenVersion)));
     check("request valid", request.validate(true) == Ok(()));
     check("request encoding", request.validate(false) == Err(Reason::UnexpectedEncoding));
     let reply_id = UUID::from_words(id.msb(), id.lsb() ^ 1);
@@ -675,7 +689,7 @@ fn attributes_smoke(check: &mut dyn FnMut(&'static str, bool)) {
         check("trace diagnostic", TraceParent::<64>::from_bytes(text).is_ok_and(|t| {
             let result = t.validate(rules[1]);
             t.validate(rules[0]).is_ok() == known && result.is_ok() == strict
-                && (result == Err(up_core::TraceParentError::EmptyExtension)) == (known && !strict)
+                && (result == Err(TraceParentError::EmptyExtension)) == (known && !strict)
         }));
     }
     // token_capacity_is_generic, owned_header_round_trips_and_has_getters
@@ -733,7 +747,7 @@ fn frame(topic: &UUri, len: Option<usize>, format: u16) -> Result<Frame, UStatus
 
 /// Reports eight written bytes whatever the output holds.
 struct Boastful;
-impl USerializedWire for Boastful {
+impl USerializedWireCore for Boastful {
     type Message = u8;
     fn wire_format(&self) -> WireFormatId {
         WireFormatId(1)
@@ -741,14 +755,14 @@ impl USerializedWire for Boastful {
     fn encode(&self, _: &u8, _: &mut [u8]) -> Result<usize, UStatusCode> {
         Ok(8)
     }
-    fn decode(&self, bytes: &[u8]) -> Result<u8, UStatusCode> {
-        bytes.first().copied().ok_or(UCode::InvalidArgument.into())
+    fn decode_into(&self, bytes: &[u8], out: &mut u8) -> Result<(), UStatusCode> {
+        *out = bytes.first().copied().ok_or(UCode::InvalidArgument)?;
+        Ok(())
     }
 }
-impl USerializedWireInPlace for Boastful {
-    fn decode_into(&self, bytes: &[u8], out: &mut u8) -> Result<(), UStatusCode> {
-        *out = self.decode(bytes)?;
-        Ok(())
+impl USerializedWireOwned for Boastful {
+    fn decode(&self, bytes: &[u8]) -> Result<u8, UStatusCode> {
+        bytes.first().copied().ok_or(UCode::InvalidArgument.into())
     }
 }
 impl UNativeWire for Boastful {
@@ -994,7 +1008,7 @@ fn loan_and_inplace_smoke(check: &mut dyn FnMut(&'static str, bool), topic: &UUr
 
 fn platform_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     use up_core::platform::{extent_fits, read_u64, write_u48, write_u64, Endian, PowerOfTwoAlign, TargetProfile, WordWidth};
-    check("ecu token cap", up_core::EcuToken::from_bytes(b"tok").is_ok_and(|t| t.capacity() == 512));
+    check("ecu token cap", EcuToken::from_bytes(b"tok").is_ok_and(|t| t.capacity() == 512));
     check("host profile", TargetProfile::HOST.width.bits() >= 32);
     check("last 16", extent_fits(WordWidth::Bits32, 0xffff_fff0, 16)
         && !extent_fits(WordWidth::Bits32, 0xffff_fff0, 17));
@@ -1055,4 +1069,108 @@ fn time_and_value_smoke(check: &mut dyn FnMut(&'static str, bool)) {
         && CID.encode_hyphenated_into(&mut uuid_out) == Ok(36)
         && &uuid_out == b"01900000-0000-7abc-8000-000000000001"
         && UStatusCode::INVALID_ARGUMENT.refusal_code() == Some(RefusalCode::INVALID_ARGUMENT));
+}
+
+fn messaging_smoke(check: &mut dyn FnMut(&'static str, bool)) {
+    use up_core::messaging::McuEndpoint;
+    use up_core::prelude::*;
+    let Ok(topic_u) = UUri::local(0x10AB, 1, 1, 0x8001) else {
+        check("messaging local topic", false);
+        return;
+    };
+    let Ok(method_u) = UUri::local(0x10AB, 1, 1, 0x0001) else {
+        check("messaging local method", false);
+        return;
+    };
+    let Ok(reply_u) = UUri::local(0x10AC, 1, 1, 0x0000) else {
+        check("messaging local reply", false);
+        return;
+    };
+    let (Ok(topic), Ok(method), Ok(caller)) = (
+        TopicAddress::local(&topic_u),
+        MethodAddress::local(&method_u),
+        ReplyAddress::local(&reply_u),
+    ) else {
+        check("messaging addresses", false);
+        return;
+    };
+    let mut ep: McuEndpoint<CompactBus<4, 32>, 0, 0> = McuEndpoint {
+        transport: CompactBus::new(TransportOrigin(21)),
+        issuer: UuidIssuer::EMPTY,
+    };
+    let Ok(bidi) = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        8,
+        32,
+    ) else {
+        check("messaging setup", false);
+        return;
+    };
+    let Ok(pub_h) = ep.open_publisher(topic, EncodingId(1), WireFormatId(1), bidi) else {
+        check("messaging open pub", false);
+        return;
+    };
+    let sub_h = Subscriber::from_route(pub_h.route(), Some(EncodingId(1)), WireFormatId(1));
+    let Ok(srv) = ep.open_rpc_server(method, caller, EncodingId(1), WireFormatId(1), bidi) else {
+        check("messaging open rpc", false);
+        return;
+    };
+    let cli = RpcClient::from_routes(
+        (srv.req_route(), srv.resp_route()),
+        caller,
+        method,
+        EncodingId(1),
+        WireFormatId(1),
+    );
+    let s1 = (EpochMs::from_millis(1000), Entropy62::from_u64_masked(1));
+    check(
+        "messaging send_bytes",
+        ep.send_bytes(pub_h.with_ttl(TtlMs::MS_100), s1, b"ok").is_ok(),
+    );
+    let mut buf = [0u8; 8];
+    let mark = ep.drain_mark();
+    check(
+        "messaging receive_into",
+        matches!(
+            ep.receive_into(sub_h, mark, &mut buf),
+            Ok(RxBytesOutcome::Frame(h))
+                if h.ttl() == 100 && h.payload_len() == Some(2) && &buf[..2] == b"ok"
+        ),
+    );
+    let s2 = (EpochMs::from_millis(1001), Entropy62::from_u64_masked(2));
+    let Ok(cid) = ep.call_bytes(cli, s2, &[9]) else {
+        check("messaging call_bytes", false);
+        return;
+    };
+    let mark = ep.drain_mark();
+    let Ok(RxBytesOutcome::Frame(req_hdr)) = ep.poll_request(srv, mark, &mut buf) else {
+        check("messaging poll_request", false);
+        return;
+    };
+    check(
+        "messaging req_hdr id",
+        req_hdr.id() == Some(cid) && !req_hdr.is_expired_at(EpochMs::from_millis(1050)),
+    );
+    check(
+        "messaging same-id reply guard",
+        ResponseHeader::from_header(cid, req_hdr, method, caller).is_err(),
+    );
+    let s3 = (EpochMs::from_millis(1002), Entropy62::from_u64_masked(3));
+    check(
+        "messaging reply_ok",
+        ep.reply_ok(srv, req_hdr, s3, &[buf[0].wrapping_add(1)])
+            .is_ok(),
+    );
+    let mark = ep.drain_mark();
+    check(
+        "messaging poll_response",
+        matches!(
+            ep.poll_response(cli, mark, &mut buf),
+            Ok(RxBytesOutcome::Frame(h))
+                if h.request_id() == Some(cid)
+                    && h.commstatus() == Some(UStatusCode::OK)
+                    && buf[0] == 10
+        ),
+    );
 }

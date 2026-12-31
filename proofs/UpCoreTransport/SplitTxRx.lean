@@ -405,12 +405,12 @@ theorem publish_ref_with_spec {P W : Type} {N M : Usize}
     (hrs : ∀ p h m, ∃ rr p1, rs.reserve_loan_ref p h m = ok (rr, p1))
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
     (port : P) (route : frame.RouteHandle) (m : frame.FrameMetaRef) (writer : W) :
-    ∃ r port' writer', loan.publish_ref_with z rs a port route m writer = ok (r, port', writer') ∧
+    ∃ r port' writer', loan.cursor.publish_ref_with z rs a port route m writer = ok (r, port', writer') ∧
       ∃ rr port1, rs.reserve_loan_ref port route m = ok (rr, port1) ∧
         match rr with
         | .Err e => r = .Err (.Reserve (refusalStatus e)) ∧ port' = port1 ∧ writer' = writer
-        | .Ok tx => loan.finish_publish z a port1 tx m.payload_len writer = ok (r, port', writer') := by
-  unfold loan.publish_ref_with
+        | .Ok tx => loan.cursor.finish_publish z a port1 tx m.payload_len writer = ok (r, port', writer') := by
+  unfold loan.cursor.publish_ref_with
   obtain ⟨rr, port1, hres⟩ := hrs port route m
   simp only [hres, bind_ok]
   cases rr with
@@ -424,11 +424,11 @@ theorem publish_ref_with_spec {P W : Type} {N M : Usize}
       obtain ⟨⟨cr, port2⟩, hcom⟩ := hz.commit port1 tx none
       cases cr with
       | Ok _ =>
-        exact ⟨.Ok (), port2, writer, by simp [loan.finish_publish, hcom],
-          .Ok tx, port1, rfl, by simp [loan.finish_publish, hcom]⟩
+        exact ⟨.Ok (), port2, writer, by simp [loan.cursor.finish_publish, hcom],
+          .Ok tx, port1, rfl, by simp [loan.cursor.finish_publish, hcom]⟩
       | Err d =>
-        exact ⟨.Err (.Commit d), port2, writer, by simp [loan.finish_publish, hcom],
-          .Ok tx, port1, rfl, by simp [loan.finish_publish, hcom]⟩
+        exact ⟨.Err (.Commit d), port2, writer, by simp [loan.cursor.finish_publish, hcom],
+          .Ok tx, port1, rfl, by simp [loan.cursor.finish_publish, hcom]⟩
     | some cap =>
       obtain ⟨⟨sr, back⟩, hslot⟩ := hz.slot_mut port1 tx
       cases sr with
@@ -437,14 +437,14 @@ theorem publish_ref_with_spec {P W : Type} {N M : Usize}
         cases ar with
         | Ok _ =>
           exact ⟨.Err (.Write (.Slot (refusalStatus e)) none), port3, writer,
-            by simp [loan.finish_publish, hslot, not_exposed_spec, commit_status_spec, notExposed, hab],
+            by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, not_exposed_spec, commit_status_spec, notExposed, hab],
             .Ok tx, port1, rfl,
-            by simp [loan.finish_publish, hslot, not_exposed_spec, commit_status_spec, notExposed, hab]⟩
+            by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, not_exposed_spec, commit_status_spec, notExposed, hab]⟩
         | Err d =>
           exact ⟨.Err (.Write (.Slot (refusalStatus e)) (some d)), port3, writer,
-            by simp [loan.finish_publish, hslot, not_exposed_spec, commit_status_spec, notExposed, hab],
+            by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, not_exposed_spec, commit_status_spec, notExposed, hab],
             .Ok tx, port1, rfl,
-            by simp [loan.finish_publish, hslot, not_exposed_spec, commit_status_spec, notExposed, hab]⟩
+            by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, not_exposed_spec, commit_status_spec, notExposed, hab]⟩
       | Ok slot =>
         obtain ⟨outcome, writer1, slot1, hws, -⟩ := write_into_slot_spec a writer slot cap (ha writer slot)
         cases outcome with
@@ -452,26 +452,26 @@ theorem publish_ref_with_spec {P W : Type} {N M : Usize}
           obtain ⟨⟨cr, port3⟩, hcom⟩ := hz.commit (back (.Ok slot1)) tx (some n)
           cases cr with
           | Ok _ =>
-            exact ⟨.Ok (), port3, writer1, by simp [loan.finish_publish, hslot, hws, hcom],
-              .Ok tx, port1, rfl, by simp [loan.finish_publish, hslot, hws, hcom]⟩
+            exact ⟨.Ok (), port3, writer1, by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, hws, hcom],
+              .Ok tx, port1, rfl, by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, hws, hcom]⟩
           | Err d =>
-            exact ⟨.Err (.Commit d), port3, writer1, by simp [loan.finish_publish, hslot, hws, hcom],
-              .Ok tx, port1, rfl, by simp [loan.finish_publish, hslot, hws, hcom]⟩
+            exact ⟨.Err (.Commit d), port3, writer1, by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, hws, hcom],
+              .Ok tx, port1, rfl, by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, hws, hcom]⟩
         | Err fault =>
           obtain ⟨⟨ar, port3⟩, hab⟩ := hz.abort (back (.Ok slot1)) tx
           cases ar with
           | Ok _ =>
-            exact ⟨.Err (.Write fault none), port3, writer1, by simp [loan.finish_publish, hslot, hws, hab],
-              .Ok tx, port1, rfl, by simp [loan.finish_publish, hslot, hws, hab]⟩
+            exact ⟨.Err (.Write fault none), port3, writer1, by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, hws, hab],
+              .Ok tx, port1, rfl, by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, hws, hab]⟩
           | Err d =>
-            exact ⟨.Err (.Write fault (some d)), port3, writer1, by simp [loan.finish_publish, hslot, hws, hab],
-              .Ok tx, port1, rfl, by simp [loan.finish_publish, hslot, hws, hab]⟩
+            exact ⟨.Err (.Write fault (some d)), port3, writer1, by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, hws, hab],
+              .Ok tx, port1, rfl, by simp [loan.cursor.finish_publish, loan.cursor.settle_publish_outcome, hslot, hws, hab]⟩
 
 theorem finish_tx_publish_spec {P W : Type}
     (t : transport.UZeroCopyTx P) (ht : TxTotal t)
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
     (port : P) (tx : lease.TxReservation) (plen : Option U32) (writer : W) :
-    ∃ r port' writer', loan.finish_tx_publish t a port tx plen writer = ok (r, port', writer') ∧
+    ∃ r port' writer', loan.cursor.finish_tx_publish t a port tx plen writer = ok (r, port', writer') ∧
       match plen with
       | none => ∃ cr, t.commit_tx port tx none = ok (cr, port') ∧ writer' = writer ∧
           r = match cr with | .Ok _ => .Ok () | .Err d => .Err (.Commit d)
@@ -489,7 +489,7 @@ theorem finish_tx_publish_spec {P W : Type}
                 r = match cr with | .Ok _ => .Ok () | .Err d => .Err (.Commit d)
             | .Err fault => ∃ ar, t.abort_tx port2 tx = ok (ar, port') ∧
                 r = .Err (.Write fault (match ar with | .Ok _ => none | .Err d => some d)) := by
-  unfold loan.finish_tx_publish
+  unfold loan.cursor.finish_tx_publish loan.cursor.settle_tx_publish_outcome
   cases plen with
   | none =>
     obtain ⟨⟨cr, port2⟩, hcom⟩ := ht.commit port tx none
@@ -538,12 +538,12 @@ theorem publish_tx_with_spec {P W : Type}
     (t : transport.UZeroCopyTx P) (ht : TxTotal t)
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
     (port : P) (route : frame.TxRoute) (m : frame.FrameMetaRef) (writer : W) :
-    ∃ r port' writer', loan.publish_tx_with t a port route m writer = ok (r, port', writer') ∧
+    ∃ r port' writer', loan.cursor.publish_tx_with t a port route m writer = ok (r, port', writer') ∧
       ∃ rr port1, t.reserve_tx_ref port route m = ok (rr, port1) ∧
         match rr with
         | .Err e => r = .Err (.Reserve (refusalStatus e)) ∧ port' = port1 ∧ writer' = writer
-        | .Ok tx => loan.finish_tx_publish t a port1 tx m.payload_len writer = ok (r, port', writer') := by
-  unfold loan.publish_tx_with
+        | .Ok tx => loan.cursor.finish_tx_publish t a port1 tx m.payload_len writer = ok (r, port', writer') := by
+  unfold loan.cursor.publish_tx_with
   obtain ⟨⟨rr, port1⟩, hres⟩ := ht.reserve port route m
   simp only [hres, bind_ok]
   cases rr with
@@ -560,7 +560,7 @@ theorem inspect_loan_ref_spec {R : Type}
     (reader : R)
     (meta_ : core.result.Result frame.FrameMetaRef status.UStatusCode)
     (payload : core.result.Result (Option (Slice U8)) status.UStatusCode) :
-    ∃ out reader', loan.inspect_loan_ref lr reader meta_ payload = ok (out, reader') ∧
+    ∃ out reader', loan.cursor.inspect_loan_ref lr reader meta_ payload = ok (out, reader') ∧
       match meta_, payload with
       | .Err e, _ => out = .AccessFailed (refusalStatus e) ∧ reader' = reader
       | .Ok _, .Err e => out = .AccessFailed (refusalStatus e) ∧ reader' = reader
@@ -569,7 +569,7 @@ theorem inspect_loan_ref_spec {R : Type}
           ∃ rr, lr.read reader h p = ok (rr, reader') ∧
             out = match rr with | .Ok _ => .Frame | .Err e => .ReaderFailed (refusalStatus e)) ∧
         (¬ DescribesRef h p → out = .AccessFailed (codeOf .Internal) ∧ reader' = reader) := by
-  unfold loan.inspect_loan_ref
+  unfold loan.cursor.inspect_loan_ref
   cases meta_ with
   | Err e =>
     exact ⟨_, reader, by simp [not_exposed_spec, commit_status_spec, notExposed], rfl, rfl⟩
@@ -602,7 +602,7 @@ theorem receive_rx_with_spec {P R : Type}
     (lr : loan.LoanReader R)
     (hlr : ∀ r m p, ∃ out r', lr.read r m p = ok (out, r'))
     (port : P) (route : frame.RxRoute) (mark : frame.DrainMark) (reader : R) :
-    ∃ r port' reader', loan.receive_rx_with rx_inst lr port route mark reader = ok (r, port', reader') ∧
+    ∃ r port' reader', loan.cursor.receive_rx_with rx_inst lr port route mark reader = ok (r, port', reader') ∧
       ∃ pr port1, rx_inst.try_receive_rx port route mark = ok (pr, port1) ∧
         match pr with
         | .Err e => r = .Ok (.Failed (.Poll (refusalStatus e))) ∧ port' = port1 ∧ reader' = reader
@@ -611,7 +611,7 @@ theorem receive_rx_with_spec {P R : Type}
         | .Ok (.Frame rx) =>
           ∃ dm dv outcome rr, rx_inst.rx_meta_ref port1 rx = ok dm ∧
             rx_inst.rx_view port1 rx = ok dv ∧
-            loan.inspect_loan_ref lr reader dm dv = ok (outcome, reader') ∧
+            loan.cursor.inspect_loan_ref lr reader dm dv = ok (outcome, reader') ∧
             rx_inst.return_rx port1 rx = ok (rr, port') ∧
             match rr with
             | .Err d => r = .Err ⟨outcome, d⟩
@@ -619,7 +619,7 @@ theorem receive_rx_with_spec {P R : Type}
                 | .Frame => .Frame
                 | .AccessFailed c => .Failed (.Access c)
                 | .ReaderFailed c => .Failed (.Reader c)) := by
-  unfold loan.receive_rx_with
+  unfold loan.cursor.receive_rx_with loan.cursor.finish_return_outcome
   obtain ⟨⟨pr, port1⟩, hpoll⟩ := hrx.try_receive port route mark
   simp only [hpoll, bind_ok, uncurry_apply_pair]
   cases pr with
@@ -638,60 +638,60 @@ theorem receive_rx_with_spec {P R : Type}
       simp only [hdm, hdv, hins, hret, bind_ok, uncurry_apply_pair]
       cases rr with
       | Err d =>
-        exact ⟨.Err ⟨outcome, d⟩, port2, reader', rfl, _, _, rfl, dm, dv, outcome, .Err d,
+        exact ⟨.Err ⟨outcome, d⟩, port2, reader', by simp, _, _, rfl, dm, dv, outcome, .Err d,
           hdm, hdv, hins, hret, rfl⟩
       | Ok _ =>
         cases outcome <;>
-          exact ⟨_, port2, reader', rfl, _, _, rfl, dm, dv, _, .Ok (), hdm, hdv, hins, hret, rfl⟩
+          exact ⟨_, port2, reader', by simp, _, _, rfl, dm, dv, _, .Ok (), hdm, hdv, hins, hret, rfl⟩
 
 /-! ## `RoutePort` -/
 
 theorem route_port_new_spec {P : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore P N M) (port : P) (route : frame.RouteHandle) :
-    loan.RoutePort.impl.new z port route = ok ({ port, route }, fun rp => rp.port) := rfl
+    loan.cursor.RoutePort.impl.new z port route = ok ({ port, route }, fun rp => rp.port) := rfl
 
 theorem route_port_route_spec {P : Type} {N M : Usize}
-    (z : transport.UZeroCopyTransportCore P N M) (rp : loan.RoutePort P N M) :
-    loan.RoutePort.impl.route z rp = ok rp.route := rfl
+    (z : transport.UZeroCopyTransportCore P N M) (rp : loan.cursor.RoutePort P N M) :
+    loan.cursor.RoutePort.impl.route z rp = ok rp.route := rfl
 
 theorem route_port_drain_mark_spec {P : Type} {N M : Usize}
-    (z : transport.UZeroCopyTransportCore P N M) (rp : loan.RoutePort P N M) :
-    loan.RoutePort.impl.drain_mark z rp = z.loan_drain_mark rp.port := rfl
+    (z : transport.UZeroCopyTransportCore P N M) (rp : loan.cursor.RoutePort P N M) :
+    loan.cursor.RoutePort.impl.drain_mark z rp = z.loan_drain_mark rp.port := rfl
 
 theorem route_port_publish_with_spec {P W : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore P N M) (hz : ZcTotal z)
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
-    (rp : loan.RoutePort P N M) (m : frame.FrameMeta N M) (writer : W) :
+    (rp : loan.cursor.RoutePort P N M) (m : frame.FrameMeta N M) (writer : W) :
     ∃ r port' writer',
       loan.publish_with z a rp.port rp.route m writer = ok (r, port', writer') ∧
-      loan.RoutePort.impl.publish_with z a rp m writer =
+      loan.cursor.RoutePort.impl.publish_with z a rp m writer =
         ok (r, { rp with port := port' }, fun rp1 => { rp with port := rp1.port }, writer') := by
   obtain ⟨r, port', writer', hpub, -⟩ := publish_with_spec z hz a ha rp.port rp.route m writer
-  exact ⟨r, port', writer', hpub, by simp [loan.RoutePort.impl.publish_with, hpub]⟩
+  exact ⟨r, port', writer', hpub, by simp [loan.cursor.RoutePort.impl.publish_with, hpub]⟩
 
 theorem route_port_receive_with_spec {P Rd : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore P N M) (hz : ZcTotal z)
     (lr : loan.LoanReader Rd) (hlr : ∀ r m p, ∃ out r', lr.read r m p = ok (out, r'))
-    (rp : loan.RoutePort P N M) (mark : frame.DrainMark) (reader : Rd) :
+    (rp : loan.cursor.RoutePort P N M) (mark : frame.DrainMark) (reader : Rd) :
     ∃ r port' reader',
       loan.receive_with z lr rp.port rp.route mark reader = ok (r, port', reader') ∧
-      loan.RoutePort.impl.receive_with z lr rp mark reader =
+      loan.cursor.RoutePort.impl.receive_with z lr rp mark reader =
         ok (r, { rp with port := port' }, fun rp1 => { rp with port := rp1.port }, reader') := by
   obtain ⟨r, port', reader', hrec, -⟩ := receive_with_spec z hz lr hlr rp.port rp.route mark reader
-  exact ⟨r, port', reader', hrec, by simp [loan.RoutePort.impl.receive_with, hrec]⟩
+  exact ⟨r, port', reader', hrec, by simp [loan.cursor.RoutePort.impl.receive_with, hrec]⟩
 
 theorem route_port_publish_ref_with_spec {P W : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore P N M) (hz : ZcTotal z)
     (rs : transport.UZeroCopyRefSubmit P)
     (hrs : ∀ p h m, ∃ rr p1, rs.reserve_loan_ref p h m = ok (rr, p1))
     (a : loan.LoanWriter W) (ha : ∀ w s, ∃ out w' s', a.write w s = ok (out, w', s'))
-    (rp : loan.RoutePort P N M) (m : frame.FrameMetaRef) (writer : W) :
+    (rp : loan.cursor.RoutePort P N M) (m : frame.FrameMetaRef) (writer : W) :
     ∃ r port' writer',
-      loan.publish_ref_with z rs a rp.port rp.route m writer = ok (r, port', writer') ∧
-      loan.RoutePort.impl.publish_ref_with z rs a rp m writer =
+      loan.cursor.publish_ref_with z rs a rp.port rp.route m writer = ok (r, port', writer') ∧
+      loan.cursor.RoutePort.impl.publish_ref_with z rs a rp m writer =
         ok (r, { rp with port := port' }, fun rp1 => { rp with port := rp1.port }, writer') := by
   obtain ⟨r, port', writer', hpub, -⟩ :=
     publish_ref_with_spec z hz rs hrs a ha rp.port rp.route m writer
-  exact ⟨r, port', writer', hpub, by simp [loan.RoutePort.impl.publish_ref_with, hpub]⟩
+  exact ⟨r, port', writer', hpub, by simp [loan.cursor.RoutePort.impl.publish_ref_with, hpub]⟩
 
 end UpCoreTransport

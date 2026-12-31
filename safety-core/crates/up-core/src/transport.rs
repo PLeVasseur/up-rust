@@ -2,6 +2,15 @@
 //! The three synchronous transport cores. They are flat siblings: none extends
 //! another, and a transport implements the ones it supports.
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Transport.Core`
+//! - **Proof bridge:** `UpCoreTransport.Generic`, `UpCoreTransport.Invariant`,
+//!   `UpCoreTransport.NonVacuity`, `UpCoreTransport.Refine`
+//! - **Bare-metal ELF probes:** `elf:audit_transports`, `elf:audit_split_tx_rx`,
+//!   `elf:audit_standard_ref_tx`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, non-blocking,
+//!   linear custody refusals, fail-closed `OK -> INTERNAL` error normalization.
+//!
 //! | Trait | Send | Receive |
 //! |---|---|---|
 //! | [`UTransportCore`] | Copy the payload in. | Copy the frame out. |
@@ -16,13 +25,14 @@
 //! transport:
 //!
 //! ```
+//! use up_core::frame::{AdmissionPath, TransportOrigin};
+//! use up_core::profiles::{CompactBus, CompactFrame};
+//! use up_core::transport::{deliver_copy, publish_copy, RxCopy};
 //! use up_core::{
-//!     deliver_copy, publish_copy, AdmissionPath, CompactBus, CompactFrame, EncodingId,
-//!     RouteDirection, RouteSetup, RxCopy, TopicAddress, TransportOrigin, UAttributesRef, UUri,
+//!     EncodingId, RouteDirection, RouteSetup, TopicAddress, UAttributesRef, UStatusCode, UUri,
 //!     UZeroCopyTransportCore, WireFormatId, UUID,
 //! };
 //!
-//! # fn main() -> Result<(), Box<dyn core::error::Error>> {
 //! let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
 //! let topic: UUri = "/10AB/1/1/8001".parse()?;
 //! let mut header = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?;
@@ -42,8 +52,7 @@
 //! assert_eq!(&payload[..5], b"hello");
 //! let copied = deliver_copy(&mut bus, route, mark, &mut received, &mut payload);
 //! assert_eq!(copied, Ok(RxCopy::Empty));
-//! # Ok(())
-//! # }
+//! # Ok::<(), UStatusCode>(())
 //! ```
 
 use crate::diag::{FaultCode, DOMAIN_TRANSPORT};
@@ -173,7 +182,7 @@ impl CommitRefused {
     /// Reject an unrecognized writer before any effect. Preserve a foreign
     /// reservation for its issuer. A stale local name confers no custody.
     #[must_use = "recover a foreign reservation"]
-    pub const fn rejected(issuer: crate::TransportOrigin, tx: TxReservation) -> Self {
+    pub const fn rejected(issuer: crate::frame::TransportOrigin, tx: TxReservation) -> Self {
         Self {
             status: UStatusCode::from_code(UCode::FailedPrecondition),
             exposure: Exposure::NotExposed,
@@ -255,7 +264,8 @@ impl CommitRefused {
     /// error channel fails closed instead of inventing success.
     ///
     /// ```
-    /// use up_core::{CommitRefused, Exposure, UCode, UStatusCode};
+    /// use up_core::transport::{CommitRefused, Exposure};
+    /// use up_core::{UCode, UStatusCode};
     ///
     /// let refused = CommitRefused::not_exposed(UCode::Unavailable.into());
     /// assert_eq!(refused.status(), UStatusCode::from_code(UCode::Unavailable));
@@ -289,7 +299,7 @@ pub struct ReturnRefused {
 impl ReturnRefused {
     /// Reject a foreign or stale name before any ledger change.
     #[must_use = "recover a foreign loan"]
-    pub const fn rejected(issuer: crate::TransportOrigin, loan: RxLease) -> Self {
+    pub const fn rejected(issuer: crate::frame::TransportOrigin, loan: RxLease) -> Self {
         Self {
             status: UStatusCode::from_code(UCode::FailedPrecondition),
             loan: if loan.origin().0 != issuer.0 {
@@ -442,9 +452,10 @@ impl HandoffRefused {
     /// never dropped.
     ///
     /// ```
-    /// use up_core::{
-    ///     Exposure, HandoffRefused, TransportOrigin, TxReservation, UCode, UStatusCode,
-    /// };
+    /// use up_core::frame::TransportOrigin;
+    /// use up_core::lease::TxReservation;
+    /// use up_core::transport::{Exposure, HandoffRefused};
+    /// use up_core::{UCode, UStatusCode};
     ///
     /// let tx = TxReservation::issue(TransportOrigin(1), 0, 0, 8);
     /// let bad_ok = HandoffRefused::not_exposed(UCode::Ok.into(), Some(tx));
@@ -638,7 +649,7 @@ pub trait UOwnedTransportCore<const TOKEN_CAP: usize, const TRACE_CAP: usize> {
 ///   [`service`](Self::service).
 ///
 /// To write metadata into a slot, take a
-/// [`USerializedWire`](crate::wire::USerializedWire) for `UAttributes` as a
+/// [`USerializedWireCore`](crate::wire::USerializedWireCore) for `UAttributes` as a
 /// codec; a transport depends on no wire format.
 ///
 /// Route setup grants no send authority. Implementers must check the open route,
@@ -1270,15 +1281,118 @@ where
     }
 }
 
+/// Explicit opt-in extension for relinquishing live-custody tokens on `Err`
+/// so callers can propagate a settled status with `?`.
+///
+/// Move-only custody carriers (`CommitRefused`, `HandoffRefused`, `ReturnRefused`,
+/// `DeliveryError`, `PublishFailure`, `ReceiveFailure`, `TransformFailure`,
+/// `MessagingError`, and `RpcServeError`) intentionally do not implement
+/// `core::error::Error` or `Into<UStatusCode>`. Bare `?` is therefore rejected
+/// at compile time unless the caller explicitly abandons retained custody via
+/// [`.abandon_err()`](Self::abandon_err):
+///
+/// ```
+/// use up_core::transport::{CommitRefused, ResultCustodyExt};
+/// use up_core::{UCode, UStatusCode};
+///
+/// fn send_step() -> Result<(), UStatusCode> {
+///     let res: Result<(), CommitRefused> = Err(CommitRefused::not_exposed(UStatusCode::UNAVAILABLE));
+///     res.abandon_err()?;
+///     Ok(())
+/// }
+///
+/// assert_eq!(send_step(), Err(UStatusCode::from_code(UCode::Unavailable)));
+/// ```
+///
+/// Live-custody errors still fail bare `?` without `.abandon_err()`:
+///
+/// ```compile_fail,E0277
+/// use up_core::transport::CommitRefused;
+/// use up_core::UStatusCode;
+///
+/// fn bare_try() -> Result<(), UStatusCode> {
+///     let res: Result<(), CommitRefused> = Err(CommitRefused::not_exposed(UStatusCode::UNAVAILABLE));
+///     res?;
+///     Ok(())
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn is_error<E: core::error::Error>() {}
+/// is_error::<up_core::messaging::MessagingError>();
+/// ```
+pub trait ResultCustodyExt<Ok, Settled> {
+    /// Explicitly relinquish any retained live-custody token on `Err` and
+    /// return the settled status.
+    ///
+    /// # Errors
+    ///
+    /// Returns the carrier's settled error after dropping any retained custody token.
+    #[must_use = "handle the settled error after abandoning retained custody"]
+    fn abandon_err(self) -> Result<Ok, Settled>;
+}
+
 /// Formatting, hashing, and settled error traits for transport refusals.
 /// Live custody carriers (`CommitRefused`, `HandoffRefused`, `ReturnRefused`,
 /// `DeliveryError`) intentionally do NOT implement `core::error::Error`.
 #[cfg(not(charon))]
 mod cold {
     use super::{
-        CommitRefused, DeliveryError, Exposure, HandoffRefused, ReturnRefused, SettledCommitError,
+        CommitRefused, DeliveryError, Exposure, HandoffRefused, ResultCustodyExt, ReturnRefused,
+        SettledCommitError,
     };
+    use crate::loan::{PublishFailure, ReceiveFailure, TransformFailure};
+    use crate::messaging::{MessagingError, RpcServeError};
+    use crate::status::UStatusCode;
     use core::fmt;
+
+    macro_rules! impl_abandon_status {
+        ($($carrier:ty),+ $(,)?) => {
+            $(
+                impl<T> ResultCustodyExt<T, UStatusCode> for Result<T, $carrier> {
+                    #[inline]
+                    fn abandon_err(self) -> Result<T, UStatusCode> {
+                        match self {
+                            Ok(value) => Ok(value),
+                            Err(err) => {
+                                let status = err.status();
+                                drop(err);
+                                Err(status)
+                            }
+                        }
+                    }
+                }
+            )+
+        };
+    }
+
+    impl_abandon_status!(
+        CommitRefused,
+        HandoffRefused,
+        ReturnRefused,
+        DeliveryError,
+        PublishFailure,
+        ReceiveFailure,
+        TransformFailure,
+        MessagingError,
+    );
+
+    impl<T> ResultCustodyExt<T, UStatusCode> for Result<T, RpcServeError> {
+        #[inline]
+        fn abandon_err(self) -> Result<T, UStatusCode> {
+            match self {
+                Ok(value) => Ok(value),
+                Err(err) => {
+                    let status = match &err {
+                        RpcServeError::Receive(failure) => failure.status(),
+                        RpcServeError::Send(failure) => failure.status(),
+                    };
+                    drop(err);
+                    Err(status)
+                }
+            }
+        }
+    }
 
     impl fmt::Display for ReturnRefused {
         #[inline]

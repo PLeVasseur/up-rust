@@ -1,93 +1,126 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Allocation-free, wire-format-agnostic uProtocol primitives.
+//! Allocation-free, wire-format-agnostic `#![no_std]` uProtocol safety core.
 //!
-//! `up-core` is the safety core of `up-rust`. It is `#![no_std]`, forbids
-//! `unsafe` code, has no dependencies and defines no wire format: Protobuf and
-//! other codecs live in separate wire crates.
+//! > `PRODUCTION = NO-GO` · `SILICON_QUALIFICATION = NO-GO` · `ASIL-B = NO-GO`
+//! > `QEMU_EMULATED_ONLY` · `PRODUCT_QUALIFICATION_PASS = false`
 //!
-//! * [`status`]: the canonical [`UCode`] values, the open signed
-//!   [`UStatusCode`], the open non-success [`NonZeroStatusCode`], the
-//!   never-success [`RefusalCode`], actionable [`FaultClass`], and the borrowed
-//!   [`UStatus`] carrier.
-//! * [`diag`]: zero-`core::fmt` `4 B` [`FaultCode`] DTCs, `48 B`
-//!   [`FaultCounters`], all-zero `.bss` generic [`FaultRing`] /
-//!   [`CompactFaultRing`] / [`FaultTelemetry`], and [`FaultObserver`] /
-//!   [`NoopObserver`].
-//! * [`time`]: Aeneas-erasing clock domains ([`EpochMs`], [`MonoMs`],
-//!   [`BootMs`]), durations and TTLs ([`DurationMs`], [`TtlMs`]), deadlines
-//!   ([`MonoDeadline`], [`EpochDeadline`], [`BootDeadline`]), 62-bit entropy
-//!   ([`Entropy62`]) and fail-closed [`ExpiryStatus`].
-//! * [`hex`]: checked hexadecimal digits, bytes and fields over ASCII bytes,
-//!   with the [`HexError`] refusal type.
-//! * [`uuid`]: RFC 9562 [`UUID`] values with hyphenated text, the
-//!   [`UuidError`] refusal type, UUIDv7 fields ([`UuidV7State`]), the
-//!   move-only monotonic [`UuidIssuer`] and the boot-once rollback-safe
-//!   [`SafetyIdIssuer`].
-//! * [`uri`]: uProtocol addresses ([`UUri`]) with a validated
-//!   [`AuthorityName`] and [`EntityId`], the borrowed [`UUriRef`], URI text
-//!   parsing and canonical rendering into a [`UriTextBuf`], the
-//!   [`UUriError`] refusal type and wildcard pattern matching
-//!   ([`UUri::matches`], [`UUri::checked_match`]).
-//! * [`attributes`]: the message header, borrowed ([`UAttributesRef`]) and
-//!   owned ([`UAttributes`]), its fail-closed validation with the reason for a
-//!   refusal ([`UAttributesValidationError`]), and checked submission of a
-//!   [`UMessage`] ([`SendDecision`]).
-//! * [`profiles`]: explicit `#![no_std]` capacity profile aliases
-//!   ([`CompactAttributes`], [`TracedAttributes`], [`EcuAttributes`],
-//!   [`StandardAttributes`], [`LargeTokenAttributes`] and matching frame/bus
-//!   aliases).
-//! * [`platform`]: pure target geometry, checked width/endian helpers, native
-//!   ABI descriptors ([`platform::NativeAbiDescriptor`]) and capacity profiles
-//!   ([`platform::CapacityProfile`]).
-//! * [`frame`]: [`FrameMeta`], the metadata of one frame, and the routes that
-//!   frames travel on ([`RouteSetup`], [`RouteHandle`]).
-//! * [`transport`]: the synchronous transport cores [`UTransportCore`],
-//!   [`UOwnedTransportCore`] and [`UZeroCopyTransportCore`], settled vs.
-//!   live-custody refusal types, and helpers that work on every zero-copy
-//!   transport.
-//! * [`loan`]: scoped zero-copy helpers ([`publish_with`], [`receive_with`],
-//!   [`transform_with`]), checked slot writers ([`LoanWriter`], [`SliceWriter`],
-//!   [`SlotCursor`]), and the opt-in [`UZeroCopyTransformCore`] capability.
-//! * [`lease`]: the tokens of a slot ([`TxReservation`], [`RxLease`]) and a
-//!   table that tracks them ([`LeaseTable`]).
-//! * [`wire`]: the traits of a wire format ([`USerializedWire`],
-//!   [`USerializedWireInPlace`], [`UNativeWire`]). No format is defined here.
-//! * [`loopback`]: [`Loopback`], an in-process transport without a heap.
+//! `up-core` is the formally extracted safety core of `up-rust`. It is
+//! `#![no_std]`, `#![forbid(unsafe_code)]`, has zero external dependencies,
+//! allocates zero heap memory, and defines no wire format: Protobuf, XCDR2,
+//! SOME/IP, and E2E codecs live in separate one-way wire crates.
 //!
-//! Use [`UUriRef::validate`] before [`UUri::checked_match`] and
-//! [`UuidIssuer::issue`] for monotonic identifiers. [`TokenBuf::from_bytes`],
-//! [`TraceParent::from_bytes`] and [`UAttributes::from_ref`] check storage.
-//! Check protocol rules separately with [`TraceRules::validate`],
-//! [`TraceParent::validate`] or [`UAttributes::validate_with`].
+//! # Architectural Overview
 //!
-//! Charon and Aeneas extract the core operations for Lean 4. The refinement
-//! proofs under `proofs/` distinguish refinements of the pinned
-//! `UPProtocol.Spec` from local implementation contracts, such as exact
-//! copying into bounded storage and refusal on overflow.
+//! | Layer | Modules | Audience |
+//! |---|---|---|
+//! | **Core vocabulary** | [`status`], [`time`], [`hex`], [`uuid`], [`uri`], [`attributes`], [`frame`] | All callers (31 primary items re-exported at the crate root) |
+//! | **Profiles & MCU endpoint** | [`prelude`], [`profiles`], [`messaging`], [`loopback`], [`diag`] | Bare-metal ECU/MCU applications (`0` heap, `.bss`-placeable) |
+//! | **Zero-copy SPI & wire hooks** | [`transport`], [`loan`], [`lease`], [`wire`], [`platform`] | Transport integrators, shared-memory bindings, and wire-codec authors |
 //!
-//! Tests cover caller-facing traits excluded from extraction under
-//! `--cfg charon`, including formatting, `Error`, `Hash` and address ordering.
-//! All public types support `Debug`, which hides token bytes and lengths.
-//! [`UUID`] and [`UUri`] display their hyphenated and URI text respectively.
+//! # Choosing a Capacity Profile
+//!
+//! Every owned buffer ([`UAttributes`], [`FrameMeta`], [`attributes::TokenBuf`],
+//! [`attributes::TraceParent`], [`loopback::Loopback`]) declares its inline
+//! `(TOKEN_CAP, TRACE_CAP)` byte bounds explicitly — never via an implicit
+//! default. Pair [`prelude`] with any scoped module under [`profiles`] with
+//! zero glob collisions:
+//!
+//! | Profile module | `(TOKEN_CAP, TRACE_CAP)` | `MAX_FRAME_META_BYTES` | By-value stack safe |
+//! |---|---|---|---|
+//! | [`profiles::compact`] | `(0, 0)` | `384 B` | Yes |
+//! | [`profiles::traced`] | `(0, 55)` | `440 B` | Yes |
+//! | [`profiles::narrow`] | `(256, 128)` | `768 B` | No |
+//! | [`profiles::ecu`] | `(512, 128)` | `1,024 B` | No |
+//! | [`profiles::standard`] | `(2048, 128)` | `2,560 B` | No |
+//! | [`profiles::large_token`] | `(4096, 128)` | `4,608 B` | No |
+//!
+//! # Verification & Formal Traceability
+//!
+//! - **Formal model:** Charon + Aeneas extract every core module (excluding
+//!   cold formatting/hash traits under `--cfg charon`) into Lean 4 (`v4.36.0`).
+//!   Proofs under `proofs/UpCoreAllProofs.lean` refine pinned `up-spec-lean4`
+//!   `v0.11.5` (`UPProtocol.Spec.*`) and discharge local bounded-storage and
+//!   linear-custody contracts.
+//! - **Bare-metal ELF & QEMU:** Audited across 5 bare-metal ISAs
+//!   (`thumbv7em-none-eabihf`, `riscv32imac-unknown-none-elf`,
+//!   `aarch64-unknown-none-softfloat`, `armv7r-none-eabihf`,
+//!   `armv8r-none-eabihf`) for `.data == 0`, zero `core::fmt`, zero software
+//!   division, and worst-case stack bounds (`<= 4,096 B`).
+//! - **Credential hygiene:** Every public type implements `Debug` outside
+//!   `--cfg charon`, and token bytes and token lengths are always printed as
+//!   `<redacted>`.
+//!
+//! # Modules
+//!
+//! * [`attributes`]: borrowed ([`UAttributesRef`]) and owned ([`UAttributes`])
+//!   headers, typed role witnesses ([`TopicAddress`], [`MethodAddress`],
+//!   [`ReplyAddress`], [`attributes::AuthoritySink`]), typed kind builders,
+//!   fail-closed validation, and checked submission.
+//! * [`diag`]: zero-`core::fmt` `4 B` [`diag::FaultCode`] DTCs, `48 B`
+//!   [`diag::FaultCounters`], all-zero `.bss` generic [`diag::FaultRing`] /
+//!   [`diag::CompactFaultRing`] / [`diag::FaultTelemetry`], and
+//!   [`diag::FaultObserver`].
+//! * [`frame`]: [`FrameMeta`], [`FrameMetaRef`], `60 B` `Copy` [`frame::RxHeader`],
+//!   [`frame::RouteSpec`], [`RouteSetup`], [`RouteHandle`], directional route
+//!   handles, and [`WireFormatId`].
+//! * [`hex`]: checked ASCII hexadecimal encoding and decoding with
+//!   [`hex::HexError`].
+//! * [`lease`]: linear slot custody tokens ([`lease::TxReservation`],
+//!   [`lease::RxLease`]) and bounded [`lease::LeaseTable`].
+//! * [`loan`]: scoped zero-copy helpers ([`loan::publish_with`],
+//!   [`loan::receive_with`], [`loan::transform_with`], [`loan::bridge_with`]),
+//!   [`loan::SlotCursor`], [`loan::WireWriter`], and
+//!   [`loan::UZeroCopyTransformCore`].
+//! * [`loopback`]: allocation-free in-process [`loopback::Loopback`] transport
+//!   and [`loopback::LoopbackSnapshot`] telemetry.
+//! * [`messaging`]: `.bss`-placeable [`messaging::McuEndpoint`] and `Copy` role
+//!   handles ([`messaging::Publisher`], [`messaging::Notifier`],
+//!   [`messaging::Subscriber`], [`messaging::RpcServer`],
+//!   [`messaging::RpcClient`]).
+//! * [`platform`]: target geometry, explicit-endian helpers, native ABI
+//!   descriptors, and capacity profiles.
+//! * [`prelude`]: collision-free glob prelude pairing cleanly with any
+//!   [`profiles`] module.
+//! * [`profiles`]: explicit `#![no_std]` capacity profiles, scoped modules,
+//!   flat aliases, size upper bounds, and compile-time widening proofs.
+//! * [`status`]: canonical [`UCode`], open [`UStatusCode`], non-success
+//!   [`status::NonZeroStatusCode`], never-success [`RefusalCode`], actionable
+//!   [`status::FaultClass`], and borrowed [`UStatus`].
+//! * [`time`]: typed clock domains ([`time::EpochMs`], [`MonoMs`], [`BootMs`]),
+//!   durations and TTLs ([`DurationMs`], [`time::TtlMs`]), deadlines,
+//!   [`time::Entropy62`], and fail-closed [`time::ExpiryStatus`].
+//! * [`transport`]: synchronous transport cores ([`UTransportCore`],
+//!   [`UZeroCopyTransportCore`], [`UZeroCopyTx`], [`UZeroCopyRx`]), custody
+//!   refusals, and delivery helpers.
+//! * [`uri`]: validated [`UUri`], [`AuthorityName`], [`EntityId`], [`UUriRef`],
+//!   text parsing/rendering into [`uri::UriTextBuf`], and wildcard matching.
+//! * [`uuid`]: RFC 9562 [`UUID`], [`uuid::UuidV7State`], monotonic
+//!   [`UuidIssuer`], and rollback-safe [`uuid::SafetyIdIssuer`].
+//! * [`wire`]: wire-format and outer-envelope traits
+//!   ([`wire::USerializedWireCore`], [`wire::UNativeWire`],
+//!   [`wire::WireEnvelope`], [`wire::WireEnvelopeVerify`]).
 //!
 //! # Examples
 //!
-//! Address a topic, then filter it:
+//! Address a topic, render it without heap allocation, and filter it:
 //!
 //! ```
-//! use up_core::{AuthorityName, EntityId, UUri, UUriError};
+//! use up_core::uri::UUriError;
+//! use up_core::{AuthorityName, EntityId, UUri};
 //!
 //! let topic = UUri::new(AuthorityName::empty(), EntityId::from_parts(0x10A, 2), 1, 0x8001)?;
-//! assert_eq!(topic.to_string(), "up:/10A/2/1/8001");
-//! assert_eq!("/10A/2/1/8001".parse::<UUri>()?, topic);
+//! let rendered = topic.to_uri_text()?;
+//! assert_eq!(rendered.as_str(), "up:/10A/2/1/8001");
+//! assert_eq!(UUri::parse(b"/10A/2/1/8001")?, topic);
 //! assert!(UUri::any().checked_match(&topic)?);
 //! # Ok::<(), UUriError>(())
 //! ```
 //!
-//! Report a status and read hexadecimal text:
+//! Report a status and decode hexadecimal text without allocation:
 //!
 //! ```
-//! use up_core::{hex, HexError, UCode, UStatus};
+//! use up_core::hex::{self, HexError};
+//! use up_core::{UCode, UStatus};
 //!
 //! let status = UStatus::with_message(UCode::NotFound, "no such entity");
 //! assert!(!status.is_ok());
@@ -110,6 +143,7 @@ pub mod lease;
 pub mod loan;
 pub mod loopback;
 mod macros;
+pub mod messaging;
 pub mod platform;
 pub mod prelude;
 pub mod profiles;
@@ -123,54 +157,14 @@ pub mod wire;
 #[cfg(not(charon))]
 mod cold;
 
+// Curated 31-item crate root (0 hidden re-exports).
 pub use attributes::{
-    BudgetExceeded, EncodingClass, EncodingId, EndpointError, HeaderTextField, MethodAddress,
-    ReplyAddress, SendDecision, SendOutcomes, SendRefusal, TokenBuf, TopicAddress, TraceParent,
-    TraceParentError, TraceRules, UAttributes, UAttributesError, UAttributesRef,
-    UAttributesValidationError, UMessage, UMessageType, UPriority,
+    EncodingId, MethodAddress, ReplyAddress, TopicAddress, UAttributes, UAttributesRef,
+    UMessageType, UPriority,
 };
-pub use diag::{
-    CompactFaultEntry, CompactFaultRing, CompactFaultTelemetry, FaultCode, FaultCounters,
-    FaultEntry, FaultObserver, FaultRing, FaultRingEntry, FaultTelemetry, NoopObserver,
-};
-pub use frame::{
-    AdmissionPath, BidiRoute, DrainMark, FrameMeta, FrameMetaRef, PayloadSizing, RouteDirection,
-    RouteHandle, RouteSetup, RxRoute, TransportOrigin, TxRoute, WireFormatId,
-};
-pub use hex::HexError;
-pub use lease::{LeaseState, LeaseTable, RxLease, TxReservation};
-pub use loan::{
-    publish_ref_with, publish_tx_with, publish_with, receive_rx_with, receive_with, transform_with,
-    AcquiredOutcome, LoanReader, LoanTransform, LoanWriter, PublishFailure, ReceiveFailure,
-    ReceiveFault, ReceiveOutcome, RoutePort, SliceWriter, SlotCursor, TransformFailure,
-    UZeroCopyTransformCore, WriteFault,
-};
-pub use loopback::{Loopback, LoopbackSnapshot};
-pub use profiles::{
-    capacity_profile, widen_attributes_into, widen_frame_into, Compact, CompactAttributes,
-    CompactBus, CompactFrame, Custom, Ecu, EcuAttributes, EcuBus, EcuEthernetBus, EcuFrame,
-    EcuToken, EcuTraceParent, HeaderProfile, LargeToken, LargeTokenAttributes, LargeTokenBus,
-    LargeTokenFrame, LargeTokenProfile, LargeTokenTraceParent, Narrow, NarrowAttributes, NarrowBus,
-    NarrowFrame, NarrowToken, NarrowTraceParent, Standard, StandardAttributes, StandardBus,
-    StandardEthernetBus, StandardFrame, StandardToken, StandardTraceParent, Traced,
-    TracedAttributes, TracedBus, TracedFrame, TracedTraceParent, WidensTo,
-};
-pub use status::{FaultClass, NonZeroStatusCode, RefusalCode, UCode, UStatus, UStatusCode};
-pub use time::{
-    BootDeadline, BootMs, DurationMs, Entropy62, EpochDeadline, EpochMs, ExpiryStatus,
-    MonoDeadline, MonoMs, TtlMs,
-};
-pub use transport::{
-    deliver_copy, deliver_loan, prepare_bidi_route, prepare_rx_route, prepare_tx_route,
-    publish_copy, write_at, write_tx_at, CommitRefused, DeliveryError, Exposure, HandoffRefused,
-    ReturnRefused, RxCopy, RxPoll, ServiceReport, SettledCommitError, UOwnedTransportCore,
-    UTransportCore, UZeroCopyRefSubmit, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx,
-};
-pub use uri::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
-pub use uuid::{
-    SafetyIdIssuer, SafetyIdRefusal, SafetySeed74, UuidError, UuidIssuer, UuidV7State, UUID,
-};
-pub use wire::{
-    encode_checked, inspect_checked, layout_admits, write_checked, UNativeWire, USerializedWire,
-    USerializedWireInPlace, UpNativeLayout,
-};
+pub use frame::{FrameMeta, FrameMetaRef, RouteDirection, RouteHandle, RouteSetup, WireFormatId};
+pub use status::{RefusalCode, UCode, UStatus, UStatusCode};
+pub use time::{BootMs, DurationMs, MonoMs};
+pub use transport::{UTransportCore, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx};
+pub use uri::{AuthorityName, EntityId, UUri, UUriRef};
+pub use uuid::{UuidIssuer, UUID};

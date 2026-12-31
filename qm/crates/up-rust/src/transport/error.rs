@@ -7,7 +7,9 @@
 
 use std::fmt;
 
-use up_core::{Exposure, UAttributesValidationError, UCode};
+use up_core::UCode;
+use up_core::attributes::UAttributesValidationError;
+use up_core::transport::Exposure;
 
 use super::owned::{OwnedFrame, OwnedPayload};
 use super::zero_copy::{ReadLoan, WriteLoan};

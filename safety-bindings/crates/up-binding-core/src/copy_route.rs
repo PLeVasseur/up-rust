@@ -7,7 +7,7 @@ use up_core::{UCode, UStatusCode};
 
 /// A private copy of one payload of up to `CAP` bytes.
 ///
-/// A route with [`AdmissionPath::SnapshotUntrustedWriter`](up_core::AdmissionPath) copies the payload
+/// A route with [`AdmissionPath::SnapshotUntrustedWriter`](up_core::frame::AdmissionPath) copies the payload
 /// out of the slot once, while it holds the loan, and then parses only the copy. A reader that is
 /// handed the slice cannot tell whether the memory behind it changes, so the loan has to exclude the
 /// writer: see [`WriterTrust`](crate::WriterTrust).

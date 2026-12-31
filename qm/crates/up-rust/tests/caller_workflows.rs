@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use downstream::network::{Link, NetworkTransport};
 use downstream::waiting_loan::WaitingLoanTransport;
 use downstream::{RAW, Recorder, TestResult, block_on, code, header, id, message, topic};
-use up_core::{UNativeWire, UStatusCode, write_checked};
+use up_core::UStatusCode;
+use up_core::wire::{UNativeWire, write_checked};
 use up_rust::{
     AdmissionPath, AuthorityName, Capability, EncodingId, Exposure, FillCause, ForwardPath,
     InMemoryTransport, LayoutIdentity, LoanRequest, LocalAuthority, LocalAuthorityError,

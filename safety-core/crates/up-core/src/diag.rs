@@ -2,6 +2,13 @@
 //! Allocation-free, zero-`core::fmt` bare-metal diagnostic fault codes,
 //! saturating counters, `.bss`-native fault rings, and transient observers.
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** local diagnostic & status-classification contract (`UpCoreStatusHex`, `UpCore.Funs`)
+//! - **Proof bridge:** extracted panic-free without external axioms (`0` `Option` niches, `0` `%`/`/`)
+//! - **Bare-metal ELF probes:** `elf:audit_diag`, `elf:audit_batch_plain`, `elf:audit_batch_noop`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, `.data == 0 B`,
+//!   exact `184 B` (`FaultTelemetry<FaultEntry, 8>`) / `192 B` (`CompactFaultTelemetry<16>`) `.bss`.
+//!
 //! All telemetry structures here have an all-zero [`const EMPTY`](FaultTelemetry::EMPTY)
 //! representation (zero `Option` niches -> `0 B` `.data` flash spill), use
 //! branch-wrapped ring arithmetic (zero `%` or `/` -> zero software division),

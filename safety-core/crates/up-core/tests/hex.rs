@@ -4,9 +4,8 @@
 use up_core::hex::{
     decode_byte, decode_into, decode_nibble, decode_u16, decode_u32, encode_byte_lower,
     encode_byte_upper, encode_lower_into, encode_nibble_lower, encode_nibble_upper,
-    encode_u16_short_upper,
+    encode_u16_short_upper, HexError,
 };
-use up_core::HexError;
 
 #[test]
 fn nibbles_and_bytes() {

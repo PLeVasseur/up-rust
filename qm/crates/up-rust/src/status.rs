@@ -5,10 +5,11 @@ use std::convert::Infallible;
 use std::fmt;
 use std::sync::LazyLock;
 
+use up_core::attributes::{UAttributesError, UAttributesValidationError};
 use up_core::hex::HexError;
 use up_core::status::{RefusalCode, UCode, UStatusCode};
+use up_core::uri::UUriError;
 use up_core::uuid::UuidError;
-use up_core::{UAttributesError, UAttributesValidationError, UUriError};
 
 use crate::message::Length;
 

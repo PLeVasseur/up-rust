@@ -8,7 +8,7 @@ use up_core::platform::{
     usize_to_u64, write_u16, write_u32, write_u48, write_u64, CapacityProfile, Endian,
     NativeAbiDescriptor, PowerOfTwoAlign, TargetProfile, WordWidth,
 };
-use up_core::{layout_admits, UpNativeLayout};
+use up_core::wire::{layout_admits, UpNativeLayout};
 
 const LE32: TargetProfile = TargetProfile {
     width: WordWidth::Bits32,
@@ -172,104 +172,43 @@ fn capacity_profile_fits_on_checks_every_boundary() {
             assert!(valid.fits_on(target));
         }
     }
-    let cases = [
+    let mutate = |f: fn(&mut CapacityProfile)| {
+        let mut p = base;
+        f(&mut p);
+        p
+    };
+    let cases: [(CapacityProfile, bool, bool); 13] = [
+        (mutate(|p| p.stack_bytes = 0), false, false),
+        (mutate(|p| p.slots = 0), false, false),
+        (mutate(|p| p.slot_bytes = 0), false, false),
+        (mutate(|p| p.token = 0x8000_0000), false, true),
+        (mutate(|p| p.trace = 0x8000_0000), false, true),
         (
-            CapacityProfile {
-                stack_bytes: 0,
-                ..base
-            },
-            false,
-            false,
-        ),
-        (CapacityProfile { slots: 0, ..base }, false, false),
-        (
-            CapacityProfile {
-                slot_bytes: 0,
-                ..base
-            },
-            false,
-            false,
-        ),
-        (
-            CapacityProfile {
-                token: 0x8000_0000,
-                ..base
-            },
+            mutate(|p| {
+                p.slots = 0x8000_0000;
+                p.slot_bytes = 1;
+            }),
             false,
             true,
         ),
         (
-            CapacityProfile {
-                trace: 0x8000_0000,
-                ..base
-            },
+            mutate(|p| {
+                p.slots = 1;
+                p.slot_bytes = 0x8000_0000;
+            }),
             false,
             true,
         ),
+        (mutate(|p| p.stack_bytes = 0x8000_0000), false, true),
+        (mutate(|p| p.listeners = 0x8000_0000), false, true),
+        (mutate(|p| p.waiters = 0x8000_0000), false, true),
+        (mutate(|p| p.token = 0x7fff_ffff), false, true),
+        (mutate(|p| p.slots = 1 << 26), false, true),
         (
-            CapacityProfile {
-                slots: 0x8000_0000,
-                slot_bytes: 1,
-                ..base
-            },
-            false,
-            true,
-        ),
-        (
-            CapacityProfile {
-                slots: 1,
-                slot_bytes: 0x8000_0000,
-                ..base
-            },
-            false,
-            true,
-        ),
-        (
-            CapacityProfile {
-                stack_bytes: 0x8000_0000,
-                ..base
-            },
-            false,
-            true,
-        ),
-        (
-            CapacityProfile {
-                listeners: 0x8000_0000,
-                ..base
-            },
-            false,
-            true,
-        ),
-        (
-            CapacityProfile {
-                waiters: 0x8000_0000,
-                ..base
-            },
-            false,
-            true,
-        ),
-        (
-            CapacityProfile {
-                token: 0x7fff_ffff,
-                ..base
-            },
-            false,
-            true,
-        ),
-        (
-            CapacityProfile {
-                slots: 1 << 26,
-                ..base
-            },
-            false,
-            true,
-        ),
-        (
-            CapacityProfile {
-                slots: u32::MAX,
-                slot_bytes: u32::MAX,
-                ..base
-            },
+            mutate(|p| {
+                p.slots = u32::MAX;
+                p.slot_bytes = u32::MAX;
+            }),
             false,
             false,
         ),
@@ -411,31 +350,20 @@ fn native_admission_checks_every_boundary_and_zst() -> Result<(), Box<dyn Error>
     }
     .admits_on(be32, 8, a8, a8));
 
+    let m = |f: fn(&mut NativeAbiDescriptor)| {
+        let mut x = d;
+        f(&mut x);
+        x
+    };
     let refused_cases = [
+        (m(|x| x.layout_id = 0), be32, 8u64, a8, a8),
+        (m(|x| x.generation = 0), be32, 8, a8, a8),
+        (m(|x| x.initialized_bytes = 7), be32, 8, a8, a8),
         (
-            NativeAbiDescriptor { layout_id: 0, ..d },
-            be32,
-            8u64,
-            a8,
-            a8,
-        ),
-        (NativeAbiDescriptor { generation: 0, ..d }, be32, 8, a8, a8),
-        (
-            NativeAbiDescriptor {
-                initialized_bytes: 7,
-                ..d
-            },
-            be32,
-            8,
-            a8,
-            a8,
-        ),
-        (
-            NativeAbiDescriptor {
-                size_bytes: 12,
-                initialized_bytes: 12,
-                ..d
-            },
+            m(|x| {
+                x.size_bytes = 12;
+                x.initialized_bytes = 12;
+            }),
             be32,
             16,
             a8,
@@ -444,11 +372,10 @@ fn native_admission_checks_every_boundary_and_zst() -> Result<(), Box<dyn Error>
         (d, be32, 0, a8, a8),
         (d, be32, 7, a8, a8),
         (
-            NativeAbiDescriptor {
-                size_bytes: 0x8000_0000,
-                initialized_bytes: 0x8000_0000,
-                ..d
-            },
+            m(|x| {
+                x.size_bytes = 0x8000_0000;
+                x.initialized_bytes = 0x8000_0000;
+            }),
             be32,
             0x8000_0000,
             a8,
@@ -458,16 +385,7 @@ fn native_admission_checks_every_boundary_and_zst() -> Result<(), Box<dyn Error>
         (d, LE32, 8, a8, a8),
         (d, be32, 8, a4, a8),
         (d, be32, 8, a8, a4),
-        (
-            NativeAbiDescriptor {
-                native_abi: Some(0),
-                ..d
-            },
-            be32,
-            8,
-            a8,
-            a8,
-        ),
+        (m(|x| x.native_abi = Some(0)), be32, 8, a8, a8),
     ];
 
     for (desc, target, slot_len, slot_align, route_cap) in refused_cases {

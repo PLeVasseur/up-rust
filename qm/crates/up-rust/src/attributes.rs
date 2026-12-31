@@ -5,9 +5,10 @@ use std::fmt;
 use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
 
+use up_core::attributes::{EndpointError, UAttributesError, UAttributesValidationError};
 use up_core::{
-    EncodingId, EndpointError, MethodAddress, ReplyAddress, TopicAddress, UAttributesError,
-    UAttributesRef, UAttributesValidationError, UMessageType, UPriority, UStatusCode, UUID, UUri,
+    EncodingId, MethodAddress, ReplyAddress, TopicAddress, UAttributesRef, UMessageType, UPriority,
+    UStatusCode, UUID, UUri,
 };
 
 /// Maximum hosted credential length in bytes (4,096 B).

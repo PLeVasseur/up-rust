@@ -19,7 +19,7 @@ impl UUri {
     /// assert!(pattern.matches(&hit) && !pattern.matches(&miss));
     /// // A wildcard in the candidate does not match a concrete pattern field.
     /// assert!(!hit.matches(&pattern));
-    /// # Ok::<(), up_core::UUriError>(())
+    /// # Ok::<(), up_core::uri::UUriError>(())
     /// ```
     #[must_use]
     pub fn matches(&self, candidate: &UUri) -> bool {

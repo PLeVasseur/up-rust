@@ -5,12 +5,13 @@
 use core::mem::MaybeUninit;
 use up_binding_core::platform::*;
 use up_binding_core::{AlignedSlots, DisjointSlotStorage, SlotCustody, StaticOnce};
+use up_core::frame::{AdmissionPath, TransportOrigin};
 use up_core::platform::PowerOfTwoAlign;
+use up_core::profiles::{CompactAttributes, CompactFrame};
+use up_core::wire::{USerializedWireCore, USerializedWireOwned};
 use up_core::{
-    AdmissionPath, AuthorityName, CompactAttributes, CompactFrame, EncodingId, EntityId,
-    RefusalCode, RouteDirection, RouteHandle, RouteSetup, TopicAddress, TransportOrigin,
-    UAttributesRef, UCode, USerializedWire, USerializedWireInPlace, UStatusCode, UUri,
-    WireFormatId, UUID,
+    AuthorityName, EncodingId, EntityId, RefusalCode, RouteDirection, RouteHandle, RouteSetup,
+    TopicAddress, UAttributesRef, UCode, UStatusCode, UUri, WireFormatId, UUID,
 };
 
 static SMOKE_SLOTS: StaticOnce<AlignedSlots<2, 64>> = StaticOnce::new(AlignedSlots::new());
@@ -27,7 +28,7 @@ struct SmokeCodec {
     id: UUID,
 }
 
-impl USerializedWire for SmokeCodec {
+impl USerializedWireCore for SmokeCodec {
     type Message = CompactAttributes;
 
     fn wire_format(&self) -> WireFormatId {
@@ -42,14 +43,6 @@ impl USerializedWire for SmokeCodec {
         Ok(1)
     }
 
-    fn decode(&self, bytes: &[u8]) -> Result<Self::Message, UStatusCode> {
-        let mut out = CompactAttributes::empty_raw();
-        self.decode_into(bytes, &mut out)?;
-        Ok(out)
-    }
-}
-
-impl USerializedWireInPlace for SmokeCodec {
     fn decode_into(&self, bytes: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode> {
         if bytes != [0x5A] {
             return Err(UStatusCode::from_code(UCode::InvalidArgument));
@@ -63,6 +56,14 @@ impl USerializedWireInPlace for SmokeCodec {
         view.encoding = Some(EncodingId(1));
         out.copy_from_raw_ref(&view)
             .map_err(|_| UStatusCode::from_code(UCode::ResourceExhausted))
+    }
+}
+
+impl USerializedWireOwned for SmokeCodec {
+    fn decode(&self, bytes: &[u8]) -> Result<Self::Message, UStatusCode> {
+        let mut out = CompactAttributes::empty_raw();
+        self.decode_into(bytes, &mut out)?;
+        Ok(out)
     }
 }
 

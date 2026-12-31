@@ -114,24 +114,46 @@ impl<const N: usize> BoundedText<N> {
 /// [`UAttributes<N, _>`](super::UAttributes). Only presence is validated; the
 /// bytes are opaque credentials.
 ///
+/// # Stack Budget
+///
+/// Inline size is `N + 4` bytes (rounded up to 4-byte alignment). Choose `N`
+/// explicitly or via [`crate::profiles`] (`0` for `compact`, `256` for
+/// `narrow`, `512` for `ecu`, `2048` for `standard`, `4096` for `large_token`).
+///
 /// `Debug` shows neither the bytes nor their number. The owner is move-only,
 /// so a credential is transferred by move and read through a borrow:
 ///
 /// ```
-/// use up_core::{TokenBuf, UAttributesError};
+/// use core::fmt::Write as _;
+/// use up_core::attributes::{TokenBuf, UAttributesError};
 ///
+/// # struct StackBuf { bytes: [u8; 64], len: usize }
+/// # impl core::fmt::Write for StackBuf {
+/// #     fn write_str(&mut self, s: &str) -> core::fmt::Result {
+/// #         let end = self.len + s.len();
+/// #         let dst = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+/// #         dst.copy_from_slice(s.as_bytes());
+/// #         self.len = end;
+/// #         Ok(())
+/// #     }
+/// # }
 /// let token = TokenBuf::<8>::from_bytes(b"abc")?;
 /// assert_eq!(token.expose_secret(), b"abc");
-/// assert_eq!(format!("{token:?}"), "TokenBuf { capacity: 8, bytes: <redacted> }");
+/// let mut buf = StackBuf { bytes: [0; 64], len: 0 };
+/// let _ = write!(&mut buf, "{token:?}");
+/// assert_eq!(
+///     core::str::from_utf8(&buf.bytes[..buf.len]),
+///     Ok("TokenBuf { capacity: 8, bytes: <redacted> }")
+/// );
 /// assert_eq!(TokenBuf::<2>::from_bytes(b"abc").err(), Some(UAttributesError::TokenTooLong));
 /// # Ok::<(), UAttributesError>(())
 /// ```
 ///
 /// ```compile_fail,E0382
-/// let token = up_core::TokenBuf::<8>::from_bytes(b"abc")?;
+/// let token = up_core::attributes::TokenBuf::<8>::from_bytes(b"abc")?;
 /// let moved = token;
 /// assert_eq!(token.len(), moved.len());
-/// # Ok::<(), up_core::UAttributesError>(())
+/// # Ok::<(), up_core::attributes::UAttributesError>(())
 /// ```
 #[must_use]
 pub struct TokenBuf<const N: usize> {

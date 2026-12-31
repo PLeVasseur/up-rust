@@ -10,7 +10,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use up_core::{Exposure, RouteHandle, UCode, UUID};
+use up_core::transport::Exposure;
+use up_core::{RouteHandle, UCode, UUID};
 
 use super::BoxFuture;
 use super::classic::{ExposureWitness, SendFuture};

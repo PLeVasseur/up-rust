@@ -2,6 +2,13 @@
 //! Wire-format-agnostic RFC 9562 UUIDs as used by uProtocol
 //! (`Spec/Basics/UUID.lean`).
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Basics.UUID`
+//! - **Proof bridge:** `UpCoreUuid.Headline`, `UpCoreUuid.Issuer`, `UpCoreUuid.SafetyIssuer`
+//! - **Bare-metal ELF probes:** `elf:audit_uuid`, `elf:audit_value_types`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, move-only
+//!   monotonic `UuidIssuer` and rollback-safe `SafetyIdIssuer`.
+//!
 //! A [`UUID`] is 16 bytes in network (big-endian) order. Every 16-byte value
 //! is a UUID; [`UUID::is_uprotocol`] decides whether it is a valid uProtocol
 //! message identifier (version 7, RFC 9562 variant). [`UuidIssuer`] issues
@@ -14,14 +21,15 @@
 //! [`UUID`] implements `Display` as [`UUID::to_hyphenated`].
 //!
 //! ```
+//! use up_core::uuid::UuidError;
 //! use up_core::UUID;
 //!
 //! let text = "0190e4c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f";
-//! let id = UUID::parse_uprotocol(text.as_bytes()).expect("a uProtocol UUID");
+//! let id = UUID::parse_uprotocol(text.as_bytes())?;
 //! assert_eq!(id.version(), 7);
 //! assert_eq!(&id.to_hyphenated(), text.as_bytes());
-//! assert_eq!(id.to_string(), text);
 //! assert_eq!(text.parse::<UUID>(), Ok(id));
+//! # Ok::<(), UuidError>(())
 //! ```
 
 mod issuer;
@@ -399,14 +407,16 @@ impl UUID {
     /// a non-uProtocol UUID always does, since it carries no creation time.
     ///
     /// ```
+    /// use up_core::uuid::UuidError;
     /// use up_core::UUID;
     ///
     /// let text = b"00000000-03e8-7000-8000-000000000000";
-    /// let Ok(id) = UUID::parse_uprotocol(text) else { panic!("valid") };
+    /// let id = UUID::parse_uprotocol(text)?;
     /// assert!(id.timestamp_ms() == 1000);
     /// assert!(!id.is_expired(Some(100), 1100));
     /// assert!(id.is_expired(Some(100), 1101));
     /// assert!(!id.is_expired(None, u64::MAX));
+    /// # Ok::<(), UuidError>(())
     /// ```
     #[must_use]
     pub const fn is_expired(&self, ttl_ms: Option<u32>, now_ms: u64) -> bool {
@@ -429,14 +439,14 @@ impl UUID {
     /// 23, and [`UuidError::InvalidDigit`] for any other non-digit byte.
     ///
     /// ```
-    /// use up_core::{UuidError, UUID};
+    /// use up_core::uuid::UuidError;
+    /// use up_core::UUID;
     ///
-    /// let Ok(id) = UUID::parse_hyphenated(b"A1A2A3A4-B1B2-C1C2-D1D2-D3D4D5D6D7D8") else {
-    ///     panic!("valid text");
-    /// };
+    /// let id = UUID::parse_hyphenated(b"A1A2A3A4-B1B2-C1C2-D1D2-D3D4D5D6D7D8")?;
     /// assert!(&id.to_hyphenated() == b"a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8");
     /// let braced = UUID::parse_hyphenated(b"{a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8}");
     /// assert!(braced == Err(UuidError::InvalidLength));
+    /// # Ok::<(), UuidError>(())
     /// ```
     #[must_use = "the parsed UUID, or why the text is invalid"]
     pub fn parse_hyphenated(text: &[u8]) -> Result<UUID, UuidError> {
@@ -485,7 +495,8 @@ impl UUID {
     /// [`UuidError::WrongVariant`] unless the variant is `0b10`.
     ///
     /// ```
-    /// use up_core::{UuidError, UUID};
+    /// use up_core::uuid::UuidError;
+    /// use up_core::UUID;
     ///
     /// let v4 = UUID::parse_uprotocol(b"0190e4c3-1a2b-4c3d-8e4f-5a6b7c8d9e0f");
     /// assert!(v4 == Err(UuidError::WrongVersion));
@@ -516,7 +527,8 @@ impl UUID {
     /// 23, and [`UuidError::InvalidDigit`] for any other non-hexadecimal byte.
     ///
     /// ```
-    /// use up_core::{UuidError, UUID};
+    /// use up_core::uuid::UuidError;
+    /// use up_core::UUID;
     ///
     /// const ID: Result<UUID, UuidError> =
     ///     UUID::parse_hyphenated_array(b"A1A2A3A4-B1B2-C1C2-D1D2-D3D4D5D6D7D8");
@@ -556,7 +568,8 @@ impl UUID {
     /// [`UuidError::WrongVariant`] unless the variant is `0b10`.
     ///
     /// ```
-    /// use up_core::{UuidError, UUID};
+    /// use up_core::uuid::UuidError;
+    /// use up_core::UUID;
     ///
     /// const ID: Result<UUID, UuidError> =
     ///     UUID::parse_uprotocol_array(b"0190e4c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f");
@@ -697,10 +710,23 @@ impl core::fmt::Debug for UUID {
 /// model; the text itself is the proved [`UUID::to_hyphenated`].
 ///
 /// ```
+/// use core::fmt::Write as _;
 /// use up_core::UUID;
 ///
+/// # struct StackBuf { bytes: [u8; 40], len: usize }
+/// # impl core::fmt::Write for StackBuf {
+/// #     fn write_str(&mut self, s: &str) -> core::fmt::Result {
+/// #         let end = self.len + s.len();
+/// #         let dst = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+/// #         dst.copy_from_slice(s.as_bytes());
+/// #         self.len = end;
+/// #         Ok(())
+/// #     }
+/// # }
 /// let id = UUID::from_words(0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210);
-/// assert_eq!(id.to_string(), "01234567-89ab-cdef-fedc-ba9876543210");
+/// let mut buf = StackBuf { bytes: [0; 40], len: 0 };
+/// let _ = write!(&mut buf, "{id}");
+/// assert_eq!(&buf.bytes[..buf.len], b"01234567-89ab-cdef-fedc-ba9876543210");
 /// ```
 #[cfg(not(charon))]
 impl core::fmt::Display for UUID {

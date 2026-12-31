@@ -22,7 +22,8 @@ use downstream::waiting_loan::WaitingLoanTransport;
 use downstream::{
     CountingWaker, Gate, RAW, Recorder, block_on, code, header, id, lock, message, topic,
 };
-use up_core::{UNativeWire, UStatusCode};
+use up_core::UStatusCode;
+use up_core::wire::UNativeWire;
 use up_rust::{
     AdmissionPath, BoxFuture, Exposure, InMemoryTransport, LayoutIdentity, LoanRequest,
     LocalAuthority, MessageFilter, OwnedBudget, OwnedRouteConfig, PayloadSizing, RouteBinding,

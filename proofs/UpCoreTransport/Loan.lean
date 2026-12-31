@@ -403,19 +403,20 @@ theorem write_into_slot_spec {W : Type} (a : loan.LoanWriter W) (w : W)
       · have hn' : n.val ≤ cap.val := by scalar_tac
         obtain ⟨slot2, hz, hzv⟩ := loan_zero_tail_spec slot' (UScalar.cast .Usize n)
         refine ⟨.Ok n, w', slot2,
-          by simp only [hn, ↓reduceIte, bind_ok, hz],
+          by simp only [loan.cursor.settle_slot_write, lift, hn, ↓reduceIte, bind_ok, hz]; rfl,
           _, slot', rfl, ?_⟩
         simp only [hn', ↓reduceIte, true_and]
         rwa [cast_u32_usize] at hzv
       · have hn' : ¬ n.val ≤ cap.val := by scalar_tac
         let zslot : Slice U8 := Slice.from (List.replicate slot'.val.length 0#u8) (by simp)
         refine ⟨.Err (.Overclaim n cap), w', zslot,
-          by simp only [hn, ↓reduceIte, wipe_slice_spec, bind_ok, zslot],
+          by simp only [loan.cursor.settle_slot_write, hn, ↓reduceIte, wipe_slice_spec, bind_ok, zslot]; rfl,
           _, slot', rfl, by simp [hn', zslot]⟩
     | Err e =>
       let zslot : Slice U8 := Slice.from (List.replicate slot'.val.length 0#u8) (by simp)
       refine ⟨.Err (.Writer (refusalStatus e)), w', zslot,
-        by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed, bind_ok, zslot],
+        by simp only [loan.cursor.settle_slot_write, wipe_slice_spec, not_exposed_spec,
+          commit_status_spec, notExposed, bind_ok, zslot]; rfl,
         _, slot', rfl, by simp [zslot]⟩
 
 /-- `publish_with` reserves once, bypasses `writer` on `None`, writes + tail-zeroes on `Some`,
@@ -447,7 +448,7 @@ theorem publish_with_spec {P W : Type} {N M : Usize}
                     r = match cr with | .Ok _ => .Ok () | .Err d => .Err (.Commit d)
                 | .Err fault => ∃ ar, z.abort_loan port2 tx = ok (ar, port') ∧
                     r = .Err (.Write fault (match ar with | .Ok _ => none | .Err d => some d)) := by
-  unfold loan.publish_with loan.finish_publish
+  unfold loan.publish_with loan.cursor.finish_publish loan.cursor.settle_publish_outcome
   obtain ⟨⟨rr, port1⟩, hres⟩ := hz.reserve port route m
   simp only [hres, bind_ok, uncurry_apply_pair]
   cases rr with
@@ -609,7 +610,7 @@ theorem receive_with_spec {P R : Type} {N M : Usize}
                 | .Frame => .Frame
                 | .AccessFailed c => .Failed (.Access c)
                 | .ReaderFailed c => .Failed (.Reader c)) := by
-  unfold loan.receive_with
+  unfold loan.receive_with loan.cursor.finish_return_outcome
   obtain ⟨⟨pr, port1⟩, hpoll⟩ := hz.try_receive port route mark
   simp only [hpoll, bind_ok, uncurry_apply_pair]
   cases pr with
@@ -628,11 +629,11 @@ theorem receive_with_spec {P R : Type} {N M : Usize}
       simp only [hdm, hdv, hins, hret, bind_ok, uncurry_apply_pair]
       cases rr with
       | Err d =>
-        exact ⟨.Err ⟨outcome, d⟩, port2, reader', rfl, _, _, rfl, dm, dv, outcome, .Err d,
+        exact ⟨.Err ⟨outcome, d⟩, port2, reader', by simp, _, _, rfl, dm, dv, outcome, .Err d,
           hdm, hdv, hins, hret, rfl⟩
       | Ok _ =>
         cases outcome <;>
-          exact ⟨_, port2, reader', rfl, _, _, rfl, dm, dv, _, .Ok (), hdm, hdv, hins, hret, rfl⟩
+          exact ⟨_, port2, reader', by simp, _, _, rfl, dm, dv, _, .Ok (), hdm, hdv, hins, hret, rfl⟩
 
 /-! ## `TransformFailure`, `transform_with`, and disjoint `Loopback` transform -/
 
@@ -789,7 +790,7 @@ theorem transform_with_spec {P X : Type} {N M : Usize}
             rxRefused = match rr with | .Ok _ => none | .Err d => some d) ∧
           r = if cause.isNone && txRefused.isNone && rxRefused.isNone then .Ok written
               else .Err ⟨cause, txRefused, rxRefused⟩ := by
-  unfold loan.transform_with
+  unfold loan.transform_with loan.transform.settle_transform_loans
   obtain ⟨ans, port1, op1, htr⟩ := ht
   simp only [htr, bind_ok, uncurry_apply_pair]
   cases ans with

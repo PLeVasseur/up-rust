@@ -15,10 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::platform::{MonotonicClock, StdMonotonicClock, SystemWallClock, WallClock};
 
-use up_core::{
-    AdmissionPath, AuthorityName, RouteDirection, RouteHandle, RouteSetup, ServiceReport,
-    TransportOrigin, UCode, UUri,
-};
+use up_core::frame::{AdmissionPath, TransportOrigin};
+use up_core::transport::ServiceReport;
+use up_core::{AuthorityName, RouteDirection, RouteHandle, RouteSetup, UCode, UUri};
 
 use crate::message::UMessage;
 use crate::status::UStatus;

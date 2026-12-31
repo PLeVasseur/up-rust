@@ -2,6 +2,14 @@
 //! Slot custody: the tokens that every transport issues, and a proved table
 //! that tracks them.
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Transport.Core`
+//! - **Proof bridge:** `UpCoreTransport.Lease` (`reserve_spec`, `commit_spec`,
+//!   `abort_spec`, `take_ready_spec`, `release_spec`, `drain_mark_spec`)
+//! - **Bare-metal ELF probes:** `elf:audit_lease_table`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, move-only
+//!   `TxReservation`/`RxLease`, 64-bit generation counter, zero-drop linear custody.
+//!
 //! A sender holds a [`TxReservation`] and a receiver an [`RxLease`]. Neither is
 //! `Copy` or `Clone`, and every transition consumes its token.
 //!
@@ -23,9 +31,10 @@
 //!   so a drain never delivers a frame that was committed after it began.
 //!
 //! ```
-//! use up_core::{LeaseState, LeaseTable, RouteHandle, TransportOrigin};
+//! use up_core::frame::TransportOrigin;
+//! use up_core::lease::{LeaseState, LeaseTable};
+//! use up_core::{RouteHandle, UStatusCode};
 //!
-//! # fn main() -> Result<(), Box<dyn core::error::Error>> {
 //! let origin = TransportOrigin(1);
 //! let route = RouteHandle::new(origin, 7, 0);
 //! let mut table = LeaseTable::<2>::new(origin);
@@ -38,8 +47,7 @@
 //!     assert_eq!(table.release(rx), Ok(()));
 //! }
 //! assert_eq!(table.free_slots(), 2);
-//! # Ok(())
-//! # }
+//! # Ok::<(), UStatusCode>(())
 //! ```
 
 use crate::frame::{DrainMark, RouteHandle, TransportOrigin};
@@ -79,11 +87,12 @@ impl Eq for LeaseState {}
 ///
 /// ```compile_fail,E0277
 /// fn cloneable<T: Clone>() {}
-/// cloneable::<up_core::TxReservation>();
+/// cloneable::<up_core::lease::TxReservation>();
 /// ```
 ///
 /// ```compile_fail,E0382
-/// use up_core::{TransportOrigin, TxReservation};
+/// use up_core::frame::TransportOrigin;
+/// use up_core::lease::TxReservation;
 ///
 /// let held = TxReservation::issue(TransportOrigin(1), 0, 0, 16);
 /// let moved = held;
@@ -109,7 +118,7 @@ impl TxReservation {
     ///
     /// This constructor is intended **only** for transport backend
     /// implementations (for example, a DMA ring or shared-memory pool that
-    /// implements [`UOwnedTransportCore`](crate::UOwnedTransportCore) or
+    /// implements [`UOwnedTransportCore`](crate::transport::UOwnedTransportCore) or
     /// [`UZeroCopyTransportCore`](crate::UZeroCopyTransportCore) without
     /// embedding [`LeaseTable`]) and conformance tests exercising refusal of
     /// forged or stale tokens.
@@ -168,11 +177,12 @@ impl TxReservation {
 ///
 /// ```compile_fail,E0277
 /// fn cloneable<T: Clone>() {}
-/// cloneable::<up_core::RxLease>();
+/// cloneable::<up_core::lease::RxLease>();
 /// ```
 ///
 /// ```compile_fail,E0382
-/// use up_core::{RxLease, TransportOrigin};
+/// use up_core::frame::TransportOrigin;
+/// use up_core::lease::RxLease;
 ///
 /// let held = RxLease::issue(TransportOrigin(1), 0, 0);
 /// let moved = held;
@@ -266,8 +276,14 @@ const FRESH: Cell = Cell {
 /// Custody of `N` slots. It is neither `Copy` nor `Clone`, because a copy would
 /// fork custody:
 ///
+/// # Stack Budget
+///
+/// Inline size is `N * 40 + 16` bytes (`~96 B` for `N = 2`, `~176 B` for
+/// `N = 4`, `~336 B` for `N = 8`). Prefer placing larger tables in `.bss` via
+/// [`Self::EMPTY`].
+///
 /// ```compile_fail,E0599
-/// let table = up_core::LeaseTable::<4>::new(up_core::TransportOrigin(1));
+/// let table = up_core::lease::LeaseTable::<4>::new(up_core::frame::TransportOrigin(1));
 /// let fork = table.clone();
 /// ```
 #[must_use]

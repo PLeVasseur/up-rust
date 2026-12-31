@@ -2,7 +2,7 @@
 //! Borrowed headers and messages.
 
 use super::{EncodingId, UMessageType, UPriority};
-use crate::status::{bytes_eq, UStatusCode};
+use crate::status::{bytes_eq, UCode, UStatusCode};
 use crate::time::{evaluate_expiry, DurationMs, EpochMs, ExpiryStatus, TtlMs};
 use crate::uri::UUri;
 use crate::uuid::UUID;
@@ -96,6 +96,10 @@ pub(super) fn same_uuid(left: Option<UUID>, right: Option<UUID>) -> bool {
         (None, None) => true,
         _ => false,
     }
+}
+
+pub(super) const fn same_uuid_const(left: UUID, right: UUID) -> bool {
+    left.msb() == right.msb() && left.lsb() == right.lsb()
 }
 
 pub(crate) fn same_uuri(left: Option<&UUri>, right: Option<&UUri>) -> bool {
@@ -302,6 +306,13 @@ impl<'a> UAttributesRef<'a> {
     #[must_use = "use the updated header"]
     pub const fn with_commstatus(mut self, code: UStatusCode) -> Self {
         self.commstatus = Some(code);
+        self
+    }
+
+    /// Set the response communication status from a canonical [`UCode`].
+    #[must_use = "use the updated header"]
+    pub const fn with_ucode(mut self, code: UCode) -> Self {
+        self.commstatus = Some(UStatusCode::from_code(code));
         self
     }
 

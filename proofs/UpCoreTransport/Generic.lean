@@ -460,7 +460,7 @@ def cleared (out : Slice U8) : Slice U8 :=
 
 /-- `encode_checked` preserves bounded success. Over-reporting and a zero refusal code
 produce `Internal`, and every error clears the destination. -/
-theorem encode_checked_spec {W M : Type} (w : wire.USerializedWire W M) (codec : W) (msg : M)
+theorem encode_checked_spec {W M : Type} (w : wire.USerializedWireCore W M) (codec : W) (msg : M)
     (out : Slice U8) (hw : ∃ x, w.encode codec msg out = ok x) :
     ∃ r, wire.encode_checked w codec msg out = ok r ∧
       ∃ er out1, w.encode codec msg out = ok (er, out1) ∧
@@ -483,7 +483,7 @@ theorem encode_checked_spec {W M : Type} (w : wire.USerializedWire W M) (codec :
         simp [hu, from_code_eq, wipe_slice_spec, cleared],
         _, _, rfl, by simp [hu]⟩
 
-theorem encode_checked_bounded {W M : Type} (w : wire.USerializedWire W M) (codec : W) (msg : M)
+theorem encode_checked_bounded {W M : Type} (w : wire.USerializedWireCore W M) (codec : W) (msg : M)
     (out : Slice U8) (hw : ∃ x, w.encode codec msg out = ok x) {used : Usize} {out1 : Slice U8}
     (h : wire.encode_checked w codec msg out = ok (.Ok used, out1)) : used.val ≤ out1.val.length := by
   obtain ⟨r, hr, er, o1, he, hp⟩ := encode_checked_spec w codec msg out hw

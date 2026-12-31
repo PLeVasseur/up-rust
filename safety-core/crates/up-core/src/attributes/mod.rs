@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Wire-format-agnostic message attributes (`Spec/Basics/UAttributes.lean`).
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Basics.UAttributes`
+//! - **Proof bridge:** `UpCoreAttributes.Endpoint`, `UpCoreAttributes.Owned`,
+//!   `UpCoreAttributes.Text`, `UpCoreAttributes.Send` (`topic_new_spec`,
+//!   `owned_validate_spec`, `bounded_copy_from_bytes_spec`, `decide_spec`)
+//! - **Bare-metal ELF probes:** `elf:audit_kinds`, `elf:audit_validate`,
+//!   `elf:audit_text`, `elf:audit_constructors`, `elf:audit_send`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, 0 external deps,
+//!   fail-closed capacity checks, credential scrubbing on clear/overwrite.
+//!
 //! | Type | Purpose |
 //! |---|---|
 //! | [`UAttributesRef`] | Borrowed header. Build it with [`publish`](UAttributesRef::publish), [`notification`](UAttributesRef::notification), [`request`](UAttributesRef::request) or [`response`](UAttributesRef::response), then set optional fields. |
@@ -21,12 +31,11 @@
 //!
 //! ```
 //! use up_core::attributes::{
-//!     EncodingId, SendDecision, SendOutcomes, TopicAddress, UAttributesRef,
-//!     UAttributesValidationError, UMessage,
+//!     SendDecision, SendOutcomes, UAttributesValidationError, UMessage,
 //! };
-//! use up_core::{EcuAttributes, UUri, UUID};
+//! use up_core::profiles::ecu::Attributes as EcuAttributes;
+//! use up_core::{EncodingId, TopicAddress, UAttributesRef, UStatusCode, UUri, UUID};
 //!
-//! # fn main() -> Result<(), Box<dyn core::error::Error>> {
 //! let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
 //! let topic: UUri = "//vehicle-1/10AB/1/1/8001".parse()?;
 //!
@@ -41,8 +50,7 @@
 //! let message = UMessage { attributes: Some(header), payload: Some(b"21.5") };
 //! let decision = SendDecision::decide(&message, SendOutcomes::accepted());
 //! assert_eq!(decision, SendDecision::Handed(&message));
-//! # Ok(())
-//! # }
+//! # Ok::<(), UStatusCode>(())
 //! ```
 
 #[cfg(not(charon))]
@@ -58,7 +66,10 @@ mod trace;
 mod validate;
 
 pub use encoding::{EncodingClass, EncodingId};
-pub use endpoint::{EndpointError, MethodAddress, ReplyAddress, TopicAddress};
+pub use endpoint::{
+    AuthoritySink, EndpointError, MethodAddress, NotificationHeader, PublishHeader, ReplyAddress,
+    RequestHeader, ResponseHeader, RpcPriority, TopicAddress,
+};
 pub(crate) use header::{same_u32, same_uuri};
 pub use header::{UAttributesRef, UMessage};
 pub use kind::{UMessageType, UPriority};

@@ -4,7 +4,9 @@
 //! `BudgetExceeded`, `FrameMetaRef`, `FrameMeta::init_validated`, `RoutePort`,
 //! `UZeroCopyRefSubmit`, and `LoanReader` / `LoanTransform` capacity erasure.
 
-use core::error::Error;
+mod common;
+
+use common::{bidi_setup, Outcome, V7_ID};
 use core::mem::size_of;
 use up_core::platform::TargetProfile;
 use up_core::prelude::*;
@@ -103,10 +105,9 @@ fn all_six_profile_globs_and_capacity_profile_bridge() {
 }
 
 #[test]
-fn all_21_widening_pairs_compile_and_preserve_fields() -> Result<(), Box<dyn Error>> {
+fn all_21_widening_pairs_compile_and_preserve_fields() -> Outcome {
     let topic: UUri = "/10AB/1/1/8001".parse()?;
-    let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
-    let mut hdr = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?;
+    let mut hdr = UAttributesRef::publish(V7_ID, TopicAddress::new(&topic)?)?;
     hdr.encoding = Some(EncodingId(1));
 
     let mut c_f = compact::FrameMeta::empty_raw();
@@ -120,42 +121,19 @@ fn all_21_widening_pairs_compile_and_preserve_fields() -> Result<(), Box<dyn Err
     c_f.copy_from_meta_ref(&mref)?;
 
     // Compile-time check all 21 WidensTo pairs via trait helper AND inherent `widen_from`:
-    fn check_pair<Src, Dst>()
-    where
-        Src: HeaderProfile + WidensTo<Dst>,
-        Dst: HeaderProfile,
-    {
+    fn check_pair<Src: HeaderProfile + WidensTo<Dst>, Dst: HeaderProfile>() {
         let _: fn(&Src::Attributes, &mut Dst::Attributes) = widen_attributes_into::<Src, Dst>;
         let _: fn(&Src::FrameMeta, &mut Dst::FrameMeta) = widen_frame_into::<Src, Dst>;
     }
-
-    // 6 from Compact
-    check_pair::<Compact, Compact>();
-    check_pair::<Compact, Traced>();
-    check_pair::<Compact, Narrow>();
-    check_pair::<Compact, Ecu>();
-    check_pair::<Compact, Standard>();
-    check_pair::<Compact, LargeTokenProfile>();
-    // 5 from Traced
-    check_pair::<Traced, Traced>();
-    check_pair::<Traced, Narrow>();
-    check_pair::<Traced, Ecu>();
-    check_pair::<Traced, Standard>();
-    check_pair::<Traced, LargeTokenProfile>();
-    // 4 from Narrow
-    check_pair::<Narrow, Narrow>();
-    check_pair::<Narrow, Ecu>();
-    check_pair::<Narrow, Standard>();
-    check_pair::<Narrow, LargeTokenProfile>();
-    // 3 from Ecu
-    check_pair::<Ecu, Ecu>();
-    check_pair::<Ecu, Standard>();
-    check_pair::<Ecu, LargeTokenProfile>();
-    // 2 from Standard
-    check_pair::<Standard, Standard>();
-    check_pair::<Standard, LargeTokenProfile>();
-    // 1 from LargeTokenProfile
-    check_pair::<LargeTokenProfile, LargeTokenProfile>();
+    macro_rules! check_from {
+        ($src:ty => $($dst:ty),+) => { $(check_pair::<$src, $dst>();)+ };
+    }
+    check_from!(Compact => Compact, Traced, Narrow, Ecu, Standard, LargeTokenProfile);
+    check_from!(Traced => Traced, Narrow, Ecu, Standard, LargeTokenProfile);
+    check_from!(Narrow => Narrow, Ecu, Standard, LargeTokenProfile);
+    check_from!(Ecu => Ecu, Standard, LargeTokenProfile);
+    check_from!(Standard => Standard, LargeTokenProfile);
+    check_from!(LargeTokenProfile => LargeTokenProfile);
 
     // Runtime chain across all 6 profiles: Compact -> Traced -> Narrow -> Ecu -> Standard -> LargeToken
     widen_frame_into::<Compact, Traced>(&c_f, &mut t_f);
@@ -175,13 +153,11 @@ fn all_21_widening_pairs_compile_and_preserve_fields() -> Result<(), Box<dyn Err
 }
 
 #[test]
-fn budget_exceeded_and_frame_meta_ref_redact_token_bytes_and_length() -> Result<(), Box<dyn Error>>
-{
+fn budget_exceeded_and_frame_meta_ref_redact_token_bytes_and_length() -> Outcome {
     let reply: UUri = "/BB/1/1/0".parse()?;
     let method: UUri = "/AA/1/1/7".parse()?;
-    let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
     let base = UAttributesRef::request(
-        id,
+        V7_ID,
         ReplyAddress::new(&reply)?,
         MethodAddress::new(&method)?,
         500,
@@ -327,23 +303,16 @@ impl LoanTransform for InvertPayload {
 }
 
 #[test]
-fn loan_erasure_reuses_one_reader_and_transform_and_bridges_cross_profile(
-) -> Result<(), Box<dyn Error>> {
+fn loan_erasure_reuses_one_reader_and_transform_and_bridges_cross_profile() -> Outcome {
     let topic: UUri = "/10AB/1/1/8001".parse()?;
     let reply: UUri = "/BB/1/1/0".parse()?;
     let method: UUri = "/AA/1/1/7".parse()?;
-    let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
 
     let pub_hdr =
-        UAttributesRef::publish(id, TopicAddress::new(&topic)?)?.with_encoding(EncodingId(1));
+        UAttributesRef::publish(V7_ID, TopicAddress::new(&topic)?)?.with_encoding(EncodingId(1));
     let pub_meta = FrameMetaRef::describe(&pub_hdr, Some(b"ping"), WireFormatId(1))?;
 
-    let setup = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::Bidirectional,
-        8,
-        32,
-    )?;
+    let setup = bidi_setup(32)?;
 
     let mut compact_bus = compact::Loopback::<2, 32>::new(TransportOrigin(1));
     let mut ecu_bus = ecu::Loopback::<2, 32>::new(TransportOrigin(2));
@@ -407,7 +376,7 @@ fn loan_erasure_reuses_one_reader_and_transform_and_bridges_cross_profile(
     // before reserving or mutating any slot.
     let big_token = [b'T'; 600];
     let req_hdr = UAttributesRef::request(
-        id,
+        V7_ID,
         ReplyAddress::new(&reply)?,
         MethodAddress::new(&method)?,
         500,
@@ -453,7 +422,7 @@ fn loan_erasure_reuses_one_reader_and_transform_and_bridges_cross_profile(
 }
 
 #[test]
-fn init_validated_and_route_port_round_trip() -> Result<(), Box<dyn Error>> {
+fn init_validated_and_route_port_round_trip() -> Outcome {
     let topic: UUri = "/10AB/1/1/8001".parse()?;
     let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0005);
     let hdr = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?.with_encoding(EncodingId(2));
@@ -476,12 +445,7 @@ fn init_validated_and_route_port_round_trip() -> Result<(), Box<dyn Error>> {
     assert_eq!(frame.wire_format(), WireFormatId(3));
 
     // RoutePort binds (bus, route) and serves owned, ref, and erased receive operations.
-    let setup = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::Bidirectional,
-        8,
-        32,
-    )?;
+    let setup = bidi_setup(32)?;
     let mut bus = ecu::Loopback::<2, 32>::new(TransportOrigin(6));
     let mref = FrameMetaRef::from(&frame);
     let route = bus.prepare_loan_route_ref(&mref, setup)?;

@@ -243,7 +243,8 @@ impl AuthorityName {
     /// bytes again; [`AuthorityName::as_bytes`] does not.
     ///
     /// ```
-    /// use up_core::{AuthorityName, UUriError};
+    /// use up_core::uri::UUriError;
+    /// use up_core::AuthorityName;
     ///
     /// let host: AuthorityName = "vcu.my_vin".parse()?;
     /// assert_eq!(host.as_str(), "vcu.my_vin");

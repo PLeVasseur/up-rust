@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Frame metadata and the route vocabulary shared by the synchronous transport
-//! cores ([`crate::transport`]) and the asynchronous shell.
+//! cores ([`crate::transport`]) and the hosted `qm/` SDK.
+//!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Transport.Core`
+//! - **Proof bridge:** `UpCoreTransport.Frame` (`for_len_spec`,
+//!   `frame_copy_from_raw_ref_spec`, `write_slot_spec`, `record_written_spec`,
+//!   `describes_spec`)
+//! - **Bare-metal ELF probes:** `elf:audit_setup`, `elf:audit_describe`,
+//!   `elf:audit_frame`, `elf:audit_typed_headers`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, move-only
+//!   credential-owning [`FrameMeta`] with private invariants and `60 B` `Copy`
+//!   [`RxHeader`].
 //!
 //! | Type | Purpose |
 //! |---|---|
 //! | [`FrameMeta`] | The header, payload length and wire format of one frame. It is never written into the payload. |
 //! | [`RouteSetup`] | What a route needs, admitted once when the route is prepared. |
+//! | [`RouteSpec`] | Borrowed `(source, sink, format)` descriptor for zero-copy route admission. |
+//! | [`RxHeader`] | `60 B` `Copy` scalar header summary with typed TTL expiry checks. |
 //! | [`RouteHandle`] | The name of a prepared route. |
 //! | [`TransportOrigin`] | Which transport instance issued a handle or a token. |
 //! | [`DrainMark`] | The point at which a drain began. |
@@ -14,9 +27,10 @@
 //! transport can place the payload when it loans the slot:
 //!
 //! ```
-//! use up_core::{EncodingId, FrameMeta, TopicAddress, UAttributesRef, UUri, WireFormatId, UUID};
+//! use up_core::{
+//!     EncodingId, FrameMeta, TopicAddress, UAttributesRef, UStatusCode, UUri, WireFormatId, UUID,
+//! };
 //!
-//! # fn main() -> Result<(), Box<dyn core::error::Error>> {
 //! let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
 //! let topic: UUri = "/10AB/1/1/8001".parse()?;
 //! let mut header = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?;
@@ -26,12 +40,16 @@
 //! assert_eq!(frame.payload_len(), Some(1500));
 //! // A payload needs an encoding, and an encoding needs a payload.
 //! assert!(FrameMeta::<64, 128>::for_len(&header, None, WireFormatId(2)).is_err());
-//! # Ok(())
-//! # }
+//! # Ok::<(), UStatusCode>(())
 //! ```
 
-use crate::attributes::{BudgetExceeded, UAttributes, UAttributesRef};
+use crate::attributes::{BudgetExceeded, EncodingId, UAttributes, UAttributesRef, UMessageType};
 use crate::status::{UCode, UStatusCode};
+use crate::time::{evaluate_expiry, DurationMs, EpochMs, ExpiryStatus, TtlMs};
+use crate::transport::CommitRefused;
+use crate::uri::UUri;
+use crate::uuid::UUID;
+use crate::wire::USerializedWireCore;
 
 /// Largest payload length that a frame can describe.
 const MAX_FRAME_LEN: usize = 0xFFFF_FFFF;
@@ -57,6 +75,14 @@ impl Eq for WireFormatId {}
 /// The metadata of one frame: an owned header, the payload length and the wire
 /// format.
 ///
+/// # Stack Budget
+///
+/// Inline size is `size_of::<UAttributes<TOKEN_CAP, TRACE_CAP>>() + 12` bytes
+/// (bounded by [`crate::profiles::max_frame_meta_bytes`]: `<= 384 B` for
+/// `profiles::compact::FrameMeta`, `<= 1,024 B` for `profiles::ecu::FrameMeta`,
+/// `<= 2,560 B` for `profiles::standard::FrameMeta`). Prefer [`Self::empty_raw`]
+/// + [`Self::copy_from_raw_ref`] on constrained stacks.
+///
 /// The fields are private, so two facts always hold: `None` means an absent
 /// payload and `Some(0)` a present empty one, and the header has an encoding
 /// exactly when there is a payload.
@@ -67,11 +93,11 @@ impl Eq for WireFormatId {}
 ///
 /// ```compile_fail,E0277
 /// fn duplicable<T: Clone>() {}
-/// duplicable::<up_core::EcuFrame>();
+/// duplicable::<up_core::profiles::ecu::FrameMeta>();
 /// ```
 ///
 /// ```compile_fail,E0382
-/// fn duplicate(frame: up_core::EcuFrame) -> [up_core::EcuFrame; 2] {
+/// fn duplicate(frame: up_core::profiles::ecu::FrameMeta) -> [up_core::profiles::ecu::FrameMeta; 2] {
 ///     [frame, frame]
 /// }
 /// ```
@@ -84,7 +110,10 @@ pub struct FrameMeta<const TOKEN_CAP: usize, const TRACE_CAP: usize> {
 }
 
 /// The described length, once it fits 32 bits and agrees with the encoding.
-fn checked_len(payload_len: Option<usize>, encoded: bool) -> Result<Option<u32>, UStatusCode> {
+const fn checked_len(
+    payload_len: Option<usize>,
+    encoded: bool,
+) -> Result<Option<u32>, UStatusCode> {
     match payload_len {
         Some(len) => {
             if len > MAX_FRAME_LEN {
@@ -102,6 +131,293 @@ fn checked_len(payload_len: Option<usize>, encoded: bool) -> Result<Option<u32>,
                 Ok(None)
             }
         }
+    }
+}
+
+/// Borrowed endpoint and wire-format descriptor for route preparation (`<= 24 B`, `Copy`).
+///
+/// Allows preparing a route without allocating an owned [`FrameMeta`] or a throwaway UUID.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct RouteSpec<'a> {
+    /// Concrete source endpoint address.
+    pub source: &'a UUri,
+    /// Optional destination or authority-restriction address.
+    pub sink: Option<&'a UUri>,
+    /// Wire format bound to the route.
+    pub format: WireFormatId,
+}
+
+impl<'a> RouteSpec<'a> {
+    /// Describe a route from its source, optional sink, and wire format.
+    #[must_use = "use the route descriptor"]
+    pub const fn new(source: &'a UUri, sink: Option<&'a UUri>, format: WireFormatId) -> Self {
+        Self {
+            source,
+            sink,
+            format,
+        }
+    }
+
+    /// Convert this descriptor into a borrowed [`FrameMetaRef`] with absent payload
+    /// for [`crate::transport::UZeroCopyRefSubmit::prepare_loan_route_ref`].
+    #[must_use = "pass the borrowed metadata to route preparation"]
+    pub const fn as_frame_meta_ref(self) -> FrameMetaRef<'a> {
+        FrameMetaRef {
+            attributes: UAttributesRef {
+                source: Some(self.source),
+                sink: self.sink,
+                ..UAttributesRef::empty()
+            },
+            payload_len: None,
+            format: self.format,
+        }
+    }
+}
+
+const RX_FLAG_ID: u8 = 1;
+const RX_FLAG_PERMISSION: u8 = 2;
+const RX_FLAG_REQUEST_ID: u8 = 4;
+const RX_FLAG_COMMSTATUS: u8 = 8;
+const RX_FLAG_ENCODING: u8 = 16;
+const RX_FLAG_PAYLOAD: u8 = 32;
+
+/// Compact `Copy` per-frame received header summary (`60 B`, zero lifetimes, zero const generics).
+///
+/// Captures all scalar header fields needed for expiration checks and RPC replies
+/// without borrowing the transport or copying multi-KiB token/traceparent buffers onto the stack.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(PartialEq, Eq))]
+pub struct RxHeader {
+    id: UUID,
+    request_id: UUID,
+    priority: i32,
+    ttl: u32,
+    permission_level: u32,
+    commstatus: UStatusCode,
+    payload_len: u32,
+    encoding: EncodingId,
+    format: WireFormatId,
+    kind: Option<UMessageType>,
+    flags: u8,
+}
+
+const fn pack_rx_header(
+    core: (Option<UMessageType>, Option<UUID>, i32, u32, Option<u32>),
+    reply: (
+        Option<UUID>,
+        Option<UStatusCode>,
+        Option<EncodingId>,
+        Option<u32>,
+        WireFormatId,
+    ),
+) -> RxHeader {
+    let (id, f_id) = match core.1 {
+        Some(v) => (v, RX_FLAG_ID),
+        None => (UUID::from_words(0, 0), 0),
+    };
+    let (permission_level, f_perm) = match core.4 {
+        Some(v) => (v, RX_FLAG_PERMISSION),
+        None => (0, 0),
+    };
+    let (request_id, f_req) = match reply.0 {
+        Some(v) => (v, RX_FLAG_REQUEST_ID),
+        None => (UUID::from_words(0, 0), 0),
+    };
+    let (commstatus, f_cs) = match reply.1 {
+        Some(v) => (v, RX_FLAG_COMMSTATUS),
+        None => (UStatusCode::OK, 0),
+    };
+    let (encoding, f_enc) = match reply.2 {
+        Some(v) => (v, RX_FLAG_ENCODING),
+        None => (EncodingId(0), 0),
+    };
+    let (payload_len, f_len) = match reply.3 {
+        Some(v) => (v, RX_FLAG_PAYLOAD),
+        None => (0, 0),
+    };
+    RxHeader {
+        id,
+        request_id,
+        priority: core.2,
+        ttl: core.3,
+        permission_level,
+        commstatus,
+        payload_len,
+        encoding,
+        format: reply.4,
+        kind: core.0,
+        flags: f_id | f_perm | f_req | f_cs | f_enc | f_len,
+    }
+}
+
+impl RxHeader {
+    /// All-zero empty received header summary, suitable for `.bss` static placement.
+    pub const EMPTY: Self = Self {
+        id: UUID::from_words(0, 0),
+        request_id: UUID::from_words(0, 0),
+        priority: 0,
+        ttl: 0,
+        permission_level: 0,
+        commstatus: UStatusCode::OK,
+        payload_len: 0,
+        encoding: EncodingId(0),
+        format: WireFormatId(0),
+        kind: None,
+        flags: 0,
+    };
+
+    /// Project a compact [`RxHeader`] from a borrowed [`FrameMetaRef`].
+    pub const fn from_meta_ref(metadata: &FrameMetaRef<'_>) -> Self {
+        let a = metadata.attributes();
+        pack_rx_header(
+            (a.kind, a.id, a.priority, a.ttl, a.permission_level),
+            (
+                a.request_id,
+                a.commstatus,
+                a.encoding,
+                metadata.payload_len(),
+                metadata.wire_format(),
+            ),
+        )
+    }
+
+    /// Project a compact [`RxHeader`] from an owned [`FrameMeta`].
+    pub fn from_meta<const TOKEN_CAP: usize, const TRACE_CAP: usize>(
+        metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
+    ) -> Self {
+        let a = metadata.attributes();
+        pack_rx_header(
+            (
+                a.kind(),
+                a.id(),
+                a.priority(),
+                a.ttl(),
+                a.permission_level(),
+            ),
+            (
+                a.request_id(),
+                a.commstatus(),
+                a.encoding(),
+                metadata.payload_len(),
+                metadata.wire_format(),
+            ),
+        )
+    }
+
+    /// Message type (`None` if unset).
+    #[must_use]
+    pub const fn kind(self) -> Option<UMessageType> {
+        self.kind
+    }
+
+    /// Message identifier, if present.
+    #[must_use]
+    pub const fn id(self) -> Option<UUID> {
+        if (self.flags & RX_FLAG_ID) != 0 {
+            Some(self.id)
+        } else {
+            None
+        }
+    }
+
+    /// Open priority number.
+    #[must_use]
+    pub const fn priority(self) -> i32 {
+        self.priority
+    }
+
+    /// Time to live in milliseconds (`0` denotes absent).
+    #[must_use]
+    pub const fn ttl(self) -> u32 {
+        self.ttl
+    }
+
+    /// Validated positive time to live, or `None` when `ttl == 0`.
+    #[must_use]
+    pub const fn ttl_ms(self) -> Option<TtlMs> {
+        TtlMs::new(self.ttl)
+    }
+
+    /// Permission level, if present.
+    #[must_use]
+    pub const fn permission_level(self) -> Option<u32> {
+        if (self.flags & RX_FLAG_PERMISSION) != 0 {
+            Some(self.permission_level)
+        } else {
+            None
+        }
+    }
+
+    /// Correlation identifier, if present.
+    #[must_use]
+    pub const fn request_id(self) -> Option<UUID> {
+        if (self.flags & RX_FLAG_REQUEST_ID) != 0 {
+            Some(self.request_id)
+        } else {
+            None
+        }
+    }
+
+    /// Communication status, if present.
+    #[must_use]
+    pub const fn commstatus(self) -> Option<UStatusCode> {
+        if (self.flags & RX_FLAG_COMMSTATUS) != 0 {
+            Some(self.commstatus)
+        } else {
+            None
+        }
+    }
+
+    /// Payload encoding identifier, if present.
+    #[must_use]
+    pub const fn encoding(self) -> Option<EncodingId> {
+        if (self.flags & RX_FLAG_ENCODING) != 0 {
+            Some(self.encoding)
+        } else {
+            None
+        }
+    }
+
+    /// Payload length in bytes (`None` for an absent payload).
+    #[must_use]
+    pub const fn payload_len(self) -> Option<u32> {
+        if (self.flags & RX_FLAG_PAYLOAD) != 0 {
+            Some(self.payload_len)
+        } else {
+            None
+        }
+    }
+
+    /// Wire format identifier bound to the frame.
+    pub const fn wire_format(self) -> WireFormatId {
+        self.format
+    }
+
+    /// Fail-closed 3-state TTL evaluation at `now`.
+    ///
+    /// Returns [`ExpiryStatus::Unbounded`] when `ttl == 0`, and fails closed
+    /// with [`ExpiryStatus::Expired`] whenever `ttl > 0` and `id` is missing
+    /// or not a valid uProtocol UUIDv7.
+    pub const fn expiry_status_at(self, now: EpochMs) -> ExpiryStatus {
+        evaluate_expiry(self.id(), self.ttl, now)
+    }
+
+    /// Whether the frame has a positive TTL and has expired at `now`.
+    ///
+    /// Fails closed (`true`) when `ttl > 0` and `id` is absent or non-UUIDv7.
+    #[must_use]
+    pub const fn is_expired_at(self, now: EpochMs) -> bool {
+        self.expiry_status_at(now).is_expired()
+    }
+
+    /// Remaining duration until the inclusive deadline at `now`, or `None` if
+    /// unbounded or expired.
+    #[must_use]
+    pub const fn remaining_ttl_at(self, now: EpochMs) -> Option<DurationMs> {
+        self.expiry_status_at(now).remaining()
     }
 }
 
@@ -459,6 +775,59 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> FrameMeta<TOKEN_CAP, TRACE_
         self.format = WireFormatId(0);
     }
 
+    /// Decode serialized header `bytes` directly into `self` in `O(1)` stack
+    /// while preserving `FrameMeta`'s coupled encoding/payload-presence invariant.
+    ///
+    /// Unlike raw mutable header access, this method cannot break
+    /// `self.attributes().encoding().is_some() == self.payload_len().is_some()`:
+    /// if `payload_len` exceeds 32 bits, `self` is unchanged; if `codec.decode_into`
+    /// fails or the decoded header's encoding presence disagrees with `payload_len`,
+    /// `self` is cleared in place (zeroing any partially decoded token bytes).
+    ///
+    /// # Errors
+    ///
+    /// * [`UCode::OutOfRange`]: `payload_len` exceeds 32 bits (`self` unchanged).
+    /// * Codec refusal (normalizing a raw [`UCode::Ok`] refusal to
+    ///   [`UCode::Internal`]): decoding failed (`self` cleared).
+    /// * [`UCode::InvalidArgument`]: decoded `encoding` presence disagrees with
+    ///   `payload_len` (`self` cleared).
+    #[must_use = "handle a refused in-place header decode"]
+    pub fn decode_attributes_into<W>(
+        &mut self,
+        codec: &W,
+        bytes: &[u8],
+        payload_len: Option<usize>,
+    ) -> Result<(), UStatusCode>
+    where
+        W: USerializedWireCore<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
+    {
+        let over_limit = match payload_len {
+            Some(len) => len > MAX_FRAME_LEN,
+            None => false,
+        };
+        if over_limit {
+            return Err(UStatusCode::from_code(UCode::OutOfRange));
+        }
+        match codec.decode_into(bytes, &mut self.attributes) {
+            Ok(()) => {}
+            Err(refusal) => {
+                self.clear();
+                return Err(CommitRefused::not_exposed(refusal).status());
+            }
+        }
+        match checked_len(payload_len, self.attributes.encoding().is_some()) {
+            Ok(checked) => {
+                self.payload_len = checked;
+                self.format = codec.wire_format();
+                Ok(())
+            }
+            Err(refusal) => {
+                self.clear();
+                Err(refusal)
+            }
+        }
+    }
+
     /// Copy to caller storage only after the payload has been accepted.
     pub(crate) fn write_to(&self, out: &mut Self) {
         self.attributes.snapshot_into(&mut out.attributes);
@@ -647,7 +1016,7 @@ impl PayloadSizing {
     /// Presence never changes, and nothing is longer than its reservation.
     ///
     /// ```
-    /// use up_core::PayloadSizing::{Bounded, Fixed};
+    /// use up_core::frame::PayloadSizing::{Bounded, Fixed};
     ///
     /// assert!(Bounded.admits(Some(8), Some(5)) && !Fixed.admits(Some(8), Some(5)));
     /// assert!(!Bounded.admits(Some(8), Some(9)) && !Bounded.admits(Some(0), None));
@@ -669,14 +1038,15 @@ impl PayloadSizing {
 /// prepared.
 ///
 /// ```
-/// use up_core::{AdmissionPath, PayloadSizing, RouteDirection, RouteSetup};
+/// use up_core::frame::{AdmissionPath, PayloadSizing};
+/// use up_core::{RouteDirection, RouteSetup, UStatusCode};
 ///
 /// let setup = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::SendOnly, 64, 1500)?
 ///     .with_sizing(PayloadSizing::Fixed)
 ///     .with_max_metadata_len(256);
 /// assert_eq!((setup.align(), setup.max_payload_len()), (64, 1500));
 /// assert_eq!(setup.max_metadata_len(), Some(256));
-/// # Ok::<(), up_core::UStatusCode>(())
+/// # Ok::<(), UStatusCode>(())
 /// ```
 #[must_use]
 #[derive(Copy, Clone)]
@@ -869,10 +1239,10 @@ impl Eq for RouteHandle {}
 /// Trying to pass an [`RxRoute`] where a `TxRoute` is required fails to compile:
 ///
 /// ```compile_fail,E0308
-/// use up_core::{
-///     publish_tx_with, CompactBus, FrameMetaRef, RxRoute, SliceWriter, TransportOrigin,
-///     RouteHandle,
-/// };
+/// use up_core::frame::RxRoute;
+/// use up_core::loan::{publish_tx_with, SliceWriter};
+/// use up_core::profiles::CompactBus;
+/// use up_core::FrameMetaRef;
 ///
 /// fn reject_rx_on_tx(
 ///     bus: &mut CompactBus<2, 32>,
@@ -933,9 +1303,10 @@ impl Eq for TxRoute {}
 /// Trying to pass a [`TxRoute`] where an `RxRoute` is required fails to compile:
 ///
 /// ```compile_fail,E0308
-/// use up_core::{
-///     receive_rx_with, CompactBus, DrainMark, FrameMetaRef, LoanReader, TxRoute, UStatusCode,
-/// };
+/// use up_core::frame::{DrainMark, TxRoute};
+/// use up_core::loan::{receive_rx_with, LoanReader};
+/// use up_core::profiles::CompactBus;
+/// use up_core::{FrameMetaRef, UStatusCode};
 ///
 /// struct Noop;
 /// impl LoanReader for Noop {
@@ -1078,11 +1449,30 @@ pub struct DrainMark(pub u64);
 #[cfg(not(charon))]
 mod cold {
     use super::{
-        BidiRoute, FrameMeta, FrameMetaRef, RouteHandle, RxRoute, TransportOrigin, TxRoute,
-        WireFormatId,
+        BidiRoute, FrameMeta, FrameMetaRef, RouteHandle, RxHeader, RxRoute, TransportOrigin,
+        TxRoute, WireFormatId,
     };
     use core::fmt;
     use core::hash::{Hash, Hasher};
+
+    /// Prints logical received header fields without any secret credential material.
+    impl fmt::Debug for RxHeader {
+        #[inline]
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("RxHeader")
+                .field("kind", &self.kind())
+                .field("id", &self.id())
+                .field("priority", &self.priority())
+                .field("ttl", &self.ttl())
+                .field("permission_level", &self.permission_level())
+                .field("request_id", &self.request_id())
+                .field("commstatus", &self.commstatus())
+                .field("encoding", &self.encoding())
+                .field("payload_len", &self.payload_len())
+                .field("format", &self.wire_format())
+                .finish()
+        }
+    }
 
     /// Prints every field except the token, delegating redaction to [`crate::UAttributesRef`].
     impl fmt::Debug for FrameMetaRef<'_> {

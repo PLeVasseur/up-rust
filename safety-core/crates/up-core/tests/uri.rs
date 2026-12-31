@@ -87,249 +87,157 @@ fn gherkin_uuri_pattern_matching_31_rows() {
 }
 
 #[test]
-
 fn gherkin_uuri_uri_serialization_valid_13_rows() {
-    let cases: &[(&str, &str, u16, u16, u8, u16, &str)] = &[
-        ("r064", "", 0x0001, 0x0001, 0x01, 0xA1FB, "up:/1/1/1/A1FB"),
+    let cases: &[(&str, &str, [u16; 4], &str)] = &[
+        ("r064", "", [1, 1, 1, 0xA1FB], "up:/1/1/1/A1FB"),
         (
             "r065",
             "192.168.5.10",
-            0x0001,
-            0x0001,
-            0x01,
-            0xA1FB,
+            [1, 1, 1, 0xA1FB],
             "up://192.168.5.10/1/1/1/A1FB",
         ),
         (
             "r066",
             "[2001::7]",
-            0x0001,
-            0x0001,
-            0x01,
-            0xA1FB,
+            [1, 1, 1, 0xA1FB],
             "up://[2001::7]/1/1/1/A1FB",
         ),
         (
             "r067",
             "my_vin",
-            0x0001,
-            0x1000,
-            0x02,
-            0x001A,
+            [1, 0x1000, 2, 0x001A],
             "up://my_vin/1/1000/2/1A",
         ),
         (
             "r068",
             "*",
-            0x0101,
-            0x0001,
-            0xA0,
-            0xA1FB,
+            [0x0101, 1, 0xA0, 0xA1FB],
             "up://*/101/1/A0/A1FB",
         ),
         (
             "r069",
             "mcu1",
-            0xFFFF,
-            0x0001,
-            0x01,
-            0xA1FB,
+            [0xFFFF, 1, 1, 0xA1FB],
             "up://mcu1/FFFF/1/1/A1FB",
         ),
         (
             "r070",
             "vcu.my_vin",
-            0x0101,
-            0x01A4,
-            0x01,
-            0x8000,
+            [0x0101, 0x01A4, 1, 0x8000],
             "up://vcu.my_vin/101/1A4/1/8000",
         ),
         (
             "r071",
             "vcu.my_vin",
-            0x0101,
-            0xFFFF,
-            0x01,
-            0xA1FB,
+            [0x0101, 0xFFFF, 1, 0xA1FB],
             "up://vcu.my_vin/101/FFFF/1/A1FB",
         ),
         (
             "r072",
             "vcu.my_vin",
-            0xFFFF,
-            0xFFFF,
-            0x01,
-            0xA1FB,
+            [0xFFFF, 0xFFFF, 1, 0xA1FB],
             "up://vcu.my_vin/FFFF/FFFF/1/A1FB",
         ),
         (
             "r073",
             "vcu.my_vin",
-            0x0101,
-            0x0001,
-            0x00,
-            0xA1FB,
+            [0x0101, 1, 0, 0xA1FB],
             "up://vcu.my_vin/101/1/0/A1FB",
         ),
         (
             "r074",
             "vcu.my_vin",
-            0x0101,
-            0x0001,
-            0xFF,
-            0xA1FB,
+            [0x0101, 1, 0xFF, 0xA1FB],
             "up://vcu.my_vin/101/1/FF/A1FB",
         ),
         (
             "r075",
             "vcu.my_vin",
-            0x0101,
-            0x0001,
-            0x01,
-            0x0000,
+            [0x0101, 1, 1, 0],
             "up://vcu.my_vin/101/1/1/0",
         ),
         (
             "r076",
             "vcu.my_vin",
-            0x0101,
-            0x0001,
-            0x01,
-            0xFFFF,
+            [0x0101, 1, 1, 0xFFFF],
             "up://vcu.my_vin/101/1/1/FFFF",
         ),
     ];
     assert_eq!(cases.len(), 13);
-    for &(id, auth_s, t, i, v, res, expected_uri) in cases {
-        let auth_res = AuthorityName::from_valid_bytes(auth_s.as_bytes());
-        assert!(auth_res.is_ok(), "row {id}: bad auth");
-        if let Ok(auth) = auth_res {
-            let u_res = UUri::try_from_fields(auth, t as u64, i as u64, v as u64, res as u64);
-            assert!(u_res.is_ok(), "row {id}: try_from_fields failed");
-            if let Ok(u) = u_res {
-                let ren_res = u.to_uri_text();
-                assert!(ren_res.is_ok(), "row {id}: render failed");
-                if let Ok(rendered) = ren_res {
-                    assert_eq!(rendered.as_str(), expected_uri, "row {id}: render mismatch");
-                }
-                let par_res = UUri::parse(expected_uri.as_bytes());
-                assert!(par_res.is_ok(), "row {id}: parse failed");
-                if let Ok(parsed) = par_res {
-                    assert!(parsed == u, "row {id}: parsed mismatch");
-                }
-            }
-        }
+    for &(id, auth_s, [t, i, v, res], expected_uri) in cases {
+        let auth = AuthorityName::from_valid_bytes(auth_s.as_bytes()).expect("valid auth");
+        let u = UUri::try_from_fields(
+            auth,
+            u64::from(t),
+            u64::from(i),
+            u64::from(v),
+            u64::from(res),
+        )
+        .expect("try_from_fields");
+        assert_eq!(
+            u.to_uri_text().expect("render").as_str(),
+            expected_uri,
+            "row {id}"
+        );
+        assert_eq!(UUri::parse(expected_uri.as_bytes()), Ok(u), "row {id}");
     }
 }
 
 #[test]
 fn gherkin_uuri_uri_serialization_invalid_32_rows() {
-    let cases: &[(&str, &str, &str)] = &[
-        ("r077", "", "not a URI"),
-        ("r078", "  ", "not a URI"),
-        ("r079", "$$", "not a URI"),
-        ("r080", "up:", "not a URI"),
-        ("r081", "up:/", "not a URI"),
-        ("r082", "/", "not a URI"),
-        ("r083", "//", "not a URI"),
-        ("r084", "//vcu.my_vin", "just an authority"),
-        ("r085", "//vcu.my_vin//2A/1/A1FB", "missing entity ID"),
-        (
-            "r086",
-            "//vcu.my-vin/ABCD//1/A1FB",
-            "missing entity instance ID",
-        ),
-        ("r087", "//vcu.my_vin/101/2A//A1FB", "missing version"),
-        ("r088", "up://vcu.my_vin/101/2A/1/", "missing resource ID"),
-        (
-            "r089",
-            "//vcu.my-vin/10ABCD/1/A1FB",
-            "legacy three-segment format with packed instance ID",
-        ),
-        (
-            "r090",
-            "//vcu.my_vin/101/1/1/A/unexpected",
-            "too many path segments",
-        ),
-        ("r091", "xy://vcu.my_vin/101/1/1/A", "unsupported schema"),
-        ("r092", "//vcu.my_vin/101/1/1/A?foo=bar", "URI with query"),
-        ("r093", "//vcu.my_vin/101/1/1/A#foo", "URI with fragment"),
-        (
-            "r094",
-            "//VCU.my-vin/101/1/1/A",
-            "server-based authority with upper-case letters",
-        ),
-        (
-            "r095",
-            "//vcu.my-vin:1516/101/1/1/A",
-            "server-based authority with port",
-        ),
-        (
-            "r096",
-            "//user:pwd@vcu.my-vin/101/1/1/A",
-            "server-based authority with user info",
-        ),
-        (
-            "r097",
-            "//[2001:db87aa::8]/101/1/1/A",
-            "invalid IP literal authority",
-        ),
-        (
-            "r098",
-            "//MY_VIN/101/1/1/A",
-            "registry-based authority with uppercase characters",
-        ),
-        (
-            "r099",
-            "//reg_based:1516/101/1/1/A",
-            "registry-based authority name with invalid characters",
-        ),
-        (
-            "r100",
-            "up://vcu.my-vin/1G1/1/1/A1FB",
-            "non-hex entity type ID",
-        ),
-        (
-            "r101",
-            "/12345/2A/1/A1FB",
-            "entity type ID exceeds max length",
-        ),
-        (
-            "r102",
-            "up://vcu.my-vin/101/G/1/A1FB",
-            "non-hex entity instance ID",
-        ),
-        ("r103", "/101/0/1/A1FB", "entity instance ID has zero value"),
-        (
-            "r104",
-            "/101/12345/1/A1FB",
-            "entity instance ID exceeds max length",
-        ),
-        ("r105", "up:/101/1/G/A1FB", "non-hex version"),
-        (
-            "r106",
-            "//vcu.my-vin/101/1/123/A1FB",
-            "version exceeds max length",
-        ),
-        ("r107", "/101/1/1/G1FB", "non-hex resource ID"),
-        (
-            "r108",
-            "up://vcu.my-vin/101/1/1/12345",
-            "resource ID exceeds max length",
-        ),
+    let cases: &[(&str, &str)] = &[
+        ("r077", ""),
+        ("r078", "  "),
+        ("r079", "$$"),
+        ("r080", "up:"),
+        ("r081", "up:/"),
+        ("r082", "/"),
+        ("r083", "//"),
+        ("r084", "//vcu.my_vin"),
+        ("r085", "//vcu.my_vin//2A/1/A1FB"),
+        ("r086", "//vcu.my-vin/ABCD//1/A1FB"),
+        ("r087", "//vcu.my_vin/101/2A//A1FB"),
+        ("r088", "up://vcu.my_vin/101/2A/1/"),
+        ("r089", "//vcu.my-vin/10ABCD/1/A1FB"),
+        ("r090", "//vcu.my_vin/101/1/1/A/unexpected"),
+        ("r091", "xy://vcu.my_vin/101/1/1/A"),
+        ("r092", "//vcu.my_vin/101/1/1/A?foo=bar"),
+        ("r093", "//vcu.my_vin/101/1/1/A#foo"),
+        ("r094", "//VCU.my-vin/101/1/1/A"),
+        ("r095", "//vcu.my-vin:1516/101/1/1/A"),
+        ("r096", "//user:pwd@vcu.my-vin/101/1/1/A"),
+        ("r097", "//[2001:db87aa::8]/101/1/1/A"),
+        ("r098", "//MY_VIN/101/1/1/A"),
+        ("r099", "//reg_based:1516/101/1/1/A"),
+        ("r100", "up://vcu.my-vin/1G1/1/1/A1FB"),
+        ("r101", "/12345/2A/1/A1FB"),
+        ("r102", "up://vcu.my-vin/101/G/1/A1FB"),
+        ("r103", "/101/0/1/A1FB"),
+        ("r104", "/101/12345/1/A1FB"),
+        ("r105", "up:/101/1/G/A1FB"),
+        ("r106", "//vcu.my-vin/101/1/123/A1FB"),
+        ("r107", "/101/1/1/G1FB"),
+        ("r108", "up://vcu.my-vin/101/1/1/12345"),
     ];
     assert_eq!(cases.len(), 32);
-    for &(id, uri_s, reason) in cases {
+    for &(id, uri_s) in cases {
         assert!(
             UUri::parse(uri_s.as_bytes()).is_err(),
-            "row {id} ({reason}): expected Err for {uri_s:?}"
+            "row {id}: expected Err for {uri_s:?}"
         );
     }
 }
 
+fn make_uri(authority: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(authority.len().saturating_add(15));
+    out.extend_from_slice(b"up://");
+    out.extend_from_slice(authority);
+    out.extend_from_slice(b"/1/1/1/1A0");
+    out
+}
+
 #[test]
-fn authority_boundary_and_negative_capacity_rejection() {
+fn authority_boundary_and_negative_capacity_rejection() -> Result<(), UUriError> {
     let mut a128 = [b'a'; MAX_AUTHORITY_LEN];
     if let Some(s) = a128.get_mut(1) {
         *s = b'_';
@@ -340,119 +248,76 @@ fn authority_boundary_and_negative_capacity_rejection() {
     if let Some(s) = a128.get_mut(127) {
         *s = b'~';
     }
-    let auth128_res = AuthorityName::from_valid_bytes(&a128);
-    assert!(auth128_res.is_ok(), "128-byte authority must succeed");
-    if let Ok(auth128) = auth128_res {
-        assert_eq!(auth128.len(), 128);
-        assert_eq!(auth128.as_bytes(), a128);
-    }
+    let auth128 = AuthorityName::from_valid_bytes(&a128)?;
+    assert_eq!(auth128.len(), 128);
+    assert_eq!(auth128.as_bytes(), a128);
 
-    let mut uri_128 = [0u8; 143];
-    if let Some(s) = uri_128.get_mut(0..5) {
-        s.copy_from_slice(b"up://");
-    }
-    if let Some(s) = uri_128.get_mut(5..133) {
-        s.copy_from_slice(&a128);
-    }
-    if let Some(s) = uri_128.get_mut(133..143) {
-        s.copy_from_slice(b"/1/1/1/1A0");
-    }
-    let u128_res = UUri::parse(&uri_128);
-    assert!(u128_res.is_ok(), "128-byte URI must parse");
-    if let Ok(u128) = u128_res {
-        assert_eq!(u128.authority().len(), 128);
-        let ren_res = u128.to_uri_text();
-        assert!(ren_res.is_ok(), "128-byte URI must render");
-        if let Ok(rendered) = ren_res {
-            assert_eq!(rendered.as_bytes(), uri_128);
-        }
-    }
+    let uri_128 = make_uri(&a128);
+    let u128 = UUri::parse(&uri_128)?;
+    assert_eq!(u128.authority().len(), 128);
+    assert_eq!(u128.to_uri_text()?.as_bytes(), uri_128.as_slice());
 
-    // Over-capacity 129-byte authority explicitly rejected (never clamped)
+    // Over-capacity 129-byte authority explicitly rejected (never clamped).
     let a129 = [b'a'; 129];
-    assert_err_code(
+    assert_eq!(
         AuthorityName::from_utf8_bytes(&a129),
-        UUriError::AuthorityTooLong,
-        "129-byte from_utf8_bytes",
+        Err(UUriError::AuthorityTooLong)
     );
-    assert_err_code(
+    assert_eq!(
         AuthorityName::from_valid_bytes(&a129),
-        UUriError::AuthorityTooLong,
-        "129-byte from_valid_bytes",
+        Err(UUriError::AuthorityTooLong)
     );
-    assert_err_code(
+    assert_eq!(
         UUriRef::try_from_parts(&a129, EntityId::from_parts(1, 1), 1, 1),
-        UUriError::AuthorityTooLong,
-        "129-byte UUriRef",
+        Err(UUriError::AuthorityTooLong)
+    );
+    assert_eq!(
+        UUri::parse(&make_uri(&a129)),
+        Err(UUriError::AuthorityTooLong)
     );
 
-    let mut uri_129 = [0u8; 144];
-    if let Some(s) = uri_129.get_mut(0..5) {
-        s.copy_from_slice(b"up://");
-    }
-    if let Some(s) = uri_129.get_mut(5..134) {
-        s.copy_from_slice(&a129);
-    }
-    if let Some(s) = uri_129.get_mut(134..144) {
-        s.copy_from_slice(b"/1/1/1/1A0");
-    }
-    assert_err_code(
-        UUri::parse(&uri_129),
-        UUriError::AuthorityTooLong,
-        "129-byte URI parse",
+    // Over-capacity 161-byte UriTextBuf explicitly rejected (never clamped).
+    assert_eq!(
+        UriTextBuf::from_bytes(&[b'a'; MAX_URI_TEXT_LEN])?.len(),
+        MAX_URI_TEXT_LEN
+    );
+    assert_eq!(
+        UriTextBuf::from_bytes(&[b'a'; 161]),
+        Err(UUriError::TextTooLong)
     );
 
-    // Over-capacity 161-byte UriTextBuf explicitly rejected (never clamped)
-    let txt160 = [b'a'; MAX_URI_TEXT_LEN];
-    assert!(UriTextBuf::from_bytes(&txt160).is_ok());
-    let txt161 = [b'a'; 161];
-    assert_err_code(
-        UriTextBuf::from_bytes(&txt161),
-        UUriError::TextTooLong,
-        "161-byte UriTextBuf",
-    );
-
-    // Invalid UTF-8 rejected explicitly on AuthorityName, UUriRef, UriTextBuf
+    // Invalid UTF-8 rejected explicitly on AuthorityName, UUriRef, UriTextBuf.
     let bad_utf8 = [0xC0u8, 0xAF];
-    assert_err_code(
+    assert_eq!(
         AuthorityName::from_utf8_bytes(&bad_utf8),
-        UUriError::InvalidUtf8,
-        "invalid UTF-8 authority",
+        Err(UUriError::InvalidUtf8)
     );
-    assert_err_code(
+    assert_eq!(
         UriTextBuf::from_bytes(&bad_utf8),
-        UUriError::InvalidUtf8,
-        "invalid UTF-8 UriTextBuf",
+        Err(UUriError::InvalidUtf8)
     );
-    assert_err_code(
+    assert_eq!(
         UUriRef::try_from_parts(&bad_utf8, EntityId::from_parts(1, 1), 1, 1),
-        UUriError::InvalidUtf8,
-        "invalid UTF-8 UUriRef",
+        Err(UUriError::InvalidUtf8)
     );
-    let surrogate = [0xEDu8, 0xA0, 0x80];
-    assert_err_code(
-        AuthorityName::from_utf8_bytes(&surrogate),
-        UUriError::InvalidUtf8,
-        "UTF-8 surrogate",
+    assert_eq!(
+        AuthorityName::from_utf8_bytes(&[0xEDu8, 0xA0, 0x80]),
+        Err(UUriError::InvalidUtf8)
     );
-    let before_surrogate = [0xEDu8, 0x9F, 0xBF];
-    assert!(AuthorityName::from_utf8_bytes(&before_surrogate).is_ok());
+    assert_eq!(
+        AuthorityName::from_utf8_bytes(&[0xEDu8, 0x9F, 0xBF])?.as_bytes(),
+        &[0xEDu8, 0x9F, 0xBF]
+    );
 
-    // Underscore hostname & borrowed UUriRef roundtrip
-    let u_under_res = UUri::parse(b"UP://a_b/0001/0001/01/000a");
-    assert!(u_under_res.is_ok(), "underscore URI must parse");
-    if let Ok(u_under) = u_under_res {
-        let uref = u_under.to_uri_ref();
-        assert_eq!(uref.authority_bytes(), b"a_b");
-        assert!(uref.is_valid());
-        assert_eq!(uref.to_owned_uuri(), u_under);
-        assert_eq!(UUri::from(UUriRef::from(&u_under)), u_under);
-        let ren_res = u_under.to_uri_text();
-        assert!(ren_res.is_ok());
-        if let Ok(rendered) = ren_res {
-            assert_eq!(rendered.as_str(), "up://a_b/1/1/1/A");
-        }
-    }
+    // Underscore hostname & borrowed UUriRef roundtrip.
+    let u_under = UUri::parse(b"UP://a_b/0001/0001/01/000a")?;
+    let uref = u_under.to_uri_ref();
+    assert_eq!(uref.authority_bytes(), b"a_b");
+    assert!(uref.is_valid());
+    assert_eq!(uref.to_owned_uuri(), u_under);
+    assert_eq!(UUri::from(UUriRef::from(&u_under)), u_under);
+    assert_eq!(u_under.to_uri_text()?.as_str(), "up://a_b/1/1/1/A");
+    Ok(())
 }
 
 #[test]
@@ -500,9 +365,30 @@ fn ip_literals_ipv4_ipv6_ipvfuture() {
         assert_eq!(valid(format!("[{future}]")), expected, "{future}");
     }
 
-    assert!(UUri::parse(b"up://[v1.a_B:1]/1/1/1/1").is_ok());
-    assert!(UUri::parse(b"up://[::ffff:192.168.0.1]/1/1/1/1").is_ok());
-    assert!(UUri::parse(b"up://[1:2:3:4:5:6:7::8]/1/1/1/1").is_err());
+    let v1_uri = uri(b"up://[v1.a_B:1]/1/1/1/1");
+    assert_eq!(v1_uri.authority().as_str(), "[v1.a_B:1]");
+    assert_eq!(
+        (
+            v1_uri.entity_id(),
+            v1_uri.uentity_major_version(),
+            v1_uri.resource_id()
+        ),
+        (EntityId::from_parts(1, 1), 1, 1)
+    );
+    let mapped_uri = uri(b"up://[::ffff:192.168.0.1]/1/1/1/1");
+    assert_eq!(mapped_uri.authority().as_str(), "[::ffff:192.168.0.1]");
+    assert_eq!(
+        (
+            mapped_uri.entity_id(),
+            mapped_uri.uentity_major_version(),
+            mapped_uri.resource_id()
+        ),
+        (EntityId::from_parts(1, 1), 1, 1)
+    );
+    assert_eq!(
+        UUri::parse(b"up://[1:2:3:4:5:6:7::8]/1/1/1/1"),
+        Err(UUriError::InvalidAuthority)
+    );
 }
 
 #[test]
@@ -521,49 +407,27 @@ fn predicates_roles_wildcards_and_regression_m05_m08_m09() {
     assert!(!any.is_event());
     assert!(!any.is_notification_destination());
 
-    let reply_res = UUri::parse(b"/1/1/1/0");
-    assert!(reply_res.is_ok());
-    if let Ok(reply) = reply_res {
-        assert!(reply.is_concrete());
-        assert!(reply.is_rpc_response());
-        assert!(reply.is_notification_destination());
-        assert!(!reply.is_rpc_method());
-        assert!(!reply.is_event());
+    let reply = uri(b"/1/1/1/0");
+    assert!(reply.is_concrete() && reply.is_rpc_response() && reply.is_notification_destination());
+    assert!(!reply.is_rpc_method() && !reply.is_event());
 
-        // Regression M05: instance_id == 0 must fail is_valid()
-        let zero_inst =
-            UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(1, 0), 1, 0);
-        assert!(!zero_inst.is_valid());
+    // Regression M05: instance_id == 0 must fail is_valid()
+    let zero_inst =
+        UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(1, 0), 1, 0);
+    assert!(!zero_inst.is_valid());
+    // Regression M08: checked_match with invalid candidate must return Err(ZeroInstanceId)
+    assert_err_code(
+        reply.checked_match(&zero_inst),
+        UUriError::ZeroInstanceId,
+        "checked_match invalid candidate",
+    );
 
-        // Regression M08: checked_match with invalid candidate must return Err(ZeroInstanceId)
-        assert_err_code(
-            reply.checked_match(&zero_inst),
-            UUriError::ZeroInstanceId,
-            "checked_match invalid candidate",
-        );
-    }
+    let method = uri(b"/1/1/1/7FFF");
+    assert!(method.is_rpc_method() && !method.is_event() && !method.is_rpc_response());
 
-    let method_res = UUri::parse(b"/1/1/1/7FFF");
-    assert!(method_res.is_ok());
-    if let Ok(method) = method_res {
-        assert!(method.is_rpc_method());
-        assert!(!method.is_event());
-        assert!(!method.is_rpc_response());
-    }
-
-    let topic_res = UUri::parse(b"/1/1/1/8000");
-    assert!(topic_res.is_ok());
-    if let Ok(topic) = topic_res {
-        assert!(topic.is_event());
-        assert!(!topic.is_rpc_method());
-        assert!(!topic.is_rpc_response());
-    }
-
-    let topic_max_res = UUri::parse(b"/1/1/1/FFFE");
-    assert!(topic_max_res.is_ok());
-    if let Ok(topic_max) = topic_max_res {
-        assert!(topic_max.is_event());
-    }
+    let topic = uri(b"/1/1/1/8000");
+    assert!(topic.is_event() && !topic.is_rpc_method() && !topic.is_rpc_response());
+    assert!(uri(b"/1/1/1/FFFE").is_event());
 
     // Regression M09: local 3-digit major version must be rejected
     assert_err_code(

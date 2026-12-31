@@ -12,7 +12,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use up_core::platform::{Endian, NativeAbiDescriptor, PowerOfTwoAlign, TargetProfile, WordWidth};
-use up_core::{UNativeWire, write_checked};
+use up_core::wire::{UNativeWire, inspect_checked, write_checked};
 
 use crate::{
     AdmissionPath, BoxFuture, EncodingId, FilledLoan, InMemoryTransport, LoanRequest,
@@ -405,7 +405,7 @@ impl<'a, B: UZeroCopyByteTransport + ?Sized> TypedRoute<'a, B> {
                 if image.len() != T::SIZE || image.as_ptr().align_offset(64) != 0 {
                     return Err(invalid());
                 }
-                up_core::inspect_checked(wire, b.identity.layout.id, image)
+                inspect_checked(wire, b.identity.layout.id, image)
                     .map_err(|code| UStatus::from_code(code).for_refusal())
             })
             .map_err(UStatus::for_refusal)

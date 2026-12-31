@@ -8,7 +8,8 @@
 )]
 
 use core::cmp::Ordering;
-use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
+use up_core::uuid::{UuidError, UuidV7State};
+use up_core::{UuidIssuer, UUID};
 
 /// The value of a call that must succeed (the crate denies `unwrap_used`).
 trait Must<T> {
@@ -41,141 +42,91 @@ fn gherkin_string_round_trip() {
 /// stated reason.
 #[test]
 fn gherkin_string_rejections() {
-    let rows = [
+    let groups: &[(&[&str], UuidError)] = &[
         (
-            "00000000-0001-0000-8000-0000000000ab",
+            &[
+                "00000000-0001-0000-8000-0000000000ab",
+                "00000000-0001-1000-8000-0000000000ab",
+                "00000000-0001-2000-8000-0000000000ab",
+                "00000000-0001-3000-8000-0000000000ab",
+                "00000000-0001-4000-8000-0000000000ab",
+                "00000000-0001-5000-8000-0000000000ab",
+                "00000000-0001-6000-8000-0000000000ab",
+                "00000000-0001-8000-8000-0000000000ab",
+                "00000000-0001-9000-8000-0000000000ab",
+                "00000000-0001-a000-8000-0000000000ab",
+                "00000000-0001-b000-8000-0000000000ab",
+                "00000000-0001-c000-8000-0000000000ab",
+                "00000000-0001-d000-8000-0000000000ab",
+                "00000000-0001-e000-8000-0000000000ab",
+                "00000000-0001-f000-8000-0000000000ab",
+            ],
             UuidError::WrongVersion,
         ),
         (
-            "00000000-0001-1000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-2000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-3000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-4000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-5000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-6000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-8000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-9000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-a000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-b000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-c000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-d000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-e000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-f000-8000-0000000000ab",
-            UuidError::WrongVersion,
-        ),
-        (
-            "00000000-0001-7000-0000-0000000000ab",
-            UuidError::WrongVariant,
-        ),
-        (
-            "00000000-0001-7000-4000-0000000000ab",
-            UuidError::WrongVariant,
-        ),
-        (
-            "00000000-0001-7000-c000-0000000000ab",
+            &[
+                "00000000-0001-7000-0000-0000000000ab",
+                "00000000-0001-7000-4000-0000000000ab",
+                "00000000-0001-7000-c000-0000000000ab",
+            ],
             UuidError::WrongVariant,
         ),
     ];
-    assert!(rows.len() == 18);
-    for (text, reason) in rows {
-        assert!(
-            UUID::parse_uprotocol(text.as_bytes()) == Err(reason),
-            "{text}"
-        );
-        // The text itself is well formed; only the uProtocol check refuses it.
-        let any = UUID::parse_hyphenated(text.as_bytes()).must();
-        assert!(!any.is_uprotocol());
-        assert!(&any.to_hyphenated()[..] == text.as_bytes());
+    let mut total = 0usize;
+    for &(rows, reason) in groups {
+        for &text in rows {
+            total += 1;
+            assert!(
+                UUID::parse_uprotocol(text.as_bytes()) == Err(reason),
+                "{text}"
+            );
+            // The text itself is well formed; only the uProtocol check refuses it.
+            let any = UUID::parse_hyphenated(text.as_bytes()).must();
+            assert!(!any.is_uprotocol());
+            assert!(&any.to_hyphenated()[..] == text.as_bytes());
+        }
     }
+    assert_eq!(total, 18);
 }
 
 #[test]
 fn text_rejections() {
-    let cases = [
-        ("", UuidError::InvalidLength),
+    let groups: &[(&[&str], UuidError)] = &[
         (
-            "00000000-0001-7000-8010-101010101a1",
+            &[
+                "",
+                "00000000-0001-7000-8010-101010101a1",
+                "{00000000-0001-7000-8010-101010101a1a}",
+            ],
             UuidError::InvalidLength,
         ),
         (
-            "{00000000-0001-7000-8010-101010101a1a}",
-            UuidError::InvalidLength,
-        ),
-        (
-            "00000000_0001_7000_8010_101010101a1a",
+            &[
+                "00000000_0001_7000_8010_101010101a1a",
+                "0000000-00001-7000-8010-101010101a1a",
+            ],
             UuidError::MisplacedHyphen,
         ),
         (
-            "0000000-00001-7000-8010-101010101a1a",
-            UuidError::MisplacedHyphen,
-        ),
-        (
-            "00000000-0001-7000-8010-101010101a1g",
-            UuidError::InvalidDigit,
-        ),
-        (
-            "00000000-0001-7000-8010-1010-0101a1a",
-            UuidError::InvalidDigit,
-        ),
-        (
-            "00000000-0001-7000-8010-1010101-1a1a",
-            UuidError::InvalidDigit,
-        ),
-        (
-            "+0000000-0001-7000-8010-101010101a1a",
-            UuidError::InvalidDigit,
-        ),
-        (
-            // 36 bytes but 35 characters: the two UTF-8 bytes are not digits.
-            "00000000-0001-7000-8010-10101010\u{e9}1a",
+            &[
+                "00000000-0001-7000-8010-101010101a1g",
+                "00000000-0001-7000-8010-1010-0101a1a",
+                "00000000-0001-7000-8010-1010101-1a1a",
+                "+0000000-0001-7000-8010-101010101a1a",
+                // 36 bytes but 35 characters: the two UTF-8 bytes are not digits.
+                "00000000-0001-7000-8010-10101010\u{e9}1a",
+            ],
             UuidError::InvalidDigit,
         ),
     ];
-    for (text, reason) in cases {
-        assert!(
-            UUID::parse_hyphenated(text.as_bytes()) == Err(reason),
-            "{text}"
-        );
-        assert!(text.parse::<UUID>() == Err(reason), "{text}");
+    for &(rows, reason) in groups {
+        for &text in rows {
+            assert!(
+                UUID::parse_hyphenated(text.as_bytes()) == Err(reason),
+                "{text}"
+            );
+            assert!(text.parse::<UUID>() == Err(reason), "{text}");
+        }
     }
     let upper = UUID::parse_hyphenated(b"0123ABCD-EF01-7000-8010-ABCDEFabcdef").must();
     assert!(&upper.to_hyphenated()[..] == b"0123abcd-ef01-7000-8010-abcdefabcdef");

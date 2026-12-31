@@ -8,41 +8,20 @@
     clippy::arithmetic_side_effects
 )]
 
+mod common;
+
+use common::{assert_impl, assert_not_impl};
 use core::error::Error;
 use core::fmt::{Debug, Display};
 use core::hash::Hash;
 use core::mem::size_of;
+use up_core::profiles::EcuAttributes;
 use up_core::time::{
     BootDeadline, BootMs, DurationMs, Entropy62, EpochDeadline, EpochMs, ExpiryStatus,
     MonoDeadline, MonoMs, TtlMs,
 };
-use up_core::{
-    EcuAttributes, MethodAddress, ReplyAddress, SafetyIdIssuer, SafetyIdRefusal, SafetySeed74,
-    UAttributesRef, UUri, UuidError, UuidIssuer, UUID,
-};
-
-macro_rules! assert_impl {
-    ($($ty:ty),+ $(,)? => $($bound:tt)+) => {
-        const _: () = {
-            const fn check<T: $($bound)+>() {}
-            $(check::<$ty>();)+
-        };
-    };
-}
-
-macro_rules! assert_not_impl {
-    ($ty:ty: $bound:path) => {
-        const _: () = {
-            trait Ambiguous<Tag> {
-                fn check() {}
-            }
-            struct Implemented;
-            impl<T: ?Sized> Ambiguous<()> for T {}
-            impl<T: ?Sized + $bound> Ambiguous<Implemented> for T {}
-            let _ = <$ty as Ambiguous<_>>::check;
-        };
-    };
-}
+use up_core::uuid::{SafetyIdIssuer, SafetyIdRefusal, SafetySeed74, UuidError};
+use up_core::{MethodAddress, ReplyAddress, UAttributesRef, UUri, UuidIssuer, UUID};
 
 // Trait & size contracts.
 assert_impl!(
@@ -56,10 +35,8 @@ assert_impl!(
 assert_impl!(SafetySeed74 => Send + Sync + Debug + PartialEq + Eq);
 assert_impl!(SafetyIdIssuer => Send + Sync + Debug);
 
-assert_not_impl!(SafetyIdIssuer: Copy);
-assert_not_impl!(SafetyIdIssuer: Clone);
-assert_not_impl!(SafetySeed74: Copy);
-assert_not_impl!(SafetySeed74: Clone);
+assert_not_impl!(SafetyIdIssuer, SafetySeed74 => Copy);
+assert_not_impl!(SafetyIdIssuer, SafetySeed74 => Clone);
 
 const _: () = {
     assert!(size_of::<EpochMs>() == 8);

@@ -9,10 +9,9 @@
 #![forbid(unsafe_code)]
 
 use up_core::platform::PowerOfTwoAlign;
-use up_core::{
-    encode_checked, CommitRefused, FrameMeta, RouteSetup, UAttributes, UCode, USerializedWire,
-    USerializedWireInPlace, UStatusCode,
-};
+use up_core::transport::CommitRefused;
+use up_core::wire::{encode_checked, USerializedWireCore, USerializedWireOwned};
+use up_core::{FrameMeta, RouteSetup, UAttributes, UCode, UStatusCode};
 
 /// Where the two parts of a frame lie in its slot.
 ///
@@ -22,7 +21,8 @@ use up_core::{
 ///
 /// ```
 /// use up_binding_core::SlotLayout;
-/// use up_core::{AdmissionPath, RouteDirection, RouteSetup, UCode};
+/// use up_core::frame::AdmissionPath;
+/// use up_core::{RouteDirection, RouteSetup, UCode};
 ///
 /// let (path, both) = (AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional);
 /// let setup = RouteSetup::new(path, both, 64, 128)?;
@@ -166,7 +166,7 @@ pub fn write_header<C, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
     slot: &mut [u8],
 ) -> Result<SlotLayout, UStatusCode>
 where
-    C: USerializedWire<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
+    C: USerializedWireCore<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
 {
     if frame.wire_format() != codec.wire_format() {
         return Err(invalid());
@@ -204,7 +204,7 @@ pub fn read_header<C, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
     payload_len: Option<usize>,
 ) -> Result<FrameMeta<TOKEN_CAP, TRACE_CAP>, UStatusCode>
 where
-    C: USerializedWire<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
+    C: USerializedWireOwned<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
 {
     let mut result = codec.decode(header);
     let decoded = match &mut result {
@@ -249,7 +249,7 @@ pub fn read_header_into<C, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
     out: &mut UAttributes<TOKEN_CAP, TRACE_CAP>,
 ) -> Result<(), UStatusCode>
 where
-    C: USerializedWireInPlace<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
+    C: USerializedWireCore<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
 {
     if let Err(code) = codec.decode_into(header, out) {
         out.clear();

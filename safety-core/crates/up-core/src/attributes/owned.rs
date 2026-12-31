@@ -81,14 +81,29 @@ const fn cap_u32(cap: usize) -> u32 {
 }
 
 /// An owned header. The token is stored in an inline slot matching
-/// [`TokenBuf<TOKEN_CAP>`](crate::TokenBuf) and the traceparent in a
+/// [`TokenBuf<TOKEN_CAP>`](super::TokenBuf) and the traceparent in a
 /// [`TraceParent<TRACE_CAP>`](TraceParent). Both capacities are explicit (or
 /// selected via [`crate::profiles`]).
 ///
-/// ```
-/// use up_core::{EcuAttributes, StandardAttributes, UAttributesError, UAttributesRef};
+/// # Stack Budget
 ///
-/// # fn main() -> Result<(), UAttributesError> {
+/// Inline size scales with `TOKEN_CAP + TRACE_CAP` plus fixed scalar and
+/// [`UUri`] storage (bounded by [`crate::profiles::max_attributes_bytes`]):
+/// - `profiles::compact::Attributes` (`0, 0`): `<= 368 B`
+/// - `profiles::ecu::Attributes` (`512, 128`): `<= 1,008 B`
+/// - `profiles::standard::Attributes` (`2048, 128`): `<= 2,544 B`
+/// - `profiles::large_token::Attributes` (`4096, 128`): `<= 4,592 B`
+///
+/// On constrained stacks (`<= 4 KiB`), initialize once with [`Self::EMPTY`]
+/// and populate in place with [`Self::init_validated`] or
+/// [`Self::copy_from_raw_ref`] rather than returning [`Self::from_ref`] by
+/// value across nested calls.
+///
+/// ```
+/// use up_core::attributes::UAttributesError;
+/// use up_core::profiles::{EcuAttributes, StandardAttributes};
+/// use up_core::UAttributesRef;
+///
 /// let jwt = [b'j'; 1500];
 /// let view = UAttributesRef::empty().with_token(&jwt[..512]);
 /// let owned = EcuAttributes::from_ref(&view)?;
@@ -101,8 +116,7 @@ const fn cap_u32(cap: usize) -> u32 {
 /// let mut standard = StandardAttributes::EMPTY;
 /// standard.copy_from_raw_ref(&full)?;
 /// assert_eq!(standard.as_attributes_ref(), full);
-/// # Ok(())
-/// # }
+/// # Ok::<(), UAttributesError>(())
 /// ```
 ///
 /// [`Self::from_ref`] returns the owned header by value; for constrained
@@ -112,7 +126,7 @@ const fn cap_u32(cap: usize) -> u32 {
 /// move-only and can be read through a borrow:
 ///
 /// ```compile_fail,E0382
-/// fn duplicate(header: up_core::EcuAttributes) -> [up_core::EcuAttributes; 2] {
+/// fn duplicate(header: up_core::profiles::EcuAttributes) -> [up_core::profiles::EcuAttributes; 2] {
 ///     [header, header]
 /// }
 /// ```
@@ -185,7 +199,7 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
     ///
     /// Use this (or [`Self::EMPTY`]) to initialize destination storage before
     /// calling [`Self::init_validated`], [`Self::copy_from_raw_ref`], or
-    /// [`USerializedWireInPlace::decode_into`](crate::USerializedWireInPlace::decode_into).
+    /// [`USerializedWireCore::decode_into`](crate::wire::USerializedWireCore::decode_into).
     #[must_use = "an empty header destination"]
     pub const fn empty_raw() -> Self {
         Self {

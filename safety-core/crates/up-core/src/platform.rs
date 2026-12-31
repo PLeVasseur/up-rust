@@ -2,6 +2,13 @@
 //! Pure value-level target geometry, checked width/endian helpers, native ABI
 //! agreement and capacity profiles (`UPProtocol.Spec.Platform.Arch`).
 //!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Platform.Arch`, `UPProtocol.Spec.Platform.Capacity`
+//! - **Proof bridge:** `UpCorePlatform.Arch`, `UpCorePlatform.Capacity`, `UpCorePlatform.Abi`
+//! - **Bare-metal ELF probes:** `elf:audit_platform`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, 100% Sans-I/O,
+//!   zero division/modulo, explicit endianness and alignment checks.
+//!
 //! This module is 100% Sans-I/O: it performs no clock reads, entropy draws,
 //! atomic synchronization, pointer dereferences or memory allocation.
 
@@ -143,6 +150,9 @@ impl TargetProfile {
 pub struct PowerOfTwoAlign(u32);
 
 impl PowerOfTwoAlign {
+    /// Byte alignment of `1` (no alignment restriction; default for serialized formats).
+    pub const ONE: Self = Self(1);
+
     /// Accept `n` iff `n != 0` and `(n & (n - 1)) == 0`.
     #[must_use]
     pub const fn new(n: u32) -> Option<Self> {

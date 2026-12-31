@@ -16,7 +16,7 @@ use super::spi::{CounterU64, issue_nonzero_u64};
 use super::zero_copy::UZeroCopyByteTransport;
 use crate::message::UMessage;
 use crate::status::UStatus;
-use up_core::Exposure;
+use up_core::transport::Exposure;
 
 /// Monotonic allocator for process-unique transport IDs issued via [`TransportId::try_issue`].
 static NEXT_TRANSPORT_ID: CounterU64 = CounterU64::new(1);
@@ -295,7 +295,7 @@ impl TransportHandle {
     /// # Errors
     ///
     /// `UNIMPLEMENTED` (`NotExposed`) without a classic capability, otherwise the transport's
-    /// [`CommitError`] preserving [`Exposure`](up_core::Exposure).
+    /// [`CommitError`] preserving [`Exposure`](up_core::transport::Exposure).
     pub fn send(&self, message: UMessage) -> HandleSendFuture<'_> {
         let send = match &self.classic {
             Some(classic) => classic.send(message),

@@ -1198,9 +1198,9 @@ fn headers_and_explicit_core_profiles_round_trip_without_truncation() -> TestRes
     let ecu_req = request
         .clone()
         .with_token(AuthToken::try_from(vec![b'a'; 512])?);
-    let ecu: up_core::EcuAttributes = ecu_req.to_core()?;
+    let ecu: up_core::profiles::EcuAttributes = ecu_req.to_core()?;
     assert_eq!(UAttributes::try_from(&ecu)?, ecu_req);
-    let too_big: Result<up_core::EcuAttributes, _> = request
+    let too_big: Result<up_core::profiles::EcuAttributes, _> = request
         .clone()
         .with_token(AuthToken::try_from(vec![b'a'; 513])?)
         .to_core();
@@ -1211,10 +1211,10 @@ fn headers_and_explicit_core_profiles_round_trip_without_truncation() -> TestRes
     let std_req = request
         .clone()
         .with_token(AuthToken::try_from(vec![b'b'; 2048])?);
-    let std_core: up_core::StandardAttributes = std_req.to_core()?;
+    let std_core: up_core::profiles::StandardAttributes = std_req.to_core()?;
     assert_eq!(UAttributes::try_from(&std_core)?, std_req);
     let large_req = request.with_token(AuthToken::try_from(vec![b'c'; AuthToken::MAX_LEN])?);
-    let large_core: up_core::LargeTokenAttributes = large_req.to_core()?;
+    let large_core: up_core::profiles::LargeTokenAttributes = large_req.to_core()?;
     assert_eq!(UAttributes::try_from(&large_core)?, large_req);
     assert!(large_req.to_core::<2048, 55>().is_err());
     Ok(())

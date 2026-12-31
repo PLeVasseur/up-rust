@@ -13,6 +13,9 @@ import UpCoreAttributes.Send
 import UpCoreAttributes.Eq
 import UpCoreTransport.Refine
 import UpCoreTransport.Loan
+import UpCoreTransport.Wire
+import UpCoreTransport.Combinators
+import UpCoreTransport.Messaging
 import UpCoreTransport.SplitTxRx
 import UpCoreTransport.Witness
 import UpCorePlatform.Headline

@@ -9,10 +9,9 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use up_core::{
-    FrameMeta, RouteHandle, ServiceReport, UAttributesValidationError, UCode, UStatusCode,
-    WireFormatId,
-};
+use up_core::attributes::UAttributesValidationError;
+use up_core::transport::ServiceReport;
+use up_core::{FrameMeta, RouteHandle, UCode, UStatusCode, WireFormatId};
 
 use super::error::{
     CommitError, FillCause, FillError, ForwardError, LoanAdoptError, LoanReturnError,
@@ -765,7 +764,7 @@ async fn forward_received<'a>(
                     Some(loan) => ForwardError::holding(status, loan),
                     None => ForwardError::after_return(CommitError::refused(
                         status,
-                        up_core::Exposure::Uncertain,
+                        up_core::transport::Exposure::Uncertain,
                     )),
                 })
             }

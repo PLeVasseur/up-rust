@@ -8,6 +8,11 @@ use super::{
 
 /// Fixed-capacity rendered canonical URI text buffer (`octets[0..byte_len]`).
 ///
+/// # Stack Budget
+///
+/// Inline size is `161 B` (`[u8; 160]` + `u8` length). Borrow via `&UriTextBuf`
+/// or [`Self::as_str`] rather than moving by value across nested calls.
+///
 /// Representation fields are private so safe callers cannot forge an
 /// over-capacity length. Not `Copy`:
 ///
@@ -15,7 +20,7 @@ use super::{
 /// let text = up_core::UUri::any().to_uri_text()?;
 /// let moved = text;
 /// assert_eq!(text.as_str(), moved.as_str());
-/// # Ok::<(), up_core::UUriError>(())
+/// # Ok::<(), up_core::uri::UUriError>(())
 /// ```
 #[must_use]
 #[derive(Clone)]

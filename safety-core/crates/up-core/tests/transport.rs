@@ -6,15 +6,26 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use core::error::Error;
-use up_core::loopback::LOOPBACK_ALIGN;
+use up_core::frame::{AdmissionPath, DrainMark, PayloadSizing, TransportOrigin};
+use up_core::lease::{LeaseState, LeaseTable, RxLease, TxReservation};
+use up_core::loopback::{Loopback, LOOPBACK_ALIGN};
+use up_core::platform::PowerOfTwoAlign;
+use up_core::profiles::{StandardBus, StandardFrame};
+use up_core::transport::{
+    deliver_copy, deliver_loan, publish_copy, write_at, CommitRefused, DeliveryError, Exposure,
+    HandoffRefused, ReturnRefused, RxCopy, RxPoll, ServiceReport, SettledCommitError,
+    UOwnedTransportCore,
+};
+use up_core::wire::{
+    check_view_layout, check_wire_format, decode_into_checked, decode_view_checked, encode_checked,
+    inspect_checked, inspect_view_checked, layout_admits, open_native_view, wire_outer_extent,
+    write_checked, NoEnvelope, UNativeWire, UNativeWireView, USerializedWireCore,
+    USerializedWireLen, USerializedWireOwned, USerializedWireView, UpNativeLayout, VerifiedSpan,
+    VerifiedView, WireEnvelope, WireEnvelopeVerify,
+};
 use up_core::{
-    deliver_copy, deliver_loan, encode_checked, inspect_checked, layout_admits, publish_copy,
-    write_at, write_checked, AdmissionPath, CommitRefused, DeliveryError, DrainMark, EncodingId,
-    Exposure, FrameMeta, HandoffRefused, LeaseState, LeaseTable, Loopback, PayloadSizing,
-    ReturnRefused, RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, ServiceReport,
-    SettledCommitError, StandardBus, StandardFrame, TransportOrigin, TxReservation, UAttributes,
-    UAttributesRef, UCode, UMessageType, UNativeWire, UOwnedTransportCore, USerializedWire,
-    UStatusCode, UTransportCore, UZeroCopyTransportCore, UpNativeLayout, WireFormatId,
+    EncodingId, FrameMeta, RouteDirection, RouteHandle, RouteSetup, UAttributes, UAttributesRef,
+    UCode, UMessageType, UStatusCode, UTransportCore, UZeroCopyTransportCore, WireFormatId,
 };
 
 type Outcome = Result<(), Box<dyn Error>>;
@@ -795,7 +806,7 @@ fn standard_profile_capacities_work_end_to_end() -> Outcome {
 /// A codec that claims one byte more than there is room for.
 struct Boastful;
 
-impl USerializedWire for Boastful {
+impl USerializedWireCore for Boastful {
     type Message = usize;
     fn wire_format(&self) -> WireFormatId {
         WireFormatId(5)
@@ -803,6 +814,13 @@ impl USerializedWire for Boastful {
     fn encode(&self, claimed: &usize, out: &mut [u8]) -> Result<usize, UStatusCode> {
         self.write_into(claimed, out)
     }
+    fn decode_into(&self, bytes: &[u8], out: &mut usize) -> Result<(), UStatusCode> {
+        *out = bytes.len();
+        Ok(())
+    }
+}
+
+impl USerializedWireOwned for Boastful {
     fn decode(&self, bytes: &[u8]) -> Result<usize, UStatusCode> {
         Ok(bytes.len())
     }
@@ -866,6 +884,379 @@ fn wire_helpers_refuse_what_a_codec_overstates() {
         inspect_checked(&Boastful, 6, &[]),
         refused(UCode::OutOfRange)
     );
+}
+
+struct ViewCodec;
+
+impl USerializedWireCore for ViewCodec {
+    type Message = u8;
+
+    fn wire_format(&self) -> WireFormatId {
+        WireFormatId(0x21)
+    }
+
+    fn encode(&self, msg: &u8, out: &mut [u8]) -> Result<usize, UStatusCode> {
+        let first = out.first_mut().ok_or(UCode::OutOfRange)?;
+        *first = *msg;
+        Ok(1)
+    }
+
+    fn decode_into(&self, bytes: &[u8], out: &mut u8) -> Result<(), UStatusCode> {
+        match bytes {
+            [] => refused(UCode::InvalidArgument),
+            [0] => refused(UCode::Ok),
+            [v, ..] => {
+                *out = *v;
+                Ok(())
+            }
+        }
+    }
+}
+
+impl USerializedWireLen for ViewCodec {
+    fn encoded_len(&self, _message: &u8) -> Result<usize, UStatusCode> {
+        Ok(1)
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct CopyView<'a>(&'a [u8]);
+
+impl<'a> USerializedWireView<'a> for ViewCodec {
+    type View = CopyView<'a>;
+
+    fn wire_format(&self) -> WireFormatId {
+        WireFormatId(0x21)
+    }
+
+    fn decode_view(&self, bytes: &'a [u8]) -> Result<CopyView<'a>, UStatusCode> {
+        match bytes {
+            [] => refused(UCode::OutOfRange),
+            [0] => refused(UCode::Ok),
+            _ => Ok(CopyView(bytes)),
+        }
+    }
+}
+
+impl<'a> UNativeWireView<'a> for ViewCodec {
+    type View = CopyView<'a>;
+
+    fn layout_id(&self) -> u32 {
+        0x33
+    }
+
+    fn inspect_view(&self, bytes: &'a [u8]) -> Result<CopyView<'a>, UStatusCode> {
+        match bytes {
+            [] => refused(UCode::OutOfRange),
+            [0] => refused(UCode::Ok),
+            _ => Ok(CopyView(bytes)),
+        }
+    }
+}
+
+/// Move-only (`!Copy`) view exercising `check_wire_format` and `check_view_layout`.
+struct MoveOnlyLease<'a>(&'a [u8]);
+struct LeaseCodec;
+
+impl<'a> USerializedWireView<'a> for LeaseCodec {
+    type View = MoveOnlyLease<'a>;
+
+    fn wire_format(&self) -> WireFormatId {
+        WireFormatId(0x22)
+    }
+
+    fn decode_view(&self, bytes: &'a [u8]) -> Result<MoveOnlyLease<'a>, UStatusCode> {
+        Ok(MoveOnlyLease(bytes))
+    }
+}
+
+impl<'a> UNativeWireView<'a> for LeaseCodec {
+    type View = MoveOnlyLease<'a>;
+
+    fn layout_id(&self) -> u32 {
+        0x44
+    }
+
+    fn inspect_view(&self, bytes: &'a [u8]) -> Result<MoveOnlyLease<'a>, UStatusCode> {
+        Ok(MoveOnlyLease(bytes))
+    }
+}
+
+struct AlignEnv {
+    header: usize,
+    align: PowerOfTwoAlign,
+}
+
+impl WireEnvelope for AlignEnv {
+    fn header_len(&self) -> usize {
+        self.header
+    }
+
+    fn payload_align(&self) -> PowerOfTwoAlign {
+        self.align
+    }
+
+    fn seal_in_place(
+        &mut self,
+        _header_slot: &mut [u8],
+        _body: &[u8],
+        _outer_len: usize,
+    ) -> Result<(), UStatusCode> {
+        Ok(())
+    }
+}
+
+struct StubSpanVerifier {
+    reply: Result<VerifiedSpan, UStatusCode>,
+}
+
+impl WireEnvelopeVerify for StubSpanVerifier {
+    fn verify_span(&mut self, _bytes: &[u8]) -> Result<VerifiedSpan, UStatusCode> {
+        self.reply
+    }
+}
+
+struct FrameAttrCodec {
+    with_encoding: bool,
+    dirty_fail: Option<UStatusCode>,
+}
+
+impl USerializedWireCore for FrameAttrCodec {
+    type Message = UAttributes<16, 128>;
+
+    fn wire_format(&self) -> WireFormatId {
+        WireFormatId(0x51)
+    }
+
+    fn encode(&self, _msg: &Self::Message, _out: &mut [u8]) -> Result<usize, UStatusCode> {
+        Ok(0)
+    }
+
+    fn decode_into(&self, bytes: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode> {
+        let view = UAttributesRef {
+            kind: Some(UMessageType::Publish),
+            encoding: self.with_encoding.then_some(EncodingId(7)),
+            token: (!bytes.is_empty()).then_some(bytes),
+            ..UAttributesRef::empty()
+        };
+        let _ = out.copy_from_raw_ref(&view);
+        if let Some(code) = self.dirty_fail {
+            return Err(code);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn wire_views_in_place_checked_and_envelope_extent_enforce_contracts() -> Outcome {
+    let mut dst = 0xAAu8;
+    assert_eq!(ViewCodec.encoded_len(&7), Ok(1));
+    assert_eq!(
+        decode_into_checked(&ViewCodec, WireFormatId(0x21), &[7], &mut dst),
+        Ok(())
+    );
+    assert_eq!(dst, 7);
+    // Format mismatch and Ok-on-error normalization preserve `dst`.
+    assert_eq!(
+        decode_into_checked(&ViewCodec, WireFormatId(0x99), &[9], &mut dst),
+        refused(UCode::InvalidArgument)
+    );
+    assert_eq!(
+        decode_into_checked(&ViewCodec, WireFormatId(0x21), &[0], &mut dst),
+        refused(UCode::Internal)
+    );
+    assert_eq!(dst, 7);
+
+    // Borrowed Copy views (serialized & native)
+    assert_eq!(
+        decode_view_checked(&ViewCodec, WireFormatId(0x21), &[1, 2]),
+        Ok(CopyView(&[1, 2]))
+    );
+    assert_eq!(
+        decode_view_checked(&ViewCodec, WireFormatId(0x20), &[1, 2]),
+        refused(UCode::InvalidArgument)
+    );
+    assert_eq!(
+        decode_view_checked(&ViewCodec, WireFormatId(0x21), &[0]),
+        refused(UCode::Internal)
+    );
+
+    assert_eq!(
+        inspect_view_checked(&ViewCodec, 0x33, &[3, 4]),
+        Ok(CopyView(&[3, 4]))
+    );
+    assert_eq!(
+        inspect_view_checked(&ViewCodec, 0x34, &[3, 4]),
+        refused(UCode::InvalidArgument)
+    );
+    assert_eq!(
+        inspect_view_checked(&ViewCodec, 0x33, &[0]),
+        refused(UCode::Internal)
+    );
+
+    // Move-only view pre-checks
+    check_wire_format(&LeaseCodec, WireFormatId(0x22))?;
+    assert_eq!(
+        check_wire_format(&LeaseCodec, WireFormatId(0x21)),
+        refused(UCode::InvalidArgument)
+    );
+    let lease = LeaseCodec.decode_view(b"abc")?;
+    assert_eq!(lease.0, b"abc");
+
+    check_view_layout(&LeaseCodec, 0x44)?;
+    assert_eq!(
+        check_view_layout(&LeaseCodec, 0x45),
+        refused(UCode::InvalidArgument)
+    );
+    let nat_lease = LeaseCodec.inspect_view(b"xyz")?;
+    assert_eq!(nat_lease.0, b"xyz");
+
+    // Free wire_outer_extent & NoEnvelope
+    let align_8 = PowerOfTwoAlign::new(8).ok_or("align 8")?;
+    let align_8192 = PowerOfTwoAlign::new(8192).ok_or("align 8192")?;
+    let e32_a8 = AlignEnv {
+        header: 32,
+        align: align_8,
+    };
+    assert_eq!(wire_outer_extent(&e32_a8, 16), Ok(48));
+    let e12_a8 = AlignEnv {
+        header: 12,
+        align: align_8,
+    };
+    assert_eq!(wire_outer_extent(&e12_a8, 16), Ok(32));
+    let bad_huge = AlignEnv {
+        header: 12,
+        align: align_8192,
+    };
+    assert_eq!(
+        wire_outer_extent(&bad_huge, 16),
+        refused(UCode::InvalidArgument)
+    );
+    assert_eq!(
+        wire_outer_extent(&e32_a8, usize::MAX),
+        refused(UCode::OutOfRange)
+    );
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(
+        wire_outer_extent(&e32_a8, usize::try_from(u32::MAX)?),
+        refused(UCode::OutOfRange)
+    );
+
+    let mut plain = NoEnvelope;
+    assert_eq!(plain.header_len(), 0);
+    assert_eq!(plain.payload_align(), PowerOfTwoAlign::ONE);
+    assert_eq!(wire_outer_extent(&plain, 10), Ok(10));
+    assert_eq!(plain.seal_in_place(&mut [], b"hi", 2), Ok(()));
+    assert_eq!(
+        plain.seal_in_place(&mut [0], b"hi", 2),
+        refused(UCode::InvalidArgument)
+    );
+    assert_eq!(
+        plain.verify_span(b"hello"),
+        Ok(VerifiedSpan::Payload { offset: 0, len: 5 })
+    );
+
+    // open_native_view: Value, HeaderOnly, overclaim, OK-on-error normalization, layout mismatch
+    let mut v_ok = StubSpanVerifier {
+        reply: Ok(VerifiedSpan::Payload { offset: 2, len: 2 }),
+    };
+    assert_eq!(
+        open_native_view(&mut v_ok, &ViewCodec, 0x33, &[0xAA, 0xBB, 5, 6]),
+        Ok(VerifiedView::Value(CopyView(&[5, 6])))
+    );
+    assert_eq!(
+        open_native_view(&mut v_ok, &ViewCodec, 0x34, &[0xAA, 0xBB, 5, 6]),
+        refused(UCode::InvalidArgument)
+    );
+    let mut v_hdr = StubSpanVerifier {
+        reply: Ok(VerifiedSpan::HeaderOnly(UCode::PermissionDenied.into())),
+    };
+    assert_eq!(
+        open_native_view(&mut v_hdr, &ViewCodec, 0x33, &[0]),
+        Ok(VerifiedView::HeaderOnly(UCode::PermissionDenied.into()))
+    );
+    let mut v_over = StubSpanVerifier {
+        reply: Ok(VerifiedSpan::Payload { offset: 3, len: 4 }),
+    };
+    assert_eq!(
+        open_native_view(&mut v_over, &ViewCodec, 0x33, &[1, 2, 3, 4]),
+        refused(UCode::Internal)
+    );
+    let mut v_zero_err = StubSpanVerifier {
+        reply: Err(UCode::Ok.into()),
+    };
+    assert_eq!(
+        open_native_view(&mut v_zero_err, &ViewCodec, 0x33, &[1, 2]),
+        refused(UCode::Internal)
+    );
+
+    // FrameMeta::decode_attributes_into preserves encoding <-> payload_len invariant on every exit.
+    let mut meta = FrameMeta::<16, 128>::empty_raw();
+    let enc_codec = FrameAttrCodec {
+        with_encoding: true,
+        dirty_fail: None,
+    };
+    let no_enc_codec = FrameAttrCodec {
+        with_encoding: false,
+        dirty_fail: None,
+    };
+    meta.decode_attributes_into(&enc_codec, b"secret-a", Some(24))?;
+    assert_eq!(meta.payload_len(), Some(24));
+    assert_eq!(meta.wire_format(), WireFormatId(0x51));
+    assert_eq!(meta.attributes().encoding(), Some(EncodingId(7)));
+    assert_eq!(meta.attributes().token(), Some(&b"secret-a"[..]));
+
+    // Preflight > u32::MAX leaves existing valid FrameMeta untouched.
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(
+            meta.decode_attributes_into(&enc_codec, b"other", Some(u32::MAX as usize + 1)),
+            refused(UCode::OutOfRange)
+        );
+        assert_eq!(meta.payload_len(), Some(24));
+        assert_eq!(meta.attributes().token(), Some(&b"secret-a"[..]));
+    }
+
+    // Mismatch: decoded encoding present with payload_len == None -> clears self (wipes token).
+    assert_eq!(
+        meta.decode_attributes_into(&enc_codec, b"leaked!", None),
+        refused(UCode::InvalidArgument)
+    );
+    assert_eq!(meta.payload_len(), None);
+    assert_eq!(meta.wire_format(), WireFormatId(0));
+    assert_eq!(meta.attributes().encoding(), None);
+    assert_eq!(meta.attributes().token(), None);
+
+    // Valid absent payload + absent encoding succeeds.
+    meta.decode_attributes_into(&no_enc_codec, b"hdr-only", None)?;
+    assert_eq!(meta.payload_len(), None);
+    assert_eq!(meta.wire_format(), WireFormatId(0x51));
+    assert_eq!(meta.attributes().encoding(), None);
+    assert_eq!(meta.attributes().token(), Some(&b"hdr-only"[..]));
+
+    // Mismatch: decoded encoding absent with payload_len == Some(8) -> clears self.
+    assert_eq!(
+        meta.decode_attributes_into(&no_enc_codec, b"bad-tok", Some(8)),
+        refused(UCode::InvalidArgument)
+    );
+    assert_eq!(meta.payload_len(), None);
+    assert_eq!(meta.attributes().encoding(), None);
+    assert_eq!(meta.attributes().token(), None);
+
+    // Dirty codec mutates encoding+token then fails with raw UCode::Ok -> cleared & normalized to Internal.
+    let dirty_codec = FrameAttrCodec {
+        with_encoding: true,
+        dirty_fail: Some(UCode::Ok.into()),
+    };
+    assert_eq!(
+        meta.decode_attributes_into(&dirty_codec, b"dirty-tok", Some(8)),
+        refused(UCode::Internal)
+    );
+    assert_eq!(meta.payload_len(), None);
+    assert_eq!(meta.wire_format(), WireFormatId(0));
+    assert_eq!(meta.attributes().encoding(), None);
+    assert_eq!(meta.attributes().token(), None);
+    Ok(())
 }
 
 #[test]
@@ -1009,10 +1400,9 @@ const SEALED: [(&str, u8, u8); 19] = [
     ("00000000-0001-7000-8000-0000000000ab", 7, 2),
 ];
 
-use up_core::{
-    UAttributesValidationError as Reason, UOwnedTransportCore as Owned,
-    UZeroCopyTransportCore as Z, UUID,
-};
+use up_core::attributes::UAttributesValidationError as Reason;
+use up_core::transport::UOwnedTransportCore as Owned;
+use up_core::{UZeroCopyTransportCore as Z, UUID};
 
 #[test]
 fn sealed_uuid_send_matrix() -> Outcome {
@@ -1028,9 +1418,9 @@ fn sealed_uuid_send_matrix() -> Outcome {
             assert_eq!(
                 strict,
                 Err(if version == 7 {
-                    up_core::UuidError::WrongVariant
+                    up_core::uuid::UuidError::WrongVariant
                 } else {
-                    up_core::UuidError::WrongVersion
+                    up_core::uuid::UuidError::WrongVersion
                 })
             );
         }
@@ -1780,7 +2170,9 @@ fn send_only_routes_preserve_receive_and_validation_refusals() -> Outcome {
 
 #[test]
 fn empty_consts_and_bind_origin_pristine_lifecycle() -> Outcome {
-    use up_core::{CompactBus, EcuBus, LeaseTable, UuidIssuer};
+    use up_core::lease::LeaseTable;
+    use up_core::profiles::{CompactBus, EcuBus};
+    use up_core::UuidIssuer;
 
     const _EMPTY_LEASE: LeaseTable<4> = LeaseTable::EMPTY;
     const _EMPTY_FRAME: Frame = Frame::EMPTY;

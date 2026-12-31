@@ -112,7 +112,7 @@ fn source_role(kind: UMessageType) -> EndpointRole {
 }
 
 /// A present address restricts only the authority (`publishSink`).
-fn check_publish_sink(address: &UUri) -> Result<(), UAttributesValidationError> {
+pub(super) fn check_publish_sink(address: &UUri) -> Result<(), UAttributesValidationError> {
     match address.validate() {
         Ok(()) => {}
         Err(error) => {
@@ -353,7 +353,8 @@ impl UAttributesRef<'_> {
     /// Validation under [`TraceRules::KnownPrefix`] (`valid`).
     ///
     /// ```
-    /// use up_core::{EndpointError, UAttributesRef, UAttributesValidationError, UMessageType, UUri};
+    /// use up_core::attributes::{EndpointError, UAttributesValidationError};
+    /// use up_core::{UAttributesRef, UMessageType, UUri};
     ///
     /// let method: UUri = "//vehicle-1/10AB/1/1/7".parse()?;
     /// let header = UAttributesRef {
@@ -365,7 +366,7 @@ impl UAttributesRef<'_> {
     ///     header.validate(false),
     ///     Err(UAttributesValidationError::InvalidSource(EndpointError::NotTopic))
     /// );
-    /// # Ok::<(), up_core::UUriError>(())
+    /// # Ok::<(), up_core::uri::UUriError>(())
     /// ```
     ///
     /// # Errors

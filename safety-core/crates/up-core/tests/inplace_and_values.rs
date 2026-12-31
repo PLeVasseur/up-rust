@@ -4,37 +4,39 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::arithmetic_side_effects)]
 
+mod common;
+
+use common::{TRACE_00, V7_ID as ID_A, V7_REPLY_ID as ID_B};
 use core::error::Error;
+use up_core::attributes::{
+    SendDecision, SendOutcomes, SendRefusal, TokenBuf, TraceParent, TraceParentError, TraceRules,
+    UAttributesError, UMessage,
+};
+use up_core::frame::TransportOrigin;
+use up_core::hex::HexError;
+use up_core::loan::{ReceiveFault, WriteFault};
+use up_core::loopback::Loopback;
+use up_core::profiles::{EcuAttributes, LargeTokenAttributes, StandardAttributes};
+use up_core::time::{Entropy62, EpochMs};
+use up_core::uri::{UUriError, UriTextBuf};
+use up_core::uuid::UuidError;
 use up_core::{
-    AuthorityName, EcuAttributes, EncodingId, EntityId, Entropy62, EpochMs, HexError,
-    LargeTokenAttributes, Loopback, MethodAddress, ReceiveFault, RefusalCode, ReplyAddress,
-    SendDecision, SendOutcomes, SendRefusal, StandardAttributes, TokenBuf, TopicAddress,
-    TraceParent, TraceParentError, TraceRules, TransportOrigin, UAttributesError, UAttributesRef,
-    UCode, UMessage, UPriority, UStatus, UStatusCode, UUri, UUriError, UriTextBuf, UuidError,
-    UuidIssuer, WriteFault, UUID,
+    AuthorityName, EncodingId, EntityId, MethodAddress, RefusalCode, ReplyAddress, TopicAddress,
+    UAttributesRef, UCode, UPriority, UStatus, UStatusCode, UUri, UuidIssuer, UUID,
 };
 
-const TOPIC_CONST: UUri = match UUri::local(0x10AB, 1, 1, 0x8001) {
-    Ok(uri) => uri,
-    Err(_) => panic!("valid local URI"),
-};
-const METHOD_CONST: UUri = match UUri::local(0x00BB, 1, 1, 7) {
-    Ok(uri) => uri,
-    Err(_) => panic!("valid local method URI"),
-};
-const REPLY_CONST: UUri = match UUri::local(0x00AA, 1, 1, 0) {
-    Ok(uri) => uri,
-    Err(_) => panic!("valid reply URI"),
-};
+macro_rules! local_uri {
+    ($entity:expr, $resource:expr) => {
+        match UUri::local($entity, 1, 1, $resource) {
+            Ok(uri) => uri,
+            Err(_) => panic!("valid local URI"),
+        }
+    };
+}
+const TOPIC_CONST: UUri = local_uri!(0x10AB, 0x8001);
+const METHOD_CONST: UUri = local_uri!(0x00BB, 7);
+const REPLY_CONST: UUri = local_uri!(0x00AA, 0);
 const ANY_CONST: UUri = UUri::any();
-const ID_A: UUID = match UUID::parse_uprotocol_array(b"01900000-0000-7abc-8000-000000000001") {
-    Ok(id) => id,
-    Err(_) => panic!("valid uProtocol UUID"),
-};
-const ID_B: UUID = match UUID::parse_hyphenated_array(b"01900000-0000-7abc-8000-000000000002") {
-    Ok(id) => id,
-    Err(_) => panic!("valid hyphenated UUID"),
-};
 
 #[test]
 fn init_validated_is_atomic_and_never_leaks_credentials_on_refusal() -> Result<(), UStatusCode> {
@@ -113,14 +115,13 @@ fn init_validated_is_atomic_and_never_leaks_credentials_on_refusal() -> Result<(
 
     // Accepted initialization writes the credential and traceparent cleanly.
     let secret_a = b"token-alpha-secret";
-    let trace_ok = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     let mut ok_req = UAttributesRef::request(ID_A, reply, method, 5_000)?;
     ok_req.token = Some(secret_a);
-    ok_req.traceparent = Some(trace_ok);
+    ok_req.traceparent = Some(TRACE_00);
     ok_req.encoding = Some(EncodingId(1));
     large_attrs.init_validated(&ok_req, rules, true)?;
     assert_eq!(large_attrs.token(), Some(&secret_a[..]));
-    assert_eq!(large_attrs.traceparent(), Some(&trace_ok[..]));
+    assert_eq!(large_attrs.traceparent(), Some(TRACE_00));
 
     // Refused overwrite with a second secret leaves the prior valid state intact.
     let mut refused_overwrite = UAttributesRef::request(ID_B, reply, method, 5_000)?;
@@ -283,32 +284,38 @@ fn value_types_and_conversion_lattice() -> Result<(), Box<dyn Error>> {
     let eid = EntityId::from(0x0002_010Au32);
     assert_eq!(u32::from(eid), 0x0002_010A);
     assert_eq!(
+        UUID::parse_uprotocol_array(b"01900000-0000-7abc-8000-000000000001"),
+        Ok(ID_A)
+    );
+    assert_eq!(
+        UUID::parse_hyphenated_array(b"01900000-0000-7abc-8000-000000000002"),
+        Ok(ID_B)
+    );
+    let check = |got: UStatusCode, want: UStatusCode| assert_eq!(got, want);
+    check(
         UUriError::ZeroInstanceId.to_status_code(),
-        UStatusCode::INVALID_ARGUMENT
+        UStatusCode::INVALID_ARGUMENT,
     );
-    assert_eq!(
-        UStatusCode::from(HexError::OutputTooSmall),
-        UStatusCode::OUT_OF_RANGE
+    check(HexError::OutputTooSmall.into(), UStatusCode::OUT_OF_RANGE);
+    check(
+        UuidError::ClockRollback.into(),
+        UStatusCode::FAILED_PRECONDITION,
     );
-    assert_eq!(
-        UStatusCode::from(UuidError::ClockRollback),
-        UStatusCode::FAILED_PRECONDITION
+    check(
+        TraceParentError::BadLength.into(),
+        UStatusCode::INVALID_ARGUMENT,
     );
-    assert_eq!(
-        UStatusCode::from(TraceParentError::BadLength),
-        UStatusCode::INVALID_ARGUMENT
+    check(
+        UAttributesError::TokenTooLong.into(),
+        UStatusCode::RESOURCE_EXHAUSTED,
     );
-    assert_eq!(
-        UStatusCode::from(UAttributesError::TokenTooLong),
-        UStatusCode::RESOURCE_EXHAUSTED
+    check(
+        WriteFault::Slot(UStatusCode::OK).into(),
+        UStatusCode::INTERNAL,
     );
-    assert_eq!(
-        UStatusCode::from(WriteFault::Slot(UStatusCode::OK)),
-        UStatusCode::INTERNAL
-    );
-    assert_eq!(
-        UStatusCode::from(ReceiveFault::Poll(UStatusCode::OK)),
-        UStatusCode::INTERNAL
+    check(
+        ReceiveFault::Poll(UStatusCode::OK).into(),
+        UStatusCode::INTERNAL,
     );
 
     // UAttributesRef::{with_sink, is_expired_at, priority_class}, From<&UAttributes>, SendDecision::handed.
