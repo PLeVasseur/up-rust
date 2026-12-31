@@ -2,7 +2,7 @@
 //! Canonical uppercase URI text rendering (`UUri.canonical?` in `UPProtocol.Spec.Basics.UUri`).
 
 use super::{
-    array_byte_or, authority, byte_or, host, write_byte, UUri, UUriError, MAX_AUTHORITY_LEN,
+    array_byte_or, authority, byte_or, write_byte, UUri, UUriError, MAX_AUTHORITY_LEN,
     MAX_URI_TEXT_LEN,
 };
 
@@ -100,57 +100,15 @@ fn write_short_hex_u16(
     pos: usize,
     value: u16,
 ) -> Result<usize, UUriError> {
-    if value < 16 {
-        if !write_byte(buf, pos, host::upper_hex_byte(value as u8)) {
-            return Err(UUriError::TextTooLong);
-        }
-        Ok(pos.wrapping_add(1))
-    } else if value < 256 {
-        if !write_byte(buf, pos, host::upper_hex_byte(value.wrapping_shr(4) as u8)) {
-            return Err(UUriError::TextTooLong);
-        }
-        if !write_byte(buf, pos.wrapping_add(1), host::upper_hex_byte(value as u8)) {
-            return Err(UUriError::TextTooLong);
-        }
-        Ok(pos.wrapping_add(2))
-    } else if value < 4096 {
-        if !write_byte(buf, pos, host::upper_hex_byte(value.wrapping_shr(8) as u8)) {
-            return Err(UUriError::TextTooLong);
-        }
-        if !write_byte(
-            buf,
-            pos.wrapping_add(1),
-            host::upper_hex_byte(value.wrapping_shr(4) as u8),
-        ) {
-            return Err(UUriError::TextTooLong);
-        }
-        if !write_byte(buf, pos.wrapping_add(2), host::upper_hex_byte(value as u8)) {
-            return Err(UUriError::TextTooLong);
-        }
-        Ok(pos.wrapping_add(3))
-    } else {
-        if !write_byte(buf, pos, host::upper_hex_byte(value.wrapping_shr(12) as u8)) {
-            return Err(UUriError::TextTooLong);
-        }
-        if !write_byte(
-            buf,
-            pos.wrapping_add(1),
-            host::upper_hex_byte(value.wrapping_shr(8) as u8),
-        ) {
-            return Err(UUriError::TextTooLong);
-        }
-        if !write_byte(
-            buf,
-            pos.wrapping_add(2),
-            host::upper_hex_byte(value.wrapping_shr(4) as u8),
-        ) {
-            return Err(UUriError::TextTooLong);
-        }
-        if !write_byte(buf, pos.wrapping_add(3), host::upper_hex_byte(value as u8)) {
-            return Err(UUriError::TextTooLong);
-        }
-        Ok(pos.wrapping_add(4))
+    let (digits, len) = crate::hex::encode_u16_short_upper(value);
+    let slice = match digits.as_slice().get(..len) {
+        Some(bytes) => bytes,
+        None => return Err(UUriError::TextTooLong),
+    };
+    if !crate::transport::copy_into(buf.as_mut_slice(), pos, slice) {
+        return Err(UUriError::TextTooLong);
     }
+    Ok(pos.wrapping_add(len))
 }
 
 fn copy_authority_to_text(

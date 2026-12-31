@@ -170,6 +170,9 @@ pub struct UuidIssuer {
 }
 
 impl UuidIssuer {
+    /// All-zero empty issuer matching [`Self::empty`], suitable for `.bss` static placement.
+    pub const EMPTY: Self = Self::empty();
+
     /// An issuer that has issued nothing.
     #[must_use = "a new issuer"]
     pub const fn empty() -> UuidIssuer {

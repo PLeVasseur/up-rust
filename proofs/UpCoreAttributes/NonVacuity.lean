@@ -26,7 +26,7 @@ open Aeneas Aeneas.Std Result
 open UPProtocol UPProtocol.Basics
 open UpCoreStatusHex UpCoreUuid
 open UpCoreUri (absUUri AuthorityWf)
-open UpCoreUuid.Witness (idA)
+open UpCoreUuid.Witness (idA idB)
 
 namespace UpCoreAttributes.NonVacuity
 
@@ -56,6 +56,7 @@ example : ∃ (s : attributes.send.SendRefusal) (c : RefusalCode) (n : Nat),
   exact ⟨⟨c, 7#u64⟩, _, _, causeRel_of_wf ⟨c, 7#u64⟩ h⟩
 
 theorem idA_isV7 : (absUuid idA).isV7 = true := by decide +kernel
+theorem idB_isV7 : (absUuid idB).isV7 = true := by decide
 
 /-! ## Constructors -/
 
@@ -92,23 +93,39 @@ theorem swapped_request_invalid :
       valid (absView (requestRef idA methodUri replyUri 1000#u32)) false = false := by
   decide +kernel
 
-/-- The response to a built request is valid and goes back to the caller. -/
+/-- The response to a built request with a distinct UUIDv7 is valid and goes back to the caller. -/
 theorem response_accepts :
-    ∃ v, attributes.endpoint.UAttributesRef.impl.response idA
+    ∃ v, attributes.endpoint.UAttributesRef.impl.response idB
         (requestRef idA replyUri methodUri 1000#u32) = ok (.Ok v) ∧
-      valid (absView v) false = true ∧ (absView v).sink = some (absUUri replyUri) := by
+      valid (absView v) false = true ∧ (absView v).sink = some (absUUri replyUri) ∧
+      (absView v).id ≠ (absView (requestRef idA replyUri methodUri 1000#u32)).id := by
   have hv : verdict .KnownPrefix (requestRef idA replyUri methodUri 1000#u32) false = .Ok () :=
     (verdict_ok_iff _ _ _).mpr swapped_request_invalid.1
-  obtain ⟨r, hr, hp, hok⟩ := response_spec idA (requestRef idA replyUri methodUri 1000#u32)
+  obtain ⟨r, hr, hp, hok⟩ := response_spec idB (requestRef idA replyUri methodUri 1000#u32)
   change r = (match verdict .KnownPrefix (requestRef idA replyUri methodUri 1000#u32) false with
-    | .Ok _ => if (absUuid idA).isV7 = true then
+    | .Ok _ => if (absUuid idB).isV7 = true ∧ some (absUuid idB) ≠ some (absUuid idA) then
+        .Ok (responseRef idB (requestRef idA replyUri methodUri 1000#u32)) else .Err .InvalidId
+    | .Err e => .Err e) at hp
+  simp only [hv, idB_isV7] at hp
+  have hp' : r = .Ok (responseRef idB (requestRef idA replyUri methodUri 1000#u32)) := hp
+  subst hp'
+  obtain ⟨_, h2, _, _, _, h6, _, _, h9, _⟩ := hok _ rfl
+  exact ⟨_, hr, h2, h9, h6⟩
+
+/-- `Rpc.providerReply`: reusing the request's own identifier is refused with `InvalidId`. -/
+theorem response_refuses_same_id :
+    attributes.endpoint.UAttributesRef.impl.response idA
+      (requestRef idA replyUri methodUri 1000#u32) = ok (.Err .InvalidId) := by
+  have hv : verdict .KnownPrefix (requestRef idA replyUri methodUri 1000#u32) false = .Ok () :=
+    (verdict_ok_iff _ _ _).mpr swapped_request_invalid.1
+  obtain ⟨r, hr, hp, _⟩ := response_spec idA (requestRef idA replyUri methodUri 1000#u32)
+  change r = (match verdict .KnownPrefix (requestRef idA replyUri methodUri 1000#u32) false with
+    | .Ok _ => if (absUuid idA).isV7 = true ∧ some (absUuid idA) ≠ some (absUuid idA) then
         .Ok (responseRef idA (requestRef idA replyUri methodUri 1000#u32)) else .Err .InvalidId
     | .Err e => .Err e) at hp
-  rw [hv, idA_isV7] at hp
-  have hp' : r = .Ok (responseRef idA (requestRef idA replyUri methodUri 1000#u32)) := hp
-  subst hp'
-  obtain ⟨_, h2, _, _, _, _, _, h8, _⟩ := hok _ rfl
-  exact ⟨_, hr, h2, h8⟩
+  rw [hv] at hp
+  simp only [ne_eq, not_true_eq_false, and_false, ↓reduceIte] at hp
+  rw [hr, hp]
 
 /-! ## The Gherkin rows of `uattributes_uuid_validation.feature` -/
 

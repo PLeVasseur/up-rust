@@ -115,8 +115,11 @@ theorem frame_wire_format_spec_w : type_of% (frame_wire_format_spec meta4) :=
 theorem describes_spec_w : type_of% (describes_spec meta4 (some body4)) :=
   describes_spec meta4 (some body4)
 
-theorem write_slot_spec_w : type_of% (write_slot_spec meta4 none) :=
-  write_slot_spec meta4 none
+theorem write_slot_spec_w : type_of% (write_slot_spec meta4 (emptyFrame 4#usize 4#usize) false) :=
+  write_slot_spec meta4 (emptyFrame 4#usize 4#usize) false
+
+theorem frame_empty_const_spec_w : type_of% (frame_empty_const_spec 4#usize 4#usize) :=
+  frame_empty_const_spec 4#usize 4#usize
 
 theorem write_to_spec_w : type_of% (write_to_spec meta4 meta4) :=
   write_to_spec meta4 meta4
@@ -294,14 +297,11 @@ theorem live_eq_w : type_of% (live_eq (tableIn .Reserved) true 1#u32 0#u32 0#u64
 theorem store_spec_w : type_of% (store_spec (tableIn .Free) 1#u32 (cellIn .Ready)) :=
   store_spec (tableIn .Free) 1#u32 (cellIn .Ready)
 
-theorem oldest_sequence_spec_w : type_of% (oldest_sequence_spec (tableIn .Ready) route 5#u64) :=
-  oldest_sequence_spec (tableIn .Ready) route 5#u64
-
-theorem ready_at_spec_w : type_of% (ready_at_spec (tableIn .Ready) route 5#u64 0#u64) :=
-  ready_at_spec (tableIn .Ready) route 5#u64 0#u64
-
 theorem oldest_ready_spec_w : type_of% (oldest_ready_spec (tableIn .Ready) route 5#u64) :=
   oldest_ready_spec (tableIn .Ready) route 5#u64
+
+theorem lease_clear_all_spec_w : type_of% (lease_clear_all_spec (tableIn .Ready)) :=
+  lease_clear_all_spec (tableIn .Ready)
 
 theorem exposure_clone_spec_w : type_of% (exposure_clone_spec .Uncertain) :=
   exposure_clone_spec .Uncertain
@@ -397,9 +397,6 @@ theorem write_checked_spec_w : type_of% (write_checked_spec wordNative () 5#u8 b
 theorem inspect_checked_spec_w : type_of% (inspect_checked_spec wordNative core.marker.CopyU8 () 4#u32 bsHost 4#u32 rfl ⟨_, rfl⟩) :=
   inspect_checked_spec wordNative core.marker.CopyU8 () 4#u32 bsHost 4#u32 rfl ⟨_, rfl⟩
 
-theorem validate_layout_spec_w : type_of% (validate_layout_spec wordLayout 12#usize 4#usize 9#usize 12#usize 4#usize rfl rfl rfl) :=
-  validate_layout_spec wordLayout 12#usize 4#usize 9#usize 12#usize 4#usize rfl rfl rfl
-
 theorem valid_endpoints_spec_w : type_of% (valid_endpoints_spec meta4.attributes.source meta4.attributes.sink) :=
   valid_endpoints_spec meta4.attributes.source meta4.attributes.sink
 
@@ -439,14 +436,20 @@ theorem discard_queued_spec_w : type_of% (discard_queued_spec (busIn .Free opene
 theorem wipe_bytes_spec_w : type_of% (wipe_bytes_spec (busIn .Free opened) 0#usize) :=
   wipe_bytes_spec (busIn .Free opened) 0#usize
 
-theorem set_meta_spec_w : type_of% (set_meta_spec (busIn .Free opened) 0#usize none) :=
-  set_meta_spec (busIn .Free opened) 0#usize none
+theorem set_meta_spec_w : type_of% (set_meta_spec (busIn .Free opened) 0#usize meta4) :=
+  set_meta_spec (busIn .Free opened) 0#usize meta4
+
+theorem clear_meta_spec_w : type_of% (clear_meta_spec (busIn .Free opened) 0#usize) :=
+  clear_meta_spec (busIn .Free opened) 0#usize
 
 theorem wipe_spec_w : type_of% (wipe_spec (busIn .Free opened) 0#usize) :=
   wipe_spec (busIn .Free opened) 0#usize
 
-theorem claim_spec_w : type_of% (claim_spec (busIn .Free opened) route openedRoute 4#usize) :=
-  claim_spec (busIn .Free opened) route openedRoute 4#usize
+theorem loopback_clear_all_spec_w : type_of% (loopback_clear_all_spec (busIn .Ready opened)) :=
+  loopback_clear_all_spec (busIn .Ready opened)
+
+theorem claim_spec_w : type_of% (claim_spec (busIn .Free opened) route 8#u32 4#usize) :=
+  claim_spec (busIn .Free opened) route 8#u32 4#usize
 
 theorem sending_spec_w : type_of% (sending_spec (busIn .Free opened) route) :=
   sending_spec (busIn .Free opened) route
@@ -518,14 +521,14 @@ theorem zc_send_only_commit_refines_submit_w :
     type_of% (zc_send_only_commit_refines_submit (lb := dirtySendOnlyBus) (p := sendOnlyPool)
       (h := specSendOnlyHandle) sendOnlyPool_rel tx (some 4#u32) .normal (cellIn .Reserved)
       sendOnlyRoute meta4 NonVacuity.written tx_live rfl rfl rfl
-      ⟨⟨rfl, rfl, trivial⟩, meta4_admitted, by simp [Admits, meta4, publish4]⟩
+      ⟨⟨rfl, rfl, trivial⟩, by simp [SealOK, Admits, meta4, publish4]⟩
       (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def])
       ⟨rfl, rfl⟩ rfl sendOnlyPool_writer meta4_agrees rfl sendOnly_prepared
       meta4_wellformed projected_publish_valid rfl sendOnly_publish_code sendOnly_publish_unexposed) :=
   zc_send_only_commit_refines_submit (lb := dirtySendOnlyBus) (p := sendOnlyPool)
     (h := specSendOnlyHandle) sendOnlyPool_rel tx (some 4#u32) .normal (cellIn .Reserved)
     sendOnlyRoute meta4 NonVacuity.written tx_live rfl rfl rfl
-    ⟨⟨rfl, rfl, trivial⟩, meta4_admitted, by simp [Admits, meta4, publish4]⟩
+    ⟨⟨rfl, rfl, trivial⟩, by simp [SealOK, Admits, meta4, publish4]⟩
     (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def])
     ⟨rfl, rfl⟩ rfl sendOnlyPool_writer meta4_agrees rfl sendOnly_prepared
     meta4_wellformed projected_publish_valid rfl sendOnly_publish_code sendOnly_publish_unexposed
@@ -581,7 +584,7 @@ theorem owned_drain_mark_spec_w : type_of% (owned_drain_mark_spec (busIn .Free o
 theorem owned_try_receive_eq_w : type_of% (owned_try_receive_eq (busIn .Ready opened) route 5#u64 meta4 body4) :=
   owned_try_receive_eq (busIn .Ready opened) route 5#u64 meta4 body4
 
-def noopReader : loan.LoanReader Unit 4#usize 4#usize where
+def noopReader : loan.LoanReader Unit where
   read _ _ _ := ok (.Ok (), ())
 
 theorem write_into_slot_spec_w :
@@ -614,20 +617,28 @@ theorem receive_with_spec_w :
     (loopback_zc_total 2#usize 8#usize 4#usize 4#usize)
     noopReader (fun _ _ _ => ⟨.Ok (), (), rfl⟩) (busIn .Ready opened) route 5#u64 ()
 
+theorem apply_disjoint_slots_spec_w :
+    type_of% (apply_disjoint_slots_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
+      (zeroSlot 8#usize) (frameMetaRefView meta4) (zeroSlot 8#usize) 4#u32 ()
+      (by decide) (fun l hl => by cases hl; decide)) :=
+  apply_disjoint_slots_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
+    (zeroSlot 8#usize) (frameMetaRefView meta4) (zeroSlot 8#usize) 4#u32 ()
+    (by decide) (fun l hl => by cases hl; decide)
+
 theorem apply_rx_lt_tx_spec_w :
     type_of% (apply_rx_lt_tx_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
-      (Array.to_slice busRxTx.slots) 0#usize 1#usize meta4 4#u32 ()
+      (Array.to_slice busRxTx.slots) 0#usize 1#usize (frameMetaRefView meta4) 4#u32 ()
       (by decide) (by decide) (by decide) (fun l hl => by cases hl; decide)) :=
   apply_rx_lt_tx_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
-    (Array.to_slice busRxTx.slots) 0#usize 1#usize meta4 4#u32 ()
+    (Array.to_slice busRxTx.slots) 0#usize 1#usize (frameMetaRefView meta4) 4#u32 ()
     (by decide) (by decide) (by decide) (fun l hl => by cases hl; decide)
 
 theorem apply_tx_lt_rx_spec_w :
     type_of% (apply_tx_lt_rx_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
-      (Array.to_slice busTxRx.slots) 1#usize 0#usize meta4 4#u32 ()
+      (Array.to_slice busTxRx.slots) 1#usize 0#usize (frameMetaRefView meta4) 4#u32 ()
       (by decide) (by decide) (by decide) (fun l hl => by cases hl; decide)) :=
   apply_tx_lt_rx_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
-    (Array.to_slice busTxRx.slots) 1#usize 0#usize meta4 4#u32 ()
+    (Array.to_slice busTxRx.slots) 1#usize 0#usize (frameMetaRefView meta4) 4#u32 ()
     (by decide) (by decide) (by decide) (fun l hl => by cases hl; decide)
 
 theorem loopback_transform_into_spec_w :
@@ -652,5 +663,106 @@ theorem transform_with_spec_w :
     (loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore 2#usize 8#usize 4#usize 4#usize)
     (loopback_zc_total 2#usize 8#usize 4#usize 4#usize)
     passTransform busRxTx loan tx1 true () liveTransform_ok
+
+theorem lease_empty_const_spec_w : type_of% (lease_empty_const_spec 2#usize) :=
+  lease_empty_const_spec 2#usize
+
+theorem lease_is_pristine_spec_w : type_of% (lease_is_pristine_spec (tableIn .Free)) :=
+  lease_is_pristine_spec (tableIn .Free)
+
+theorem lease_bind_origin_pristine_spec_w :
+    type_of% (lease_bind_origin_pristine_spec (tableIn .Free) 1#u32) :=
+  lease_bind_origin_pristine_spec (tableIn .Free) 1#u32
+
+theorem route_entry_closed_spec_w : type_of% (route_entry_closed_spec 1#u32) :=
+  route_entry_closed_spec 1#u32
+
+theorem loopback_origin_spec_w : type_of% (loopback_origin_spec (busIn .Free opened)) :=
+  loopback_origin_spec (busIn .Free opened)
+
+theorem loopback_is_pristine_spec_w : type_of% (loopback_is_pristine_spec (busIn .Free opened)) :=
+  loopback_is_pristine_spec (busIn .Free opened)
+
+theorem loopback_bind_origin_spec_w :
+    type_of% (loopback_bind_origin_spec (busIn .Free opened) 1#u32) :=
+  loopback_bind_origin_spec (busIn .Free opened) 1#u32
+
+theorem loopback_empty_1_spec_w : type_of% (loopback_empty_1_spec 8#usize 4#usize 4#usize) :=
+  loopback_empty_1_spec 8#usize 4#usize 4#usize
+
+theorem loopback_empty_2_spec_w : type_of% (loopback_empty_2_spec 8#usize 4#usize 4#usize) :=
+  loopback_empty_2_spec 8#usize 4#usize 4#usize
+
+theorem loopback_empty_4_spec_w : type_of% (loopback_empty_4_spec 8#usize 4#usize 4#usize) :=
+  loopback_empty_4_spec 8#usize 4#usize 4#usize
+
+theorem loopback_empty_8_spec_w : type_of% (loopback_empty_8_spec 8#usize 4#usize 4#usize) :=
+  loopback_empty_8_spec 8#usize 4#usize 4#usize
+
+theorem wipe_slice_spec_w : type_of% (wipe_slice_spec body4) :=
+  wipe_slice_spec body4
+
+theorem loan_zero_tail_spec_w : type_of% (loan_zero_tail_spec body4 2#usize) :=
+  loan_zero_tail_spec body4 2#usize
+
+theorem commit_has_reservation_spec_w :
+    type_of% (commit_has_reservation_spec (notExposed (codeOf .Internal))) :=
+  commit_has_reservation_spec (notExposed (codeOf .Internal))
+
+theorem return_has_loan_spec_w :
+    type_of% (return_has_loan_spec ⟨codeOf .Internal, some loan⟩) :=
+  return_has_loan_spec ⟨codeOf .Internal, some loan⟩
+
+theorem handoff_has_reservation_spec_w :
+    type_of% (handoff_has_reservation_spec ⟨codeOf .InvalidArgument, .NotExposed, some tx⟩) :=
+  handoff_has_reservation_spec ⟨codeOf .InvalidArgument, .NotExposed, some tx⟩
+
+theorem delivery_error_status_spec_w :
+    type_of% (delivery_error_status_spec (.Retained (codeOf .ResourceExhausted) loan)) :=
+  delivery_error_status_spec (.Retained (codeOf .ResourceExhausted) loan)
+
+theorem delivery_error_has_loan_spec_w :
+    type_of% (delivery_error_has_loan_spec (.Retained (codeOf .ResourceExhausted) loan)) :=
+  delivery_error_has_loan_spec (.Retained (codeOf .ResourceExhausted) loan)
+
+theorem delivery_error_into_loan_spec_w :
+    type_of% (delivery_error_into_loan_spec (.Retained (codeOf .ResourceExhausted) loan)) :=
+  delivery_error_into_loan_spec (.Retained (codeOf .ResourceExhausted) loan)
+
+theorem delivery_error_into_parts_spec_w :
+    type_of% (delivery_error_into_parts_spec (.Retained (codeOf .ResourceExhausted) loan)) :=
+  delivery_error_into_parts_spec (.Retained (codeOf .ResourceExhausted) loan)
+
+theorem delivery_error_into_settled_spec_w :
+    type_of% (delivery_error_into_settled_spec (.Poll (codeOf .NotFound))) :=
+  delivery_error_into_settled_spec (.Poll (codeOf .NotFound))
+
+theorem publish_failure_into_reservation_spec_w :
+    type_of% (publish_failure_into_reservation_spec (.Commit (notExposed (codeOf .Internal)))) :=
+  publish_failure_into_reservation_spec (.Commit (notExposed (codeOf .Internal)))
+
+theorem receive_failure_status_spec_w :
+    type_of% (receive_failure_status_spec ⟨.Frame, ⟨codeOf .Internal, some loan⟩⟩) :=
+  receive_failure_status_spec ⟨.Frame, ⟨codeOf .Internal, some loan⟩⟩
+
+theorem receive_failure_into_loan_spec_w :
+    type_of% (receive_failure_into_loan_spec ⟨.Frame, ⟨codeOf .Internal, some loan⟩⟩) :=
+  receive_failure_into_loan_spec ⟨.Frame, ⟨codeOf .Internal, some loan⟩⟩
+
+theorem receive_failure_into_settled_spec_w :
+    type_of% (receive_failure_into_settled_spec ⟨.Frame, ⟨codeOf .Internal, none⟩⟩) :=
+  receive_failure_into_settled_spec ⟨.Frame, ⟨codeOf .Internal, none⟩⟩
+
+theorem transform_failure_status_spec_w :
+    type_of% (transform_failure_status_spec ⟨some (codeOf .OutOfRange), none, none⟩) :=
+  transform_failure_status_spec ⟨some (codeOf .OutOfRange), none, none⟩
+
+theorem transform_failure_exposure_spec_w :
+    type_of% (transform_failure_exposure_spec ⟨some (codeOf .OutOfRange), none, none⟩) :=
+  transform_failure_exposure_spec ⟨some (codeOf .OutOfRange), none, none⟩
+
+theorem transform_failure_into_settled_spec_w :
+    type_of% (transform_failure_into_settled_spec ⟨some (codeOf .OutOfRange), none, none⟩) :=
+  transform_failure_into_settled_spec ⟨some (codeOf .OutOfRange), none, none⟩
 
 end UpCoreTransport.Witness

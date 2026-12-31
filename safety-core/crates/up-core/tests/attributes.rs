@@ -25,6 +25,13 @@ fn v7() -> UUID {
     }
 }
 
+fn v7_reply() -> UUID {
+    match UUID::parse_uprotocol(b"01900000-0000-7abc-8000-000000000002") {
+        Ok(id) => id,
+        Err(_) => panic!("valid uProtocol reply UUID"),
+    }
+}
+
 fn v4() -> UUID {
     match UUID::parse_hyphenated(b"01900000-0000-4abc-8000-000000000001") {
         Ok(id) => id,
@@ -1020,17 +1027,20 @@ fn constructors_build_valid_headers() {
         Ok(request())
     );
     let answer = UAttributesRef {
+        id: Some(v7_reply()),
         priority: 5,
         ttl: 1000,
         ..response()
     };
-    assert_eq!(UAttributesRef::response(v7(), &request()), Ok(answer));
+    assert_eq!(UAttributesRef::response(v7_reply(), &request()), Ok(answer));
 
     let bad_id = Err(E::InvalidId);
     assert_eq!(UAttributesRef::publish(v4(), topic), bad_id);
     assert_eq!(UAttributesRef::notification(v4(), topic, reply), bad_id);
     assert_eq!(UAttributesRef::request(v4(), reply, method, 1), bad_id);
     assert_eq!(UAttributesRef::response(v4(), &request()), bad_id);
+    // `Rpc.providerReply`: response id must differ from request.id.
+    assert_eq!(UAttributesRef::response(v7(), &request()), bad_id);
     let no_ttl = UAttributesRef::request(v4(), reply, method, 0);
     assert_eq!(no_ttl, Err(E::MissingTtl));
 
@@ -1043,17 +1053,18 @@ fn constructors_build_valid_headers() {
         encoding: Some(EncodingId(9)),
         ..request()
     };
-    let Ok(built) = UAttributesRef::response(v7(), &full) else {
+    let Ok(built) = UAttributesRef::response(v7_reply(), &full) else {
         panic!("a request with a payload is answered");
     };
     assert_eq!((built.source, built.sink), (full.sink, full.source));
     assert_eq!((built.priority, built.ttl), (7, 1000));
     assert_eq!(built.request_id, full.id);
+    assert_ne!(built.id, full.id);
     assert!(built.token.is_none() && built.permission_level.is_none());
     assert!(built.traceparent.is_none() && built.encoding.is_none());
 
     assert_eq!(
-        UAttributesRef::response(v7(), &publish()),
+        UAttributesRef::response(v7_reply(), &publish()),
         Err(E::NotRequest)
     );
     let low = UAttributesRef {
@@ -1061,7 +1072,7 @@ fn constructors_build_valid_headers() {
         ..request()
     };
     assert_eq!(
-        UAttributesRef::response(v7(), &low),
+        UAttributesRef::response(v7_reply(), &low),
         Err(E::PriorityBelowRpc)
     );
 }
@@ -1188,4 +1199,100 @@ fn copy_from_raw_ref_preserves_state_on_refusal_and_shrinks_cleanly() {
     let absent_view = UAttributesRef::empty();
     assert_eq!(owned.copy_from_raw_ref(&absent_view), Ok(()));
     assert_eq!(owned.as_attributes_ref(), absent_view);
+}
+
+#[test]
+fn message_type_wire_u8_and_empty_consts() {
+    assert_eq!(core::mem::size_of::<UMessageType>(), 1);
+    assert_eq!(core::mem::size_of::<Option<UMessageType>>(), 1);
+    let kinds = [
+        (UMessageType::Publish, 1u8),
+        (UMessageType::Request, 2u8),
+        (UMessageType::Response, 3u8),
+        (UMessageType::Notification, 4u8),
+    ];
+    for (kind, byte) in kinds {
+        assert_eq!(kind.as_wire_u8(), byte);
+        assert_eq!(i32::from(kind.as_wire_u8()), kind.to_i32());
+        assert_eq!(UMessageType::from_wire_u8(byte), Ok(Some(kind)));
+    }
+    assert_eq!(UMessageType::from_wire_u8(0), Ok(None));
+    for byte in 5u8..=255 {
+        assert_eq!(
+            UMessageType::from_wire_u8(byte),
+            Err(UAttributesError::UnknownMessageType)
+        );
+    }
+
+    assert_eq!(TokenBuf::<8>::EMPTY.as_bytes(), b"");
+    assert_eq!(TokenBuf::<8>::EMPTY.len(), 0);
+    assert_eq!(TraceParent::<55>::EMPTY.as_bytes(), b"");
+    assert_eq!(TraceParent::<55>::EMPTY.len(), 0);
+
+    let mut attrs = UAttributes::<8, 64>::EMPTY;
+    assert_eq!(attrs, UAttributes::<8, 64>::empty_raw());
+    assert_eq!(attrs.as_attributes_ref(), UAttributesRef::empty());
+    // Absent -> absent -> present -> absent in-place transitions.
+    assert_eq!(attrs.copy_from_raw_ref(&UAttributesRef::empty()), Ok(()));
+    assert_eq!(attrs.token(), None);
+    let with_tok = request().with_token(b"secret");
+    assert_eq!(attrs.copy_from_raw_ref(&with_tok), Ok(()));
+    assert_eq!(attrs.token(), Some(&b"secret"[..]));
+    assert_eq!(attrs.copy_from_raw_ref(&request()), Ok(()));
+    assert_eq!(attrs.token(), None);
+}
+
+#[test]
+fn token_hygiene_clear_ct_eq_expose_secret_and_redacted_debug() -> Result<(), UAttributesError> {
+    let mut tok = TokenBuf::<16>::from_bytes(b"s3cr3t-key")?;
+    assert_eq!(tok.expose_secret(), b"s3cr3t-key");
+    assert_eq!(tok.as_bytes(), b"s3cr3t-key");
+    assert_eq!(
+        format!("{tok:?}"),
+        "TokenBuf { capacity: 16, bytes: <redacted> }"
+    );
+    assert_eq!(
+        format!("{:?}", TokenBuf::<16>::EMPTY),
+        "TokenBuf { capacity: 16, bytes: <redacted> }"
+    );
+
+    let same = TokenBuf::<16>::from_bytes(b"s3cr3t-key")?;
+    let diff_last = TokenBuf::<16>::from_bytes(b"s3cr3t-kez")?;
+    let diff_len = TokenBuf::<16>::from_bytes(b"s3cr3t")?;
+    assert!(tok.ct_eq(&same));
+    assert!(!tok.ct_eq(&diff_last));
+    assert!(!tok.ct_eq(&diff_len));
+    assert!(tok.ct_eq_bytes(b"s3cr3t-key"));
+    assert!(!tok.ct_eq_bytes(b"s3cr3t-kez"));
+    assert!(!tok.ct_eq_bytes(b"s3cr3t"));
+
+    assert!(up_core::attributes::ct_eq_bytes(b"", b""));
+    assert!(up_core::attributes::ct_eq_bytes(b"bearer", b"bearer"));
+    assert!(!up_core::attributes::ct_eq_bytes(b"bearer", b"beareR"));
+    assert!(!up_core::attributes::ct_eq_bytes(b"bearer", b"beare"));
+    assert!(TokenBuf::<0>::EMPTY.ct_eq(&TokenBuf::<0>::EMPTY));
+
+    tok.clear();
+    assert!(tok.is_empty());
+    assert_eq!(tok.len(), 0);
+    assert_eq!(tok.expose_secret(), b"");
+    assert!(tok.ct_eq(&TokenBuf::<16>::EMPTY));
+    assert!(!tok.ct_eq(&same));
+
+    let req_view = request().with_token(b"bearer-token");
+    assert_eq!(req_view.expose_token(), Some(&b"bearer-token"[..]));
+    assert!(req_view.token_ct_eq(b"bearer-token"));
+    assert!(!req_view.token_ct_eq(b"bearer-tokeN"));
+    assert!(!UAttributesRef::empty().token_ct_eq(b""));
+
+    let mut owned = EcuAttributes::from_ref(&req_view)?;
+    assert_eq!(owned.expose_token(), Some(&b"bearer-token"[..]));
+    assert!(owned.token_ct_eq(b"bearer-token"));
+    assert!(!owned.token_ct_eq(b"wrong"));
+    owned.clear();
+    assert_eq!(owned.expose_token(), None);
+    assert!(!owned.token_ct_eq(b"bearer-token"));
+    assert!(!owned.token_ct_eq(b""));
+    assert_eq!(owned.as_attributes_ref(), UAttributesRef::empty());
+    Ok(())
 }

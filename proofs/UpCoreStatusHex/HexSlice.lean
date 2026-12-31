@@ -64,15 +64,6 @@ theorem readPairs_some_iff : ∀ (l : List Char),
 
 /-! ## Slice updates -/
 
-theorem set_opt_some {α} : ∀ (l : List α) (i : Nat) (x : α), l.set_opt i (some x) = l.set i x
-  | [], _, _ => rfl
-  | _ :: _, 0, _ => by simp [List.set_opt]
-  | _ :: t, i + 1, x => by simp [List.set_opt, set_opt_some t i x]
-
-theorem slice_set_some {α} (s : Slice α) (i : Usize) (x : α) :
-    (s.set_opt i (some x)).val = s.val.set i.val x := by
-  rw [Slice.set_opt_val_eq, set_opt_some]
-
 /-- `get_mut` of an in-bounds index yields the element and the writer `set_opt`. -/
 @[step]
 theorem get_mut_usize_spec {α} (s : Slice α) (i : Usize) (h : i.val < s.length) :
@@ -80,9 +71,6 @@ theorem get_mut_usize_spec {α} (s : Slice α) (i : Usize) (h : i.val < s.length
       ⦃ o back => o = some (s.val[i.val]'h) ∧ back = s.set_opt i ⦄ := by
   simp [core.slice.Slice.get_mut,
     core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem h]
-
-theorem set_mid {α} (P R : List α) (z x : α) : (P ++ z :: R).set P.length x = P ++ x :: R := by
-  rw [List.set_append_right _ _ (by omega)]; simp
 
 /-! ## Encoding into a slice -/
 

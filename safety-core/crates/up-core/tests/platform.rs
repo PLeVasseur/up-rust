@@ -3,14 +3,12 @@
 #![forbid(unsafe_code)]
 
 use core::error::Error;
-use std::collections::HashSet;
 use up_core::platform::{
     extent_fits, read_u16, read_u32, read_u48, read_u64, u32_to_usize, u64_to_usize, usize_to_u32,
-    usize_to_u64, write_u16, write_u32, write_u48, write_u64, CapacityFitError, CapacityProfile,
-    Endian, NativeAbiDescriptor, NativeAdmissionError, NativeLayoutError, PowerOfTwoAlign,
-    TargetProfile, WordWidth,
+    usize_to_u64, write_u16, write_u32, write_u48, write_u64, CapacityProfile, Endian,
+    NativeAbiDescriptor, PowerOfTwoAlign, TargetProfile, WordWidth,
 };
-use up_core::{validate_layout, UpNativeLayout};
+use up_core::{layout_admits, UpNativeLayout};
 
 const LE32: TargetProfile = TargetProfile {
     width: WordWidth::Bits32,
@@ -152,7 +150,7 @@ impl UpNativeLayout for BigWord {
 }
 
 #[test]
-fn capacity_profile_check_fits_on_distinguishes_every_failure() {
+fn capacity_profile_fits_on_checks_every_boundary() {
     let base = CapacityProfile {
         token: 512,
         trace: 128,
@@ -171,7 +169,6 @@ fn capacity_profile_check_fits_on_distinguishes_every_failure() {
         },
     ] {
         for target in [LE32, BE64] {
-            assert_eq!(valid.check_fits_on(target), Ok(()));
             assert!(valid.fits_on(target));
         }
     }
@@ -181,37 +178,33 @@ fn capacity_profile_check_fits_on_distinguishes_every_failure() {
                 stack_bytes: 0,
                 ..base
             },
-            Err(CapacityFitError::ZeroStackBudget),
-            Err(CapacityFitError::ZeroStackBudget),
+            false,
+            false,
         ),
-        (
-            CapacityProfile { slots: 0, ..base },
-            Err(CapacityFitError::UnpairedSlotDimensions),
-            Err(CapacityFitError::UnpairedSlotDimensions),
-        ),
+        (CapacityProfile { slots: 0, ..base }, false, false),
         (
             CapacityProfile {
                 slot_bytes: 0,
                 ..base
             },
-            Err(CapacityFitError::UnpairedSlotDimensions),
-            Err(CapacityFitError::UnpairedSlotDimensions),
+            false,
+            false,
         ),
         (
             CapacityProfile {
                 token: 0x8000_0000,
                 ..base
             },
-            Err(CapacityFitError::TokenExceedsObjectMax),
-            Ok(()),
+            false,
+            true,
         ),
         (
             CapacityProfile {
                 trace: 0x8000_0000,
                 ..base
             },
-            Err(CapacityFitError::TraceExceedsObjectMax),
-            Ok(()),
+            false,
+            true,
         ),
         (
             CapacityProfile {
@@ -219,8 +212,8 @@ fn capacity_profile_check_fits_on_distinguishes_every_failure() {
                 slot_bytes: 1,
                 ..base
             },
-            Err(CapacityFitError::SlotsExceedObjectMax),
-            Ok(()),
+            false,
+            true,
         ),
         (
             CapacityProfile {
@@ -228,48 +221,48 @@ fn capacity_profile_check_fits_on_distinguishes_every_failure() {
                 slot_bytes: 0x8000_0000,
                 ..base
             },
-            Err(CapacityFitError::SlotBytesExceedObjectMax),
-            Ok(()),
+            false,
+            true,
         ),
         (
             CapacityProfile {
                 stack_bytes: 0x8000_0000,
                 ..base
             },
-            Err(CapacityFitError::StackExceedsObjectMax),
-            Ok(()),
+            false,
+            true,
         ),
         (
             CapacityProfile {
                 listeners: 0x8000_0000,
                 ..base
             },
-            Err(CapacityFitError::ListenersExceedObjectMax),
-            Ok(()),
+            false,
+            true,
         ),
         (
             CapacityProfile {
                 waiters: 0x8000_0000,
                 ..base
             },
-            Err(CapacityFitError::WaitersExceedObjectMax),
-            Ok(()),
+            false,
+            true,
         ),
         (
             CapacityProfile {
                 token: 0x7fff_ffff,
                 ..base
             },
-            Err(CapacityFitError::CombinedTextExceedsObjectMax),
-            Ok(()),
+            false,
+            true,
         ),
         (
             CapacityProfile {
                 slots: 1 << 26,
                 ..base
             },
-            Err(CapacityFitError::ArenaExceedsObjectMax),
-            Ok(()),
+            false,
+            true,
         ),
         (
             CapacityProfile {
@@ -277,17 +270,13 @@ fn capacity_profile_check_fits_on_distinguishes_every_failure() {
                 slot_bytes: u32::MAX,
                 ..base
             },
-            Err(CapacityFitError::SlotsExceedObjectMax),
-            Err(CapacityFitError::ArenaExceedsObjectMax),
+            false,
+            false,
         ),
     ];
     for (profile, expected_32, expected_64) in cases {
-        let diag_32 = profile.check_fits_on(LE32);
-        assert_eq!(diag_32, expected_32);
-        assert_eq!(profile.fits_on(LE32), diag_32.is_ok());
-        let diag_64 = profile.check_fits_on(BE64);
-        assert_eq!(diag_64, expected_64);
-        assert_eq!(profile.fits_on(BE64), diag_64.is_ok());
+        assert_eq!(profile.fits_on(LE32), expected_32);
+        assert_eq!(profile.fits_on(BE64), expected_64);
     }
 }
 
@@ -306,25 +295,30 @@ macro_rules! decl_layout {
 }
 
 #[test]
-fn native_layout_try_from_layout_distinguishes_every_failure() {
+fn native_layout_from_layout_checks_preconditions_and_zst() {
     decl_layout!(ZeroId, 0, 1, true, 8, 8, 8);
     decl_layout!(ZeroGen, 4, 0, true, 8, 8, 8);
     decl_layout!(ZeroSize, 4, 1, true, 0, 0, 8);
+    decl_layout!(ZeroSizeBadInit, 4, 1, true, 0, 1, 8);
     decl_layout!(PartialInit, 4, 1, true, 8, 4, 8);
     decl_layout!(ZeroAlign, 4, 1, true, 8, 8, 0);
     decl_layout!(OddAlign, 4, 1, true, 8, 8, 3);
     decl_layout!(UnalignedSize, 4, 1, true, 12, 12, 8);
 
-    assert_eq!(
-        NativeAbiDescriptor::try_from_layout::<BigWord>(LE32, Some(7)).ok(),
-        NativeAbiDescriptor::from_layout::<BigWord>(LE32, Some(7))
-    );
-    assert!(NativeAbiDescriptor::try_from_layout::<BigWord>(LE32, Some(7)).is_ok());
-
-    let odd_err = NativeAbiDescriptor::try_from_layout::<OddAlign>(LE32, None);
-    assert_eq!(odd_err, Err(NativeLayoutError::InvalidAlignment));
+    assert!(NativeAbiDescriptor::from_layout::<BigWord>(LE32, Some(7)).is_some());
     assert_eq!(
         NativeAbiDescriptor::from_layout::<OddAlign>(LE32, None),
+        None
+    );
+
+    // Zero-sized layouts (SIZE == 0, INITIALIZED == 0) are admitted cleanly.
+    let zst = NativeAbiDescriptor::from_layout::<ZeroSize>(LE32, None);
+    assert_eq!(
+        zst.map(|d| (d.size_bytes, d.initialized_bytes)),
+        Some((0, 0))
+    );
+    assert_eq!(
+        NativeAbiDescriptor::from_layout::<ZeroSizeBadInit>(LE32, None),
         None
     );
 
@@ -334,28 +328,15 @@ fn native_layout_try_from_layout_distinguishes_every_failure() {
         decl_layout!(HugeInit, 4, 1, true, 8, 1usize << 32, 8);
         decl_layout!(HugeAlign, 4, 1, true, 8, 8, 1usize << 32);
 
-        // Geometry validator accepts (2^32, 2^32, 8), while NativeAbiDescriptor diagnoses u32 overflow.
-        assert_eq!(validate_layout::<HugeSize>(1usize << 32, 8), Ok(()));
-        let huge_err = NativeAbiDescriptor::try_from_layout::<HugeSize>(BE64, None);
-        assert_eq!(huge_err, Err(NativeLayoutError::SizeOverflow));
-        assert_ne!(huge_err, odd_err);
+        // Geometry predicate accepts (2^32, 2^32, 8), while NativeAbiDescriptor refuses u32 overflow.
+        assert!(layout_admits::<HugeSize>(1usize << 32, 8));
         assert_eq!(
             NativeAbiDescriptor::from_layout::<HugeSize>(BE64, None),
             None
         );
-
-        assert_eq!(
-            NativeAbiDescriptor::try_from_layout::<HugeInit>(BE64, None),
-            Err(NativeLayoutError::InitializedOverflow)
-        );
         assert_eq!(
             NativeAbiDescriptor::from_layout::<HugeInit>(BE64, None),
             None
-        );
-
-        assert_eq!(
-            NativeAbiDescriptor::try_from_layout::<HugeAlign>(BE64, None),
-            Err(NativeLayoutError::AlignmentOverflow)
         );
         assert_eq!(
             NativeAbiDescriptor::from_layout::<HugeAlign>(BE64, None),
@@ -363,33 +344,22 @@ fn native_layout_try_from_layout_distinguishes_every_failure() {
         );
     }
 
+    assert_eq!(NativeAbiDescriptor::from_layout::<ZeroId>(LE32, None), None);
     assert_eq!(
-        NativeAbiDescriptor::try_from_layout::<ZeroId>(LE32, None),
-        Err(NativeLayoutError::ZeroLayoutId)
+        NativeAbiDescriptor::from_layout::<ZeroGen>(LE32, None),
+        None
     );
     assert_eq!(
-        NativeAbiDescriptor::try_from_layout::<ZeroGen>(LE32, None),
-        Err(NativeLayoutError::ZeroGeneration)
+        NativeAbiDescriptor::from_layout::<PartialInit>(LE32, None),
+        None
     );
     assert_eq!(
-        NativeAbiDescriptor::try_from_layout::<ZeroSize>(LE32, None),
-        Err(NativeLayoutError::ZeroSize)
+        NativeAbiDescriptor::from_layout::<ZeroAlign>(LE32, None),
+        None
     );
     assert_eq!(
-        NativeAbiDescriptor::try_from_layout::<PartialInit>(LE32, None),
-        Err(NativeLayoutError::PartialInitialization)
-    );
-    assert_eq!(
-        NativeAbiDescriptor::try_from_layout::<ZeroAlign>(LE32, None),
-        Err(NativeLayoutError::InvalidAlignment)
-    );
-    assert_eq!(
-        NativeAbiDescriptor::try_from_layout::<UnalignedSize>(LE32, None),
-        Err(NativeLayoutError::SizeNotAligned)
-    );
-    assert_eq!(
-        NativeAbiDescriptor::try_from_layout::<BigWord>(LE32, Some(0)),
-        Err(NativeLayoutError::ZeroAbiTag)
+        NativeAbiDescriptor::from_layout::<UnalignedSize>(LE32, None),
+        None
     );
     assert_eq!(
         NativeAbiDescriptor::from_layout::<BigWord>(LE32, Some(0)),
@@ -398,8 +368,9 @@ fn native_layout_try_from_layout_distinguishes_every_failure() {
 }
 
 #[test]
-fn native_admission_check_distinguishes_every_failure() -> Result<(), Box<dyn Error>> {
-    let d = NativeAbiDescriptor::try_from_layout::<BigWord>(LE32, Some(7))?;
+fn native_admission_checks_every_boundary_and_zst() -> Result<(), Box<dyn Error>> {
+    let d =
+        NativeAbiDescriptor::from_layout::<BigWord>(LE32, Some(7)).ok_or("valid BigWord layout")?;
     let be32 = TargetProfile {
         endian: Endian::Big,
         ..LE32
@@ -407,7 +378,6 @@ fn native_admission_check_distinguishes_every_failure() -> Result<(), Box<dyn Er
     let a8 = d.align;
     let a4 = PowerOfTwoAlign::new(4).ok_or("alignment 4")?;
 
-    assert_eq!(d.check_admits_on(be32, 8, a8, a8), Ok(()));
     assert!(d.admits_on(be32, 8, a8, a8));
     assert!(d.agrees(&d));
     assert!(!d.agrees(&NativeAbiDescriptor { align: a4, ..d }));
@@ -423,41 +393,33 @@ fn native_admission_check_distinguishes_every_failure() -> Result<(), Box<dyn Er
         align: large,
         ..d
     };
-    assert_eq!(
-        wide.check_admits_on(be32, 8192, large, cap),
-        Err(NativeAdmissionError::AlignmentExceedsRoute)
-    );
+    assert!(!wide.admits_on(be32, 8192, large, cap));
     assert!(wide.admits_on(be32, 8192, large, large));
 
-    let cases = [
+    // ZST descriptors admit both zero-length and positive-length slots, but reject partial init.
+    let zst_desc = NativeAbiDescriptor {
+        size_bytes: 0,
+        initialized_bytes: 0,
+        ..d
+    };
+    assert!(zst_desc.admits_on(be32, 0, a8, a8));
+    assert!(zst_desc.admits_on(be32, 8, a8, a8));
+    assert!(!NativeAbiDescriptor {
+        size_bytes: 0,
+        initialized_bytes: 1,
+        ..d
+    }
+    .admits_on(be32, 8, a8, a8));
+
+    let refused_cases = [
         (
             NativeAbiDescriptor { layout_id: 0, ..d },
             be32,
             8u64,
             a8,
             a8,
-            NativeAdmissionError::ZeroLayoutId,
         ),
-        (
-            NativeAbiDescriptor { generation: 0, ..d },
-            be32,
-            8,
-            a8,
-            a8,
-            NativeAdmissionError::ZeroGeneration,
-        ),
-        (
-            NativeAbiDescriptor {
-                size_bytes: 0,
-                initialized_bytes: 0,
-                ..d
-            },
-            be32,
-            8,
-            a8,
-            a8,
-            NativeAdmissionError::ZeroSize,
-        ),
+        (NativeAbiDescriptor { generation: 0, ..d }, be32, 8, a8, a8),
         (
             NativeAbiDescriptor {
                 initialized_bytes: 7,
@@ -467,7 +429,6 @@ fn native_admission_check_distinguishes_every_failure() -> Result<(), Box<dyn Er
             8,
             a8,
             a8,
-            NativeAdmissionError::PartialInitialization,
         ),
         (
             NativeAbiDescriptor {
@@ -479,10 +440,9 @@ fn native_admission_check_distinguishes_every_failure() -> Result<(), Box<dyn Er
             16,
             a8,
             a8,
-            NativeAdmissionError::SizeNotAligned,
         ),
-        (d, be32, 0, a8, a8, NativeAdmissionError::ZeroSlotBudget),
-        (d, be32, 7, a8, a8, NativeAdmissionError::SizeExceedsSlot),
+        (d, be32, 0, a8, a8),
+        (d, be32, 7, a8, a8),
         (
             NativeAbiDescriptor {
                 size_bytes: 0x8000_0000,
@@ -493,26 +453,11 @@ fn native_admission_check_distinguishes_every_failure() -> Result<(), Box<dyn Er
             0x8000_0000,
             a8,
             a8,
-            NativeAdmissionError::SizeExceedsObjectMax,
         ),
-        (d, BE64, 8, a8, a8, NativeAdmissionError::WordWidthMismatch),
-        (d, LE32, 8, a8, a8, NativeAdmissionError::EndianMismatch),
-        (
-            d,
-            be32,
-            8,
-            a4,
-            a8,
-            NativeAdmissionError::AlignmentExceedsSlot,
-        ),
-        (
-            d,
-            be32,
-            8,
-            a8,
-            a4,
-            NativeAdmissionError::AlignmentExceedsRoute,
-        ),
+        (d, BE64, 8, a8, a8),
+        (d, LE32, 8, a8, a8),
+        (d, be32, 8, a4, a8),
+        (d, be32, 8, a8, a4),
         (
             NativeAbiDescriptor {
                 native_abi: Some(0),
@@ -522,75 +467,11 @@ fn native_admission_check_distinguishes_every_failure() -> Result<(), Box<dyn Er
             8,
             a8,
             a8,
-            NativeAdmissionError::ZeroAbiTag,
         ),
     ];
 
-    for (desc, target, slot_len, slot_align, route_cap, expected) in cases {
-        let diag = desc.check_admits_on(target, slot_len, slot_align, route_cap);
-        assert_eq!(diag, Err(expected));
-        assert_eq!(
-            desc.admits_on(target, slot_len, slot_align, route_cap),
-            diag.is_ok()
-        );
+    for (desc, target, slot_len, slot_align, route_cap) in refused_cases {
+        assert!(!desc.admits_on(target, slot_len, slot_align, route_cap));
     }
     Ok(())
-}
-
-#[test]
-fn native_abi_errors_display_hash_and_implement_error() {
-    fn check<T: Error + Copy + Eq + core::hash::Hash>(errors: &[T]) {
-        let set: HashSet<T> = errors.iter().copied().collect();
-        assert_eq!(set.len(), errors.len());
-        let texts: Vec<String> = errors.iter().map(ToString::to_string).collect();
-        for (index, (error, text)) in errors.iter().zip(&texts).enumerate() {
-            assert!(!text.is_empty());
-            assert!(error.source().is_none());
-            assert!(!texts.iter().skip(index + 1).any(|other| other == text));
-        }
-    }
-
-    check(&[
-        NativeLayoutError::ZeroLayoutId,
-        NativeLayoutError::ZeroGeneration,
-        NativeLayoutError::ZeroSize,
-        NativeLayoutError::SizeOverflow,
-        NativeLayoutError::InitializedOverflow,
-        NativeLayoutError::PartialInitialization,
-        NativeLayoutError::AlignmentOverflow,
-        NativeLayoutError::InvalidAlignment,
-        NativeLayoutError::SizeNotAligned,
-        NativeLayoutError::ZeroAbiTag,
-    ]);
-
-    check(&[
-        NativeAdmissionError::ZeroLayoutId,
-        NativeAdmissionError::ZeroGeneration,
-        NativeAdmissionError::ZeroSize,
-        NativeAdmissionError::PartialInitialization,
-        NativeAdmissionError::SizeNotAligned,
-        NativeAdmissionError::ZeroSlotBudget,
-        NativeAdmissionError::SizeExceedsSlot,
-        NativeAdmissionError::SizeExceedsObjectMax,
-        NativeAdmissionError::WordWidthMismatch,
-        NativeAdmissionError::EndianMismatch,
-        NativeAdmissionError::AlignmentExceedsTarget,
-        NativeAdmissionError::AlignmentExceedsSlot,
-        NativeAdmissionError::AlignmentExceedsRoute,
-        NativeAdmissionError::ZeroAbiTag,
-    ]);
-
-    check(&[
-        CapacityFitError::ZeroStackBudget,
-        CapacityFitError::UnpairedSlotDimensions,
-        CapacityFitError::TokenExceedsObjectMax,
-        CapacityFitError::TraceExceedsObjectMax,
-        CapacityFitError::SlotsExceedObjectMax,
-        CapacityFitError::SlotBytesExceedObjectMax,
-        CapacityFitError::StackExceedsObjectMax,
-        CapacityFitError::ListenersExceedObjectMax,
-        CapacityFitError::WaitersExceedObjectMax,
-        CapacityFitError::CombinedTextExceedsObjectMax,
-        CapacityFitError::ArenaExceedsObjectMax,
-    ]);
 }

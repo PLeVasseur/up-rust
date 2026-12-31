@@ -264,4 +264,7 @@ example : ∃ r, uuid.issuer.UuidIssuer.impl.resume state7 0#u64 = ok r ∧ r = 
   | Ok s => intro h; exact absurd h.1 (by decide)
   | Err e => intro h; rw [h.2]
 
+theorem issuer_empty_const_spec_w : type_of% issuer_empty_const_spec :=
+  issuer_empty_const_spec
+
 end UpCoreUuid.Witness

@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreUri.Witness
+import UpCoreAttributes.Header
 import UpCoreAttributes.NonVacuity
 
 /-!
@@ -25,6 +26,7 @@ open UpCoreUri.Witness (bsHost bsV6)
 def text4 : attributes.text.BoundedText 4#usize :=
   ⟨3#u32, Array.make 4#usize [118#u8, 99#u8, 117#u8, 0#u8]⟩
 def token4 : attributes.text.TokenBuf 4#usize := ⟨text4⟩
+def tokenSlot4 : attributes.text.TokenSlot 4#usize := ⟨true, text4⟩
 def trace4 : attributes.trace.TraceParent 4#usize := ⟨text4⟩
 /-- A Request with a token and an encoding. -/
 def view : attributes.header.UAttributesRef :=
@@ -32,7 +34,7 @@ def view : attributes.header.UAttributesRef :=
     none, none, none, some 1#u16⟩
 /-- An owned Request with text in both buffers. -/
 def ownedHeader : attributes.owned.UAttributes 4#usize 4#usize :=
-  ⟨some .Request, some idA, some replyUri, some methodUri, 5#i32, 1000#u32, none, some token4,
+  ⟨some .Request, some idA, some replyUri, some methodUri, 5#i32, 1000#u32, none, tokenSlot4,
     none, none, some trace4, some 1#u16⟩
 def msg : attributes.header.UMessage := ⟨some view, some bsHost⟩
 def refusal7 : attributes.send.SendRefusal := ⟨refusalAborted, 7#u64⟩
@@ -114,9 +116,6 @@ theorem check_role_eq_w : type_of% (check_role_eq topicUri .Topic) :=
 theorem check_endpoint_spec_w : type_of% (check_endpoint_spec topicUri .Topic) :=
   check_endpoint_spec topicUri .Topic
 
-theorem checked_spec_w : type_of% (checked_spec view) :=
-  checked_spec view
-
 theorem topic_clone_spec_w : type_of% (topic_clone_spec ⟨topicUri⟩) :=
   topic_clone_spec ⟨topicUri⟩
 
@@ -153,11 +152,11 @@ theorem notification_spec_w : type_of% (notification_spec idA ⟨topicUri⟩ ⟨
 theorem request_spec_w : type_of% (request_spec idA ⟨replyUri⟩ ⟨methodUri⟩ 1000#u32 replyUri_role methodUri_role) :=
   request_spec idA ⟨replyUri⟩ ⟨methodUri⟩ 1000#u32 replyUri_role methodUri_role
 
-theorem response_spec_w : type_of% (response_spec idA view) :=
-  response_spec idA view
+theorem response_spec_w : type_of% (response_spec idB view) :=
+  response_spec idB view
 
-theorem bytes_equal_spec_w : type_of% (bytes_equal_spec bsHost bsV6) :=
-  bytes_equal_spec bsHost bsV6
+theorem ct_eq_bytes_spec_w : type_of% (ct_eq_bytes_spec bsHost bsV6) :=
+  ct_eq_bytes_spec bsHost bsV6
 
 theorem bounded_clone_spec_w : type_of% (bounded_clone_spec text4) :=
   bounded_clone_spec text4
@@ -176,6 +175,21 @@ theorem token_eq_spec_w : type_of% (token_eq_spec token4 token4) :=
 
 theorem token_from_bytes_spec_w : type_of% (token_from_bytes_spec 4#usize bsHost) :=
   token_from_bytes_spec 4#usize bsHost
+
+theorem token_clear_spec_w : type_of% (token_clear_spec token4) :=
+  token_clear_spec token4
+
+theorem token_expose_secret_spec_w : type_of% (token_expose_secret_spec token4) :=
+  token_expose_secret_spec token4
+
+theorem token_ct_eq_spec_w : type_of% (token_ct_eq_spec token4 token4) :=
+  token_ct_eq_spec token4 token4
+
+theorem token_ct_eq_bytes_spec_w : type_of% (token_ct_eq_bytes_spec token4 bsHost) :=
+  token_ct_eq_bytes_spec token4 bsHost
+
+theorem token_slot_ct_eq_bytes_spec_w : type_of% (token_slot_ct_eq_bytes_spec tokenSlot4 bsHost) :=
+  token_slot_ct_eq_bytes_spec tokenSlot4 bsHost
 
 theorem token_as_bytes_spec_w : type_of% (token_as_bytes_spec token4) :=
   token_as_bytes_spec token4
@@ -338,6 +352,18 @@ theorem permission_level_spec_w : type_of% (permission_level_spec ownedHeader) :
 theorem token_spec_w : type_of% (token_spec ownedHeader) :=
   token_spec ownedHeader
 
+theorem expose_token_spec_w : type_of% (expose_token_spec ownedHeader) :=
+  expose_token_spec ownedHeader
+
+theorem owned_token_ct_eq_spec_w : type_of% (owned_token_ct_eq_spec ownedHeader bsHost) :=
+  owned_token_ct_eq_spec ownedHeader bsHost
+
+theorem header_expose_token_spec_w : type_of% (header_expose_token_spec view) :=
+  header_expose_token_spec view
+
+theorem header_token_ct_eq_spec_w : type_of% (header_token_ct_eq_spec view bsHost) :=
+  header_token_ct_eq_spec view bsHost
+
 theorem request_id_spec_w : type_of% (request_id_spec ownedHeader) :=
   request_id_spec ownedHeader
 
@@ -468,5 +494,20 @@ theorem decide_with_spec_w : type_of% (decide_with_spec .KnownPrefix msg outcome
 
 theorem decide_spec_w : type_of% (decide_spec msg outcomes (some (absRefusal refusal7.code refusal7_wf, 7)) none ⟨rfl, rfl⟩ trivial) :=
   decide_spec msg outcomes (some (absRefusal refusal7.code refusal7_wf, 7)) none ⟨rfl, rfl⟩ trivial
+
+theorem message_type_as_wire_u8_spec_w : type_of% (message_type_as_wire_u8_spec .Publish) :=
+  message_type_as_wire_u8_spec .Publish
+
+theorem message_type_from_wire_u8_spec_w : type_of% (message_type_from_wire_u8_spec 1#u8) :=
+  message_type_from_wire_u8_spec 1#u8
+
+theorem token_empty_const_spec_w : type_of% (token_empty_const_spec 4#usize) :=
+  token_empty_const_spec 4#usize
+
+theorem trace_empty_const_spec_w : type_of% (trace_empty_const_spec 4#usize) :=
+  trace_empty_const_spec 4#usize
+
+theorem owned_empty_const_spec_w : type_of% (owned_empty_const_spec 4#usize 4#usize) :=
+  owned_empty_const_spec 4#usize 4#usize
 
 end UpCoreAttributes.Witness

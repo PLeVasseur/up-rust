@@ -174,7 +174,7 @@ impl PowerOfTwoAlign {
     pub const fn round_up_u64(self, n: u64) -> Option<u64> {
         let mask = (self.0 as u64).wrapping_sub(1);
         match n.checked_add(mask) {
-            Some(end) => Some(end.wrapping_sub(end & mask)),
+            Some(stop) => Some(stop.wrapping_sub(stop & mask)),
             None => None,
         }
     }
@@ -184,7 +184,7 @@ impl PowerOfTwoAlign {
     pub const fn round_up_usize(self, n: usize) -> Option<usize> {
         let mask = u32_to_usize(self.0.wrapping_sub(1));
         match n.checked_add(mask) {
-            Some(end) => Some(end.wrapping_sub(end & mask)),
+            Some(stop) => Some(stop.wrapping_sub(stop & mask)),
             None => None,
         }
     }
@@ -241,16 +241,16 @@ pub const fn extent_fits(w: WordWidth, base: u64, bytes: u64) -> bool {
     bytes.wrapping_sub(1) <= addr_max.wrapping_sub(base)
 }
 
-/// Read an explicit-endian `u16` at byte offset `at`, or `None` if out of bounds.
+/// Read an explicit-endian `u16` at byte offset `offset`, or `None` if out of bounds.
 #[must_use]
-pub fn read_u16(order: Endian, src: &[u8], at: usize) -> Option<u16> {
-    let Some(end) = at.checked_add(2) else {
+pub fn read_u16(order: Endian, src: &[u8], offset: usize) -> Option<u16> {
+    let Some(stop) = offset.checked_add(2) else {
         return None;
     };
-    if end > src.len() {
+    if stop > src.len() {
         return None;
     }
-    let (Some(&b0), Some(&b1)) = (src.get(at), src.get(at.wrapping_add(1))) else {
+    let (Some(&b0), Some(&b1)) = (src.get(offset), src.get(offset.wrapping_add(1))) else {
         return None;
     };
     match order {
@@ -259,20 +259,20 @@ pub fn read_u16(order: Endian, src: &[u8], at: usize) -> Option<u16> {
     }
 }
 
-/// Read an explicit-endian `u32` at byte offset `at`, or `None` if out of bounds.
+/// Read an explicit-endian `u32` at byte offset `offset`, or `None` if out of bounds.
 #[must_use]
-pub fn read_u32(order: Endian, src: &[u8], at: usize) -> Option<u32> {
-    let Some(end) = at.checked_add(4) else {
+pub fn read_u32(order: Endian, src: &[u8], offset: usize) -> Option<u32> {
+    let Some(stop) = offset.checked_add(4) else {
         return None;
     };
-    if end > src.len() {
+    if stop > src.len() {
         return None;
     }
     let (Some(&b0), Some(&b1), Some(&b2), Some(&b3)) = (
-        src.get(at),
-        src.get(at.wrapping_add(1)),
-        src.get(at.wrapping_add(2)),
-        src.get(at.wrapping_add(3)),
+        src.get(offset),
+        src.get(offset.wrapping_add(1)),
+        src.get(offset.wrapping_add(2)),
+        src.get(offset.wrapping_add(3)),
     ) else {
         return None;
     };
@@ -284,29 +284,29 @@ pub fn read_u32(order: Endian, src: &[u8], at: usize) -> Option<u32> {
 
 /// Read an explicit-endian 48-bit unsigned integer into the low 48 bits of `u64`.
 #[must_use]
-pub fn read_u48(order: Endian, src: &[u8], at: usize) -> Option<u64> {
-    let Some(end) = at.checked_add(6) else {
+pub fn read_u48(order: Endian, src: &[u8], offset: usize) -> Option<u64> {
+    let Some(stop) = offset.checked_add(6) else {
         return None;
     };
-    if end > src.len() {
+    if stop > src.len() {
         return None;
     }
-    let Some(&b0) = src.get(at) else {
+    let Some(&b0) = src.get(offset) else {
         return None;
     };
-    let Some(&b1) = src.get(at.wrapping_add(1)) else {
+    let Some(&b1) = src.get(offset.wrapping_add(1)) else {
         return None;
     };
-    let Some(&b2) = src.get(at.wrapping_add(2)) else {
+    let Some(&b2) = src.get(offset.wrapping_add(2)) else {
         return None;
     };
-    let Some(&b3) = src.get(at.wrapping_add(3)) else {
+    let Some(&b3) = src.get(offset.wrapping_add(3)) else {
         return None;
     };
-    let Some(&b4) = src.get(at.wrapping_add(4)) else {
+    let Some(&b4) = src.get(offset.wrapping_add(4)) else {
         return None;
     };
-    let Some(&b5) = src.get(at.wrapping_add(5)) else {
+    let Some(&b5) = src.get(offset.wrapping_add(5)) else {
         return None;
     };
     match order {
@@ -315,37 +315,37 @@ pub fn read_u48(order: Endian, src: &[u8], at: usize) -> Option<u64> {
     }
 }
 
-/// Read an explicit-endian `u64` at byte offset `at`, or `None` if out of bounds.
+/// Read an explicit-endian `u64` at byte offset `offset`, or `None` if out of bounds.
 #[must_use]
-pub fn read_u64(order: Endian, src: &[u8], at: usize) -> Option<u64> {
-    let Some(end) = at.checked_add(8) else {
+pub fn read_u64(order: Endian, src: &[u8], offset: usize) -> Option<u64> {
+    let Some(stop) = offset.checked_add(8) else {
         return None;
     };
-    if end > src.len() {
+    if stop > src.len() {
         return None;
     }
-    let Some(&b0) = src.get(at) else {
+    let Some(&b0) = src.get(offset) else {
         return None;
     };
-    let Some(&b1) = src.get(at.wrapping_add(1)) else {
+    let Some(&b1) = src.get(offset.wrapping_add(1)) else {
         return None;
     };
-    let Some(&b2) = src.get(at.wrapping_add(2)) else {
+    let Some(&b2) = src.get(offset.wrapping_add(2)) else {
         return None;
     };
-    let Some(&b3) = src.get(at.wrapping_add(3)) else {
+    let Some(&b3) = src.get(offset.wrapping_add(3)) else {
         return None;
     };
-    let Some(&b4) = src.get(at.wrapping_add(4)) else {
+    let Some(&b4) = src.get(offset.wrapping_add(4)) else {
         return None;
     };
-    let Some(&b5) = src.get(at.wrapping_add(5)) else {
+    let Some(&b5) = src.get(offset.wrapping_add(5)) else {
         return None;
     };
-    let Some(&b6) = src.get(at.wrapping_add(6)) else {
+    let Some(&b6) = src.get(offset.wrapping_add(6)) else {
         return None;
     };
-    let Some(&b7) = src.get(at.wrapping_add(7)) else {
+    let Some(&b7) = src.get(offset.wrapping_add(7)) else {
         return None;
     };
     match order {
@@ -354,30 +354,30 @@ pub fn read_u64(order: Endian, src: &[u8], at: usize) -> Option<u64> {
     }
 }
 
-/// Write an explicit-endian `u16` at `at`; returns `false` leaving `dst` untouched if out of bounds.
+/// Write an explicit-endian `u16` at `offset`; returns `false` leaving `dst` untouched if out of bounds.
 #[must_use]
-pub fn write_u16(order: Endian, dst: &mut [u8], at: usize, n: u16) -> bool {
+pub fn write_u16(order: Endian, dst: &mut [u8], offset: usize, n: u16) -> bool {
     let bytes = match order {
         Endian::Little => n.to_le_bytes(),
         Endian::Big => n.to_be_bytes(),
     };
-    crate::transport::copy_into(dst, at, &bytes)
+    crate::transport::copy_into(dst, offset, &bytes)
 }
 
-/// Write an explicit-endian `u32` at `at`; returns `false` leaving `dst` untouched if out of bounds.
+/// Write an explicit-endian `u32` at `offset`; returns `false` leaving `dst` untouched if out of bounds.
 #[must_use]
-pub fn write_u32(order: Endian, dst: &mut [u8], at: usize, n: u32) -> bool {
+pub fn write_u32(order: Endian, dst: &mut [u8], offset: usize, n: u32) -> bool {
     let bytes = match order {
         Endian::Little => n.to_le_bytes(),
         Endian::Big => n.to_be_bytes(),
     };
-    crate::transport::copy_into(dst, at, &bytes)
+    crate::transport::copy_into(dst, offset, &bytes)
 }
 
-/// Write an explicit-endian 48-bit unsigned integer at `at`.
+/// Write an explicit-endian 48-bit unsigned integer at `offset`.
 /// Rejects `n >= 2^48` or out-of-bounds offset with `false`, leaving `dst` untouched.
 #[must_use]
-pub fn write_u48(order: Endian, dst: &mut [u8], at: usize, n: u64) -> bool {
+pub fn write_u48(order: Endian, dst: &mut [u8], offset: usize, n: u64) -> bool {
     if n >= U48_LIMIT {
         return false;
     }
@@ -389,17 +389,17 @@ pub fn write_u48(order: Endian, dst: &mut [u8], at: usize, n: u64) -> bool {
         Endian::Little => [raw[0], raw[1], raw[2], raw[3], raw[4], raw[5]],
         Endian::Big => [raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]],
     };
-    crate::transport::copy_into(dst, at, &bytes)
+    crate::transport::copy_into(dst, offset, &bytes)
 }
 
-/// Write an explicit-endian `u64` at `at`; returns `false` leaving `dst` untouched if out of bounds.
+/// Write an explicit-endian `u64` at `offset`; returns `false` leaving `dst` untouched if out of bounds.
 #[must_use]
-pub fn write_u64(order: Endian, dst: &mut [u8], at: usize, n: u64) -> bool {
+pub fn write_u64(order: Endian, dst: &mut [u8], offset: usize, n: u64) -> bool {
     let bytes = match order {
         Endian::Little => n.to_le_bytes(),
         Endian::Big => n.to_be_bytes(),
     };
-    crate::transport::copy_into(dst, at, &bytes)
+    crate::transport::copy_into(dst, offset, &bytes)
 }
 
 const fn same_opt_u64(left: Option<u64>, right: Option<u64>) -> bool {
@@ -408,68 +408,6 @@ const fn same_opt_u64(left: Option<u64>, right: Option<u64>) -> bool {
         (None, None) => true,
         _ => false,
     }
-}
-
-/// Why a [`UpNativeLayout`] declaration cannot construct a valid [`NativeAbiDescriptor`].
-#[must_use]
-#[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
-pub enum NativeLayoutError {
-    /// `LAYOUT_ID` is zero.
-    ZeroLayoutId,
-    /// `GENERATION` is zero.
-    ZeroGeneration,
-    /// `SIZE` is zero.
-    ZeroSize,
-    /// `SIZE` exceeds `u32::MAX`.
-    SizeOverflow,
-    /// `INITIALIZED` exceeds `u32::MAX`.
-    InitializedOverflow,
-    /// `INITIALIZED` does not equal `SIZE`.
-    PartialInitialization,
-    /// `ALIGN` exceeds `u32::MAX`.
-    AlignmentOverflow,
-    /// `ALIGN` is zero or not a power of two.
-    InvalidAlignment,
-    /// `SIZE` is not a multiple of `ALIGN`.
-    SizeNotAligned,
-    /// `native_abi` was explicitly set to `Some(0)`.
-    ZeroAbiTag,
-}
-
-/// Why a [`NativeAbiDescriptor`] is not admitted on a target, slot, and route.
-#[must_use]
-#[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
-pub enum NativeAdmissionError {
-    /// The descriptor has a zero `layout_id`.
-    ZeroLayoutId,
-    /// The descriptor has a zero `generation`.
-    ZeroGeneration,
-    /// The descriptor has a zero `size_bytes`.
-    ZeroSize,
-    /// `initialized_bytes` does not equal `size_bytes`.
-    PartialInitialization,
-    /// `size_bytes` is not a multiple of `align`.
-    SizeNotAligned,
-    /// The slot byte budget `slot_len` is zero.
-    ZeroSlotBudget,
-    /// `size_bytes` exceeds `slot_len`.
-    SizeExceedsSlot,
-    /// `size_bytes` exceeds `local.width.object_max()`.
-    SizeExceedsObjectMax,
-    /// The descriptor pointer width differs from `local.width`.
-    WordWidthMismatch,
-    /// The descriptor byte order differs from `local.endian`.
-    EndianMismatch,
-    /// `align` exceeds `local.width.alignment_max()`.
-    AlignmentExceedsTarget,
-    /// `align` exceeds the slot alignment grant.
-    AlignmentExceedsSlot,
-    /// `align` exceeds the route alignment cap.
-    AlignmentExceedsRoute,
-    /// `native_abi` is explicitly `Some(0)`.
-    ZeroAbiTag,
 }
 
 /// Neutral native ABI descriptor closing the unchecked `UpNativeLayout::LITTLE_ENDIAN`
@@ -482,7 +420,7 @@ pub struct NativeAbiDescriptor {
     pub layout_id: u32,
     /// Layout generation (must be nonzero).
     pub generation: u32,
-    /// Total layout size in bytes (must be nonzero and a multiple of `align`).
+    /// Total layout size in bytes (a multiple of `align`; `0` permitted for ZSTs).
     pub size_bytes: u32,
     /// Initialized byte extent (must equal `size_bytes` for admission).
     pub initialized_bytes: u32,
@@ -498,153 +436,90 @@ pub struct NativeAbiDescriptor {
 
 impl NativeAbiDescriptor {
     /// Construct and validate from [`UpNativeLayout`] constants, deriving `endian` from
-    /// `L::LITTLE_ENDIAN` (never silently copying `local.endian`) and `width` from `local.width`.
+    /// `L::LITTLE_ENDIAN` (never silently copying `target.endian`) and `width` from `target.width`.
     ///
-    /// # Errors
-    ///
-    /// Returns the first violated [`NativeLayoutError`] precondition: zero ID/generation/size,
-    /// `u32` overflow on `SIZE`/`INITIALIZED`/`ALIGN`, partial initialization, non-power-of-two
-    /// alignment, unaligned size, or `Some(0)` ABI tag.
-    #[must_use = "handle native layout descriptor refusal"]
-    pub const fn try_from_layout<L: UpNativeLayout>(
-        local: TargetProfile,
+    /// Returns `None` on zero ID/generation, `u32` overflow on `SIZE`/`INITIALIZED`/`ALIGN`,
+    /// partial initialization (`INITIALIZED != SIZE`), non-power-of-two alignment, unaligned size,
+    /// or `Some(0)` ABI tag. Zero-sized types (`SIZE == 0` and `INITIALIZED == 0`) are admitted.
+    #[must_use]
+    pub const fn from_layout<L: UpNativeLayout>(
+        target: TargetProfile,
         native_abi: Option<u64>,
-    ) -> Result<Self, NativeLayoutError> {
-        if L::LAYOUT_ID == 0 {
-            return Err(NativeLayoutError::ZeroLayoutId);
-        }
-        if L::GENERATION == 0 {
-            return Err(NativeLayoutError::ZeroGeneration);
-        }
-        if L::SIZE == 0 {
-            return Err(NativeLayoutError::ZeroSize);
+    ) -> Option<Self> {
+        if L::LAYOUT_ID == 0 || L::GENERATION == 0 {
+            return None;
         }
         let Some(size_bytes) = usize_to_u32(L::SIZE) else {
-            return Err(NativeLayoutError::SizeOverflow);
+            return None;
         };
         let Some(initialized_bytes) = usize_to_u32(L::INITIALIZED) else {
-            return Err(NativeLayoutError::InitializedOverflow);
+            return None;
         };
         if initialized_bytes != size_bytes {
-            return Err(NativeLayoutError::PartialInitialization);
+            return None;
         }
         let Some(align_u32) = usize_to_u32(L::ALIGN) else {
-            return Err(NativeLayoutError::AlignmentOverflow);
+            return None;
         };
         let Some(align) = PowerOfTwoAlign::new(align_u32) else {
-            return Err(NativeLayoutError::InvalidAlignment);
+            return None;
         };
         let align_mask = align.bytes().wrapping_sub(1);
         if (size_bytes & align_mask) != 0 {
-            return Err(NativeLayoutError::SizeNotAligned);
+            return None;
         }
         if same_opt_u64(native_abi, Some(0)) {
-            return Err(NativeLayoutError::ZeroAbiTag);
+            return None;
         }
-        Ok(Self {
+        Some(Self {
             layout_id: L::LAYOUT_ID,
             generation: L::GENERATION,
             size_bytes,
             initialized_bytes,
             align,
             endian: Endian::from_little_endian(L::LITTLE_ENDIAN),
-            width: local.width,
+            width: target.width,
             native_abi,
         })
     }
 
-    /// Construct from [`UpNativeLayout`] constants, discarding the refusal reason.
-    ///
-    /// Prefer [`Self::try_from_layout`] when callers need to diagnose why a declaration failed.
-    #[must_use]
-    pub const fn from_layout<L: UpNativeLayout>(
-        local: TargetProfile,
-        native_abi: Option<u64>,
-    ) -> Option<Self> {
-        #[allow(clippy::manual_ok_err)]
-        match Self::try_from_layout::<L>(local, native_abi) {
-            Ok(descriptor) => Some(descriptor),
-            Err(_) => None,
-        }
-    }
-
-    /// Full pure admission check on `local`, returning the first violated descriptor,
-    /// target, slot, or route requirement.
-    ///
-    /// # Errors
-    ///
-    /// Returns the specific [`NativeAdmissionError`] preventing admission on `local`.
-    #[must_use = "handle native ABI admission refusal"]
-    pub const fn check_admits_on(
-        &self,
-        local: TargetProfile,
-        slot_len: u64,
-        slot_align: PowerOfTwoAlign,
-        route_cap: PowerOfTwoAlign,
-    ) -> Result<(), NativeAdmissionError> {
-        if self.layout_id == 0 {
-            return Err(NativeAdmissionError::ZeroLayoutId);
-        }
-        if self.generation == 0 {
-            return Err(NativeAdmissionError::ZeroGeneration);
-        }
-        if self.size_bytes == 0 {
-            return Err(NativeAdmissionError::ZeroSize);
-        }
-        if self.initialized_bytes != self.size_bytes {
-            return Err(NativeAdmissionError::PartialInitialization);
-        }
-        let align_mask = self.align.bytes().wrapping_sub(1);
-        if (self.size_bytes & align_mask) != 0 {
-            return Err(NativeAdmissionError::SizeNotAligned);
-        }
-        if slot_len == 0 {
-            return Err(NativeAdmissionError::ZeroSlotBudget);
-        }
-        let size_u64 = self.size_bytes as u64;
-        if size_u64 > slot_len {
-            return Err(NativeAdmissionError::SizeExceedsSlot);
-        }
-        if size_u64 > local.width.object_max() {
-            return Err(NativeAdmissionError::SizeExceedsObjectMax);
-        }
-        if !self.width.same(local.width) {
-            return Err(NativeAdmissionError::WordWidthMismatch);
-        }
-        if !self.endian.same(local.endian) {
-            return Err(NativeAdmissionError::EndianMismatch);
-        }
-        let align_u64 = self.align.bytes() as u64;
-        if align_u64 > local.width.alignment_max() {
-            return Err(NativeAdmissionError::AlignmentExceedsTarget);
-        }
-        if self.align.bytes() > slot_align.bytes() {
-            return Err(NativeAdmissionError::AlignmentExceedsSlot);
-        }
-        if self.align.bytes() > route_cap.bytes() {
-            return Err(NativeAdmissionError::AlignmentExceedsRoute);
-        }
-        if same_opt_u64(self.native_abi, Some(0)) {
-            return Err(NativeAdmissionError::ZeroAbiTag);
-        }
-        Ok(())
-    }
-
-    /// Full pure admission predicate on `local`: nonzero ID/generation/size, full initialization,
-    /// `size_bytes % align == 0`, fits `slot_len` and `local.width.object_max()`, exact width
-    /// and endian match, alignment within target/slot/route caps, and no `Some(0)` ABI tag.
-    ///
-    /// Prefer [`Self::check_admits_on`] when callers need to diagnose why admission was refused.
+    /// Full pure admission predicate on `target`: nonzero ID/generation, full initialization
+    /// (`initialized_bytes == size_bytes`, admitting `0` for ZSTs), `size_bytes % align == 0`,
+    /// fits `slot_len` and `target.width.object_max()`, exact width and endian match, alignment
+    /// within target/slot/route caps, and no `Some(0)` ABI tag.
     #[must_use]
     pub const fn admits_on(
         &self,
-        local: TargetProfile,
+        target: TargetProfile,
         slot_len: u64,
         slot_align: PowerOfTwoAlign,
         route_cap: PowerOfTwoAlign,
     ) -> bool {
-        self.check_admits_on(local, slot_len, slot_align, route_cap)
-            .is_ok()
+        if self.layout_id == 0 || self.generation == 0 {
+            return false;
+        }
+        if self.initialized_bytes != self.size_bytes {
+            return false;
+        }
+        let align_mask = self.align.bytes().wrapping_sub(1);
+        if (self.size_bytes & align_mask) != 0 {
+            return false;
+        }
+        let size_u64 = self.size_bytes as u64;
+        if size_u64 > slot_len || size_u64 > target.width.object_max() {
+            return false;
+        }
+        if !self.width.same(target.width) || !self.endian.same(target.endian) {
+            return false;
+        }
+        let align_u64 = self.align.bytes() as u64;
+        if align_u64 > target.width.alignment_max()
+            || self.align.bytes() > slot_align.bytes()
+            || self.align.bytes() > route_cap.bytes()
+        {
+            return false;
+        }
+        !same_opt_u64(self.native_abi, Some(0))
     }
 
     /// Exact field-for-field agreement against an independently obtained peer descriptor.
@@ -659,36 +534,6 @@ impl NativeAbiDescriptor {
             && self.width.same(peer.width)
             && same_opt_u64(self.native_abi, peer.native_abi)
     }
-}
-
-/// Why a [`CapacityProfile`] does not fit on a [`TargetProfile`].
-#[must_use]
-#[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
-#[repr(u8)]
-pub enum CapacityFitError {
-    /// Declared `stack_bytes` budget is zero.
-    ZeroStackBudget,
-    /// Exactly one of `slots` and `slot_bytes` is zero.
-    UnpairedSlotDimensions,
-    /// `token` capacity exceeds `local.width.object_max()`.
-    TokenExceedsObjectMax,
-    /// `trace` capacity exceeds `local.width.object_max()`.
-    TraceExceedsObjectMax,
-    /// `slots` count exceeds `local.width.object_max()`.
-    SlotsExceedObjectMax,
-    /// `slot_bytes` extent exceeds `local.width.object_max()`.
-    SlotBytesExceedObjectMax,
-    /// `stack_bytes` budget exceeds `local.width.object_max()`.
-    StackExceedsObjectMax,
-    /// `listeners` count exceeds `local.width.object_max()`.
-    ListenersExceedObjectMax,
-    /// `waiters` count exceeds `local.width.object_max()`.
-    WaitersExceedObjectMax,
-    /// Combined `token + trace` budget exceeds `local.width.object_max()`.
-    CombinedTextExceedsObjectMax,
-    /// Total `slots * slot_bytes` arena extent overflows or exceeds `local.width.object_max()`.
-    ArenaExceedsObjectMax,
 }
 
 /// Explicit deployment capacity profile recording actual const dimensions.
@@ -713,22 +558,15 @@ pub struct CapacityProfile {
 }
 
 impl CapacityProfile {
-    /// Pure arithmetic feasibility check on `local`, returning the first violated budget,
-    /// slot-pairing, individual-field, text-sum, or arena-extent requirement.
+    /// Pure arithmetic feasibility check on `target`: positive stack, paired slot dimensions,
+    /// checked products and sums within `target.width.object_max()`.
     /// Separate linked-image ELF probes verify concrete monomorphized stacks.
-    ///
-    /// # Errors
-    ///
-    /// Returns the specific [`CapacityFitError`] preventing this profile from fitting on `local`.
-    #[must_use = "handle capacity profile fit refusal"]
-    pub const fn check_fits_on(&self, local: TargetProfile) -> Result<(), CapacityFitError> {
-        if self.stack_bytes == 0 {
-            return Err(CapacityFitError::ZeroStackBudget);
+    #[must_use]
+    pub const fn fits_on(&self, target: TargetProfile) -> bool {
+        if self.stack_bytes == 0 || (self.slots == 0) != (self.slot_bytes == 0) {
+            return false;
         }
-        if (self.slots == 0) != (self.slot_bytes == 0) {
-            return Err(CapacityFitError::UnpairedSlotDimensions);
-        }
-        let obj_max = local.width.object_max();
+        let obj_max = target.width.object_max();
         let token = self.token as u64;
         let trace = self.trace as u64;
         let slots = self.slots as u64;
@@ -736,147 +574,25 @@ impl CapacityProfile {
         let stack = self.stack_bytes as u64;
         let listeners = self.listeners as u64;
         let waiters = self.waiters as u64;
-        if token > obj_max {
-            return Err(CapacityFitError::TokenExceedsObjectMax);
-        }
-        if trace > obj_max {
-            return Err(CapacityFitError::TraceExceedsObjectMax);
-        }
-        if slots > obj_max {
-            return Err(CapacityFitError::SlotsExceedObjectMax);
-        }
-        if slot_bytes > obj_max {
-            return Err(CapacityFitError::SlotBytesExceedObjectMax);
-        }
-        if stack > obj_max {
-            return Err(CapacityFitError::StackExceedsObjectMax);
-        }
-        if listeners > obj_max {
-            return Err(CapacityFitError::ListenersExceedObjectMax);
-        }
-        if waiters > obj_max {
-            return Err(CapacityFitError::WaitersExceedObjectMax);
+        if token > obj_max
+            || trace > obj_max
+            || slots > obj_max
+            || slot_bytes > obj_max
+            || stack > obj_max
+            || listeners > obj_max
+            || waiters > obj_max
+        {
+            return false;
         }
         let Some(text_sum) = token.checked_add(trace) else {
-            return Err(CapacityFitError::CombinedTextExceedsObjectMax);
+            return false;
         };
         if text_sum > obj_max {
-            return Err(CapacityFitError::CombinedTextExceedsObjectMax);
+            return false;
         }
         let Some(arena_bytes) = slots.checked_mul(slot_bytes) else {
-            return Err(CapacityFitError::ArenaExceedsObjectMax);
+            return false;
         };
-        if arena_bytes > obj_max {
-            return Err(CapacityFitError::ArenaExceedsObjectMax);
-        }
-        Ok(())
+        arena_bytes <= obj_max
     }
-
-    /// Pure arithmetic feasibility check on `local`: positive stack, paired slot dimensions,
-    /// checked products and sums within `local.width.object_max()`.
-    /// Separate linked-image ELF probes verify concrete monomorphized stacks.
-    ///
-    /// Prefer [`Self::check_fits_on`] when callers need to diagnose why a profile does not fit.
-    #[must_use]
-    pub const fn fits_on(&self, local: TargetProfile) -> bool {
-        self.check_fits_on(local).is_ok()
-    }
-}
-
-/// Formatting and error traits for platform diagnostic enums.
-#[cfg(not(charon))]
-mod cold {
-    use super::{CapacityFitError, NativeAdmissionError, NativeLayoutError};
-    use core::fmt;
-
-    impl fmt::Display for NativeLayoutError {
-        #[inline]
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(match self {
-                Self::ZeroLayoutId => "native layout identifier is zero",
-                Self::ZeroGeneration => "native layout generation is zero",
-                Self::ZeroSize => "native layout size is zero",
-                Self::SizeOverflow => "native layout size exceeds u32::MAX",
-                Self::InitializedOverflow => "native layout initialized extent exceeds u32::MAX",
-                Self::PartialInitialization => {
-                    "native layout initialized extent does not equal size"
-                }
-                Self::AlignmentOverflow => "native layout alignment exceeds u32::MAX",
-                Self::InvalidAlignment => "native layout alignment is not a power of two",
-                Self::SizeNotAligned => "native layout size is not a multiple of alignment",
-                Self::ZeroAbiTag => "native ABI fingerprint tag is zero",
-            })
-        }
-    }
-
-    impl core::error::Error for NativeLayoutError {}
-
-    impl fmt::Display for NativeAdmissionError {
-        #[inline]
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(match self {
-                Self::ZeroLayoutId => "native descriptor layout identifier is zero",
-                Self::ZeroGeneration => "native descriptor generation is zero",
-                Self::ZeroSize => "native descriptor size is zero",
-                Self::PartialInitialization => {
-                    "native descriptor initialized extent does not equal size"
-                }
-                Self::SizeNotAligned => "native descriptor size is not a multiple of alignment",
-                Self::ZeroSlotBudget => "slot byte budget is zero",
-                Self::SizeExceedsSlot => "native layout size exceeds slot byte budget",
-                Self::SizeExceedsObjectMax => {
-                    "native layout size exceeds target maximum object size"
-                }
-                Self::WordWidthMismatch => "native layout pointer width does not match target",
-                Self::EndianMismatch => "native layout byte order does not match target",
-                Self::AlignmentExceedsTarget => "native layout alignment exceeds target maximum",
-                Self::AlignmentExceedsSlot => "native layout alignment exceeds slot alignment",
-                Self::AlignmentExceedsRoute => "native layout alignment exceeds route cap",
-                Self::ZeroAbiTag => "native ABI fingerprint tag is zero",
-            })
-        }
-    }
-
-    impl core::error::Error for NativeAdmissionError {}
-
-    impl fmt::Display for CapacityFitError {
-        #[inline]
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(match self {
-                Self::ZeroStackBudget => "capacity profile stack budget is zero",
-                Self::UnpairedSlotDimensions => {
-                    "capacity profile slots and slot bytes must both be zero or both nonzero"
-                }
-                Self::TokenExceedsObjectMax => {
-                    "capacity profile token budget exceeds target maximum object size"
-                }
-                Self::TraceExceedsObjectMax => {
-                    "capacity profile trace budget exceeds target maximum object size"
-                }
-                Self::SlotsExceedObjectMax => {
-                    "capacity profile slot count exceeds target maximum object size"
-                }
-                Self::SlotBytesExceedObjectMax => {
-                    "capacity profile slot size exceeds target maximum object size"
-                }
-                Self::StackExceedsObjectMax => {
-                    "capacity profile stack budget exceeds target maximum object size"
-                }
-                Self::ListenersExceedObjectMax => {
-                    "capacity profile listener limit exceeds target maximum object size"
-                }
-                Self::WaitersExceedObjectMax => {
-                    "capacity profile waiter limit exceeds target maximum object size"
-                }
-                Self::CombinedTextExceedsObjectMax => {
-                    "capacity profile combined text budget exceeds target maximum object size"
-                }
-                Self::ArenaExceedsObjectMax => {
-                    "capacity profile slot arena extent exceeds target maximum object size"
-                }
-            })
-        }
-    }
-
-    impl core::error::Error for CapacityFitError {}
 }

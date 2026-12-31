@@ -18,7 +18,7 @@ use up_core::uri::{MAX_AUTHORITY_LEN, MAX_URI_TEXT_LEN};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
 use up_core::{deliver_copy, deliver_loan, DeliveryError, HandoffRefused, SettledCommitError, encode_checked, layout_admits, publish_copy, write_at, write_checked};
-use up_core::{AdmissionPath, CommitRefused, CompactBus, CompactFrame, DrainMark, Exposure, FrameMeta, LeaseState, LeaseTable};
+use up_core::{AdmissionPath, CommitRefused, CompactBus, CompactFrame, DrainMark, Exposure, FrameMeta, FrameMetaRef, LeaseState, LeaseTable};
 use up_core::{PayloadSizing, RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, TransportOrigin};
 use up_core::{TxReservation, UNativeWire, USerializedWire, USerializedWireInPlace, UpNativeLayout, WireFormatId};
 use up_core::{UOwnedTransportCore, UTransportCore, UZeroCopyTransportCore};
@@ -635,12 +635,14 @@ fn attributes_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     check("typed trace cause", bad.validate(true) == Err(Reason::InvalidTraceparent(up_core::TraceParentError::ForbiddenVersion)));
     check("request valid", request.validate(true) == Ok(()));
     check("request encoding", request.validate(false) == Err(Reason::UnexpectedEncoding));
-    match UAttributesRef::response(id, &request) {
+    let reply_id = UUID::from_words(id.msb(), id.lsb() ^ 1);
+    check("response same id", UAttributesRef::response(id, &request).err() == Some(Reason::InvalidId));
+    match UAttributesRef::response(reply_id, &request) {
         Ok(response) => {
             check("response sides", response.source == Some(&method) && response.sink == Some(&reply));
             check("response copies", response.request_id == Some(id) && response.ttl == 1000 && response.priority == 5);
             check("response token", response.token.is_none() && response.is_valid(false));
-            check("response twice", UAttributesRef::response(id, &response).err() == Some(Reason::NotRequest));
+            check("response twice", UAttributesRef::response(reply_id, &response).err() == Some(Reason::NotRequest));
         }
         Err(_) => check("response", false),
     }
@@ -877,7 +879,7 @@ fn transport_steps(check: &mut dyn FnMut(&'static str, bool)) -> Result<(), USta
         let copied = deliver_copy(&mut bus, route, DrainMark(u64::MAX), &mut meta, &mut out);
         check("deliver", copied == Ok(RxCopy::Frame { payload_len: sent.payload_len() }) && meta == *sent);
     }
-    check("delivered bytes", out == *b"abcd\xEE\xEE\xEE\xEE");
+    check("delivered bytes", out == *b"abcd\x00\x00\x00\x00");
     check("retry publish", publish_copy(&mut bus, route, &four, Some(b"abcd")).is_ok());
     let mut sentinel = [0xEE; 2];
     let mut before = frame(&topic, None, 1)?;
@@ -931,16 +933,16 @@ fn transport_steps(check: &mut dyn FnMut(&'static str, bool)) -> Result<(), USta
 }
 
 struct SmokeReader(u32);
-impl LoanReader<0, 0> for SmokeReader {
-    fn read(&mut self, meta: &Frame, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
+impl LoanReader for SmokeReader {
+    fn read(&mut self, meta: &FrameMetaRef<'_>, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
         self.0 = meta.payload_len().unwrap_or(0) ^ bytes.and_then(|s| s.first().copied()).map_or(0, u32::from);
         Ok(())
     }
 }
 
 struct SmokeCopy;
-impl LoanTransform<0, 0> for SmokeCopy {
-    fn apply(&mut self, _meta: &Frame, input: Option<&[u8]>, out: &mut [u8]) -> Result<u32, UStatusCode> {
+impl LoanTransform for SmokeCopy {
+    fn apply(&mut self, _meta: &FrameMetaRef<'_>, input: Option<&[u8]>, out: &mut [u8]) -> Result<u32, UStatusCode> {
         let mut cursor = SlotCursor::new();
         if let Some(src) = input {
             cursor.put_slice(out, src)?;

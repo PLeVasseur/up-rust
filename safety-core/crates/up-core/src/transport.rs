@@ -46,7 +46,10 @@
 //! # }
 //! ```
 
-use crate::frame::{AdmissionPath, DrainMark, FrameMeta, RouteHandle, RouteSetup};
+use crate::frame::{
+    AdmissionPath, BidiRoute, DrainMark, FrameMeta, FrameMetaRef, RouteHandle, RouteSetup, RxRoute,
+    TxRoute,
+};
 use crate::lease::{RxLease, TxReservation};
 use crate::status::{UCode, UStatusCode};
 
@@ -184,7 +187,16 @@ impl CommitRefused {
         }
     }
 
+    /// Whether a foreign reservation is still attached to this refusal.
+    #[must_use]
+    pub const fn has_reservation(&self) -> bool {
+        self.reservation.is_some()
+    }
+
     /// The nonzero status reported by the transport.
+    ///
+    /// Borrows the status without settling custody; use [`Self::into_settled`]
+    /// before discarding `self`.
     pub const fn status(&self) -> UStatusCode {
         self.status
     }
@@ -257,7 +269,16 @@ impl ReturnRefused {
         }
     }
 
+    /// Whether a foreign loan is still attached to this refusal.
+    #[must_use]
+    pub const fn has_loan(&self) -> bool {
+        self.loan.is_some()
+    }
+
     /// The nonzero refusal code.
+    ///
+    /// Borrows the status without settling custody; use [`Self::into_settled`]
+    /// before discarding `self`.
     pub const fn status(&self) -> UStatusCode {
         self.status
     }
@@ -324,7 +345,16 @@ impl HandoffRefused {
         })
     }
 
+    /// Whether a live reservation is still attached to this refusal.
+    #[must_use]
+    pub const fn has_reservation(&self) -> bool {
+        self.reservation.is_some()
+    }
+
     /// The nonzero status reported by the transport.
+    ///
+    /// Borrows the status without settling custody; use [`Self::into_settled`]
+    /// before discarding `self`.
     pub const fn status(&self) -> UStatusCode {
         self.status
     }
@@ -718,6 +748,213 @@ pub trait UZeroCopyTransportCore<const TOKEN_CAP: usize, const TRACE_CAP: usize>
     fn service(&mut self, work_limit: u32) -> Result<ServiceReport, UStatusCode>;
 }
 
+/// Opt-in zero-copy capability for preparing routes and reserving TX slots
+/// directly from a borrowed [`FrameMetaRef`] without constructing an owned
+/// [`FrameMeta`] on the caller's stack.
+///
+/// Carries zero const-generic parameters so heterogeneous transports and
+/// callers on `Standard` / `LargeToken` profiles avoid `2.5–4.6 KiB` caller
+/// stack allocations.
+pub trait UZeroCopyRefSubmit {
+    /// Prepare a route for frames like `metadata` without allocating an owned [`FrameMeta`].
+    ///
+    /// # Errors
+    ///
+    /// A refusal when endpoints are invalid or the route cannot meet `setup`.
+    fn prepare_loan_route_ref(
+        &mut self,
+        metadata: &FrameMetaRef<'_>,
+        setup: RouteSetup,
+    ) -> Result<RouteHandle, UStatusCode>;
+
+    /// Reserve a slot for the frame that `metadata` describes without allocating
+    /// an owned [`FrameMeta`].
+    ///
+    /// # Errors
+    ///
+    /// As [`UZeroCopyTransportCore::reserve_loan`], plus
+    /// [`UCode::ResourceExhausted`] when `metadata`'s token or traceparent
+    /// exceeds this transport's inline capacity.
+    fn reserve_loan_ref(
+        &mut self,
+        route: RouteHandle,
+        metadata: &FrameMetaRef<'_>,
+    ) -> Result<TxReservation, UStatusCode>;
+}
+
+/// Transmit-only zero-copy transport capability over capacity-erased metadata.
+///
+/// Decouples TX submission from RX polling so split producers (for example an
+/// ISR producer paired with a task consumer) can implement only the transmit
+/// side without holding a whole-transport mutable lock.
+///
+/// Accepts only [`TxRoute`]; passing an [`RxRoute`] fails at compile time.
+pub trait UZeroCopyTx {
+    /// Reserve a slot for `metadata` on a transmit-capable `route` without
+    /// allocating an owned [`FrameMeta`] on the caller's stack.
+    ///
+    /// # Errors
+    ///
+    /// As [`UZeroCopyRefSubmit::reserve_loan_ref`].
+    fn reserve_tx_ref(
+        &mut self,
+        route: TxRoute,
+        metadata: &FrameMetaRef<'_>,
+    ) -> Result<TxReservation, UStatusCode>;
+
+    /// The reserved slot bytes, in place and zero-initialized before first write.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] for a stale, foreign, or capacity-mismatched reservation.
+    fn tx_slot_mut(&mut self, reservation: &TxReservation) -> Result<&mut [u8], UStatusCode>;
+
+    /// Publish the reserved slot with `written` payload length.
+    ///
+    /// # Errors
+    ///
+    /// [`CommitRefused`] preserving exposure and any foreign reservation custody.
+    fn commit_tx(
+        &mut self,
+        reservation: TxReservation,
+        written: Option<u32>,
+    ) -> Result<(), CommitRefused>;
+
+    /// Cancel an uncommitted reservation and release its slot.
+    ///
+    /// # Errors
+    ///
+    /// [`CommitRefused`] preserving any foreign reservation custody.
+    fn abort_tx(&mut self, reservation: TxReservation) -> Result<(), CommitRefused>;
+}
+
+/// Receive-only zero-copy transport capability over capacity-erased metadata.
+///
+/// Decouples RX polling and slot return from TX submission so split consumers
+/// can inspect and wipe frames outside TX critical sections.
+///
+/// Accepts only [`RxRoute`]; passing a [`TxRoute`] fails at compile time.
+pub trait UZeroCopyRx {
+    /// The mark for a bounded drain that starts now. See [`DrainMark`].
+    fn rx_drain_mark(&self) -> DrainMark;
+
+    /// Loan the oldest frame on a receive-capable `route` below `mark`.
+    ///
+    /// # Errors
+    ///
+    /// As [`UZeroCopyTransportCore::try_receive_loan`].
+    fn try_receive_rx(&mut self, route: RxRoute, mark: DrainMark) -> Result<RxPoll, UStatusCode>;
+
+    /// The loaned payload bytes, in place (`None` absent, `Some(&[])` present empty).
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] for a stale or foreign loan.
+    fn rx_view(&self, loan: &RxLease) -> Result<Option<&[u8]>, UStatusCode>;
+
+    /// The loaned frame's metadata as a capacity-erased [`FrameMetaRef`].
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] for a stale or foreign loan.
+    fn rx_meta_ref(&self, loan: &RxLease) -> Result<FrameMetaRef<'_>, UStatusCode>;
+
+    /// Return a finished loan to the transport.
+    ///
+    /// # Errors
+    ///
+    /// [`ReturnRefused`] preserving any foreign loan custody.
+    fn return_rx(&mut self, loan: RxLease) -> Result<(), ReturnRefused>;
+}
+
+/// Prepare a transmit-capable directional route (`SendOnly` or `Bidirectional`).
+///
+/// # Errors
+///
+/// [`UCode::FailedPrecondition`] if `setup` is receive-only, or the transport's
+/// preparation refusal.
+#[must_use = "handle a refused transmit route preparation"]
+pub fn prepare_tx_route<P: UZeroCopyRefSubmit>(
+    port: &mut P,
+    metadata: &FrameMetaRef<'_>,
+    setup: RouteSetup,
+) -> Result<TxRoute, UStatusCode> {
+    if !setup.direction().allows_send() {
+        return Err(UStatusCode::from_code(UCode::FailedPrecondition));
+    }
+    match port.prepare_loan_route_ref(metadata, setup) {
+        Ok(handle) => Ok(TxRoute::new(handle)),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// Prepare a receive-capable directional route (`ReceiveOnly` or `Bidirectional`).
+///
+/// # Errors
+///
+/// [`UCode::FailedPrecondition`] if `setup` is send-only, or the transport's
+/// preparation refusal.
+#[must_use = "handle a refused receive route preparation"]
+pub fn prepare_rx_route<P: UZeroCopyRefSubmit>(
+    port: &mut P,
+    metadata: &FrameMetaRef<'_>,
+    setup: RouteSetup,
+) -> Result<RxRoute, UStatusCode> {
+    if !setup.direction().allows_receive() {
+        return Err(UStatusCode::from_code(UCode::FailedPrecondition));
+    }
+    match port.prepare_loan_route_ref(metadata, setup) {
+        Ok(handle) => Ok(RxRoute::new(handle)),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// Prepare a bidirectional route that can be split into [`TxRoute`] and [`RxRoute`].
+///
+/// # Errors
+///
+/// [`UCode::FailedPrecondition`] unless `setup` allows both send and receive,
+/// or the transport's preparation refusal.
+#[must_use = "handle a refused bidirectional route preparation"]
+pub fn prepare_bidi_route<P: UZeroCopyRefSubmit>(
+    port: &mut P,
+    metadata: &FrameMetaRef<'_>,
+    setup: RouteSetup,
+) -> Result<BidiRoute, UStatusCode> {
+    if !setup.direction().allows_send() || !setup.direction().allows_receive() {
+        return Err(UStatusCode::from_code(UCode::FailedPrecondition));
+    }
+    match port.prepare_loan_route_ref(metadata, setup) {
+        Ok(handle) => Ok(BidiRoute::new(handle)),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// Write `bytes` into a reserved slot through a split [`UZeroCopyTx`] handle.
+///
+/// # Errors
+///
+/// The transport's refusal of the reservation, or [`UCode::OutOfRange`] when
+/// the range does not fit the reserved length.
+#[must_use = "handle a refused write"]
+pub fn write_tx_at<T: UZeroCopyTx>(
+    port: &mut T,
+    reservation: &TxReservation,
+    offset: usize,
+    bytes: &[u8],
+) -> Result<(), UStatusCode> {
+    match port.tx_slot_mut(reservation) {
+        Ok(slot) => {
+            if copy_into(slot, offset, bytes) {
+                Ok(())
+            } else {
+                Err(UStatusCode::from_code(UCode::OutOfRange))
+            }
+        }
+        Err(refusal) => Err(CommitRefused::not_exposed(refusal).status()),
+    }
+}
+
 /// Copy `bytes` into `dst` at `offset`. False, with `dst` unchanged, unless the
 /// whole range fits.
 pub(crate) fn copy_into(dst: &mut [u8], offset: usize, bytes: &[u8]) -> bool {
@@ -740,7 +977,8 @@ pub(crate) fn copy_into(dst: &mut [u8], offset: usize, bytes: &[u8]) -> bool {
 }
 
 /// Copy a loaned frame out. The outputs are unchanged unless both parts are
-/// available and the payload fits.
+/// available and the payload fits. On success any trailing bytes of
+/// `payload_out` past the delivered payload are zeroed with a DSE barrier.
 pub(crate) fn copy_frame<const TOKEN_CAP: usize, const TRACE_CAP: usize>(
     view: Result<Option<&[u8]>, UStatusCode>,
     metadata: Result<&FrameMeta<TOKEN_CAP, TRACE_CAP>, UStatusCode>,
@@ -763,18 +1001,20 @@ pub(crate) fn copy_frame<const TOKEN_CAP: usize, const TRACE_CAP: usize>(
             return Err(UStatusCode::from_code(UCode::ResourceExhausted));
         }
     }
-    let fits = match payload {
-        Some(bytes) => copy_into(payload_out, 0, bytes),
-        None => true,
+    let written = match payload {
+        Some(bytes) => {
+            if !copy_into(payload_out, 0, bytes) {
+                return Err(UStatusCode::from_code(UCode::ResourceExhausted));
+            }
+            bytes.len()
+        }
+        None => 0,
     };
-    if fits {
-        metadata.write_to(metadata_out);
-        Ok(RxCopy::Frame {
-            payload_len: metadata.payload_len(),
-        })
-    } else {
-        Err(UStatusCode::from_code(UCode::ResourceExhausted))
-    }
+    crate::loan::zero_tail(payload_out, written);
+    metadata.write_to(metadata_out);
+    Ok(RxCopy::Frame {
+        payload_len: metadata.payload_len(),
+    })
 }
 
 /// Write `bytes` into a reserved slot at `offset`.
@@ -859,6 +1099,71 @@ pub enum DeliveryError {
     Retained(UStatusCode, RxLease),
     /// Both outputs hold the frame. Check return custody before leaving.
     Return(ReturnRefused),
+}
+
+impl DeliveryError {
+    /// The representative nonzero refusal status code.
+    ///
+    /// Borrows the status without settling custody; use [`Self::into_settled`]
+    /// before discarding `self`.
+    pub const fn status(&self) -> UStatusCode {
+        match self {
+            DeliveryError::Poll(code) | DeliveryError::Retained(code, _) => {
+                CommitRefused::not_exposed(*code).status()
+            }
+            DeliveryError::Return(refused) => refused.status(),
+        }
+    }
+
+    /// Whether a retained or foreign loan is still attached to this error.
+    #[must_use]
+    pub const fn has_loan(&self) -> bool {
+        match self {
+            DeliveryError::Poll(_) => false,
+            DeliveryError::Retained(_, _) => true,
+            DeliveryError::Return(refused) => refused.has_loan(),
+        }
+    }
+
+    /// Recover any retained or foreign loan.
+    #[must_use]
+    pub fn into_loan(self) -> Option<RxLease> {
+        match self {
+            DeliveryError::Poll(_) => None,
+            DeliveryError::Retained(_, loan) => Some(loan),
+            DeliveryError::Return(refused) => refused.into_loan(),
+        }
+    }
+
+    /// Decompose into the nonzero status and any retained or foreign loan.
+    #[must_use = "recover any retained loan"]
+    pub fn into_parts(self) -> (UStatusCode, Option<RxLease>) {
+        match self {
+            DeliveryError::Poll(code) => (CommitRefused::not_exposed(code).status(), None),
+            DeliveryError::Retained(code, loan) => {
+                (CommitRefused::not_exposed(code).status(), Some(loan))
+            }
+            DeliveryError::Return(refused) => refused.into_parts(),
+        }
+    }
+
+    /// Return the nonzero status only when no loan custody remains.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)` intact when a retained or foreign [`RxLease`]
+    /// is still held.
+    #[must_use = "recover any retained loan on Err"]
+    pub fn into_settled(self) -> Result<UStatusCode, Self> {
+        match self {
+            DeliveryError::Poll(code) => Ok(CommitRefused::not_exposed(code).status()),
+            DeliveryError::Retained(code, loan) => Err(DeliveryError::Retained(code, loan)),
+            DeliveryError::Return(refused) => match refused.into_settled() {
+                Ok(code) => Ok(code),
+                Err(held) => Err(DeliveryError::Return(held)),
+            },
+        }
+    }
 }
 
 /// Receive the oldest frame of `route` below `mark` and copy it once.

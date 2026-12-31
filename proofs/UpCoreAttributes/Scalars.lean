@@ -104,6 +104,47 @@ theorem message_type_from_i32_spec (n : I32) :
     have n4 : ¬ n = 4#i32 := fun h => h4 h
     exact ⟨_, rfl, by simp [okValue, n0, n1, n2, n3, n4], by simp⟩
 
+theorem message_type_as_wire_u8_spec (k : attributes.kind.UMessageType) :
+    ∃ r, attributes.kind.UMessageType.impl.as_wire_u8 k = ok r ∧
+      Int32.ofNat r.val = (descriptor (absKind (some k))).1 := by
+  cases k <;> exact ⟨_, rfl, by decide⟩
+
+/-- `from_wire_u8` matches `kind?` on byte discriminants `0..=4` and refuses `5..=255`
+with `UnknownMessageType`. -/
+theorem message_type_from_wire_u8_spec (raw : U8) :
+    ∃ r, attributes.kind.UMessageType.impl.from_wire_u8 raw = ok r ∧
+      (okValue r).map absKind = kind? (Int32.ofNat raw.val) ∧
+      ∀ e, r = .Err e → e = attributes.UAttributesError.UnknownMessageType := by
+  unfold attributes.kind.UMessageType.impl.from_wire_u8
+  have hval : ∀ (k : U8), raw = k ↔ Int32.ofNat raw.val = Int32.ofNat k.val := by
+    intro k
+    constructor
+    · rintro rfl; rfl
+    · intro h
+      have h1 : raw.val < 256 := raw.hBounds
+      have h2 : k.val < 256 := k.hBounds
+      have h3 : (Int32.ofNat raw.val).toBitVec.toNat = (Int32.ofNat k.val).toBitVec.toNat :=
+        congrArg (fun x => x.toBitVec.toNat) h
+      have h4 : (Int32.ofNat raw.val).toBitVec.toNat = raw.val % 2 ^ 32 := rfl
+      have h5 : (Int32.ofNat k.val).toBitVec.toNat = k.val % 2 ^ 32 := rfl
+      rw [h4, h5] at h3
+      apply UScalar.eq_of_val_eq
+      omega
+  unfold kind?
+  split
+  · exact ⟨_, rfl, by decide, by simp⟩
+  · exact ⟨_, rfl, by decide, by simp⟩
+  · exact ⟨_, rfl, by decide, by simp⟩
+  · exact ⟨_, rfl, by decide, by simp⟩
+  · exact ⟨_, rfl, by decide, by simp⟩
+  · rename_i h0 h1 h2 h3 h4
+    have n0 : Int32.ofNat raw.val ≠ 0 := fun h => h0 ((hval 0#u8).mpr h)
+    have n1 : Int32.ofNat raw.val ≠ 1 := fun h => h1 ((hval 1#u8).mpr h)
+    have n2 : Int32.ofNat raw.val ≠ 2 := fun h => h2 ((hval 2#u8).mpr h)
+    have n3 : Int32.ofNat raw.val ≠ 3 := fun h => h3 ((hval 3#u8).mpr h)
+    have n4 : Int32.ofNat raw.val ≠ 4 := fun h => h4 ((hval 4#u8).mpr h)
+    exact ⟨_, rfl, by simp [okValue, n0, n1, n2, n3, n4], by simp⟩
+
 /-! ## Priorities -/
 
 /-- `rank` as a number. -/

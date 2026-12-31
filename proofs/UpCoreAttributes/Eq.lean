@@ -155,7 +155,8 @@ theorem same_text_spec (l r : Option (Slice U8)) :
   · exact ⟨_, rfl, by simp⟩
   · exact ⟨_, rfl, by simp⟩
   · exact ⟨_, rfl, by simp⟩
-  · exact ⟨_, bytes_equal_eq x y, by simp⟩
+  · obtain ⟨r, hr, hp⟩ := ok_of_spec (bytes_eq_spec x y)
+    exact ⟨r, hr, by simp [hp]⟩
 
 theorem same_encoding_spec (l r : Option attributes.encoding.EncodingId) :
     ∃ b, attributes.header.same_encoding l r = ok b ∧ (b = true ↔ l = r) := by

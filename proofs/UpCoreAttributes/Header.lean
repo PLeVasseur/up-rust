@@ -53,4 +53,19 @@ theorem with_commstatus_spec (v : attributes.header.UAttributesRef) (x : status.
       absView r = ({ absView v with commstatus := some (absI32 x.raw) } : UAttributes) :=
   ⟨_, rfl, rfl, rfl⟩
 
+theorem header_expose_token_spec (v : attributes.header.UAttributesRef) :
+    ∃ r, attributes.header.UAttributesRef.impl.expose_token v = ok r ∧
+      r = v.token ∧ r.map absString = (absView v).token :=
+  ⟨v.token, rfl, rfl, rfl⟩
+
+theorem header_token_ct_eq_spec (v : attributes.header.UAttributesRef) (expected : Slice U8) :
+    ∃ r, attributes.header.UAttributesRef.impl.token_ct_eq v expected = ok r ∧
+      (r = true ↔ v.token = some expected) := by
+  unfold attributes.header.UAttributesRef.impl.token_ct_eq
+  cases ht : v.token with
+  | none => exact ⟨false, rfl, by simp⟩
+  | some bytes =>
+    obtain ⟨r, hr, hiff⟩ := ct_eq_bytes_spec bytes expected
+    exact ⟨r, hr, by simpa using hiff⟩
+
 end UpCoreAttributes

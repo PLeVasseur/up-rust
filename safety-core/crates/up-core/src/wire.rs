@@ -7,7 +7,7 @@
 //! | [`USerializedWire`] | Encode into a caller's buffer and decode from a slice. For [`UAttributes`](crate::UAttributes) it is the metadata codec of a shared-memory or DMA transport. |
 //! | [`UNativeWire`] | Check a native value in place, and write one field by field. |
 //! | [`UpNativeLayout`] | Describe a native layout with constants. |
-//! | [`encode_checked`], [`write_checked`], [`inspect_checked`], [`validate_layout`], [`layout_admits`] | Refuse a codec that reports too much, a layout that differs and a region that does not fit. |
+//! | [`encode_checked`], [`write_checked`], [`inspect_checked`], [`layout_admits`] | Refuse a codec that reports too much, a layout that differs and a region that does not fit. |
 //!
 //! ```
 //! use up_core::{encode_checked, UCode, USerializedWire, UStatusCode, WireFormatId};
@@ -153,16 +153,12 @@ pub fn encode_checked<W: USerializedWire>(
             if used <= out.len() {
                 Ok(used)
             } else {
-                out.fill(0);
-                core::hint::black_box(&mut *out);
-                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                crate::loan::wipe_slice(out);
                 Err(UStatusCode::from_code(UCode::Internal))
             }
         }
         Err(refusal) => {
-            out.fill(0);
-            core::hint::black_box(&mut *out);
-            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            crate::loan::wipe_slice(out);
             Err(CommitRefused::not_exposed(refusal).status())
         }
     }
@@ -188,16 +184,12 @@ pub fn write_checked<W: UNativeWire>(
             if used <= out.len() {
                 Ok(used)
             } else {
-                out.fill(0);
-                core::hint::black_box(&mut *out);
-                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                crate::loan::wipe_slice(out);
                 Err(UStatusCode::from_code(UCode::Internal))
             }
         }
         Err(refusal) => {
-            out.fill(0);
-            core::hint::black_box(&mut *out);
-            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            crate::loan::wipe_slice(out);
             Err(CommitRefused::not_exposed(refusal).status())
         }
     }
@@ -232,68 +224,31 @@ where
     }
 }
 
-/// Why a region cannot hold a value of a declared native layout.
-#[cfg_attr(not(charon), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
-pub enum LayoutError {
-    /// The initialized extent exceeds the size or the required alignment is not a power of two.
-    IncoherentDeclaration,
-    /// The region has fewer than `SIZE` bytes.
-    ShortRegion,
-    /// The supplied alignment is zero or is not a multiple of `ALIGN`.
-    IncompatibleAlignment,
-}
-
-#[cfg(not(charon))]
-impl core::fmt::Display for LayoutError {
-    #[inline]
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::IncoherentDeclaration => "incoherent native layout declaration",
-            Self::ShortRegion => "region too short for native layout",
-            Self::IncompatibleAlignment => "region alignment incompatible with native layout",
-        })
-    }
-}
-
-#[cfg(not(charon))]
-impl core::error::Error for LayoutError {}
-
-/// Check region geometry for `T` without granting access to memory.
+/// Whether a region of `region_len` bytes aligned to `alignment` admits a value
+/// of declared native layout `T` without granting access to memory.
 ///
-/// # Errors
+/// Checks coherent initialized extent (`INITIALIZED <= SIZE`), nonzero
+/// power-of-two `ALIGN`, `region_len >= SIZE`, and nonzero `alignment` divisible
+/// by `ALIGN`. Zero-sized types (`SIZE == 0, INITIALIZED == 0`) are admitted.
 ///
-/// In order, [`LayoutError::IncoherentDeclaration`] for an invalid extent or
-/// required alignment, [`LayoutError::ShortRegion`] for insufficient space,
-/// then [`LayoutError::IncompatibleAlignment`] for zero or incompatible alignment.
-#[must_use = "handle an incompatible native layout"]
-pub const fn validate_layout<T: UpNativeLayout>(
-    region_len: usize,
-    alignment: usize,
-) -> Result<(), LayoutError> {
+/// For full native I/O admission (including endianness, word width, and ABI tags)
+/// use [`crate::platform::NativeAbiDescriptor::from_layout`],
+/// [`crate::platform::NativeAbiDescriptor::admits_on`], and
+/// [`crate::platform::NativeAbiDescriptor::agrees`].
+#[must_use]
+pub const fn layout_admits<T: UpNativeLayout>(region_len: usize, alignment: usize) -> bool {
     if T::INITIALIZED > T::SIZE {
-        return Err(LayoutError::IncoherentDeclaration);
+        return false;
     }
     let mask = match T::ALIGN.checked_sub(1) {
         Some(mask) => mask,
-        None => return Err(LayoutError::IncoherentDeclaration),
+        None => return false,
     };
     if (T::ALIGN & mask) != 0 {
-        return Err(LayoutError::IncoherentDeclaration);
+        return false;
     }
     if region_len < T::SIZE {
-        return Err(LayoutError::ShortRegion);
+        return false;
     }
-    if alignment == 0 || (alignment & mask) != 0 {
-        return Err(LayoutError::IncompatibleAlignment);
-    }
-    Ok(())
-}
-
-/// Whether [`validate_layout`] accepts the geometry of this declaration and region.
-/// For native I/O use [`crate::platform::NativeAbiDescriptor::from_layout`],
-/// [`crate::platform::NativeAbiDescriptor::admits_on`] and
-/// [`crate::platform::NativeAbiDescriptor::agrees`] to check both participants.
-#[must_use]
-pub const fn layout_admits<T: UpNativeLayout>(region_len: usize, alignment: usize) -> bool {
-    validate_layout::<T>(region_len, alignment).is_ok()
+    alignment != 0 && (alignment & mask) == 0
 }

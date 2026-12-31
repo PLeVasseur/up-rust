@@ -13,9 +13,11 @@ import UpCoreAttributes.Send
 import UpCoreAttributes.Eq
 import UpCoreTransport.Refine
 import UpCoreTransport.Loan
+import UpCoreTransport.SplitTxRx
 import UpCoreTransport.Witness
 import UpCorePlatform.Headline
 import UpCorePlatform.NonVacuity
+import UpCoreProfiles
 
 /-! # `up-core` release root
 

@@ -27,8 +27,8 @@
 //!   [`StandardAttributes`], [`LargeTokenAttributes`] and matching frame/bus
 //!   aliases).
 //! * [`platform`]: pure target geometry, checked width/endian helpers, native
-//!   ABI descriptors ([`NativeLayoutError`], [`NativeAdmissionError`]) and
-//!   capacity profiles ([`CapacityFitError`]).
+//!   ABI descriptors ([`platform::NativeAbiDescriptor`]) and capacity profiles
+//!   ([`platform::CapacityProfile`]).
 //! * [`frame`]: [`FrameMeta`], the metadata of one frame, and the routes that
 //!   frames travel on ([`RouteSetup`], [`RouteHandle`]).
 //! * [`transport`]: the synchronous transport cores [`UTransportCore`],
@@ -99,6 +99,7 @@ pub mod lease;
 pub mod loan;
 pub mod loopback;
 pub mod platform;
+pub mod prelude;
 pub mod profiles;
 pub mod status;
 pub mod transport;
@@ -110,40 +111,43 @@ pub mod wire;
 mod cold;
 
 pub use attributes::{
-    EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, SendDecision,
-    SendOutcomes, SendRefusal, TokenBuf, TopicAddress, TraceParent, TraceParentError, TraceRules,
-    UAttributes, UAttributesError, UAttributesRef, UAttributesValidationError, UMessage,
-    UMessageType, UPriority,
+    BudgetExceeded, EncodingClass, EncodingId, EndpointError, HeaderTextField, MethodAddress,
+    ReplyAddress, SendDecision, SendOutcomes, SendRefusal, TokenBuf, TopicAddress, TraceParent,
+    TraceParentError, TraceRules, UAttributes, UAttributesError, UAttributesRef,
+    UAttributesValidationError, UMessage, UMessageType, UPriority,
 };
 pub use frame::{
-    AdmissionPath, DrainMark, FrameMeta, PayloadSizing, RouteDirection, RouteHandle, RouteSetup,
-    TransportOrigin, WireFormatId,
+    AdmissionPath, BidiRoute, DrainMark, FrameMeta, FrameMetaRef, PayloadSizing, RouteDirection,
+    RouteHandle, RouteSetup, RxRoute, TransportOrigin, TxRoute, WireFormatId,
 };
 pub use hex::HexError;
 pub use lease::{LeaseState, LeaseTable, RxLease, TxReservation};
 pub use loan::{
-    publish_with, receive_with, transform_with, AcquiredOutcome, LoanReader, LoanTransform,
-    LoanWriter, PublishFailure, ReceiveFailure, ReceiveFault, ReceiveOutcome, SliceWriter,
-    SlotCursor, TransformFailure, UZeroCopyTransformCore, WriteFault,
+    publish_ref_with, publish_tx_with, publish_with, receive_rx_with, receive_with, transform_with,
+    AcquiredOutcome, LoanReader, LoanTransform, LoanWriter, PublishFailure, ReceiveFailure,
+    ReceiveFault, ReceiveOutcome, RoutePort, SliceWriter, SlotCursor, TransformFailure,
+    UZeroCopyTransformCore, WriteFault,
 };
 pub use loopback::Loopback;
-pub use platform::{CapacityFitError, NativeAdmissionError, NativeLayoutError};
 pub use profiles::{
-    AuthTokenBuf, CompactAttributes, CompactBus, CompactFrame, EcuAttributes, EcuBus,
-    EcuEthernetBus, EcuFrame, EcuToken, EcuTraceParent, LargeToken, LargeTokenAttributes,
-    LargeTokenBus, LargeTokenFrame, NarrowAttributes, NarrowBus, NarrowFrame, NarrowToken,
-    StandardAttributes, StandardBus, StandardEthernetBus, StandardFrame, StandardToken,
-    StandardTraceParent, TracedAttributes, TracedBus, TracedFrame, TracedTraceParent,
+    capacity_profile, widen_attributes_into, widen_frame_into, Compact, CompactAttributes,
+    CompactBus, CompactFrame, Custom, Ecu, EcuAttributes, EcuBus, EcuEthernetBus, EcuFrame,
+    EcuToken, EcuTraceParent, HeaderProfile, LargeToken, LargeTokenAttributes, LargeTokenBus,
+    LargeTokenFrame, LargeTokenProfile, LargeTokenTraceParent, Narrow, NarrowAttributes, NarrowBus,
+    NarrowFrame, NarrowToken, NarrowTraceParent, Standard, StandardAttributes, StandardBus,
+    StandardEthernetBus, StandardFrame, StandardToken, StandardTraceParent, Traced,
+    TracedAttributes, TracedBus, TracedFrame, TracedTraceParent, WidensTo,
 };
 pub use status::{RefusalCode, UCode, UStatus, UStatusCode};
 pub use transport::{
-    deliver_copy, deliver_loan, publish_copy, write_at, CommitRefused, DeliveryError, Exposure,
-    HandoffRefused, ReturnRefused, RxCopy, RxPoll, ServiceReport, SettledCommitError,
-    UOwnedTransportCore, UTransportCore, UZeroCopyTransportCore,
+    deliver_copy, deliver_loan, prepare_bidi_route, prepare_rx_route, prepare_tx_route,
+    publish_copy, write_at, write_tx_at, CommitRefused, DeliveryError, Exposure, HandoffRefused,
+    ReturnRefused, RxCopy, RxPoll, ServiceReport, SettledCommitError, UOwnedTransportCore,
+    UTransportCore, UZeroCopyRefSubmit, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx,
 };
 pub use uri::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 pub use uuid::{UuidError, UuidIssuer, UuidV7State, UUID};
 pub use wire::{
-    encode_checked, inspect_checked, layout_admits, validate_layout, write_checked, LayoutError,
-    UNativeWire, USerializedWire, USerializedWireInPlace, UpNativeLayout,
+    encode_checked, inspect_checked, layout_admits, write_checked, UNativeWire, USerializedWire,
+    USerializedWireInPlace, UpNativeLayout,
 };

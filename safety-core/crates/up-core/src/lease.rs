@@ -92,7 +92,7 @@ impl Eq for LeaseState {}
 #[must_use = "commit or abort the reservation"]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct TxReservation {
-    local: bool,
+    is_local: bool,
     origin: TransportOrigin,
     slot: u32,
     generation: u64,
@@ -130,7 +130,7 @@ impl TxReservation {
         capacity: u32,
     ) -> TxReservation {
         TxReservation {
-            local: false,
+            is_local: false,
             origin,
             slot,
             generation,
@@ -181,7 +181,7 @@ impl TxReservation {
 #[must_use = "return the loan"]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct RxLease {
-    local: bool,
+    is_local: bool,
     origin: TransportOrigin,
     slot: u32,
     generation: u64,
@@ -212,7 +212,7 @@ impl RxLease {
     #[must_use = "hand the loan to the receiver"]
     pub const fn issue(origin: TransportOrigin, slot: u32, generation: u64) -> RxLease {
         RxLease {
-            local: false,
+            is_local: false,
             origin,
             slot,
             generation,
@@ -307,6 +307,11 @@ fn ready_sequence(cell: &Cell, route: RouteHandle, mark: u64) -> u64 {
 }
 
 impl<const N: usize> LeaseTable<N> {
+    /// All-zero table at [`TransportOrigin(0)`](TransportOrigin), guaranteed to reside in `.bss`.
+    /// Call [`Self::bind_origin_pristine`] once at boot before reserving any slot when a distinct
+    /// origin is required.
+    pub const EMPTY: Self = Self::new(TransportOrigin(0));
+
     /// All `N` slots start free at generation zero. Give each table a unique
     /// `origin`, including when rebuilding a table in place.
     #[must_use = "a new table"]
@@ -316,6 +321,44 @@ impl<const N: usize> LeaseTable<N> {
             cells: [FRESH; N],
             next_sequence: 0,
         }
+    }
+
+    /// Whether the table is still at its virgin `.bss` state (`TransportOrigin(0)`, zero commits,
+    /// and every slot free at generation zero).
+    #[must_use]
+    pub fn is_pristine(&self) -> bool {
+        if self.origin != TransportOrigin(0) || self.next_sequence != 0 {
+            return false;
+        }
+        let mut index: usize = 0;
+        while index < N {
+            match self.cells.get(index) {
+                Some(cell) => {
+                    if cell.state != LeaseState::Free || cell.generation != 0 {
+                        return false;
+                    }
+                }
+                None => return false,
+            }
+            // `index < N <= usize::MAX`, so the increment never wraps.
+            index = index.wrapping_add(1);
+        }
+        true
+    }
+
+    /// Bind a transport origin once on a virgin `.bss` table before any slot has been used.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] if an origin was already bound or any slot or sequence has
+    /// been used.
+    #[must_use = "handle a table that is no longer pristine"]
+    pub fn bind_origin_pristine(&mut self, origin: TransportOrigin) -> Result<(), UStatusCode> {
+        if !self.is_pristine() {
+            return Err(refused());
+        }
+        self.origin = origin;
+        Ok(())
     }
 
     /// The state of slot `slot`, or `None` past the last slot.
@@ -419,7 +462,7 @@ impl<const N: usize> LeaseTable<N> {
             },
         );
         Ok(TxReservation {
-            local: true,
+            is_local: true,
             origin: self.origin,
             slot,
             generation: cell.generation,
@@ -431,13 +474,13 @@ impl<const N: usize> LeaseTable<N> {
     /// `expected` and at the token's generation.
     fn live(
         &self,
-        local: bool,
+        is_local: bool,
         origin: TransportOrigin,
         slot: u32,
         generation: u64,
         expected: LeaseState,
     ) -> Option<Cell> {
-        if !local || origin != self.origin {
+        if !is_local || origin != self.origin {
             return None;
         }
         match self.cells.get(slot as usize) {
@@ -456,7 +499,7 @@ impl<const N: usize> LeaseTable<N> {
     /// RX leases have no capacity and continue to use the identity lookup.
     fn live_tx(&self, reservation: &TxReservation) -> Option<Cell> {
         match self.live(
-            reservation.local,
+            reservation.is_local,
             reservation.origin,
             reservation.slot,
             reservation.generation,
@@ -549,52 +592,23 @@ impl<const N: usize> LeaseTable<N> {
         }
     }
 
-    /// The smallest sequence of a slot ready on `route` below `mark`, or
-    /// [`NONE_READY`].
-    fn oldest_sequence(&self, route: RouteHandle, mark: u64) -> u64 {
-        let mut best: u64 = NONE_READY;
+    /// The oldest slot ready on `route` below sequence `mark` in one `O(N)` pass.
+    fn oldest_ready(&self, route: RouteHandle, mark: u64) -> Option<usize> {
+        let mut best_seq: u64 = NONE_READY;
+        let mut best_idx: Option<usize> = None;
         let mut index: usize = 0;
         while index < N {
             if let Some(cell) = self.cells.get(index) {
                 let sequence = ready_sequence(cell, route, mark);
-                if sequence < best {
-                    best = sequence;
+                if sequence < best_seq {
+                    best_seq = sequence;
+                    best_idx = Some(index);
                 }
             }
             // `index < N <= usize::MAX`, so the increment never wraps.
             index = index.wrapping_add(1);
         }
-        best
-    }
-
-    /// The first slot ready on `route` below `mark` with sequence
-    /// `sequence`.
-    fn ready_at(&self, route: RouteHandle, mark: u64, sequence: u64) -> Option<usize> {
-        let mut index: usize = 0;
-        while index < N {
-            match self.cells.get(index) {
-                Some(cell) => {
-                    if ready_sequence(cell, route, mark) == sequence {
-                        return Some(index);
-                    }
-                }
-                None => return None,
-            }
-            index = match index.checked_add(1) {
-                Some(next) => next,
-                None => return None,
-            };
-        }
-        None
-    }
-
-    /// The oldest slot ready on `route` below sequence `mark`.
-    fn oldest_ready(&self, route: RouteHandle, mark: u64) -> Option<usize> {
-        let sequence = self.oldest_sequence(route, mark);
-        if sequence == NONE_READY {
-            return None;
-        }
-        self.ready_at(route, mark, sequence)
+        best_idx
     }
 
     /// Loan the oldest slot of `route` that was committed before `mark` was
@@ -625,7 +639,7 @@ impl<const N: usize> LeaseTable<N> {
             },
         );
         Some(RxLease {
-            local: true,
+            is_local: true,
             origin: self.origin,
             slot,
             generation: cell.generation,
@@ -640,7 +654,7 @@ impl<const N: usize> LeaseTable<N> {
     #[must_use = "handle a stale loan"]
     pub fn ready_len(&self, loan: &RxLease) -> Result<u32, UStatusCode> {
         match self.live(
-            loan.local,
+            loan.is_local,
             loan.origin,
             loan.slot,
             loan.generation,
@@ -661,7 +675,7 @@ impl<const N: usize> LeaseTable<N> {
     #[must_use = "handle a stale loan"]
     pub fn unloan(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
         match self.live(
-            loan.local,
+            loan.is_local,
             loan.origin,
             loan.slot,
             loan.generation,
@@ -694,7 +708,7 @@ impl<const N: usize> LeaseTable<N> {
     #[must_use = "handle a stale loan"]
     pub fn release(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
         match self.live(
-            loan.local,
+            loan.is_local,
             loan.origin,
             loan.slot,
             loan.generation,
@@ -720,6 +734,19 @@ impl<const N: usize> LeaseTable<N> {
             self.store(slot, recycled(cell));
         }
         queued
+    }
+
+    /// Recycle every slot back to [`LeaseState::Free`] at its next generation,
+    /// invalidating every previously issued reservation and loan.
+    pub fn clear_all(&mut self) {
+        let mut index: usize = 0;
+        while index < N {
+            if let Some(cell) = self.cells.get_mut(index) {
+                *cell = recycled(*cell);
+            }
+            // `index < N <= usize::MAX`, so this never wraps.
+            index = index.wrapping_add(1);
+        }
     }
 }
 
@@ -751,7 +778,7 @@ mod tests {
             assert_eq!(tx.generation(), next);
             // Only this private test can fabricate a table-issued token.
             let local = |generation, capacity| TxReservation {
-                local: true,
+                is_local: true,
                 origin,
                 slot: 0,
                 generation,
@@ -771,7 +798,7 @@ mod tests {
                 .ok_or_else(refused)?;
             assert!(table
                 .release(RxLease {
-                    local: true,
+                    is_local: true,
                     origin,
                     slot: 0,
                     generation: boundary

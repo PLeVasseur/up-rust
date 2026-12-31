@@ -280,12 +280,12 @@ theorem lookup_eq {N : Usize} {t : lease.LeaseTable N} {p : ZeroCopy.Pool} {h : 
 def CheckedWriter (h : Transport.Handle) (p : ZeroCopy.Pool) (res : lease.TxReservation)
     (w : ZeroCopy.Slot) : Prop :=
   ZeroCopy.lookup h p (poolKey h p res.slot res.generation) = some (.writer w) ∧
-    w.requested = res.capacity.val ∧ res.«local» = true
+    w.requested = res.capacity.val ∧ res.is_local = true
 
 theorem raw_writer {N : Usize} {t : lease.LeaseTable N} {p : ZeroCopy.Pool}
     {h : Transport.Handle} (hr : PoolRel t p) (hb : Bound h p) (res : lease.TxReservation)
-    (ho : res.origin = t.origin) (own : res.«local» = true) :
-    match liveCell t res.«local» res.origin res.slot.val res.generation .Reserved with
+    (ho : res.origin = t.origin) (own : res.is_local = true) :
+    match liveCell t res.is_local res.origin res.slot.val res.generation .Reserved with
     | some c => ∃ w, ZeroCopy.lookup h p (poolKey h p res.slot res.generation) = some (.writer w) ∧
           w.requested = c.capacity.val
     | none => ∀ w, ZeroCopy.lookup h p (poolKey h p res.slot res.generation) ≠ some (.writer w) := by
@@ -322,12 +322,12 @@ theorem reserved_refines_lookup {N : Usize} {t : lease.LeaseTable N} {p : ZeroCo
           w.requested = found.2.val ∧ CheckedWriter h p res w
       | .Err e => e = codeOf .FailedPrecondition ∧ ∀ w, ¬ CheckedWriter h p res w := by
   refine ⟨_, reserved_spec t res, ?_⟩
-  by_cases own : res.«local» = true
+  by_cases own : res.is_local = true
   swap
   · simp [liveTx, liveCell, own, CheckedWriter]
   have raw := raw_writer hr hb res ho own
   unfold liveTx
-  cases hl : liveCell t res.«local» res.origin res.slot.val res.generation .Reserved with
+  cases hl : liveCell t res.is_local res.origin res.slot.val res.generation .Reserved with
   | none =>
     rw [hl] at raw
     exact ⟨rfl, fun w hw => raw w hw.1⟩
@@ -457,7 +457,7 @@ theorem commit_refines_record {N : Usize} (t : lease.LeaseTable N) (res : lease.
 a shared slot that no ticket names. -/
 theorem release_refines_reclaim {N : Usize} {t : lease.LeaseTable N} {p : ZeroCopy.Pool}
     (hr : PoolRel t p) (loan : lease.RxLease) {c : lease.Cell}
-    (hl : liveCell t loan.«local» loan.origin loan.slot.val loan.generation .Loaned = some c)
+    (hl : liveCell t loan.is_local loan.origin loan.slot.val loan.generation .Loaned = some c)
     (port : Port)
     (hnt : port.tickets.any (·.key.index == loan.slot.val) = false) :
     ∃ t' z, lease.LeaseTable.impl.release t loan = ok (.Ok (), t') ∧ p.cells[loan.slot.val]? = some z ∧
@@ -577,7 +577,7 @@ def EndpointsWf (src dst : Option uri.UUri) : Prop :=
 
 /-- The endpoints of the prepared route project to the pinned transport route.
 The binding also identifies the serialized, bounded, zero-length-capable profile. -/
-structure Prepared (e : loopback.Route) (r : Transport.Route) : Prop where
+structure Prepared (e : loopback.RouteEntry) (r : Transport.Route) : Prop where
   wf : EndpointsWf e.source e.sink
   source : (e.source.map absUUri).map transportUri = some r.source
   sink : (e.sink.map absUUri).map transportUri = r.sink
@@ -591,7 +591,7 @@ theorem transportUri_injective : Function.Injective transportUri := by
   obtain ⟨rfl,hb,hc,hd,he⟩ := h
   rw [Fin.ext hb, Fin.ext hc, Fin.ext hd, Fin.ext he]
 
-theorem matches_endpoints {e : loopback.Route} {r : Transport.Route}
+theorem matches_endpoints {e : loopback.RouteEntry} {r : Transport.Route}
     {m : frame.FrameMeta N M} {x : Transport.Message}
     (prepared : Prepared e r) (wf : EndpointsWf m.attributes.source m.attributes.sink)
     (agrees : MessageAgrees m x) :
@@ -604,7 +604,7 @@ theorem matches_endpoints {e : loopback.Route} {r : Transport.Route}
     Option.some.injEq]
 
 /-- For a valid serialized message, the prepared endpoints and length imply acceptance. -/
-theorem prepared_accepts {e : loopback.Route} {r : Transport.Route}
+theorem prepared_accepts {e : loopback.RouteEntry} {r : Transport.Route}
     {m : frame.FrameMeta N M} {x : Transport.Message}
     (prepared : Prepared e r) (wf : EndpointsWf m.attributes.source m.attributes.sink)
     (agrees : MessageAgrees m x) (same : Matches e m)
@@ -613,7 +613,7 @@ theorem prepared_accepts {e : loopback.Route} {r : Transport.Route}
   simp [Transport.Route.accepts, valid, hs, hd, prepared.extents, Extents.admits, fits,
     prepared.empty, prepared.wire]
 
-theorem endpoint_rejection {lb : LB S B N M} {route : frame.RouteHandle} {e : loopback.Route}
+theorem endpoint_rejection {lb : LB S B N M} {route : frame.RouteHandle} {e : loopback.RouteEntry}
     (m : frame.FrameMeta N M) (payload : Option (Slice U8))
     (sending : sendRoute lb route = .Ok e) (bad : ¬ Matches e m) :
     Up_coreTransportUZeroCopyTransportCore.reserve_loan lb route m =
@@ -638,7 +638,7 @@ theorem endpoint_rejection {lb : LB S B N M} {route : frame.RouteHandle} {e : lo
     simp [notExposed, settledNotExposed]
 
 theorem owned_endpoint_rejection (lb : LB S B N M) (res : lease.TxReservation)
-    (m : frame.FrameMeta N M) (p : Option (Slice U8)) (c : lease.Cell) (e : loopback.Route)
+    (m : frame.FrameMeta N M) (p : Option (Slice U8)) (c : lease.Cell) (e : loopback.RouteEntry)
     (hl : liveTx lb.lanes res = some c)
     (own : ownedCheck lb res.slot.val p.isSome = .Ok ())
     (ho : openRoute lb c.route = some e) (bad : ¬ Matches e m) :
@@ -700,8 +700,8 @@ theorem zc_reserve_refines_grant {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Tran
     (m : frame.FrameMeta N M) (attrs : Transport.Message)
     (admitted : SendOK m) (agrees : MessageAgrees m attrs)
     (hclosed : openRoute lb route = none ↔ p.port.closed = true)
-    (he : ∀ e, openRoute lb route = some e → (directionAllows e.setup.direction).1 = true ∧
-      Matches e m ∧ e.setup.max_payload_len.val = h.route.maxBytes) :
+    (he : ∀ e, openRoute lb route = some e → (directionAllows e.direction).1 = true ∧
+      Matches e m ∧ e.max_payload_len.val = h.route.maxBytes) :
     ∃ r lb', Up_coreTransportUZeroCopyTransportCore.reserve_loan lb route m = ok (r, lb') ∧
       MessageAgrees m attrs ∧
       match r with
@@ -725,7 +725,7 @@ theorem zc_reserve_refines_grant {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Tran
     have hh : ¬ (¬ Matches e m ∨ ¬ SendOK m) := fun h => h.elim (· h2) (· admitted)
     simp only [sendRoute, ho, h1, ↓reduceIte, hh] at hp
     obtain ⟨snap, rr, lb1, _, _, hcl, hp⟩ := hp
-    obtain ⟨⟨r2, lb2⟩, hcl2, hcp⟩ := claim_spec lb route e (frameLen m)
+    obtain ⟨⟨r2, lb2⟩, hcl2, hcp⟩ := claim_spec lb route e.max_payload_len (frameLen m)
     rw [hcl] at hcl2; simp only [ok.injEq, Prod.mk.injEq] at hcl2; obtain ⟨rfl, rfl⟩ := hcl2
     have hfl : (frameLen m).val = metaLen m := frameLen_val m
     rw [hfl, h3] at hcp
@@ -777,9 +777,9 @@ The rejected commit gives the slot back and leaves the two pools related. -/
 theorem zc_open_endpoint_rejection {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transport.Handle}
     (hr : PoolRel lb.lanes p) (hb : Bound h p) (hc : p.port.closed = false)
     (res : lease.TxReservation) (len : Option U32) (ev : Signal)
-    (c : lease.Cell) (e : loopback.Route) (m : frame.FrameMeta N M) (slot : ZeroCopy.Slot)
+    (c : lease.Cell) (e : loopback.RouteEntry) (m : frame.FrameMeta N M) (slot : ZeroCopy.Slot)
     (live : liveTx lb.lanes res = some c) (opened : openRoute lb c.route = some e)
-    (stored : lb.metas.val[res.slot.val]? = some (some m))
+    (stored : slotMeta lb res.slot.val = some m)
     (writer : CheckedWriter h p res slot)
     (agrees : MessageAgrees { m with payload_len := len } (ZeroCopy.materialize slot))
     (prepared : Prepared e h.route) (wf : EndpointsWf m.attributes.source m.attributes.sink)
@@ -821,12 +821,13 @@ The two post-states are specified separately, without assuming a global
 simulation of external delivery. -/
 theorem zc_commit_and_submit {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transport.Handle}
     (res : lease.TxReservation) (len : Option U32) (ev : Signal)
-    (c : lease.Cell) (e : loopback.Route) (m : frame.FrameMeta N M)
+    (c : lease.Cell) (e : loopback.RouteEntry) (m : frame.FrameMeta N M)
     (slot : ZeroCopy.Slot)
     (live : liveTx lb.lanes res = some c)
     (opened : openRoute lb c.route = some e)
-    (hrecv : (directionAllows e.setup.direction).2 = true)
-    (stored : lb.metas.val[res.slot.val]? = some (some m))
+    (hrecv : (directionAllows e.direction).2 = true)
+    (stored : slotMeta lb res.slot.val = some m)
+    (hsend : SendOK m)
     (hseal : CanPublish e m len)
     (fits : (writtenLen len).val ≤ c.capacity.val)
     (seq : lb.lanes.next_sequence.val ≠ U64.max)
@@ -843,7 +844,7 @@ theorem zc_commit_and_submit {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transpor
     let result := Transport.publish h.route p.port k ev
     let msg := ZeroCopy.materialize slot
     ∃ lb', Up_coreTransportUZeroCopyTransportCore.commit_loan lb res len = ok (.Ok (),lb') ∧
-      lb'.metas.val[res.slot.val]? = some (some { m with payload_len := len }) ∧
+      slotMeta lb' res.slot.val = some { m with payload_len := len } ∧
       SendOK { m with payload_len := len } ∧ MessageAgrees { m with payload_len := len } msg ∧
       msg.valid = true ∧
       ZeroCopy.submit h p k k.route ev =
@@ -871,26 +872,32 @@ theorem zc_commit_and_submit {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transpor
   rw [hcpost.1, hrecv] at hresult
   simp only [Bool.true_eq_false, and_false, ↓reduceIte] at hresult
   obtain ⟨rfl,rfl⟩ := Prod.mk.inj hresult
-  refine ⟨_, hcommit, ?_, hseal.2.recorded, agrees, ?_, ?_⟩
-  · simp only [afterCommit, Array.set_val_eq, cast_u32_usize]
-    exact List.getElem?_set_self (getElem?_lt stored)
+  have hpres : lb.meta_present.val[res.slot.val]? = some true := by
+    unfold slotMeta at stored
+    cases hp0 : lb.meta_present.val[res.slot.val]? with
+    | none => rw [hp0] at stored; cases stored
+    | some b => cases b with | false => rw [hp0] at stored; cases stored | true => rfl
+  have hml : res.slot.val < lb.metas.val.length := by
+    have := getElem?_lt hpres; rw [array_len] at this ⊢; exact this
+  refine ⟨_, hcommit, ?_, admits_preserves_sendOK hsend hseal.2, agrees, ?_, ?_⟩
+  · simp only [slotMeta, afterCommit, Array.set_val_eq, cast_u32_usize, hpres, List.getElem?_set_self hml]
   · exact valid
   · simp [ZeroCopy.submit, openPort, bound.2, writer.1, size, accept, ready, exposed, signal]
 
 /-- **A `SendOnly` commit refines an unexposed `submit`**: when the route has no local
-receiver (`(directionAllows e.setup.direction).2 = false`) and `Transport.publish` exposes
+receiver (`(directionAllows e.direction).2 = false`) and `Transport.publish` exposes
 no recipients, `commit_loan` succeeds, reclaims the slot to `.Free`, wipes its payload and
 metadata, and refines `ZeroCopy.submit` giving the slot back with `.ok`. -/
 theorem zc_send_only_commit_refines_submit {lb : LB S B N M} {p : ZeroCopy.Pool}
     {h : Transport.Handle}
     (hr : PoolRel lb.lanes p)
     (res : lease.TxReservation) (len : Option U32) (ev : Signal)
-    (c : lease.Cell) (e : loopback.Route) (m : frame.FrameMeta N M)
+    (c : lease.Cell) (e : loopback.RouteEntry) (m : frame.FrameMeta N M)
     (slot : ZeroCopy.Slot)
     (live : liveTx lb.lanes res = some c)
     (opened : openRoute lb c.route = some e)
-    (hrecv : (directionAllows e.setup.direction).2 = false)
-    (stored : lb.metas.val[res.slot.val]? = some (some m))
+    (hrecv : (directionAllows e.direction).2 = false)
+    (stored : slotMeta lb res.slot.val = some m)
     (hseal : CanPublish e m len)
     (fits : (writtenLen len).val ≤ c.capacity.val)
     (seq : lb.lanes.next_sequence.val ≠ U64.max)
@@ -908,7 +915,7 @@ theorem zc_send_only_commit_refines_submit {lb : LB S B N M} {p : ZeroCopy.Pool}
       ZeroCopy.submit h p k k.route ev = (.ok, (ZeroCopy.giveBack h p k).getD p) ∧
       PoolRel lb'.lanes (ZeroCopy.submit h p k k.route ev).2 ∧
       lb'.slots.val = lb.slots.val.set res.slot.val (zeroSlot B) ∧
-      lb'.metas.val = lb.metas.val.set res.slot.val none := by
+      slotMeta lb' res.slot.val = none := by
   dsimp only
   have bytes : (ZeroCopy.materialize slot).bytes.length ≤ h.route.maxBytes := by
     unfold ZeroCopy.exactSize at size
@@ -968,7 +975,7 @@ theorem zc_send_only_commit_refines_submit {lb : LB S B N M} {p : ZeroCopy.Pool}
     simp only [poolKey, keyOf, epoch, hz, Option.map_some, Option.getD_some, ← ht, hg2]
     rw [← hrel.1.2, Nat.mod_add_mod, Nat.sub_add_cancel hrel.1.1]
   · simp only [wiped, Array.set_val_eq, cast_u32_usize]
-  · simp only [wiped, Array.set_val_eq, cast_u32_usize]
+  · simpa [cast_u32_usize] using slotMeta_wiped_self { lb with lanes := lt2 } (UScalar.cast .Usize res.slot)
 
 /-- **Closing twice succeeds**, as the specification's `close` of an unknown route does. -/
 theorem zc_close_again_refines {lb : LB S B N M} {h : frame.RouteHandle} (hc : ClosedBefore lb h)
@@ -988,7 +995,7 @@ theorem zc_abort_refines_giveBack {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Tra
       | .Ok _ => ∃ p', ZeroCopy.giveBack h p (poolKey h p res.slot res.generation) = some p' ∧
           PoolRel lb'.lanes p' ∧
           lb'.slots.val = lb.slots.val.set res.slot.val (zeroSlot B) ∧
-          lb'.metas.val = lb.metas.val.set res.slot.val none
+          slotMeta lb' res.slot.val = none
       | .Err e => e = rejectTx lb.lanes.origin res ∧ lb' = lb ∧
           (∀ w, ¬ CheckedWriter h p res w) ∧ checkedGiveBack h p res = p := by
   obtain ⟨rr, lt, hab, hgu⟩ := give_up_spec lb res
@@ -999,14 +1006,14 @@ theorem zc_abort_refines_giveBack {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Tra
   | Ok u =>
     obtain ⟨p', hg, -, -, hrel⟩ := hrf
     exact ⟨p', hg, hrel, by simp only [wiped, Array.set_val_eq, cast_u32_usize],
-      by simp only [wiped, Array.set_val_eq, cast_u32_usize]⟩
+      by simpa [cast_u32_usize] using slotMeta_wiped_self { lb with lanes := lt } (UScalar.cast .Usize res.slot)⟩
   | Err e => exact ⟨hrf.1, rfl, hrf.2.2⟩
 
 /-- **`try_receive` of the zero-copy core is `takeNext`** on an open route that receives. -/
 theorem zc_try_receive_refines_takeNext {lb : LB S B N M} (route : frame.RouteHandle)
     (mark : frame.DrainMark) (hS : S.val ≤ 4294967295) (h : Transport.Handle) (s : Port) (receiver : Nat)
-    {e : loopback.Route} (he : openRoute lb route = some e)
-    (hdir : (directionAllows e.setup.direction).2 = true) (hopen : s.closed = false)
+    {e : loopback.RouteEntry} (he : openRoute lb route = some e)
+    (hdir : (directionAllows e.direction).2 = true) (hopen : s.closed = false)
     (hrec : h.route.receivers.contains receiver = true)
     (hpull : h.capability.methods.contains .pull = true) (hdel : h.route.delivery = .pull)
     {high : Nat → Nat} (hq : QueueRel h lb.lanes route mark (s.queue receiver) high) :
@@ -1032,7 +1039,7 @@ theorem zc_try_receive_refines_takeNext {lb : LB S B N M} (route : frame.RouteHa
 wiped. -/
 theorem zc_return_loan_refines_reclaim {lb : LB S B N M} {p : ZeroCopy.Pool} (hr : PoolRel lb.lanes p)
     (loan : lease.RxLease) {c : lease.Cell}
-    (hl : liveCell lb.lanes loan.«local» loan.origin loan.slot.val loan.generation .Loaned = some c)
+    (hl : liveCell lb.lanes loan.is_local loan.origin loan.slot.val loan.generation .Loaned = some c)
     (port : Port)
     (hnt : port.tickets.any (·.key.index == loan.slot.val) = false) :
     ∃ lb' z, Up_coreTransportUZeroCopyTransportCore.return_loan lb loan = ok (.Ok (), lb') ∧

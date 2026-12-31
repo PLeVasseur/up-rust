@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreAttributes.Owned
+import UpCoreAttributes.Eq
 
 /-!
 # Address roles and the header constructors
@@ -111,36 +112,6 @@ def HoldsRole (role : attributes.endpoint.EndpointRole) (u : uri.UUri) : Prop :=
 
 /-! ## Constructors -/
 
-/-- A header, if it is valid without a payload. -/
-def ifValid (v : attributes.header.UAttributesRef) :
-    core.result.Result attributes.header.UAttributesRef Reason :=
-  match verdict .KnownPrefix v false with
-  | .Ok _ => .Ok v
-  | .Err e => .Err e
-
-/-- `checked` returns its argument exactly when the specification's `valid` holds. -/
-theorem checked_spec (v : attributes.header.UAttributesRef) :
-    ∃ r, attributes.endpoint.checked v = ok r ∧ r = ifValid v ∧
-      (r = .Ok v ↔ valid (absView v) false = true) ∧ (∀ w, r = .Ok w → w = v) := by
-  unfold attributes.endpoint.checked
-  rw [validate_eq]
-  have h : verdict .KnownPrefix v false = .Ok () ↔ valid (absView v) false = true :=
-    verdict_ok_iff .KnownPrefix v false
-  simp only [bind_ok, ifValid]
-  cases hv : verdict .KnownPrefix v false with
-  | Ok x =>
-    rw [hv] at h
-    refine ⟨_, rfl, rfl, ⟨fun _ => h.mp rfl, fun _ => rfl⟩, ?_⟩
-    intro w hw; cases hw; rfl
-  | Err e =>
-    rw [hv] at h
-    exact ⟨_, rfl, rfl, ⟨by simp, fun hh => absurd (h.mpr hh) (by simp)⟩, by simp⟩
-
-theorem checked_eq (v : attributes.header.UAttributesRef) :
-    attributes.endpoint.checked v = ok (ifValid v) := by
-  obtain ⟨r, hr, hp, _⟩ := checked_spec v
-  rw [hr, hp]
-
 /-- The header with every field unset or zero. -/
 def emptyRef : attributes.header.UAttributesRef where
   kind := none
@@ -187,6 +158,23 @@ theorem addressCheck_holds {role : attributes.endpoint.EndpointRole} {u : uri.UU
 
 theorem five_eq : absI32 5#i32 = originatePriority none := by decide
 
+private theorem same_uuid_abs_spec (i : uuid.UUID) (o : Option uuid.UUID) :
+    ∃ b, attributes.header.same_uuid (some i) o = ok b ∧
+      (b = true ↔ some (absUuid i) = o.map absUuid) := by
+  obtain ⟨b, hb, hi⟩ := same_uuid_spec (some i) o
+  refine ⟨b, hb, ?_⟩
+  cases o with
+  | none => simpa using hi
+  | some q =>
+    obtain ⟨b', _, h1, h2⟩ := ok_of_spec (uuid_eq_spec i q)
+    constructor
+    · intro h
+      have heq : i = q := Option.some.inj (hi.mp h)
+      exact congrArg (fun u => some (absUuid u)) heq
+    · intro h
+      have habs : absUuid i = absUuid q := Option.some.inj h
+      exact hi.mpr (congrArg some (h1.mp (h2.mpr habs)))
+
 /-- `publish` from a topic returns the Publish header, which is valid, or `InvalidId`. -/
 theorem publish_spec (i : uuid.UUID) (source : attributes.endpoint.TopicAddress)
     (hs : HoldsRole .Topic source.address) :
@@ -196,11 +184,12 @@ theorem publish_spec (i : uuid.UUID) (source : attributes.endpoint.TopicAddress)
         (absView v).id = some (absUuid i) ∧
         (absView v).source = some (absUUri source.address) := by
   have e : attributes.endpoint.UAttributesRef.impl.publish i source =
-      ok (ifValid (publishRef i source.address)) := by
+      ok (if (absUuid i).isV7 then .Ok (publishRef i source.address) else .Err .InvalidId) := by
     unfold attributes.endpoint.UAttributesRef.impl.publish
-    rw [empty_eq]
-    simp only [bind_ok]
-    exact checked_eq _
+    rw [uuid_is_uprotocol_eq, bind_ok]
+    cases (absUuid i).isV7
+    · rfl
+    · simp only [↓reduceIte, empty_eq, bind_ok]; rfl
   have hv : verdict .KnownPrefix (publishRef i source.address) false =
       if (absUuid i).isV7 then .Ok () else .Err .InvalidId := by
     have h0 : priorityInDomain (absI32 0#i32) = true := by decide
@@ -209,14 +198,15 @@ theorem publish_spec (i : uuid.UUID) (source : attributes.endpoint.TopicAddress)
       next, idCheck, encodingCheck, Option.map_none, Option.map_some, Option.isNone_none,
       ↓reduceIte]
     split_ifs <;> rfl
-  rw [e]
-  refine ⟨_, rfl, ?_, ?_⟩
-  · unfold ifValid; rw [hv]; split_ifs <;> rfl
-  · intro v h
-    obtain ⟨r, hr, hp, hi, hw⟩ := checked_spec (publishRef i source.address)
-    rw [← hp] at h
-    cases hw v h
-    exact ⟨hi.mp h, rfl, rfl, rfl⟩
+  refine ⟨_, e, rfl, ?_⟩
+  intro v h
+  cases h7 : (absUuid i).isV7 with
+  | false => simp [h7] at h
+  | true =>
+    simp only [h7, ↓reduceIte, core.result.Result.Ok.injEq] at h
+    subst h
+    simp only [h7, ↓reduceIte] at hv
+    exact ⟨(verdict_ok_iff .KnownPrefix _ false).mp hv, rfl, rfl, rfl⟩
 
 /-- `notification` from a topic to a reply endpoint returns the Notification header, which is
 valid, or `InvalidId`. -/
@@ -231,11 +221,13 @@ theorem notification_spec (i : uuid.UUID) (source : attributes.endpoint.TopicAdd
         (absView v).source = some (absUUri source.address) ∧
         (absView v).sink = some (absUUri sink.address) := by
   have e : attributes.endpoint.UAttributesRef.impl.notification i source sink =
-      ok (ifValid (notificationRef i source.address sink.address)) := by
+      ok (if (absUuid i).isV7 then .Ok (notificationRef i source.address sink.address)
+        else .Err .InvalidId) := by
     unfold attributes.endpoint.UAttributesRef.impl.notification
-    rw [empty_eq]
-    simp only [bind_ok]
-    exact checked_eq _
+    rw [uuid_is_uprotocol_eq, bind_ok]
+    cases (absUuid i).isV7
+    · rfl
+    · simp only [↓reduceIte, empty_eq, bind_ok]; rfl
   have hv : verdict .KnownPrefix (notificationRef i source.address sink.address) false =
       if (absUuid i).isV7 then .Ok () else .Err .InvalidId := by
     have h0 : priorityInDomain (absI32 0#i32) = true := by decide
@@ -244,14 +236,15 @@ theorem notification_spec (i : uuid.UUID) (source : attributes.endpoint.TopicAdd
       require, next, idCheck, encodingCheck, Option.map_none, Option.map_some,
       Option.isNone_none, ↓reduceIte]
     split_ifs <;> rfl
-  rw [e]
-  refine ⟨_, rfl, ?_, ?_⟩
-  · unfold ifValid; rw [hv]; split_ifs <;> rfl
-  · intro v h
-    obtain ⟨r, hr, hp, hi, hw⟩ := checked_spec (notificationRef i source.address sink.address)
-    rw [← hp] at h
-    cases hw v h
-    exact ⟨hi.mp h, rfl, rfl, rfl, rfl⟩
+  refine ⟨_, e, rfl, ?_⟩
+  intro v h
+  cases h7 : (absUuid i).isV7 with
+  | false => simp [h7] at h
+  | true =>
+    simp only [h7, ↓reduceIte, core.result.Result.Ok.injEq] at h
+    subst h
+    simp only [h7, ↓reduceIte] at hv
+    exact ⟨(verdict_ok_iff .KnownPrefix _ false).mp hv, rfl, rfl, rfl, rfl⟩
 
 /-- `request` from a reply endpoint to a method returns the Request header, which is valid and
 has the priority `originatePriority none`. It refuses a zero time to live, then an identifier that
@@ -269,17 +262,24 @@ theorem request_spec (i : uuid.UUID) (source : attributes.endpoint.ReplyAddress)
         (absView v).sink = some (absUUri sink.address) ∧
         (absView v).priority = originatePriority none ∧ (absView v).ttl = absU32 ttl := by
   have e : attributes.endpoint.UAttributesRef.impl.request i source sink ttl =
-      ok (ifValid (requestRef i source.address sink.address ttl)) := by
+      ok (if ttl.val = 0 then .Err .MissingTtl
+        else if (absUuid i).isV7 then .Ok (requestRef i source.address sink.address ttl)
+        else .Err .InvalidId) := by
     unfold attributes.endpoint.UAttributesRef.impl.request
-    have h1 : attributes.kind.UPriority.impl.originate none = ok .CS4 := rfl
-    have h2 : attributes.kind.UPriority.impl.to_i32 .CS4 = ok 5#i32 := by
-      unfold attributes.kind.UPriority.impl.to_i32
-      rw [rank_eq]
-      simp only [bind_ok]
-      rfl
-    rw [empty_eq, h1]
-    simp only [bind_ok, h2]
-    exact checked_eq _
+    simp only [UScalar.eq_equiv, show (0#u32).val = 0 from rfl]
+    by_cases hz : ttl.val = 0
+    · simp [hz]
+    · simp only [hz, ↓reduceIte, uuid_is_uprotocol_eq, bind_ok]
+      cases (absUuid i).isV7
+      · rfl
+      · have h1 : attributes.kind.UPriority.impl.originate none = ok .CS4 := rfl
+        have h2 : attributes.kind.UPriority.impl.to_i32 .CS4 = ok 5#i32 := by
+          unfold attributes.kind.UPriority.impl.to_i32
+          rw [rank_eq]
+          simp only [bind_ok]
+          rfl
+        simp only [↓reduceIte, h1, h2, empty_eq, bind_ok]
+        rfl
   have hv : verdict .KnownPrefix (requestRef i source.address sink.address ttl) false =
       if ttl.val = 0 then .Err .MissingTtl
       else if (absUuid i).isV7 then .Ok () else .Err .InvalidId := by
@@ -295,21 +295,27 @@ theorem request_spec (i : uuid.UUID) (source : attributes.endpoint.ReplyAddress)
     · have : ttl.val > 0 := by omega
       simp only [hz, this, decide_true, ↓reduceIte]
       split_ifs <;> rfl
-  rw [e]
-  refine ⟨_, rfl, ?_, ?_⟩
-  · unfold ifValid; rw [hv]; split_ifs <;> rfl
-  · intro v h
-    obtain ⟨r, hr, hp, hi, hw⟩ := checked_spec (requestRef i source.address sink.address ttl)
-    rw [← hp] at h
-    cases hw v h
-    exact ⟨hi.mp h, rfl, rfl, rfl, rfl, five_eq, rfl⟩
+  refine ⟨_, e, rfl, ?_⟩
+  intro v h
+  by_cases hz : ttl.val = 0
+  · simp [hz] at h
+  · cases h7 : (absUuid i).isV7 with
+    | false => simp [hz, h7] at h
+    | true =>
+      simp only [hz, h7, ↓reduceIte, core.result.Result.Ok.injEq] at h
+      subst h
+      simp only [hz, h7, ↓reduceIte] at hv
+      exact ⟨(verdict_ok_iff .KnownPrefix _ false).mp hv, rfl, rfl, rfl, rfl, five_eq, rfl⟩
 
 theorem response_eq (i : uuid.UUID) (q : attributes.header.UAttributesRef) :
     attributes.endpoint.UAttributesRef.impl.response i q = ok (
       match q.kind with
       | some .Request =>
         match verdict .KnownPrefix q q.encoding.isSome with
-        | .Ok _ => ifValid (responseRef i q)
+        | .Ok _ =>
+          if (absUuid i).isV7 ∧ some (absUuid i) ≠ q.id.map absUuid then
+            .Ok (responseRef i q)
+          else .Err .InvalidId
         | .Err e => .Err e
       | _ => .Err .NotRequest) := by
   unfold attributes.endpoint.UAttributesRef.impl.response
@@ -320,8 +326,21 @@ theorem response_eq (i : uuid.UUID) (q : attributes.header.UAttributesRef) :
     cases verdict .KnownPrefix q q.encoding.isSome with
     | Err e => rfl
     | Ok x =>
-      simp only [empty_eq, bind_ok]
-      exact checked_eq _
+      simp only [uuid_is_uprotocol_eq, bind_ok]
+      cases h7 : (absUuid i).isV7 with
+      | false => simp
+      | true =>
+        obtain ⟨b, hb, hi⟩ := same_uuid_abs_spec i q.id
+        simp only [↓reduceIte, hb, bind_ok, true_and]
+        cases b with
+        | true =>
+          have hsame : some (absUuid i) = q.id.map absUuid := hi.mp rfl
+          simp [hsame]
+        | false =>
+          have hne : some (absUuid i) ≠ q.id.map absUuid := fun h => by
+            have := hi.mpr h; cases this
+          simp [hne, empty_eq, bind_ok]
+          rfl
 
 /-- For a valid request, only the new identifier can make the response invalid. -/
 theorem response_verdict (i : uuid.UUID) (q : attributes.header.UAttributesRef)
@@ -346,48 +365,48 @@ theorem response_verdict (i : uuid.UUID) (q : attributes.header.UAttributesRef)
   split_ifs <;> rfl
 
 /-- `response` answers a valid Request and refuses everything else: `NotRequest` for another
-type, the first rule that the request breaks, or `InvalidId` for the new identifier. The response is
-valid, and copies the correlation identifier, the reversed addresses, the priority and the time to
-live from the request: the provider duties that the specification calls `Rpc.providerReply`. -/
+type, the first rule that the request breaks, or `InvalidId` when `i` is not a uProtocol UUID or
+matches `q.id`. The response is valid, has `(absView v).id ≠ (absView q).id`, and copies the
+correlation identifier, the reversed addresses, the priority and the time to live from the request:
+the provider duties that the specification calls `Rpc.providerReply`. -/
 theorem response_spec (i : uuid.UUID) (q : attributes.header.UAttributesRef) :
     ∃ r, attributes.endpoint.UAttributesRef.impl.response i q = ok r ∧
       r = (match q.kind with
         | some .Request =>
           match verdict .KnownPrefix q q.encoding.isSome with
-          | .Ok _ => if (absUuid i).isV7 then .Ok (responseRef i q) else .Err .InvalidId
+          | .Ok _ =>
+            if (absUuid i).isV7 ∧ some (absUuid i) ≠ q.id.map absUuid then
+              .Ok (responseRef i q)
+            else .Err .InvalidId
           | .Err e => .Err e
         | _ => .Err .NotRequest) ∧
       ∀ v, r = .Ok v →
         valid (absView q) (absView q).encoding.isSome = true ∧ valid (absView v) false = true ∧
         (absView q).kind = .request ∧ (absView v).kind = .response ∧
-        (absView v).id = some (absUuid i) ∧ (absView v).requestId = (absView q).id ∧
+        (absView v).id = some (absUuid i) ∧ (absView v).id ≠ (absView q).id ∧
+        (absView v).requestId = (absView q).id ∧
         (absView v).source = (absView q).sink ∧ (absView v).sink = (absView q).source ∧
         (absView v).priority = (absView q).priority ∧ (absView v).ttl = (absView q).ttl := by
-  refine ⟨_, response_eq i q, ?_, ?_⟩
-  · rcases hk : q.kind with _ | k
-    · rfl
-    · cases k <;> try rfl
-      cases hv : verdict .KnownPrefix q q.encoding.isSome with
-      | Err e => rfl
-      | Ok x =>
-        simp only [ifValid, response_verdict i q hk hv]
-        split_ifs <;> rfl
-  · intro v h
-    rcases hk : q.kind with _ | k
-    · rw [hk] at h; cases h
-    · rw [hk] at h
-      cases k <;> try cases h
-      cases hv : verdict .KnownPrefix q q.encoding.isSome with
-      | Err e => rw [hv] at h; cases h
-      | Ok x =>
-        rw [hv] at h
-        obtain ⟨r, hr, hp, hi, hw⟩ := checked_spec (responseRef i q)
-        simp only at h
-        rw [← hp] at h
-        cases hw v h
+  refine ⟨_, response_eq i q, rfl, ?_⟩
+  intro v h
+  rcases hk : q.kind with _ | k
+  · rw [hk] at h; cases h
+  · rw [hk] at h
+    cases k <;> try cases h
+    cases hv : verdict .KnownPrefix q q.encoding.isSome with
+    | Err e => rw [hv] at h; cases h
+    | Ok x =>
+      rw [hv] at h
+      by_cases hc : (absUuid i).isV7 = true ∧ some (absUuid i) ≠ q.id.map absUuid
+      · simp [hc.1, hc.2] at h
+        subst h
+        have hrv := response_verdict i q hk hv
+        simp only [hc.1, ↓reduceIte] at hrv
         have he : (absView q).encoding.isSome = q.encoding.isSome := by simp [absView]
-        refine ⟨?_, hi.mp h, by simp [absView, hk, absKind], rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        refine ⟨?_, (verdict_ok_iff .KnownPrefix _ false).mp hrv,
+          by simp [absView, hk, absKind], rfl, rfl, hc.2, rfl, rfl, rfl, rfl, rfl⟩
         rw [he]
         exact (verdict_ok_iff .KnownPrefix q q.encoding.isSome).mp hv
+      · simp only [hc, ↓reduceIte] at h; cases h
 
 end UpCoreAttributes

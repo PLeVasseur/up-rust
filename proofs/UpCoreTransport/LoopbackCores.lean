@@ -20,7 +20,7 @@ variable {S B N M : Usize}
 /-- Slot `k` is the same in both states. -/
 def SameAt (lb lb' : LB S B N M) (k : Nat) : Prop :=
   lb'.lanes.cells.val[k]? = lb.lanes.cells.val[k]? ∧ lb'.slots.val[k]? = lb.slots.val[k]? ∧
-    lb'.metas.val[k]? = lb.metas.val[k]?
+    slotMeta lb' k = slotMeta lb k
 
 /-- A frame waits in slot `k` on route `h`. -/
 def QueuedAt (lb : LB S B N M) (h : frame.RouteHandle) (k : Nat) : Prop :=
@@ -29,7 +29,7 @@ def QueuedAt (lb : LB S B N M) (h : frame.RouteHandle) (k : Nat) : Prop :=
 /-- The frame in slot `k` was dropped: the slot is recycled, zeroed and without metadata. -/
 def DroppedAt (lb lb' : LB S B N M) (k : Nat) : Prop :=
   ∃ c c', lb.lanes.cells.val[k]? = some c ∧ Recycled c c' ∧ lb'.lanes.cells.val[k]? = some c' ∧
-    lb'.slots.val[k]? = some (zeroSlot B) ∧ lb'.metas.val[k]? = some none
+    lb'.slots.val[k]? = some (zeroSlot B) ∧ slotMeta lb' k = none
 
 /-- Every frame queued on `h` at index `i` or later was dropped, and nothing else changed. Slots
 beyond the 32-bit index range are never reserved, so no frame waits there. -/
@@ -80,11 +80,14 @@ theorem discard_step (lb : LB S B N M) (h : frame.RouteHandle) (i : Usize) (hi :
       refine ⟨wiped { lb with lanes := lt } i, by simp only [↓reduceIte, wipe_spec, bind_ok], rfl,
         horig, hseq, ?_, ?_, ?_⟩
       · intro k hk
-        refine ⟨?_, ?_, ?_⟩ <;> simp only [wiped, Array.set_val_eq, hcells] <;>
-          exact List.getElem?_set_ne (Ne.symm hk)
+        refine ⟨?_, ?_, ?_⟩
+        · simp only [wiped, hcells]; exact List.getElem?_set_ne (Ne.symm hk)
+        · simp only [wiped, Array.set_val_eq]; exact List.getElem?_set_ne (Ne.symm hk)
+        · exact slotMeta_wiped_ne hk
       · intro _
-        refine ⟨c, c', hg, hrc, ?_, ?_, ?_⟩ <;> simp only [wiped, Array.set_val_eq, hcells] <;>
-          exact List.getElem?_set_self (by assumption)
+        refine ⟨c, c', hg, hrc, ?_, ?_, slotMeta_wiped_self _ _⟩
+        · simp only [wiped, hcells]; exact List.getElem?_set_self hcl
+        · simp only [wiped, Array.set_val_eq]; exact List.getElem?_set_self hsl
       · intro hn; exact absurd ⟨hb', c, hg, hq⟩ hn
     · rw [ite_eq_right hq] at hp
       obtain ⟨rfl, rfl⟩ := hp
@@ -162,7 +165,7 @@ theorem retire_route_spec (lb : LB S B N M) (h : frame.RouteHandle) :
       (openRoute lb h ≠ none → h.generation ≠ loopback.LAST_GENERATION →
         r = .Ok () ∧ openRoute lb' h = none ∧ ClosedBefore lb' h ∧
           ∃ (i : Usize) (g : U32), i.val = h.index.val ∧ g.val = h.generation.val + 1 ∧
-            EmptiedFrom 0 h { lb with routes := lb.routes.set i ⟨g, none⟩ } lb') ∧
+            EmptiedFrom 0 h { lb with routes := lb.routes.set i (closedEntry g) } lb') ∧
       (¬ ClosedBefore lb h → openRoute lb h = none → r = .Err (codeOf .NotFound) ∧ lb' = lb) := by
   unfold loopback.Loopback.impl.retire_route
   simp only [handle_origin_spec, table_origin_spec, handle_index_spec, handle_generation_spec,
@@ -203,16 +206,14 @@ theorem retire_route_spec (lb : LB S B N M) (h : frame.RouteHandle) :
     have hge : e.generation = h.generation := by
       apply UScalar.eq_of_val_eq; scalar_tac
     simp only [hgt, ↓reduceIte]
-    rcases e with ⟨g, a⟩
-    dsimp only at hge ⊢; subst hge
-    cases a with
-    | none =>
-      have h2 : openRoute lb h = none := by simp [openRoute, he]
-      exact ⟨.Err (codeOf .NotFound), lb, by simp [core.option.Option.is_none], fun hh => absurd hh h1,
+    cases ha : e.active with
+    | false =>
+      have h2 : openRoute lb h = none := by simp [openRoute, he, ha]
+      exact ⟨.Err (codeOf .NotFound), lb, by simp, fun hh => absurd hh h1,
         fun hh => absurd h2 hh, fun _ _ => ⟨rfl, rfl⟩⟩
-    | some x =>
-      have h2 : openRoute lb h = some x := by simp [openRoute, he, ho]
-      simp only [core.option.Option.is_none]
+    | true =>
+      have h2 : openRoute lb h = some e := by simp [openRoute, he, ho, ha, hge]
+      simp only [↓reduceIte, hge]
       have hadd := U32.checked_add_bv_spec h.generation 1#u32
       cases hc : U32.checked_add h.generation 1#u32 with
       | none =>
@@ -228,25 +229,26 @@ theorem retire_route_spec (lb : LB S B N M) (h : frame.RouteHandle) :
         have hg2' : g2.val = h.generation.val + 1 := by simpa using hg2
         have hib : h.index.val < lb.routes.val.length := getElem?_lt he
         obtain ⟨lb', hd, hem⟩ := discard_queued_spec
-          { lb with routes := lb.routes.set (UScalar.cast .Usize h.index) ⟨g2, none⟩ } h
-        have hent : lb'.routes.val[h.index.val]? = some ⟨g2, none⟩ := by
+          { lb with routes := lb.routes.set (UScalar.cast .Usize h.index) (closedEntry g2) } h
+        have hent : lb'.routes.val[h.index.val]? = some (closedEntry g2) := by
           rw [hem.1]; simp only [Array.set_val_eq, cast_u32_usize]
           exact List.getElem?_set_self hib
         have hor : h.origin = lb'.lanes.origin := by rw [hem.2.1]; exact ho
         refine ⟨.Ok (), lb', by
-          simp only [set_route_spec, bind_ok]; rw [hd]; simp, fun hh => absurd hh h1, ?_,
+          simp only [route_entry_closed_spec, set_route_spec, bind_ok]; rw [hd]; simp, fun hh => absurd hh h1, ?_,
           fun _ hh => by rw [h2] at hh; cases hh⟩
         intro _ _
         have hne : g2 ≠ h.generation := by intro hh; rw [hh] at hg2'; omega
-        exact ⟨rfl, by simp [openRoute, ← hor, hent, hne], ⟨hor, _, hent, by rw [hg2']; omega⟩,
+        exact ⟨rfl, by simp [openRoute, ← hor, hent, closedEntry, freshEntry],
+          ⟨hor, _, hent, by simp [closedEntry, hg2']⟩,
           _, g2, cast_u32_usize _, hg2', hem⟩
 
 /-! ## Owned handoff -/
 
 /-- What `accepts` checks before a handoff touches the slot. -/
-def Acceptable (e : loopback.Route) (cap : U32) (m : frame.FrameMeta N M) (p : Option (Slice U8)) :
+def Acceptable (e : loopback.RouteEntry) (cap : U32) (m : frame.FrameMeta N M) (p : Option (Slice U8)) :
     Prop :=
-  (∀ l, m.payload_len = some l → Admits e.setup.sizing (some cap) (some l)) ∧
+  (∀ l, m.payload_len = some l → Admits e.sizing (some cap) (some l)) ∧
     Matches e m ∧ Describes m p ∧ SendOK m
 
 theorem accepts_spec (lb : LB S B N M) (h : frame.RouteHandle) (cap : U32) (m : frame.FrameMeta N M)
@@ -261,11 +263,11 @@ theorem accepts_spec (lb : LB S B N M) (h : frame.RouteHandle) (cap : U32) (m : 
   cases openRoute lb h with
   | none => exact ⟨_, rfl, rfl⟩
   | some e =>
-    simp only [frame_payload_len_spec, bind_ok, setup_sizing_spec, status_eq]
+    simp only [frame_payload_len_spec, bind_ok, status_eq]
     obtain ⟨b,hm,hmi⟩ := matches_spec e m
     obtain ⟨d, hd, hdi⟩ := describes_spec m p
     unfold Acceptable
-    have key : ∀ fits : Bool, (fits = true ↔ ∀ l, m.payload_len = some l → Admits e.setup.sizing (some cap) (some l)) →
+    have key : ∀ fits : Bool, (fits = true ↔ ∀ l, m.payload_len = some l → Admits e.sizing (some cap) (some l)) →
         ∃ r, (if fits = true then
             if b = true then do
               let b1 ← frame.FrameMeta.impl.describes m p
@@ -273,9 +275,9 @@ theorem accepts_spec (lb : LB S B N M) (h : frame.RouteHandle) (cap : U32) (m : 
               else ok (core.result.Result.Err (codeOf .InvalidArgument))
             else ok (core.result.Result.Err (codeOf .InvalidArgument))
           else ok (core.result.Result.Err (codeOf .InvalidArgument))) = ok r ∧
-          (((∀ l, m.payload_len = some l → Admits e.setup.sizing (some cap) (some l)) ∧
+          (((∀ l, m.payload_len = some l → Admits e.sizing (some cap) (some l)) ∧
             Matches e m ∧ Describes m p ∧ SendOK m) → r = .Ok ()) ∧
-          (¬ ((∀ l, m.payload_len = some l → Admits e.setup.sizing (some cap) (some l)) ∧
+          (¬ ((∀ l, m.payload_len = some l → Admits e.sizing (some cap) (some l)) ∧
             Matches e m ∧ Describes m p ∧ SendOK m) → r = .Err (codeOf .InvalidArgument)) := by
       intro fits hf
       rw [← hf, ← hdi, ← hmi]
@@ -286,7 +288,7 @@ theorem accepts_spec (lb : LB S B N M) (h : frame.RouteHandle) (cap : U32) (m : 
       rw [hl] at this
       simpa only [hm,bind_ok, uncurry_apply_pair, ↓reduceIte] using this
     | some l =>
-      obtain ⟨b, hb, hbi⟩ := admits_total e.setup.sizing (some cap) (some l)
+      obtain ⟨b, hb, hbi⟩ := admits_total e.sizing (some cap) (some l)
       have := key b (by rw [hbi, hl]; simp)
       rw [hl] at this
       simpa only [hm,hb, bind_ok, uncurry_apply_pair] using this
@@ -295,7 +297,8 @@ theorem accepts_spec (lb : LB S B N M) (h : frame.RouteHandle) (cap : U32) (m : 
 changed, only when the reservation is not live. Only slot bytes change. -/
 theorem fill_spec (lb : LB S B N M) (res : lease.TxReservation) (p : Option (Slice U8)) :
     ∃ b lb', loopback.Loopback.impl.fill lb res p = ok (b, lb') ∧
-      lb'.lanes = lb.lanes ∧ lb'.metas = lb.metas ∧ lb'.routes = lb.routes ∧
+      lb'.lanes = lb.lanes ∧ lb'.metas = lb.metas ∧ lb'.meta_present = lb.meta_present ∧
+      lb'.routes = lb.routes ∧
       (p = none → b = true ∧ lb' = lb) ∧
       ∀ bytes c slot, p = some bytes →
         liveTx lb.lanes res = some c →
@@ -306,21 +309,21 @@ theorem fill_spec (lb : LB S B N M) (res : lease.TxReservation) (p : Option (Sli
   unfold loopback.Loopback.impl.fill
   cases p with
   | none =>
-    exact ⟨true, lb, rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl⟩, fun _ _ _ h => by cases h⟩
+    exact ⟨true, lb, rfl, rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl⟩, fun _ _ _ h => by cases h⟩
   | some bytes =>
     obtain ⟨sr, back, hw, hb, hp⟩ := writable_spec lb res
     simp only [hw, bind_ok, uncurry_apply_pair]
     cases sr with
     | Err e =>
-      obtain ⟨h1, h2, h3⟩ := hb (.Err e)
-      refine ⟨false, back (.Err e), rfl, h1, h2, h3, (fun h => by cases h), ?_⟩
+      obtain ⟨h1, h2, h2p, h3⟩ := hb (.Err e)
+      refine ⟨false, back (.Err e), rfl, h1, h2, h2p, h3, (fun h => by cases h), ?_⟩
       intro bs c slot _ hl hs hc _
       rw [hl] at hp
       obtain ⟨b, hh, -⟩ := hp slot hs hc; cases hh
     | Ok s =>
       obtain ⟨⟨cb, s'⟩, hc, hcp⟩ := copy_into_spec s 0#usize bytes
-      obtain ⟨h1, h2, h3⟩ := hb (.Ok s')
-      refine ⟨cb, back (.Ok s'), by simp only [hc, bind_ok, uncurry_apply_pair], h1, h2, h3,
+      obtain ⟨h1, h2, h2p, h3⟩ := hb (.Ok s')
+      refine ⟨cb, back (.Ok s'), by simp only [hc, bind_ok, uncurry_apply_pair], h1, h2, h2p, h3,
         (fun h => by cases h), ?_⟩
       intro bs c slot hbs hl hs hcap hfit
       cases hbs
@@ -351,8 +354,8 @@ theorem kept_spec (e : status.UStatusCode) (res : lease.TxReservation) :
 /-- An occupied metadata slot is a loan, even when the header or length happens to match. -/
 def ownedCheck (lb : LB S B N M) (i : Nat) (present : Bool) :
     core.result.Result Unit status.UStatusCode :=
-  match lb.metas.val[i]? with
-  | some none =>
+  match lb.meta_present.val[i]? with
+  | some false =>
     match lb.owned_present.val[i]? with
     | none => .Err (codeOf .Internal)
     | some expected => if expected = present then .Ok () else .Err (codeOf .InvalidArgument)
@@ -362,15 +365,15 @@ theorem check_owned_spec (lb : LB S B N M) (i : Usize) (present : Bool) :
     loopback.Loopback.impl.check_owned lb i present = ok (ownedCheck lb i.val present) := by
   unfold loopback.Loopback.impl.check_owned ownedCheck
   simp only [lift,array_get_eq,bind_ok,status_eq]
-  cases lb.metas.val[i]? with
+  cases lb.meta_present.val[i.val]? with
   | none => rfl
-  | some o =>
-    cases o with
-    | some m => rfl
-    | none =>
-      cases lb.owned_present.val[i]? with
+  | some b =>
+    cases b with
+    | true => rfl
+    | false =>
+      cases lb.owned_present.val[i.val]? with
       | none => rfl
-      | some b => by_cases he : b = present <;> simp [he]
+      | some e => by_cases he : e = present <;> simp [he]
 
 /-- `hand_off` (`handoff` of the owned core). A refusal before the slot is written returns the
 caller's reservation and changes nothing. Otherwise the payload and the metadata are stored, and
@@ -390,7 +393,7 @@ theorem hand_off_spec (lb : LB S B N M) (res : lease.TxReservation) (m : frame.F
           | .Ok _ => ∃ s b lb1, SameFrame s m ∧ SendOK s ∧
             loopback.Loopback.impl.fill lb res p = ok (b, lb1) ∧
             if b = true then ∃ q lb2, loopback.Loopback.impl.publish
-                  { lb1 with metas := lb1.metas.set (UScalar.cast .Usize res.slot) (some s) } res
+                  (withMeta lb1 (UScalar.cast .Usize res.slot) s) res
                   m.payload_len = ok (q, lb2) ∧
                 r = ((match q with
                   | .Ok _ => .Ok ()
@@ -422,25 +425,28 @@ theorem hand_off_spec (lb : LB S B N M) (res : lease.TxReservation) (m : frame.F
             by_contra hn
             have he := had.2 (fun h => hn h.2.2.2)
             cases he
-        have he : SameFrame (canonFrame m) m := SameFrame_canonFrame m
-        have hv' : SendOK (canonFrame m) := he.admitted hv
         obtain ⟨b, lb1, hf, -⟩ := fill_spec lb res p
+        have he : SameFrame (writtenMeta lb1 (UScalar.cast .Usize res.slot) m) m :=
+          SameFrame_canonFrame _ m
+        have hv' : SendOK (writtenMeta lb1 (UScalar.cast .Usize res.slot) m) := he.admitted hv
         simp only [hf, bind_ok, uncurry_apply_pair]
         cases b with
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte, status_eq, kept_spec, bind_ok]
-          exact ⟨_, rfl, _, rfl, canonFrame m, _, _, he, hv', rfl, rfl⟩
+          exact ⟨_, rfl, _, rfl, writtenMeta lb1 (UScalar.cast .Usize res.slot) m, _, _, he, hv', rfl, rfl⟩
         | true =>
           obtain ⟨⟨q, lb2⟩, hq, -⟩ := publish_spec
-            { lb1 with metas := lb1.metas.set (UScalar.cast .Usize res.slot) (some (canonFrame m)) } res m.payload_len
-          simp only [↓reduceIte, bind_ok, set_meta_spec, Option.map_some,
+            (withMeta lb1 (UScalar.cast .Usize res.slot)
+              (writtenMeta lb1 (UScalar.cast .Usize res.slot) m)) res m.payload_len
+          simp only [↓reduceIte, bind_ok, set_meta_spec,
             frame_payload_len_spec, hq, uncurry_apply_pair, commit_status_spec, handoff_not_exposed_spec]
-          cases q <;> exact ⟨_, rfl, _, rfl, canonFrame m, _, _, he, hv', rfl, _, _, hq, rfl⟩
+          cases q <;> exact ⟨_, rfl, _, rfl, writtenMeta lb1 (UScalar.cast .Usize res.slot) m, _, _,
+            he, hv', rfl, _, _, hq, rfl⟩
 
 /-- A live ticket for an open route survives every invalid-header refusal,
 with the original metadata, payload, queue and generation untouched. -/
 theorem hand_off_rejected (lb : LB S B N M) (res : lease.TxReservation)
-    (m : frame.FrameMeta N M) (p : Option (Slice U8)) (c : lease.Cell) (e : loopback.Route)
+    (m : frame.FrameMeta N M) (p : Option (Slice U8)) (c : lease.Cell) (e : loopback.RouteEntry)
     (hl : liveTx lb.lanes res = some c)
     (own : ownedCheck lb res.slot.val p.isSome = .Ok ())
     (ho : openRoute lb c.route = some e) (bad : ¬ SendOK m) :
@@ -456,12 +462,17 @@ theorem hand_off_rejected (lb : LB S B N M) (res : lease.TxReservation)
 theorem loan_handoff_refused (lb : LB S B N M) (res : lease.TxReservation)
     (m old : frame.FrameMeta N M) (p : Option (Slice U8)) (c : lease.Cell)
     (hl : liveTx lb.lanes res = some c)
-    (bound : lb.metas.val[res.slot.val]? = some (some old)) :
+    (bound : slotMeta lb res.slot.val = some old) :
     loopback.Loopback.impl.hand_off lb res m p =
       ok (.Err ⟨codeOf .FailedPrecondition,.NotExposed,some res⟩,lb) := by
+  have hpres : lb.meta_present.val[res.slot.val]? = some true := by
+    unfold slotMeta at bound
+    cases hp : lb.meta_present.val[res.slot.val]? with
+    | none => rw [hp] at bound; cases bound
+    | some b => cases b with | false => rw [hp] at bound; cases bound | true => rfl
   obtain ⟨r,hr,hp⟩ := hand_off_spec lb res m p
   rw [hr]
-  simp [hl,ownedCheck,bound] at hp
+  simp [hl,ownedCheck,hpres] at hp
   rw [hp]
   rfl
 
@@ -490,11 +501,11 @@ theorem owned_prepare_route_eq (lb : LB S B N M) (m st) :
 theorem zc_admission_spec (lb : LB S B N M) (h : frame.RouteHandle) :
     Up_coreTransportUZeroCopyTransportCore.admission lb h =
       ok (match openRoute lb h with
-          | some e => .Ok e.setup.path
+          | some e => .Ok e.path
           | none => .Err (codeOf .NotFound)) := by
   unfold Up_coreTransportUZeroCopyTransportCore.admission
   rw [route_spec, bind_ok]
-  cases openRoute lb h <;> simp [setup_path_spec]
+  cases openRoute lb h <;> rfl
 
 theorem zc_slot_mut_eq (lb : LB S B N M) (t) :
     Up_coreTransportUZeroCopyTransportCore.slot_mut lb t = loopback.Loopback.impl.writable lb t := rfl
@@ -577,7 +588,7 @@ The entire returned transport is unchanged, including its drain mark, grant,
 metadata and slot contents. This also covers a previously closed route. -/
 theorem wrong_capacity_unchanged (lb : LB S B N M) (res : lease.TxReservation)
     (len : Option U32) (m : frame.FrameMeta N M) (p : Option (Slice U8)) {c : lease.Cell}
-    (found : liveCell lb.lanes res.«local» res.origin res.slot.val res.generation .Reserved = some c)
+    (found : liveCell lb.lanes res.is_local res.origin res.slot.val res.generation .Reserved = some c)
     (wrong : res.capacity ≠ c.capacity) :
     let refused := codeOf .FailedPrecondition
     (∃ back, Up_coreTransportUZeroCopyTransportCore.slot_mut lb res = ok (.Err refused, back) ∧

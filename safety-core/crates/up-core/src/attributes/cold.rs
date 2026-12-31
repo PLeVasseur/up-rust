@@ -7,9 +7,9 @@
 //! `up-core` object code itself references no `core::fmt` routine.
 
 use super::{
-    EncodingId, EndpointError, TokenBuf, TraceParent, TraceParentError, UAttributes,
-    UAttributesError, UAttributesRef, UAttributesValidationError, UMessage, UMessageType,
-    UPriority,
+    BudgetExceeded, EncodingId, EndpointError, HeaderTextField, TokenBuf, TraceParent,
+    TraceParentError, UAttributes, UAttributesError, UAttributesRef, UAttributesValidationError,
+    UMessage, UMessageType, UPriority,
 };
 use core::fmt;
 use core::hash::{Hash, Hasher};
@@ -99,14 +99,15 @@ impl fmt::Debug for UMessage<'_> {
     }
 }
 
-/// Prints the capacity only: a token is a credential, so neither its bytes nor
-/// their number are shown.
+/// Prints the static capacity and `<redacted>`: a token is a credential, so
+/// neither its bytes nor its runtime length are shown.
 impl<const N: usize> fmt::Debug for TokenBuf<N> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TokenBuf")
             .field("capacity", &N)
-            .finish_non_exhaustive()
+            .field("bytes", &Redacted)
+            .finish()
     }
 }
 
@@ -181,6 +182,41 @@ impl fmt::Display for UAttributesError {
 }
 
 impl core::error::Error for UAttributesError {}
+
+/// Prints only the field name and destination capacity — never token bytes or token length.
+impl fmt::Debug for BudgetExceeded {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BudgetExceeded")
+            .field("field", &self.field)
+            .field("capacity", &self.capacity)
+            .finish()
+    }
+}
+
+/// Names the overflowing field and destination capacity without leaking credential length.
+impl fmt::Display for BudgetExceeded {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self.field {
+            HeaderTextField::Token => "token",
+            HeaderTextField::TraceParent => "traceparent",
+        };
+        let cap = self.capacity;
+        write!(f, "{label} exceeds profile capacity of {cap} bytes")
+    }
+}
+
+impl core::error::Error for BudgetExceeded {}
+
+impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> PartialEq<UAttributesRef<'_>>
+    for UAttributes<TOKEN_CAP, TRACE_CAP>
+{
+    #[inline]
+    fn eq(&self, other: &UAttributesRef<'_>) -> bool {
+        self.as_attributes_ref() == *other
+    }
+}
 
 /// Names the problem. For [`EndpointError::Malformed`],
 /// [`source`](core::error::Error::source) has the details.

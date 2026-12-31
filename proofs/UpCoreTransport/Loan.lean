@@ -14,25 +14,6 @@ open UpCoreStatusHex UpCoreAttributes
 
 namespace UpCoreTransport
 
-/-! ## Tail zeroing (`loan::zero_tail` and `loopback::zero_slice_tail`) -/
-
-/-- `loan::wipe_slice` zeroes every byte in place across its optimization barriers. -/
-theorem wipe_slice_spec (bytes : Slice U8) :
-    loan.wipe_slice bytes = ok (Slice.from (List.replicate bytes.val.length 0#u8) (by simp)) := by
-  unfold loan.wipe_slice
-  simp only [slice_fill_u8_eq, core.hint.black_box, core.sync.atomic.compiler_fence,
-    uncurry_apply_pair, bind_ok]
-
-/-- Keep the first `k` bytes of `xs` and zero every remaining byte. -/
-def zeroTailList (xs : List U8) (k : Nat) : List U8 :=
-  xs.take k ++ List.replicate (xs.length - k) 0#u8
-
-theorem zeroTailList_length (xs : List U8) (k : Nat) :
-    (zeroTailList xs k).length = xs.length := by
-  unfold zeroTailList
-  simp only [List.length_append, List.length_take, List.length_replicate]
-  omega
-
 private theorem slice_set_zero_step (slot : Slice U8) (index : Usize)
     (hlt : index.val < slot.val.length) :
     (do
@@ -50,140 +31,6 @@ private theorem slice_set_zero_step (slot : Slice U8) (index : Usize)
       | some _ => ok (slot.set_opt index (some 0#u8))) >>= fun slot1 =>
     ok (ControlFlow.cont (slot1, core.num.Usize.wrapping_add index 1#usize))) = _
   rw [hget]; exact bind_ok _ _
-
-theorem loan_zero_tail_loop_unfold (slot : Slice U8) (i : Usize) :
-    loan.zero_tail_loop slot i =
-      (do let r ← loan.zero_tail_loop.body slot i
-          match r with
-          | ControlFlow.cont (s, j) => loan.zero_tail_loop s j
-          | ControlFlow.done x => ok x) := by
-  rw [loan.zero_tail_loop, loop.eq_1]
-  congr 1; funext r; rcases r with ⟨s, j⟩ | x <;> rfl
-
-theorem loan_zero_tail_loop_spec (base : List U8) (start : Nat) (_hs : start ≤ base.length) :
-    ∀ (k : Nat) (i : Usize) (slot : Slice U8), slot.val.length - i.val = k →
-      slot.val.length = base.length → start ≤ i.val → i.val ≤ base.length →
-      slot.val.take i.val = base.take start ++ List.replicate (i.val - start) 0#u8 →
-      ∃ out, loan.zero_tail_loop slot i = ok out ∧ out.val = zeroTailList base start := by
-  intro k
-  induction k with
-  | zero =>
-    intro i slot hk hlen hge hle hinv
-    rw [loan_zero_tail_loop_unfold]
-    unfold loan.zero_tail_loop.body
-    have hi : ¬ i < Slice.len slot := by scalar_tac
-    have he : i.val = base.length := by omega
-    refine ⟨slot, by simp [hi], ?_⟩
-    have htake : slot.val.take i.val = slot.val := List.take_of_length_le (by omega)
-    rw [← htake, hinv, he]; rfl
-  | succ k ih =>
-    intro i slot hk hlen hge hle hinv
-    rw [loan_zero_tail_loop_unfold]
-    have hi : i < Slice.len slot := by scalar_tac
-    have hlt : i.val < slot.val.length := by omega
-    have hmax : slot.val.length ≤ Usize.max := UpCoreStatusHex.slice_len_le_max slot
-    have hj : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
-      rw [UpCoreStatusHex.usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; omega)]; rfl
-    let nextSlot := slot.set_opt i (some 0#u8)
-    have hnext_val : nextSlot.val = slot.val.set i.val 0#u8 := slice_set_some slot i 0#u8
-    have hnext_len : nextSlot.val.length = base.length := by rw [hnext_val, List.length_set, hlen]
-    have hnext_inv : nextSlot.val.take (i.val + 1) =
-        base.take start ++ List.replicate ((i.val + 1) - start) 0#u8 := by
-      rw [hnext_val, List.take_add_one, List.take_set_of_le (Nat.le_refl _), hinv,
-        List.getElem?_set_self hlt, Option.toList_some,
-        show (i.val + 1) - start = (i.val - start) + 1 by omega,
-        List.replicate_succ', List.append_assoc]
-    obtain ⟨out, hout, hval⟩ := ih (core.num.Usize.wrapping_add i 1#usize) nextSlot
-      (by rw [hnext_len, hj]; omega) hnext_len (by rw [hj]; omega) (by rw [hj]; omega)
-      (by rw [hj]; exact hnext_inv)
-    refine ⟨out, ?_, hval⟩
-    have hstep : loan.zero_tail_loop.body slot i =
-        ok (ControlFlow.cont (nextSlot, core.num.Usize.wrapping_add i 1#usize)) := by
-      unfold loan.zero_tail_loop.body
-      simp only [hi, ↓reduceIte]
-      exact slice_set_zero_step slot i hlt
-    rw [hstep, bind_ok]
-    exact hout
-
-theorem loan_zero_tail_spec (slot : Slice U8) (start : Usize) :
-    ∃ out, loan.zero_tail slot start = ok out ∧ out.val = zeroTailList slot.val start.val := by
-  by_cases hs : start.val ≤ slot.val.length
-  · exact loan_zero_tail_loop_spec slot.val start.val hs _ start slot rfl rfl (le_refl _) hs
-      (by simp)
-  · rw [loan.zero_tail, loan_zero_tail_loop_unfold]
-    unfold loan.zero_tail_loop.body
-    have hi : ¬ start < Slice.len slot := by scalar_tac
-    refine ⟨slot, by simp [hi], ?_⟩
-    unfold zeroTailList
-    rw [List.take_of_length_le (by omega), show slot.val.length - start.val = 0 by omega]
-    simp
-
-theorem loopback_zero_slice_tail_loop_unfold (bytes : Slice U8) (i : Usize) :
-    loopback.zero_slice_tail_loop bytes i =
-      (do let r ← loopback.zero_slice_tail_loop.body bytes i
-          match r with
-          | ControlFlow.cont (s, j) => loopback.zero_slice_tail_loop s j
-          | ControlFlow.done x => ok x) := by
-  rw [loopback.zero_slice_tail_loop, loop.eq_1]
-  congr 1; funext r; rcases r with ⟨s, j⟩ | x <;> rfl
-
-theorem loopback_zero_slice_tail_loop_spec (base : List U8) (start : Nat) (_hs : start ≤ base.length) :
-    ∀ (k : Nat) (i : Usize) (slot : Slice U8), slot.val.length - i.val = k →
-      slot.val.length = base.length → start ≤ i.val → i.val ≤ base.length →
-      slot.val.take i.val = base.take start ++ List.replicate (i.val - start) 0#u8 →
-      ∃ out, loopback.zero_slice_tail_loop slot i = ok out ∧ out.val = zeroTailList base start := by
-  intro k
-  induction k with
-  | zero =>
-    intro i slot hk hlen hge hle hinv
-    rw [loopback_zero_slice_tail_loop_unfold]
-    unfold loopback.zero_slice_tail_loop.body
-    have hi : ¬ i < Slice.len slot := by scalar_tac
-    have he : i.val = base.length := by omega
-    refine ⟨slot, by simp [hi], ?_⟩
-    have htake : slot.val.take i.val = slot.val := List.take_of_length_le (by omega)
-    rw [← htake, hinv, he]; rfl
-  | succ k ih =>
-    intro i slot hk hlen hge hle hinv
-    rw [loopback_zero_slice_tail_loop_unfold]
-    have hi : i < Slice.len slot := by scalar_tac
-    have hlt : i.val < slot.val.length := by omega
-    have hmax : slot.val.length ≤ Usize.max := UpCoreStatusHex.slice_len_le_max slot
-    have hj : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
-      rw [UpCoreStatusHex.usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; omega)]; rfl
-    let nextSlot := slot.set_opt i (some 0#u8)
-    have hnext_val : nextSlot.val = slot.val.set i.val 0#u8 := slice_set_some slot i 0#u8
-    have hnext_len : nextSlot.val.length = base.length := by rw [hnext_val, List.length_set, hlen]
-    have hnext_inv : nextSlot.val.take (i.val + 1) =
-        base.take start ++ List.replicate ((i.val + 1) - start) 0#u8 := by
-      rw [hnext_val, List.take_add_one, List.take_set_of_le (Nat.le_refl _), hinv,
-        List.getElem?_set_self hlt, Option.toList_some,
-        show (i.val + 1) - start = (i.val - start) + 1 by omega,
-        List.replicate_succ', List.append_assoc]
-    obtain ⟨out, hout, hval⟩ := ih (core.num.Usize.wrapping_add i 1#usize) nextSlot
-      (by rw [hnext_len, hj]; omega) hnext_len (by rw [hj]; omega) (by rw [hj]; omega)
-      (by rw [hj]; exact hnext_inv)
-    refine ⟨out, ?_, hval⟩
-    have hstep : loopback.zero_slice_tail_loop.body slot i =
-        ok (ControlFlow.cont (nextSlot, core.num.Usize.wrapping_add i 1#usize)) := by
-      unfold loopback.zero_slice_tail_loop.body
-      simp only [hi, ↓reduceIte]
-      exact slice_set_zero_step slot i hlt
-    rw [hstep, bind_ok]
-    exact hout
-
-theorem loopback_zero_slice_tail_spec (bytes : Slice U8) (start : Usize) :
-    ∃ out, loopback.zero_slice_tail bytes start = ok out ∧ out.val = zeroTailList bytes.val start.val := by
-  by_cases hs : start.val ≤ bytes.val.length
-  · exact loopback_zero_slice_tail_loop_spec bytes.val start.val hs _ start bytes rfl rfl (le_refl _) hs
-      (by simp)
-  · rw [loopback.zero_slice_tail, loopback_zero_slice_tail_loop_unfold]
-    unfold loopback.zero_slice_tail_loop.body
-    have hi : ¬ start < Slice.len bytes := by scalar_tac
-    refine ⟨bytes, by simp [hi], ?_⟩
-    unfold zeroTailList
-    rw [List.take_of_length_le (by omega), show bytes.val.length - start.val = 0 by omega]
-    simp
 
 /-! ## `SliceWriter` and `SlotCursor` -/
 
@@ -478,6 +325,17 @@ theorem publish_failure_exposure_spec (f : loan.PublishFailure) :
   | Write _ debt => cases debt <;> rfl
   | Commit _ => rfl
 
+theorem publish_failure_into_reservation_spec (f : loan.PublishFailure) :
+    loan.PublishFailure.impl.into_reservation f = ok (match f with
+      | .Reserve _ => none
+      | .Write _ none => none
+      | .Write _ (some d) => d.reservation
+      | .Commit d => d.reservation) := by
+  cases f with
+  | Reserve _ => rfl
+  | Write _ debt => cases debt <;> rfl
+  | Commit _ => rfl
+
 theorem publish_failure_into_settled_spec (f : loan.PublishFailure) :
     ∃ r, loan.PublishFailure.impl.into_settled f = ok r ∧
       match f with
@@ -589,7 +447,7 @@ theorem publish_with_spec {P W : Type} {N M : Usize}
                     r = match cr with | .Ok _ => .Ok () | .Err d => .Err (.Commit d)
                 | .Err fault => ∃ ar, z.abort_loan port2 tx = ok (ar, port') ∧
                     r = .Err (.Write fault (match ar with | .Ok _ => none | .Err d => some d)) := by
-  unfold loan.publish_with
+  unfold loan.publish_with loan.finish_publish
   obtain ⟨⟨rr, port1⟩, hres⟩ := hz.reserve port route m
   simp only [hres, bind_ok, uncurry_apply_pair]
   cases rr with
@@ -670,11 +528,25 @@ theorem receive_failure_outcome_spec (f : loan.ReceiveFailure) :
 theorem receive_failure_return_refused_spec (f : loan.ReceiveFailure) :
     loan.ReceiveFailure.impl.return_refused f = ok f.return_refused := rfl
 
+theorem receive_failure_status_spec (f : loan.ReceiveFailure) :
+    loan.ReceiveFailure.impl.status f = ok f.return_refused.status := rfl
+
+theorem receive_failure_into_loan_spec (f : loan.ReceiveFailure) :
+    loan.ReceiveFailure.impl.into_loan f = ok f.return_refused.loan := rfl
+
 theorem receive_failure_into_parts_spec (f : loan.ReceiveFailure) :
     loan.ReceiveFailure.impl.into_parts f = ok (f.outcome, f.return_refused) := rfl
 
+theorem receive_failure_into_settled_spec (f : loan.ReceiveFailure) :
+    loan.ReceiveFailure.impl.into_settled f = ok (match f.return_refused.loan with
+      | none => .Ok f.return_refused.status
+      | some _ => .Err f) := by
+  unfold loan.ReceiveFailure.impl.into_settled
+  rw [return_has_loan_spec, bind_ok]
+  cases f.return_refused.loan <;> simp [transport.ReturnRefused.impl.status]
+
 theorem inspect_loan_spec {R : Type} {N M : Usize}
-    (lr : loan.LoanReader R N M)
+    (lr : loan.LoanReader R)
     (hlr : ∀ r m p, ∃ out r', lr.read r m p = ok (out, r'))
     (reader : R)
     (meta_ : core.result.Result (frame.FrameMeta N M) status.UStatusCode)
@@ -685,7 +557,7 @@ theorem inspect_loan_spec {R : Type} {N M : Usize}
       | .Ok _, .Err e => out = .AccessFailed (refusalStatus e) ∧ reader' = reader
       | .Ok h, .Ok p =>
         (Describes h p →
-          ∃ rr, lr.read reader h p = ok (rr, reader') ∧
+          ∃ rr, lr.read reader (frameMetaRefView h) p = ok (rr, reader') ∧
             out = match rr with | .Ok _ => .Frame | .Err e => .ReaderFailed (refusalStatus e)) ∧
         (¬ Describes h p → out = .AccessFailed (codeOf .Internal) ∧ reader' = reader) := by
   unfold loan.inspect_loan
@@ -706,18 +578,19 @@ theorem inspect_loan_spec {R : Type} {N M : Usize}
           fun hd => absurd hd hnd, fun _ => ⟨rfl, rfl⟩⟩
       | true =>
         have hd : Describes h p := hiff.mp rfl
-        obtain ⟨rr, r', hread⟩ := hlr reader h p
+        obtain ⟨rr, r', hread⟩ := hlr reader (frameMetaRefView h) p
         cases rr with
         | Ok _ =>
-          exact ⟨.Frame, r', by simp [hread], fun _ => ⟨.Ok (), hread, rfl⟩, fun hnd => absurd hd hnd⟩
+          exact ⟨.Frame, r', by simp [as_frame_ref_eq, hread], fun _ => ⟨.Ok (), hread, rfl⟩,
+            fun hnd => absurd hd hnd⟩
         | Err e =>
           exact ⟨.ReaderFailed (refusalStatus e), r',
-            by simp [hread, not_exposed_spec, commit_status_spec, notExposed],
+            by simp [as_frame_ref_eq, hread, not_exposed_spec, commit_status_spec, notExposed],
             fun _ => ⟨.Err e, hread, rfl⟩, fun hnd => absurd hd hnd⟩
 
 theorem receive_with_spec {P R : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore P N M) (hz : ZcTotal z)
-    (lr : loan.LoanReader R N M)
+    (lr : loan.LoanReader R)
     (hlr : ∀ r m p, ∃ out r', lr.read r m p = ok (out, r'))
     (port : P) (route : frame.RouteHandle) (mark : frame.DrainMark) (reader : R) :
     ∃ r port' reader', loan.receive_with z lr port route mark reader = ok (r, port', reader') ∧
@@ -774,15 +647,129 @@ theorem transform_failure_rx_refused_spec (f : loan.TransformFailure) :
     loan.TransformFailure.impl.rx_refused f = ok f.rx_refused := by
   unfold loan.TransformFailure.impl.rx_refused; cases f.rx_refused <;> rfl
 
+theorem transform_failure_status_spec (f : loan.TransformFailure) :
+    loan.TransformFailure.impl.status f = ok (match f.tx_refused with
+      | some tx => tx.status
+      | none => match f.rx_refused with
+        | some rx => rx.status
+        | none => match f.cause with
+          | some c => refusalStatus c
+          | none => codeOf .Internal) := by
+  unfold loan.TransformFailure.impl.status
+  cases f.tx_refused with
+  | some tx => rfl
+  | none =>
+    cases f.rx_refused with
+    | some rx => rfl
+    | none =>
+      cases f.cause with
+      | none => exact from_code_eq .Internal
+      | some c => exact refusal_status_spec c
+
+theorem transform_failure_exposure_spec (f : loan.TransformFailure) :
+    loan.TransformFailure.impl.exposure f = ok (match f.tx_refused with
+      | some tx => tx.exposure
+      | none => match f.cause with
+        | some _ => .NotExposed
+        | none => .Uncertain) := by
+  unfold loan.TransformFailure.impl.exposure
+  cases f.tx_refused with
+  | some _ => rfl
+  | none => cases f.cause <;> rfl
+
 theorem transform_failure_into_parts_spec (f : loan.TransformFailure) :
     loan.TransformFailure.impl.into_parts f = ok (f.cause, f.tx_refused, f.rx_refused) := rfl
+
+theorem transform_failure_into_settled_spec (f : loan.TransformFailure) :
+    ∃ r, loan.TransformFailure.impl.into_settled f = ok r ∧
+      let txHeld := match f.tx_refused with | some tx => tx.reservation.isSome | none => false
+      let rxHeld := match f.rx_refused with | some rx => rx.loan.isSome | none => false
+      if txHeld || rxHeld then r = .Err f
+      else ∃ s, r = .Ok s ∧ s.status.raw ≠ 0#i32 := by
+  have finish : ∀ (g : loan.TransformFailure),
+      ∃ (r : core.result.Result transport.SettledCommitError loan.TransformFailure), (do
+        let code ← loan.TransformFailure.impl.status g
+        let exposure ← loan.TransformFailure.impl.exposure g
+        let o2 ← transport.SettledCommitError.impl.new code exposure
+        match o2 with
+        | none =>
+          let sce ← transport.SettledCommitError.impl.not_exposed code
+          ok (core.result.Result.Ok sce)
+        | some settled => ok (core.result.Result.Ok settled)) = ok r ∧
+        ∃ s, r = .Ok s ∧ s.status.raw ≠ 0#i32 := by
+    intro g
+    rw [transform_failure_status_spec, bind_ok, transform_failure_exposure_spec, bind_ok,
+      settled_commit_new_spec, bind_ok]
+    generalize (match g.tx_refused with
+      | some tx => tx.status
+      | none => match g.rx_refused with
+        | some rx => rx.status
+        | none => match g.cause with
+          | some c => refusalStatus c
+          | none => codeOf .Internal) = code
+    by_cases h0 : code.raw = 0#i32
+    · simp only [h0, ↓reduceIte, settled_commit_not_exposed_spec, bind_ok]
+      exact ⟨_, rfl, _, rfl, refusal_nonzero code⟩
+    · simp only [h0, ↓reduceIte]
+      exact ⟨_, rfl, _, rfl, h0⟩
+  rcases f with ⟨cause, tx, rx⟩
+  unfold loan.TransformFailure.impl.into_settled
+  cases tx with
+  | none =>
+    cases rx with
+    | none =>
+      obtain ⟨r, hr, hs⟩ := finish ⟨cause, none, none⟩
+      refine ⟨r, ?_, hs⟩
+      simp only [bind_ok]
+      exact hr
+    | some rxd =>
+      rcases rxd with ⟨rxs, rxl⟩
+      cases rxl with
+      | some l =>
+        exact ⟨.Err ⟨cause, none, some ⟨rxs, some l⟩⟩,
+          by simp [return_has_loan_spec], rfl⟩
+      | none =>
+        obtain ⟨r, hr, hs⟩ := finish ⟨cause, none, some ⟨rxs, none⟩⟩
+        refine ⟨r, ?_, hs⟩
+        simp only [return_has_loan_spec, Option.isSome_none, bind_ok]
+        exact hr
+  | some txd =>
+    rcases txd with ⟨txs, txe, txr⟩
+    cases rx with
+    | none =>
+      cases txr with
+      | some t =>
+        exact ⟨.Err ⟨cause, some ⟨txs, txe, some t⟩, none⟩,
+          by simp [commit_has_reservation_spec], rfl⟩
+      | none =>
+        obtain ⟨r, hr, hs⟩ := finish ⟨cause, some ⟨txs, txe, none⟩, none⟩
+        refine ⟨r, ?_, hs⟩
+        simp only [commit_has_reservation_spec, Option.isSome_none, bind_ok]
+        exact hr
+    | some rxd =>
+      rcases rxd with ⟨rxs, rxl⟩
+      cases txr with
+      | some t =>
+        exact ⟨.Err ⟨cause, some ⟨txs, txe, some t⟩, some ⟨rxs, rxl⟩⟩,
+          by simp [commit_has_reservation_spec, return_has_loan_spec], rfl⟩
+      | none =>
+        cases rxl with
+        | some l =>
+          exact ⟨.Err ⟨cause, some ⟨txs, txe, none⟩, some ⟨rxs, some l⟩⟩,
+            by simp [commit_has_reservation_spec, return_has_loan_spec], rfl⟩
+        | none =>
+          obtain ⟨r, hr, hs⟩ := finish ⟨cause, some ⟨txs, txe, none⟩, some ⟨rxs, none⟩⟩
+          refine ⟨r, ?_, hs⟩
+          simp only [commit_has_reservation_spec, return_has_loan_spec, Option.isSome_none,
+            bind_ok]
+          exact hr
 
 /-- `transform_with` settles both `tx` (commit on transform success, abort on failure) and `rx`
 (always calling `return_loan`), never erasing an accepted TX commit if returning `rx` fails. -/
 theorem transform_with_spec {P X : Type} {N M : Usize}
     (tc : loan.UZeroCopyTransformCore P N M)
     (hz : ZcTotal tc.transportUZeroCopyTransportCoreInst)
-    (opInst : loan.LoanTransform X N M)
+    (opInst : loan.LoanTransform X)
     (port : P) (rx : lease.RxLease) (tx : lease.TxReservation) (txHasPayload : Bool) (op : X)
     (ht : ∃ out p' op', tc.transform_into opInst port rx tx op = ok (out, p', op')) :
     ∃ r port' op', loan.transform_with tc opInst port rx tx txHasPayload op = ok (r, port', op') ∧
@@ -851,11 +838,135 @@ private theorem set_range_to_slot {MTU : Usize} (slot : loopback.Slot MTU) (cap 
   have h2 : cap.val + (MTU.val - cap.val) = MTU.val := by omega
   simp [Array.from_slice, Array.to_slice, setSlice_front _ _ h1, hlen, h2]
 
-theorem apply_rx_lt_tx_spec {X : Type} {MTU T P : Usize}
-    (opInst : loan.LoanTransform X T P)
+private theorem apply_disjoint_run {X : Type} {MTU : Usize}
+    (opInst : loan.LoanTransform X)
+    (hop : ∀ x m i o, ∃ r x' o', opInst.apply x m i o = ok (r, x', o') ∧ o'.val.length = o.val.length)
+    (rxMeta : frame.FrameMetaRef) (txSlot : loopback.Slot MTU) (txCap : U32) (op : X)
+    (input : Option (Slice U8)) (hcap : txCap.val ≤ MTU.val) :
+    let offer : Slice U8 :=
+      Slice.from (txSlot.bytes.val.take txCap.val) (by have := txSlot.bytes.property; scalar_tac)
+    ∃ (r : core.result.Result U32 status.UStatusCode) (txSlot' : loopback.Slot MTU) (op' : X)
+      (cbRes : core.result.Result U32 status.UStatusCode) (bytes1 : Slice U8),
+      (do
+        let (s, to_slice_mut_back) ← lift (Array.to_slice_mut txSlot.bytes)
+        let i ← lift (UScalar.cast .Usize txCap)
+        let (o, get_mut_back) ←
+          core.slice.Slice.get_mut (core.slice.index.SliceIndexRangeToUsizeSlice U8) s { «end» := i }
+        match o with
+        | none =>
+          let uc ← loopback.status status.UCode.Internal
+          ok (core.result.Result.Err uc, loopback.Slot.mk (to_slice_mut_back (get_mut_back none)), op)
+        | some bytes =>
+          let (r, op1, bytes1) ← opInst.apply op rxMeta input bytes
+          match r with
+          | core.result.Result.Ok written =>
+            if written ≤ txCap then
+              let i1 ← lift (UScalar.cast .Usize written)
+              let bytes2 ← loan.zero_tail bytes1 i1
+              ok (r, loopback.Slot.mk (to_slice_mut_back (get_mut_back (some bytes2))), op1)
+            else
+              let bytes2 ← loan.wipe_slice bytes1
+              let uc ← loopback.status status.UCode.OutOfRange
+              ok (core.result.Result.Err uc, loopback.Slot.mk (to_slice_mut_back (get_mut_back (some bytes2))), op1)
+          | core.result.Result.Err refusal =>
+            let bytes2 ← loan.wipe_slice bytes1
+            let cr ← transport.CommitRefused.impl.not_exposed refusal
+            let uc ← transport.CommitRefused.impl.status cr
+            ok (core.result.Result.Err uc, loopback.Slot.mk (to_slice_mut_back (get_mut_back (some bytes2))), op1)) =
+        ok (r, txSlot', op') ∧
+      opInst.apply op rxMeta input offer = ok (cbRes, op', bytes1) ∧
+      r = (transformResultBytes txCap txSlot.bytes.val cbRes bytes1).1 ∧
+      txSlot'.bytes.val = (transformResultBytes txCap txSlot.bytes.val cbRes bytes1).2 := by
+  have htx_len : (Array.to_slice txSlot.bytes).length = MTU.val := by simp [Array.to_slice, Slice.length]
+  let offer : Slice U8 :=
+    Slice.from ((Array.to_slice txSlot.bytes).val.slice 0 txCap.val) (by
+      have := txSlot.bytes.property; simp [Array.to_slice, List.slice]; scalar_tac)
+  have hoffer : offer = Slice.from (txSlot.bytes.val.take txCap.val)
+      (by have := txSlot.bytes.property; scalar_tac) := by
+    apply Slice.ext; simp [offer, Array.to_slice, List.slice]
+  obtain ⟨cbRes, op', bytes1, happly, hlen1⟩ := hop op rxMeta input offer
+  have hcap_len : bytes1.val.length = txCap.val := by
+    rw [hlen1, hoffer]; simp [Slice.from_val, List.length_take]; omega
+  simp only [lift, Array.to_slice_mut, bind_ok, core.slice.Slice.get_mut,
+    core.slice.index.SliceIndexRangeToUsizeSlice.get_mut, htx_len, cast_u32_usize, hcap,
+    ↓reduceIte, uncurry_apply_pair]
+  have happly0 := happly
+  dsimp only [offer] at happly0
+  simp only [happly0, bind_ok, uncurry_apply_pair]
+  cases cbRes with
+  | Ok written =>
+    by_cases hw : written ≤ txCap
+    · have hw' : written.val ≤ txCap.val := hw
+      obtain ⟨bytes2, hz, hzv⟩ := loan_zero_tail_spec bytes1 (UScalar.cast .Usize written)
+      have hlen2 : bytes2.val.length = txCap.val := by rw [hzv, zeroTailList_length, hcap_len]
+      have hlen2_u : bytes2.length = txCap.val := hlen2
+      refine ⟨.Ok written, _, op', .Ok written, bytes1,
+        by simp only [hw, ↓reduceIte, bind_ok, hz, hlen2_u, ↓reduceDIte]; rfl,
+        by simpa [hoffer] using happly, by simp [transformResultBytes, hw'], ?_⟩
+      simpa [transformResultBytes, hw', hzv] using set_range_to_slot txSlot txCap hcap bytes2 hlen2
+    · have hw' : ¬ written.val ≤ txCap.val := hw
+      let zbytes : Slice U8 := Slice.from (List.replicate bytes1.val.length 0#u8) (by simp)
+      have hlen2 : zbytes.val.length = txCap.val := by simp [zbytes, hcap_len]
+      have hlen2_u : zbytes.length = txCap.val := hlen2
+      refine ⟨.Err (codeOf .OutOfRange), _, op', .Ok written, bytes1,
+        by simp only [hw, ↓reduceIte, wipe_slice_spec, status_eq, bind_ok, zbytes, hlen2_u,
+          ↓reduceDIte]; rfl,
+        by simpa [hoffer] using happly, by simp [transformResultBytes, hw'], ?_⟩
+      simpa [transformResultBytes, hw', zbytes] using set_range_to_slot txSlot txCap hcap zbytes hlen2
+  | Err refusal =>
+    let zbytes : Slice U8 := Slice.from (List.replicate bytes1.val.length 0#u8) (by simp)
+    have hlen2 : zbytes.val.length = txCap.val := by simp [zbytes, hcap_len]
+    have hlen2_u : zbytes.length = txCap.val := hlen2
+    refine ⟨.Err (refusalStatus refusal), _, op', .Err refusal, bytes1,
+      by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed,
+        bind_ok, zbytes, hlen2_u, ↓reduceDIte]; rfl,
+      by simpa [hoffer] using happly, rfl, ?_⟩
+    simpa [transformResultBytes, zbytes] using set_range_to_slot txSlot txCap hcap zbytes hlen2
+
+theorem apply_disjoint_slots_spec {X : Type} {MTU : Usize}
+    (opInst : loan.LoanTransform X)
+    (hop : ∀ x m i o, ∃ r x' o', opInst.apply x m i o = ok (r, x', o') ∧ o'.val.length = o.val.length)
+    (rxSlot : loopback.Slot MTU) (rxMeta : frame.FrameMetaRef)
+    (txSlot : loopback.Slot MTU) (txCap : U32) (op : X)
+    (hcap : txCap.val ≤ MTU.val)
+    (hrx : ∀ l, rxMeta.payload_len = some l → l.val ≤ MTU.val) :
+    let input : Option (Slice U8) := rxMeta.payload_len.map fun l =>
+      Slice.from (rxSlot.bytes.val.take l.val) (by have := rxSlot.bytes.property; scalar_tac)
+    let offer : Slice U8 :=
+      Slice.from (txSlot.bytes.val.take txCap.val) (by have := txSlot.bytes.property; scalar_tac)
+    ∃ r txSlot' op' cbRes bytes1,
+      loopback.apply_disjoint_slots opInst rxSlot rxMeta txSlot txCap op = ok (r, txSlot', op') ∧
+      opInst.apply op rxMeta input offer = ok (cbRes, op', bytes1) ∧
+      r = (transformResultBytes txCap txSlot.bytes.val cbRes bytes1).1 ∧
+      txSlot'.bytes.val = (transformResultBytes txCap txSlot.bytes.val cbRes bytes1).2 := by
+  unfold loopback.apply_disjoint_slots
+  simp only [frame_ref_payload_len_spec, bind_ok]
+  cases hm : rxMeta.payload_len with
+  | none =>
+    simp only [Option.map_none]
+    exact apply_disjoint_run opInst hop rxMeta txSlot txCap op none hcap
+  | some l =>
+    have hl : l.val ≤ MTU.val := hrx l hm
+    let inSlice : Slice U8 :=
+      Slice.from ((Array.to_slice rxSlot.bytes).val.slice 0 l.val) (by
+        have := rxSlot.bytes.property; simp [Array.to_slice, List.slice]; scalar_tac)
+    have hin : inSlice = Slice.from (rxSlot.bytes.val.take l.val)
+        (by have := rxSlot.bytes.property; scalar_tac) := by
+      apply Slice.ext; simp [inSlice, Array.to_slice, List.slice]
+    have hget : core.slice.Slice.get (core.slice.index.SliceIndexRangeToUsizeSlice U8)
+        (Array.to_slice rxSlot.bytes) { «end» := UScalar.cast .Usize l } = ok (some inSlice) := by
+      simp [core.slice.Slice.get, core.slice.index.SliceIndexRangeToUsizeSlice.get, hl, inSlice]
+    simp only [Option.map_some]
+    rw [lift, bind_ok, lift, bind_ok, hget, bind_ok]
+    obtain ⟨r, txSlot', op', cbRes, bytes1, h1, h2, h3, h4⟩ :=
+      apply_disjoint_run opInst hop rxMeta txSlot txCap op (some inSlice) hcap
+    exact ⟨r, txSlot', op', cbRes, bytes1, h1, by simpa [hin] using h2, h3, h4⟩
+
+theorem apply_rx_lt_tx_spec {X : Type} {MTU : Usize}
+    (opInst : loan.LoanTransform X)
     (hop : ∀ x m i o, ∃ r x' o', opInst.apply x m i o = ok (r, x', o') ∧ o'.val.length = o.val.length)
     (slots : Slice (loopback.Slot MTU)) (rxIdx txIdx : Usize)
-    (rxMeta : frame.FrameMeta T P) (txCap : U32) (op : X)
+    (rxMeta : frame.FrameMetaRef) (txCap : U32) (op : X)
     (hlt : rxIdx.val < txIdx.val) (hb : txIdx.val < slots.val.length)
     (hcap : txCap.val ≤ MTU.val)
     (hrx : ∀ l, rxMeta.payload_len = some l → l.val ≤ MTU.val) :
@@ -877,179 +988,42 @@ theorem apply_rx_lt_tx_spec {X : Type} {MTU T P : Usize}
   have htx_le : txIdx ≤ slots.length := by simp [Slice.length]; omega
   obtain ⟨⟨⟨lo, hi⟩, back⟩, hsplit, hlo_len, hhi_len, hlo_val, hhi_val, hback⟩ :=
     UpCoreStatusHex.ok_of_spec (core.slice.Slice.split_at_mut.spec slots txIdx htx_le)
-  simp only [hsplit, bind_ok, uncurry_apply_pair]
   let rxSlot := slots.val[rxIdx.val]'(by omega)
   let txSlot := slots.val[txIdx.val]'(by omega)
-  have hrx_lo : rxIdx.val < lo.val.length := by rw [hlo_val, List.length_take]; omega
   have hrx_get : lo.val[rxIdx.val]? = some rxSlot := by
-    rw [List.getElem?_eq_getElem hrx_lo]
+    rw [List.getElem?_eq_getElem (by rw [hlo_val, List.length_take]; omega)]
     congr 1; simp [rxSlot, hlo_val]
-  have hhi_pos : 0 < hi.val.length := by rw [hhi_val, List.length_drop]; omega
   have htx_get : hi.val[0]? = some txSlot := by
-    rw [List.getElem?_eq_getElem hhi_pos]
+    rw [List.getElem?_eq_getElem (by rw [hhi_val, List.length_drop]; omega)]
     congr 1; simp [txSlot, hhi_val]
-  have htx_len : (Array.to_slice txSlot.bytes).length = MTU.val := by simp [Array.to_slice, Slice.length]
-  let mkA (bytes2 : Slice U8) : Array U8 MTU :=
-    Array.from_slice txSlot.bytes
-      (.from ((Array.to_slice txSlot.bytes).val.setSlice! 0 bytes2.val) (by
-        have := MTU.hBounds; simp [Array.to_slice]; scalar_tac))
-  have hfinish : ∀ (bytes2 : Slice U8), bytes2.val.length = txCap.val →
-      let a := mkA bytes2
-      let slots1 := back (lo, hi.set_opt 0#usize (some ⟨a⟩))
-      slots1.val.length = slots.val.length ∧
-      (∀ k, k ≠ txIdx.val → slots1.val[k]? = slots.val[k]?) ∧
-      slots1.val[txIdx.val]? = some ⟨a⟩ ∧
-      a.val = bytes2.val ++ txSlot.bytes.val.drop txCap.val := by
-    intro bytes2 hlen2
-    have hhi'_len : (hi.set_opt 0#usize (some ⟨mkA bytes2⟩)).length = slots.length - txIdx.val := by
-      simp [Slice.length, hhi_val, List.length_drop]
-    obtain ⟨hbv, hbl⟩ := hback lo (hi.set_opt 0#usize (some ⟨mkA bytes2⟩)) hlo_len hhi'_len
-    have hav := set_range_to_slot txSlot txCap hcap bytes2 hlen2
-    refine ⟨by simpa [Slice.length] using hbl, ?_, ?_, hav⟩
-    · intro k hk
-      rw [hbv, hlo_val, slice_set_some, hhi_val, show (0#usize).val = 0 from rfl]
-      by_cases hkl : k < txIdx.val
-      · rw [List.getElem?_append_left (by simp; omega), List.getElem?_take_of_lt hkl]
-      · rw [List.getElem?_append_right (by simp; omega)]
-        have hlen_take : (slots.val.take txIdx.val).length = txIdx.val := by simp; omega
-        rw [hlen_take, List.getElem?_set_ne (by omega), List.getElem?_drop,
-          show txIdx.val + (k - txIdx.val) = k by omega]
-    · rw [hbv, hlo_val, slice_set_some, hhi_val, show (0#usize).val = 0 from rfl]
+  obtain ⟨r, txSlot', op', cbRes, bytes1, hdisj, hcb, hr, hbytes⟩ :=
+    apply_disjoint_slots_spec opInst hop rxSlot rxMeta txSlot txCap op hcap hrx
+  have hhi'_len : (hi.set_opt 0#usize (some txSlot')).length = slots.length - txIdx.val := by
+    simp [Slice.length, hhi_val, List.length_drop]
+  obtain ⟨hbv, hbl⟩ := hback lo (hi.set_opt 0#usize (some txSlot')) hlo_len hhi'_len
+  refine ⟨r, back (lo, hi.set_opt 0#usize (some txSlot')), op', cbRes, bytes1, ?_,
+    hcb, hr, by simpa [Slice.length] using hbl, ?_, txSlot', ?_, hbytes⟩
+  · simp only [hsplit, bind_ok, uncurry_apply_pair, slice_get_eq, hrx_get, core.slice.Slice.get_mut,
+      core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get_mut,
+      Slice.getElem?_Usize_eq, show (0#usize).val = 0 from rfl, htx_get, hdisj]
+  · intro k hk
+    rw [hbv, hlo_val, slice_set_some, hhi_val, show (0#usize).val = 0 from rfl]
+    by_cases hkl : k < txIdx.val
+    · rw [List.getElem?_append_left (by simp; omega), List.getElem?_take_of_lt hkl]
+    · rw [List.getElem?_append_right (by simp; omega)]
       have hlen_take : (slots.val.take txIdx.val).length = txIdx.val := by simp; omega
-      rw [List.getElem?_append_right (by omega), hlen_take, Nat.sub_self,
-        List.getElem?_set_self (by rw [List.length_drop]; omega)]
-  simp only [slice_get_eq, hrx_get, bind_ok, core.slice.Slice.get_mut,
-    core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get_mut,
-    Slice.getElem?_Usize_eq, show (0#usize).val = 0 from rfl, htx_get, frame_payload_len_spec,
-    uncurry_apply_pair]
-  cases hm : rxMeta.payload_len with
-  | none =>
-    simp only [lift, Array.to_slice_mut, bind_ok,
-      core.slice.index.SliceIndexRangeToUsizeSlice.get_mut,
-      htx_len, cast_u32_usize, hcap, ↓reduceIte, uncurry_apply_pair]
-    let offer : Slice U8 :=
-      Slice.from ((Array.to_slice txSlot.bytes).val.slice 0 txCap.val) (by
-        have := txSlot.bytes.property; simp [Array.to_slice, List.slice]; scalar_tac)
-    have hoffer : offer = Slice.from (txSlot.bytes.val.take txCap.val)
-        (by have := txSlot.bytes.property; scalar_tac) := by
-      apply Slice.ext; simp [offer, Array.to_slice, List.slice]
-    obtain ⟨cbRes, op', bytes1, happly, hlen1⟩ := hop op rxMeta none offer
-    have happly0 := happly
-    dsimp only [offer] at happly0
-    simp only [happly0, bind_ok, uncurry_apply_pair]
-    have hcap_len : bytes1.val.length = txCap.val := by
-      rw [hlen1, hoffer]; simp [Slice.from_val, List.length_take]; omega
-    cases cbRes with
-    | Ok written =>
-      by_cases hw : written ≤ txCap
-      · have hw' : written.val ≤ txCap.val := hw
-        obtain ⟨bytes2, hz, hzv⟩ := loopback_zero_slice_tail_spec bytes1 (UScalar.cast .Usize written)
-        have hlen2 : bytes2.val.length = txCap.val := by
-          rw [hzv, zeroTailList_length, hcap_len]
-        have hf := hfinish bytes2 hlen2
-        have hlen2_u : bytes2.length = txCap.val := hlen2
-        refine ⟨.Ok written, _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, bind_ok, hz, hlen2_u, ↓reduceDIte]; rfl,
-          ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-        · simpa [hm, hoffer] using happly
-        · simp [transformResultBytes, hw']
-        · simp [transformResultBytes, hw', hf.2.2.2, hzv, txSlot]
-      · have hw' : ¬ written.val ≤ txCap.val := hw
-        let zbytes : Slice U8 := Slice.from (List.replicate bytes1.val.length 0#u8)
-          (by simp)
-        have hlen2 : zbytes.val.length = txCap.val := by simp [zbytes, hcap_len]
-        have hf := hfinish zbytes hlen2
-        have hlen2_u : zbytes.length = txCap.val := hlen2
-        refine ⟨.Err (codeOf .OutOfRange), _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, wipe_slice_spec, status_eq, bind_ok, zbytes, hlen2_u,
-            ↓reduceDIte]; rfl,
-          ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-        · simpa [hm, hoffer] using happly
-        · simp [transformResultBytes, hw']
-        · simp [transformResultBytes, hw', hf.2.2.2, zbytes, txSlot]
-    | Err refusal =>
-      let zbytes : Slice U8 := Slice.from (List.replicate bytes1.val.length 0#u8)
-        (by simp)
-      have hlen2 : zbytes.val.length = txCap.val := by simp [zbytes, hcap_len]
-      have hf := hfinish zbytes hlen2
-      have hlen2_u : zbytes.length = txCap.val := hlen2
-      refine ⟨.Err (refusalStatus refusal), _, op', .Err refusal, bytes1,
-        by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed,
-          bind_ok, zbytes, hlen2_u, ↓reduceDIte]; rfl,
-        ?_, rfl, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-      · simpa [hm, hoffer] using happly
-      · simp [transformResultBytes, hf.2.2.2, zbytes, txSlot]
-  | some l =>
-    have hl : l.val ≤ MTU.val := hrx l hm
-    have hrx_len : (Array.to_slice rxSlot.bytes).length = MTU.val := by simp [Array.to_slice, Slice.length]
-    simp only [lift, Array.to_slice_mut, bind_ok, core.slice.Slice.get,
-      core.slice.index.SliceIndexRangeToUsizeSlice.get,
-      core.slice.index.SliceIndexRangeToUsizeSlice.get_mut,
-      hrx_len, htx_len, cast_u32_usize, hl, hcap, ↓reduceIte, uncurry_apply_pair]
-    let inSlice : Slice U8 :=
-      Slice.from ((Array.to_slice rxSlot.bytes).val.slice 0 l.val) (by
-        have := rxSlot.bytes.property; simp [Array.to_slice, List.slice]; scalar_tac)
-    let offer : Slice U8 :=
-      Slice.from ((Array.to_slice txSlot.bytes).val.slice 0 txCap.val) (by
-        have := txSlot.bytes.property; simp [Array.to_slice, List.slice]; scalar_tac)
-    have hin : inSlice = Slice.from (rxSlot.bytes.val.take l.val)
-        (by have := rxSlot.bytes.property; scalar_tac) := by
-      apply Slice.ext; simp [inSlice, Array.to_slice, List.slice]
-    have hoffer : offer = Slice.from (txSlot.bytes.val.take txCap.val)
-        (by have := txSlot.bytes.property; scalar_tac) := by
-      apply Slice.ext; simp [offer, Array.to_slice, List.slice]
-    obtain ⟨cbRes, op', bytes1, happly, hlen1⟩ := hop op rxMeta (some inSlice) offer
-    have happly0 := happly
-    dsimp only [inSlice, offer] at happly0
-    simp only [happly0, bind_ok, uncurry_apply_pair]
-    have hcap_len : bytes1.val.length = txCap.val := by
-      rw [hlen1, hoffer]; simp [Slice.from_val, List.length_take]; omega
-    cases cbRes with
-    | Ok written =>
-      by_cases hw : written ≤ txCap
-      · have hw' : written.val ≤ txCap.val := hw
-        obtain ⟨bytes2, hz, hzv⟩ := loopback_zero_slice_tail_spec bytes1 (UScalar.cast .Usize written)
-        have hlen2 : bytes2.val.length = txCap.val := by
-          rw [hzv, zeroTailList_length, hcap_len]
-        have hf := hfinish bytes2 hlen2
-        have hlen2_u : bytes2.length = txCap.val := hlen2
-        refine ⟨.Ok written, _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, bind_ok, hz, hlen2_u, ↓reduceDIte]; rfl,
-          ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-        · simpa [hm, hin, hoffer] using happly
-        · simp [transformResultBytes, hw']
-        · simp [transformResultBytes, hw', hf.2.2.2, hzv, txSlot]
-      · have hw' : ¬ written.val ≤ txCap.val := hw
-        let zbytes : Slice U8 := Slice.from (List.replicate bytes1.val.length 0#u8)
-          (by simp)
-        have hlen2 : zbytes.val.length = txCap.val := by simp [zbytes, hcap_len]
-        have hf := hfinish zbytes hlen2
-        have hlen2_u : zbytes.length = txCap.val := hlen2
-        refine ⟨.Err (codeOf .OutOfRange), _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, wipe_slice_spec, status_eq, bind_ok, zbytes, hlen2_u,
-            ↓reduceDIte]; rfl,
-          ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-        · simpa [hm, hin, hoffer] using happly
-        · simp [transformResultBytes, hw']
-        · simp [transformResultBytes, hw', hf.2.2.2, zbytes, txSlot]
-    | Err refusal =>
-      let zbytes : Slice U8 := Slice.from (List.replicate bytes1.val.length 0#u8)
-        (by simp)
-      have hlen2 : zbytes.val.length = txCap.val := by simp [zbytes, hcap_len]
-      have hf := hfinish zbytes hlen2
-      have hlen2_u : zbytes.length = txCap.val := hlen2
-      refine ⟨.Err (refusalStatus refusal), _, op', .Err refusal, bytes1,
-        by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed,
-          bind_ok, zbytes, hlen2_u, ↓reduceDIte]; rfl,
-        ?_, rfl, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-      · simpa [hm, hin, hoffer] using happly
-      · simp [transformResultBytes, hf.2.2.2, zbytes, txSlot]
+      rw [hlen_take, List.getElem?_set_ne (by omega), List.getElem?_drop,
+        show txIdx.val + (k - txIdx.val) = k by omega]
+  · rw [hbv, hlo_val, slice_set_some, hhi_val, show (0#usize).val = 0 from rfl]
+    have hlen_take : (slots.val.take txIdx.val).length = txIdx.val := by simp; omega
+    rw [List.getElem?_append_right (by omega), hlen_take, Nat.sub_self,
+      List.getElem?_set_self (by rw [List.length_drop]; omega)]
 
-theorem apply_tx_lt_rx_spec {X : Type} {MTU T P : Usize}
-    (opInst : loan.LoanTransform X T P)
+theorem apply_tx_lt_rx_spec {X : Type} {MTU : Usize}
+    (opInst : loan.LoanTransform X)
     (hop : ∀ x m i o, ∃ r x' o', opInst.apply x m i o = ok (r, x', o') ∧ o'.val.length = o.val.length)
     (slots : Slice (loopback.Slot MTU)) (rxIdx txIdx : Usize)
-    (rxMeta : frame.FrameMeta T P) (txCap : U32) (op : X)
+    (rxMeta : frame.FrameMetaRef) (txCap : U32) (op : X)
     (hlt : txIdx.val < rxIdx.val) (hb : rxIdx.val < slots.val.length)
     (hcap : txCap.val ≤ MTU.val)
     (hrx : ∀ l, rxMeta.payload_len = some l → l.val ≤ MTU.val) :
@@ -1071,186 +1045,50 @@ theorem apply_tx_lt_rx_spec {X : Type} {MTU T P : Usize}
   have hrx_le : rxIdx ≤ slots.length := by simp [Slice.length]; omega
   obtain ⟨⟨⟨lo, hi⟩, back⟩, hsplit, hlo_len, hhi_len, hlo_val, hhi_val, hback⟩ :=
     UpCoreStatusHex.ok_of_spec (core.slice.Slice.split_at_mut.spec slots rxIdx hrx_le)
-  simp only [hsplit, bind_ok, uncurry_apply_pair]
   let rxSlot := slots.val[rxIdx.val]'(by omega)
   let txSlot := slots.val[txIdx.val]'(by omega)
-  have htx_lo : txIdx.val < lo.val.length := by rw [hlo_val, List.length_take]; omega
   have htx_get : lo.val[txIdx.val]? = some txSlot := by
-    rw [List.getElem?_eq_getElem htx_lo]
+    rw [List.getElem?_eq_getElem (by rw [hlo_val, List.length_take]; omega)]
     congr 1; simp [txSlot, hlo_val]
-  have hhi_pos : 0 < hi.val.length := by rw [hhi_val, List.length_drop]; omega
   have hrx_get : hi.val[0]? = some rxSlot := by
-    rw [List.getElem?_eq_getElem hhi_pos]
+    rw [List.getElem?_eq_getElem (by rw [hhi_val, List.length_drop]; omega)]
     congr 1; simp [rxSlot, hhi_val]
-  have htx_len : (Array.to_slice txSlot.bytes).length = MTU.val := by simp [Array.to_slice, Slice.length]
-  let mkA (bytes2 : Slice U8) : Array U8 MTU :=
-    Array.from_slice txSlot.bytes
-      (.from ((Array.to_slice txSlot.bytes).val.setSlice! 0 bytes2.val) (by
-        have := MTU.hBounds; simp [Array.to_slice]; scalar_tac))
-  have hfinish : ∀ (bytes2 : Slice U8), bytes2.val.length = txCap.val →
-      let a := mkA bytes2
-      let slots1 := back (lo.set_opt txIdx (some ⟨a⟩), hi)
-      slots1.val.length = slots.val.length ∧
-      (∀ k, k ≠ txIdx.val → slots1.val[k]? = slots.val[k]?) ∧
-      slots1.val[txIdx.val]? = some ⟨a⟩ ∧
-      a.val = bytes2.val ++ txSlot.bytes.val.drop txCap.val := by
-    intro bytes2 hlen2
-    have hlo'_len : (lo.set_opt txIdx (some ⟨mkA bytes2⟩)).length = rxIdx.val := by
-      simp [Slice.length, hlo_val, List.length_take]; omega
-    obtain ⟨hbv, hbl⟩ := hback (lo.set_opt txIdx (some ⟨mkA bytes2⟩)) hi hlo'_len hhi_len
-    have hav := set_range_to_slot txSlot txCap hcap bytes2 hlen2
-    refine ⟨by simpa [Slice.length] using hbl, ?_, ?_, hav⟩
-    · intro k hk
-      rw [hbv, slice_set_some, hlo_val, hhi_val]
-      by_cases hkl : k < rxIdx.val
-      · rw [List.getElem?_append_left (by simp; omega), List.getElem?_set_ne (Ne.symm hk),
-          List.getElem?_take_of_lt hkl]
-      · rw [List.getElem?_append_right (by simp; omega)]
-        have hlen_take : ((slots.val.take rxIdx.val).set txIdx.val ⟨mkA bytes2⟩).length = rxIdx.val := by
-          simp; omega
-        rw [hlen_take, List.getElem?_drop, show rxIdx.val + (k - rxIdx.val) = k by omega]
-    · rw [hbv, slice_set_some, hlo_val, hhi_val]
-      rw [List.getElem?_append_left (by simp; omega), List.getElem?_set_self (by simp; omega)]
-  simp only [core.slice.Slice.get_mut, core.slice.index.SliceIndexUsizeSlice,
-    core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, htx_get, bind_ok,
-    slice_get_eq, show (0#usize).val = 0 from rfl, hrx_get, frame_payload_len_spec,
-    uncurry_apply_pair]
-  cases hm : rxMeta.payload_len with
-  | none =>
-    simp only [lift, Array.to_slice_mut, bind_ok,
-      core.slice.index.SliceIndexRangeToUsizeSlice.get_mut,
-      htx_len, cast_u32_usize, hcap, ↓reduceIte, uncurry_apply_pair]
-    let offer : Slice U8 :=
-      Slice.from ((Array.to_slice txSlot.bytes).val.slice 0 txCap.val) (by
-        have := txSlot.bytes.property; simp [Array.to_slice, List.slice]; scalar_tac)
-    have hoffer : offer = Slice.from (txSlot.bytes.val.take txCap.val)
-        (by have := txSlot.bytes.property; scalar_tac) := by
-      apply Slice.ext; simp [offer, Array.to_slice, List.slice]
-    obtain ⟨cbRes, op', bytes1, happly, hlen1⟩ := hop op rxMeta none offer
-    have happly0 := happly
-    dsimp only [offer] at happly0
-    simp only [happly0, bind_ok, uncurry_apply_pair]
-    have hcap_len : bytes1.val.length = txCap.val := by
-      rw [hlen1, hoffer]; simp [Slice.from_val, List.length_take]; omega
-    cases cbRes with
-    | Ok written =>
-      by_cases hw : written ≤ txCap
-      · have hw' : written.val ≤ txCap.val := hw
-        obtain ⟨bytes2, hz, hzv⟩ := loopback_zero_slice_tail_spec bytes1 (UScalar.cast .Usize written)
-        have hlen2 : bytes2.val.length = txCap.val := by
-          rw [hzv, zeroTailList_length, hcap_len]
-        have hf := hfinish bytes2 hlen2
-        have hlen2_u : bytes2.length = txCap.val := hlen2
-        refine ⟨.Ok written, _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, bind_ok, hz, hlen2_u, ↓reduceDIte]; rfl,
-          ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-        · simpa [hm, hoffer] using happly
-        · simp [transformResultBytes, hw']
-        · simp [transformResultBytes, hw', hf.2.2.2, hzv, txSlot]
-      · have hw' : ¬ written.val ≤ txCap.val := hw
-        let zbytes : Slice U8 := Slice.from (List.replicate bytes1.val.length 0#u8)
-          (by simp)
-        have hlen2 : zbytes.val.length = txCap.val := by simp [zbytes, hcap_len]
-        have hf := hfinish zbytes hlen2
-        have hlen2_u : zbytes.length = txCap.val := hlen2
-        refine ⟨.Err (codeOf .OutOfRange), _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, wipe_slice_spec, status_eq, bind_ok, zbytes, hlen2_u,
-            ↓reduceDIte]; rfl,
-          ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-        · simpa [hm, hoffer] using happly
-        · simp [transformResultBytes, hw']
-        · simp [transformResultBytes, hw', hf.2.2.2, zbytes, txSlot]
-    | Err refusal =>
-      let zbytes : Slice U8 := Slice.from (List.replicate bytes1.val.length 0#u8)
-        (by simp)
-      have hlen2 : zbytes.val.length = txCap.val := by simp [zbytes, hcap_len]
-      have hf := hfinish zbytes hlen2
-      have hlen2_u : zbytes.length = txCap.val := hlen2
-      refine ⟨.Err (refusalStatus refusal), _, op', .Err refusal, bytes1,
-        by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed,
-          bind_ok, zbytes, hlen2_u, ↓reduceDIte]; rfl,
-        ?_, rfl, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-      · simpa [hm, hoffer] using happly
-      · simp [transformResultBytes, hf.2.2.2, zbytes, txSlot]
-  | some l =>
-    have hl : l.val ≤ MTU.val := hrx l hm
-    have hrx_len : (Array.to_slice rxSlot.bytes).length = MTU.val := by simp [Array.to_slice, Slice.length]
-    simp only [lift, Array.to_slice_mut, bind_ok, core.slice.Slice.get,
-      core.slice.index.SliceIndexRangeToUsizeSlice.get,
-      core.slice.index.SliceIndexRangeToUsizeSlice.get_mut,
-      hrx_len, htx_len, cast_u32_usize, hl, hcap, ↓reduceIte, uncurry_apply_pair]
-    let inSlice : Slice U8 :=
-      Slice.from ((Array.to_slice rxSlot.bytes).val.slice 0 l.val) (by
-        have := rxSlot.bytes.property; simp [Array.to_slice, List.slice]; scalar_tac)
-    let offer : Slice U8 :=
-      Slice.from ((Array.to_slice txSlot.bytes).val.slice 0 txCap.val) (by
-        have := txSlot.bytes.property; simp [Array.to_slice, List.slice]; scalar_tac)
-    have hin : inSlice = Slice.from (rxSlot.bytes.val.take l.val)
-        (by have := rxSlot.bytes.property; scalar_tac) := by
-      apply Slice.ext; simp [inSlice, Array.to_slice, List.slice]
-    have hoffer : offer = Slice.from (txSlot.bytes.val.take txCap.val)
-        (by have := txSlot.bytes.property; scalar_tac) := by
-      apply Slice.ext; simp [offer, Array.to_slice, List.slice]
-    obtain ⟨cbRes, op', bytes1, happly, hlen1⟩ := hop op rxMeta (some inSlice) offer
-    have happly0 := happly
-    dsimp only [inSlice, offer] at happly0
-    simp only [happly0, bind_ok, uncurry_apply_pair]
-    have hcap_len : bytes1.val.length = txCap.val := by
-      rw [hlen1, hoffer]; simp [Slice.from_val, List.length_take]; omega
-    cases cbRes with
-    | Ok written =>
-      by_cases hw : written ≤ txCap
-      · have hw' : written.val ≤ txCap.val := hw
-        obtain ⟨bytes2, hz, hzv⟩ := loopback_zero_slice_tail_spec bytes1 (UScalar.cast .Usize written)
-        have hlen2 : bytes2.val.length = txCap.val := by
-          rw [hzv, zeroTailList_length, hcap_len]
-        have hf := hfinish bytes2 hlen2
-        have hlen2_u : bytes2.length = txCap.val := hlen2
-        refine ⟨.Ok written, _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, bind_ok, hz, hlen2_u, ↓reduceDIte]; rfl,
-          ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-        · simpa [hm, hin, hoffer] using happly
-        · simp [transformResultBytes, hw']
-        · simp [transformResultBytes, hw', hf.2.2.2, hzv, txSlot]
-      · have hw' : ¬ written.val ≤ txCap.val := hw
-        let zbytes : Slice U8 := Slice.from (List.replicate bytes1.val.length 0#u8)
-          (by simp)
-        have hlen2 : zbytes.val.length = txCap.val := by simp [zbytes, hcap_len]
-        have hf := hfinish zbytes hlen2
-        have hlen2_u : zbytes.length = txCap.val := hlen2
-        refine ⟨.Err (codeOf .OutOfRange), _, op', .Ok written, bytes1,
-          by simp only [hw, ↓reduceIte, wipe_slice_spec, status_eq, bind_ok, zbytes, hlen2_u,
-            ↓reduceDIte]; rfl,
-          ?_, ?_, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-        · simpa [hm, hin, hoffer] using happly
-        · simp [transformResultBytes, hw']
-        · simp [transformResultBytes, hw', hf.2.2.2, zbytes, txSlot]
-    | Err refusal =>
-      let zbytes : Slice U8 := Slice.from (List.replicate bytes1.val.length 0#u8)
-        (by simp)
-      have hlen2 : zbytes.val.length = txCap.val := by simp [zbytes, hcap_len]
-      have hf := hfinish zbytes hlen2
-      have hlen2_u : zbytes.length = txCap.val := hlen2
-      refine ⟨.Err (refusalStatus refusal), _, op', .Err refusal, bytes1,
-        by simp only [wipe_slice_spec, not_exposed_spec, commit_status_spec, notExposed,
-          bind_ok, zbytes, hlen2_u, ↓reduceDIte]; rfl,
-        ?_, rfl, hf.1, hf.2.1, ⟨_, hf.2.2.1, ?_⟩⟩
-      · simpa [hm, hin, hoffer] using happly
-      · simp [transformResultBytes, hf.2.2.2, zbytes, txSlot]
+  obtain ⟨r, txSlot', op', cbRes, bytes1, hdisj, hcb, hr, hbytes⟩ :=
+    apply_disjoint_slots_spec opInst hop rxSlot rxMeta txSlot txCap op hcap hrx
+  have hlo'_len : (lo.set_opt txIdx (some txSlot')).length = rxIdx.val := by
+    simp [Slice.length, hlo_val, List.length_take]; omega
+  obtain ⟨hbv, hbl⟩ := hback (lo.set_opt txIdx (some txSlot')) hi hlo'_len hhi_len
+  refine ⟨r, back (lo.set_opt txIdx (some txSlot'), hi), op', cbRes, bytes1, ?_,
+    hcb, hr, by simpa [Slice.length] using hbl, ?_, txSlot', ?_, hbytes⟩
+  · simp only [hsplit, bind_ok, uncurry_apply_pair, core.slice.Slice.get_mut,
+      core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get_mut,
+      Slice.getElem?_Usize_eq, htx_get, slice_get_eq, show (0#usize).val = 0 from rfl, hrx_get,
+      hdisj]
+  · intro k hk
+    rw [hbv, slice_set_some, hlo_val, hhi_val]
+    by_cases hkl : k < rxIdx.val
+    · rw [List.getElem?_append_left (by simp; omega), List.getElem?_set_ne (Ne.symm hk),
+        List.getElem?_take_of_lt hkl]
+    · rw [List.getElem?_append_right (by simp; omega)]
+      have hlen_take : ((slots.val.take rxIdx.val).set txIdx.val txSlot').length = rxIdx.val := by
+        simp; omega
+      rw [hlen_take, List.getElem?_drop, show rxIdx.val + (k - rxIdx.val) = k by omega]
+  · rw [hbv, slice_set_some, hlo_val, hhi_val]
+    rw [List.getElem?_append_left (by simp; omega), List.getElem?_set_self (by simp; omega)]
 
 /-- `Loopback::transform_into` rejects stale, foreign, or aliased tokens with `FailedPrecondition`
 and unchanged state; on disjoint live tokens it runs `op` in place without mutating `lanes`,
 `metas`, `routes`, or any slot other than `tx.slot`. -/
 theorem loopback_transform_into_spec {X : Type} {S B N M : Usize}
-    (opInst : loan.LoanTransform X N M)
+    (opInst : loan.LoanTransform X)
     (hop : ∀ x m i o, ∃ r x' o', opInst.apply x m i o = ok (r, x', o') ∧ o'.val.length = o.val.length)
     (lb : LB S B N M) (rx : lease.RxLease) (tx : lease.TxReservation) (op : X)
     (wf : Wf lb) :
     ∃ r lb' op',
       loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore.transform_into opInst lb rx tx op =
         ok (r, lb', op') ∧
-      lb'.lanes = lb.lanes ∧ lb'.metas = lb.metas ∧ lb'.routes = lb.routes ∧
-      match liveCell lb.lanes rx.«local» rx.origin rx.slot.val rx.generation .Loaned,
+      lb'.lanes = lb.lanes ∧ lb'.metas = lb.metas ∧ lb'.meta_present = lb.meta_present ∧ lb'.routes = lb.routes ∧
+      match liveCell lb.lanes rx.is_local rx.origin rx.slot.val rx.generation .Loaned,
             liveTx lb.lanes tx with
       | none, _ => r = .Err (codeOf .FailedPrecondition) ∧ lb' = lb ∧ op' = op
       | some _, none => r = .Err (codeOf .FailedPrecondition) ∧ lb' = lb ∧ op' = op
@@ -1258,27 +1096,27 @@ theorem loopback_transform_into_spec {X : Type} {S B N M : Usize}
         rx.slot.val ≠ tx.slot.val ∧
         (∀ k, k ≠ tx.slot.val → lb'.slots.val[k]? = lb.slots.val[k]?) ∧
         ∃ rxMeta rxSlot txSlot cbRes bytes1 txSlot',
-          lb.metas.val[rx.slot.val]? = some (some rxMeta) ∧
+          slotMeta lb rx.slot.val = some rxMeta ∧
           lb.slots.val[rx.slot.val]? = some rxSlot ∧
           lb.slots.val[tx.slot.val]? = some txSlot ∧
           let input : Option (Slice U8) := rxMeta.payload_len.map fun l =>
             Slice.from (rxSlot.bytes.val.take l.val) (by have := rxSlot.bytes.property; scalar_tac)
           let offer : Slice U8 :=
             Slice.from (txSlot.bytes.val.take ctx.capacity.val) (by have := txSlot.bytes.property; scalar_tac)
-          opInst.apply op rxMeta input offer = ok (cbRes, op', bytes1) ∧
+          opInst.apply op (frameMetaRefView rxMeta) input offer = ok (cbRes, op', bytes1) ∧
           r = (transformResultBytes ctx.capacity txSlot.bytes.val cbRes bytes1).1 ∧
           lb'.slots.val[tx.slot.val]? = some txSlot' ∧
           txSlot'.bytes.val = (transformResultBytes ctx.capacity txSlot.bytes.val cbRes bytes1).2 := by
   unfold loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore.transform_into
   rw [ready_len_spec, bind_ok]
-  cases hrx : liveCell lb.lanes rx.«local» rx.origin rx.slot.val rx.generation .Loaned with
+  cases hrx : liveCell lb.lanes rx.is_local rx.origin rx.slot.val rx.generation .Loaned with
   | none =>
-    exact ⟨.Err (codeOf .FailedPrecondition), lb, op, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨.Err (codeOf .FailedPrecondition), lb, op, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   | some crx =>
     rw [reserved_spec, bind_ok]
     cases htx : liveTx lb.lanes tx with
     | none =>
-      exact ⟨.Err (codeOf .FailedPrecondition), lb, op, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨.Err (codeOf .FailedPrecondition), lb, op, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     | some ctx =>
       have hlive_tx := liveTx_some htx
       have hcrx_cell : lb.lanes.cells.val[rx.slot.val]? = some crx ∧ crx.state = .Loaned := by
@@ -1303,14 +1141,20 @@ theorem loopback_transform_into_spec {X : Type} {S B N M : Usize}
         have := cast_u32_usize rx.slot; scalar_tac
       have htx_ge : ¬ (UScalar.cast .Usize tx.slot : Usize) ≥ S := by
         have := cast_u32_usize tx.slot; scalar_tac
-      have hrx_mo : lb.metas.val[rx.slot.val]? = some (lb.metas.val[rx.slot.val]'(by rw [array_len]; exact hrx_lt)) :=
-        List.getElem?_eq_getElem (by rw [array_len]; exact hrx_lt)
-      have htx_mo : lb.metas.val[tx.slot.val]? = some (lb.metas.val[tx.slot.val]'(by rw [array_len]; exact htx_lt)) :=
-        List.getElem?_eq_getElem (by rw [array_len]; exact htx_lt)
-      have hrx_inv := wf.2 rx.slot.val crx _ hcrx_cell.1 hrx_mo
-      have htx_inv := wf.2 tx.slot.val ctx _ hctx_cell.1 htx_mo
-      obtain ⟨rxMeta, hmeta_eq, hlen_rx, _⟩ := hrx_inv.2.1 (Or.inr hcrx_cell.2)
-      have hmeta : lb.metas.val[rx.slot.val]? = some (some rxMeta) := by rw [hrx_mo, hmeta_eq]
+      have hrx_inv := wf.2 rx.slot.val crx hcrx_cell.1
+      have htx_inv := wf.2 tx.slot.val ctx hctx_cell.1
+      obtain ⟨rxMeta, hmeta, hlen_rx, _⟩ := hrx_inv.2.1 (Or.inr hcrx_cell.2)
+      have hpres : lb.meta_present.val[rx.slot.val]? = some true ∧ lb.metas.val[rx.slot.val]? = some rxMeta := by
+        unfold slotMeta at hmeta
+        cases hp : lb.meta_present.val[rx.slot.val]? with
+        | none => rw [hp] at hmeta; cases hmeta
+        | some b =>
+          cases b with
+          | false => rw [hp] at hmeta; cases hmeta
+          | true =>
+            cases hm : lb.metas.val[rx.slot.val]? with
+            | none => rw [hp, hm] at hmeta; cases hmeta
+            | some m => rw [hp, hm] at hmeta; cases hmeta; exact ⟨rfl, rfl⟩
       have hcap : ctx.capacity.val ≤ B.val := htx_inv.1 (Or.inl hctx_cell.2)
       have hrx_bound : ∀ l, rxMeta.payload_len = some l → l.val ≤ B.val := by
         intro l hl
@@ -1318,7 +1162,7 @@ theorem loopback_transform_into_spec {X : Type} {S B N M : Usize}
         simp only [metaLen, hl, Option.map_some, Option.getD_some] at hle
         exact le_trans hle (hrx_inv.1 (by simp [hcrx_cell.2]))
       simp only [rx_slot_spec, tx_slot_spec, lift, bind_ok, hrx_u, hrx_ge, htx_ge, ↓reduceIte,
-        array_get_eq, cast_u32_usize, hmeta]
+        array_get_eq, cast_u32_usize, hpres.1, hpres.2, as_frame_ref_eq]
       have hslots_len : (Array.to_slice lb.slots).val.length = S.val := by simp [Array.to_slice]
       have hrx_slot_get : lb.slots.val[rx.slot.val]? = some (lb.slots.val[rx.slot.val]'(by rw [array_len]; exact hrx_lt)) :=
         List.getElem?_eq_getElem (by rw [array_len]; exact hrx_lt)
@@ -1329,18 +1173,18 @@ theorem loopback_transform_into_spec {X : Type} {S B N M : Usize}
           have := cast_u32_usize rx.slot; have := cast_u32_usize tx.slot; scalar_tac
         obtain ⟨r, s2, op', cbRes, bytes1, happ, hcb, hr_eq, hs2_len, hs2_other, txSlot', htx', hbytes'⟩ :=
           apply_rx_lt_tx_spec opInst hop (Array.to_slice lb.slots)
-            (UScalar.cast .Usize rx.slot) (UScalar.cast .Usize tx.slot) rxMeta ctx.capacity op
+            (UScalar.cast .Usize rx.slot) (UScalar.cast .Usize tx.slot) (frameMetaRefView rxMeta) ctx.capacity op
             (by simpa [cast_u32_usize] using hord') (by rw [hslots_len, cast_u32_usize]; exact htx_lt)
             hcap hrx_bound
         simp only [hord, ↓reduceIte, Array.to_slice_mut, happ, bind_ok, uncurry_apply_pair]
         have hs2_S : s2.val.length = S.val := by rw [hs2_len, hslots_len]
-        refine ⟨r, { lb with slots := Array.from_slice lb.slots s2 }, op', rfl, rfl, rfl, rfl,
-          hne_val, ?_, rxMeta, _, _, cbRes, bytes1, txSlot', rfl, hrx_slot_get, htx_slot_get, ?_, ?_, ?_, ?_⟩
+        refine ⟨r, { lb with slots := Array.from_slice lb.slots s2 }, op', rfl, rfl, rfl, rfl, rfl,
+          hne_val, ?_, rxMeta, _, _, cbRes, bytes1, txSlot', hmeta, hrx_slot_get, htx_slot_get, ?_, ?_, ?_, ?_⟩
         · intro k hk
           rw [Array.from_slice_val _ _ hs2_S]
           have := hs2_other k (by simpa [cast_u32_usize] using hk)
           simpa [Array.to_slice] using this
-        · simpa [Array.to_slice, cast_u32_usize] using hcb
+        · simpa [Array.to_slice, cast_u32_usize, frameMetaRefView] using hcb
         · simpa [Array.to_slice, cast_u32_usize] using hr_eq
         · rw [Array.from_slice_val _ _ hs2_S]
           simpa [cast_u32_usize] using htx'
@@ -1349,18 +1193,18 @@ theorem loopback_transform_into_spec {X : Type} {S B N M : Usize}
           have := cast_u32_usize rx.slot; have := cast_u32_usize tx.slot; scalar_tac
         obtain ⟨r, s2, op', cbRes, bytes1, happ, hcb, hr_eq, hs2_len, hs2_other, txSlot', htx', hbytes'⟩ :=
           apply_tx_lt_rx_spec opInst hop (Array.to_slice lb.slots)
-            (UScalar.cast .Usize rx.slot) (UScalar.cast .Usize tx.slot) rxMeta ctx.capacity op
+            (UScalar.cast .Usize rx.slot) (UScalar.cast .Usize tx.slot) (frameMetaRefView rxMeta) ctx.capacity op
             (by simpa [cast_u32_usize] using hord') (by rw [hslots_len, cast_u32_usize]; exact hrx_lt)
             hcap hrx_bound
         simp only [hord, ↓reduceIte, Array.to_slice_mut, happ, bind_ok, uncurry_apply_pair]
         have hs2_S : s2.val.length = S.val := by rw [hs2_len, hslots_len]
-        refine ⟨r, { lb with slots := Array.from_slice lb.slots s2 }, op', rfl, rfl, rfl, rfl,
-          hne_val, ?_, rxMeta, _, _, cbRes, bytes1, txSlot', rfl, hrx_slot_get, htx_slot_get, ?_, ?_, ?_, ?_⟩
+        refine ⟨r, { lb with slots := Array.from_slice lb.slots s2 }, op', rfl, rfl, rfl, rfl, rfl,
+          hne_val, ?_, rxMeta, _, _, cbRes, bytes1, txSlot', hmeta, hrx_slot_get, htx_slot_get, ?_, ?_, ?_, ?_⟩
         · intro k hk
           rw [Array.from_slice_val _ _ hs2_S]
           have := hs2_other k (by simpa [cast_u32_usize] using hk)
           simpa [Array.to_slice] using this
-        · simpa [Array.to_slice, cast_u32_usize] using hcb
+        · simpa [Array.to_slice, cast_u32_usize, frameMetaRefView] using hcb
         · simpa [Array.to_slice, cast_u32_usize] using hr_eq
         · rw [Array.from_slice_val _ _ hs2_S]
           simpa [cast_u32_usize] using htx'

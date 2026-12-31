@@ -532,32 +532,6 @@ theorem hex_nibble_value_spec (b : U8) (h : (Char.ofNat b.val).isHexDigit = true
   | Err e => simp [h, UpCoreStatusHex.okValue] at h1
 
 @[step]
-theorem upper_hex_byte_spec (nibble : U8) :
-    UpCoreStatusHex.uri.host.upper_hex_byte nibble ⦃ r =>
-      Char.ofNat r.val = UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 nibble.val) ∧
-      r.val < 128 ⦄ := by
-  unfold UpCoreStatusHex.uri.host.upper_hex_byte
-  have hm : (nibble &&& 15#u8).val = nibble.val % 16 := by
-    simp only [UScalar.val_and]; exact Nat.and_two_pow_sub_one_eq_mod nibble.val 4
-  have hlt : (nibble &&& 15#u8).val < 16 := by rw [hm]; exact Nat.mod_lt _ (by decide)
-  simp only [lift, bind_ok]
-  obtain ⟨r, hr, h1, _⟩ := ok_of_spec (UpCoreStatusHex.encode_nibble_upper_spec (nibble &&& 15#u8))
-  rw [hr, bind_ok]
-  have hfin : (⟨(nibble &&& 15#u8).val, hlt⟩ : Fin 16) = Fin.ofNat 16 nibble.val :=
-    Fin.ext (by simp [Fin.ofNat, hm])
-  cases r with
-  | Ok d =>
-    simp only [hlt, ↓reduceDIte, UpCoreStatusHex.okValue, Option.map_some, Option.some.injEq] at h1
-    simp only [core.result.Result.unwrap_or, WP.spec_ok]
-    rw [h1, hfin]
-    have hd := UpCoreStatusHex.digit_toNat false (Fin.ofNat 16 nibble.val)
-    refine ⟨Char.ofNat_toNat _, ?_⟩
-    revert hd; generalize Fin.ofNat 16 nibble.val = k; revert k; decide
-  | Err e =>
-    simp only [hlt, ↓reduceDIte, UpCoreStatusHex.okValue, Option.map_none] at h1
-    exact absurd h1 (by simp)
-
-@[step]
 theorem is_host_char_spec (b : U8) :
     UpCoreStatusHex.uri.host.is_host_char b ⦃ r =>
       r = UPProtocol.Basics.UUri.hostChar (Char.ofNat b.val) ⦄ := by

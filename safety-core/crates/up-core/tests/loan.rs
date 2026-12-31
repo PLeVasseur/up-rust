@@ -7,12 +7,12 @@ use core::error::Error;
 use up_core::platform::Endian;
 use up_core::{
     publish_with, receive_with, transform_with, AcquiredOutcome, AdmissionPath, CommitRefused,
-    CompactBus, CompactFrame, DrainMark, EncodingId, Exposure, FrameMeta, HandoffRefused,
-    LoanReader, LoanTransform, LoanWriter, Loopback, PayloadSizing, PublishFailure, ReceiveFailure,
-    ReceiveFault, ReceiveOutcome, ReturnRefused, RouteDirection, RouteHandle, RouteSetup, RxLease,
-    RxPoll, ServiceReport, SettledCommitError, SliceWriter, SlotCursor, TopicAddress,
-    TransformFailure, TransportOrigin, TxReservation, UAttributes, UAttributesRef, UCode,
-    UMessageType, USerializedWire, USerializedWireInPlace, UStatusCode, UUri,
+    CompactBus, CompactFrame, DrainMark, EncodingId, Exposure, FrameMeta, FrameMetaRef,
+    HandoffRefused, LoanReader, LoanTransform, LoanWriter, Loopback, PayloadSizing, PublishFailure,
+    ReceiveFailure, ReceiveFault, ReceiveOutcome, ReturnRefused, RouteDirection, RouteHandle,
+    RouteSetup, RxLease, RxPoll, ServiceReport, SettledCommitError, SliceWriter, SlotCursor,
+    TopicAddress, TransformFailure, TransportOrigin, TxReservation, UAttributes, UAttributesRef,
+    UCode, UMessageType, USerializedWire, USerializedWireInPlace, UStatusCode, UUri,
     UZeroCopyTransformCore, UZeroCopyTransportCore, WireFormatId, WriteFault, UUID,
 };
 
@@ -303,7 +303,7 @@ impl UZeroCopyTransportCore<16, 128> for SpyPort {
 }
 
 impl UZeroCopyTransformCore<16, 128> for SpyPort {
-    fn transform_into<X: LoanTransform<16, 128>>(
+    fn transform_into<X: LoanTransform>(
         &mut self,
         rx: &RxLease,
         tx: &TxReservation,
@@ -463,8 +463,8 @@ struct RecordingReader {
     fail: Option<UStatusCode>,
 }
 
-impl LoanReader<16, 128> for RecordingReader {
-    fn read(&mut self, _meta: &Frame, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
+impl LoanReader for RecordingReader {
+    fn read(&mut self, _meta: &FrameMetaRef<'_>, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
         self.observed.push(bytes.map(<[u8]>::to_vec));
         match self.fail {
             Some(code) => Err(code),
@@ -549,10 +549,10 @@ struct XorTransform {
     overclaim: bool,
 }
 
-impl LoanTransform<16, 128> for XorTransform {
+impl LoanTransform for XorTransform {
     fn apply(
         &mut self,
-        _rx_meta: &Frame,
+        _rx_meta: &FrameMetaRef<'_>,
         input: Option<&[u8]>,
         output: &mut [u8],
     ) -> Result<u32, UStatusCode> {
@@ -1018,5 +1018,94 @@ fn loan_display_formats_outcomes_and_normalizes_zero() -> Outcome {
          (tx: commit refused with FAILED_PRECONDITION: a receiver may have seen the frame) \
          (rx: FAILED_PRECONDITION)"
     );
+    Ok(())
+}
+
+#[test]
+fn wipe_slice_and_uniform_loan_failure_settlement() -> Outcome {
+    let mut buf = [0xA5u8; 32];
+    up_core::loan::wipe_slice(&mut buf);
+    assert_eq!(buf, [0u8; 32]);
+    let mut empty: [u8; 0] = [];
+    up_core::loan::wipe_slice(&mut empty);
+
+    // PublishFailure::into_reservation
+    let foreign_tx = TxReservation::issue(TWO, 1, 2, 4);
+    let pf_held = PublishFailure::Commit(CommitRefused::rejected(ONE, foreign_tx));
+    assert_eq!(
+        pf_held.into_reservation(),
+        Some(TxReservation::issue(TWO, 1, 2, 4))
+    );
+    assert_eq!(
+        PublishFailure::Reserve(UCode::Unavailable.into()).into_reservation(),
+        None
+    );
+
+    // ReceiveFailure: consumed settles to Ok(status); foreign-held stays Err(self).
+    let mut spy = SpyPort::new(Bus::new(ONE));
+    let route = spy.prepare_loan_route(&frame(None, 2)?, bidi(16)?)?;
+    publish_bytes(&mut spy, route, 2, b"hi")?;
+    spy.fault = SpyFault::FailReturnConsumed;
+    let mut reader = RecordingReader {
+        observed: Vec::new(),
+        fail: None,
+    };
+    let rx_settled_err = receive_with(&mut spy, route, ALL, &mut reader)
+        .err()
+        .ok_or("expected ReceiveFailure")?;
+    assert_eq!(rx_settled_err.status(), UCode::DataLoss.into());
+    assert_eq!(rx_settled_err.into_settled(), Ok(UCode::DataLoss.into()));
+
+    spy.fault = SpyFault::None;
+    publish_bytes(&mut spy, route, 2, b"hi")?;
+    spy.fault = SpyFault::FailReturnForeign;
+    let rx_held_err = receive_with(&mut spy, route, ALL, &mut reader)
+        .err()
+        .ok_or("expected ReceiveFailure with foreign loan")?;
+    assert_eq!(rx_held_err.status(), UCode::FailedPrecondition.into());
+    let held = rx_held_err
+        .into_settled()
+        .err()
+        .ok_or("foreign ReceiveFailure must not settle")?;
+    assert!(held.into_loan().is_some());
+
+    // TransformFailure: settled vs held and Uncertain exposure on post-commit RX failure.
+    spy.fault = SpyFault::None;
+    let tx_route = spy.prepare_loan_route(&frame(None, 3)?, bidi(16)?)?;
+    publish_bytes(&mut spy, route, 2, b"quad")?;
+    let rx = recv_frame(&mut spy, route)?;
+    let tx = spy.reserve_loan(tx_route, &frame(Some(4), 3)?)?;
+    let mut ok_op = XorTransform {
+        mask: 0,
+        fail: None,
+        overclaim: false,
+    };
+    spy.fault = SpyFault::FailReturnConsumed;
+    let tf_rx_only = transform_with(&mut spy, rx, tx, true, &mut ok_op)
+        .err()
+        .ok_or("expected TransformFailure on RX return failure")?;
+    assert_eq!(tf_rx_only.status(), UCode::DataLoss.into());
+    assert_eq!(tf_rx_only.exposure(), Exposure::Uncertain);
+    let settled = tf_rx_only
+        .into_settled()
+        .map_err(|_| "consumed TransformFailure should settle")?;
+    assert_eq!(settled.status(), UCode::DataLoss.into());
+    assert_eq!(settled.exposure(), Exposure::Uncertain);
+
+    spy.fault = SpyFault::None;
+    publish_bytes(&mut spy, route, 2, b"quad")?;
+    let rx2 = recv_frame(&mut spy, route)?;
+    let tx2 = spy.reserve_loan(tx_route, &frame(Some(4), 3)?)?;
+    spy.fault = SpyFault::FailReturnForeign;
+    let tf_rx_held = transform_with(&mut spy, rx2, tx2, true, &mut ok_op)
+        .err()
+        .ok_or("expected TransformFailure with foreign rx")?;
+    let held_tf = tf_rx_held
+        .into_settled()
+        .err()
+        .ok_or("foreign-RX TransformFailure must not settle")?;
+    let (cause, tx_r, rx_r) = held_tf.into_parts();
+    assert!(cause.is_none() && tx_r.is_none());
+    assert!(rx_r.and_then(ReturnRefused::into_loan).is_some());
     Ok(())
 }

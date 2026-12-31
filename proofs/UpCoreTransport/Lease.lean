@@ -338,7 +338,7 @@ theorem reserve_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) 
       match r with
       | .Ok res => ∃ c, t.cells.val[res.slot.val]? = some c ∧ c.state = .Free ∧
           (∀ k c', k < res.slot.val → t.cells.val[k]? = some c' → c'.state ≠ .Free) ∧
-          res.origin = t.origin ∧ res.generation = c.generation ∧ res.«local» = true ∧ res.capacity = capacity ∧
+          res.origin = t.origin ∧ res.generation = c.generation ∧ res.is_local = true ∧ res.capacity = capacity ∧
           t'.cells.val = t.cells.val.set res.slot.val (reservedCell c route capacity) ∧
           t'.next_sequence = t.next_sequence ∧ t'.origin = t.origin
       | .Err e => t' = t ∧
@@ -363,7 +363,7 @@ theorem reserve_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) 
     · have hj' : j.val ≤ 4294967295 := by scalar_tac
       have hcast := cast_usize_u32 j hj'
       obtain ⟨t', ht', hcells, hseq, horig⟩ := store_spec t (UScalar.cast .U32 j) (reservedCell c route capacity)
-      refine ⟨.Ok { «local» := true, origin := t.origin, slot := UScalar.cast .U32 j, generation := c.generation, capacity := capacity }, t',
+      refine ⟨.Ok { is_local := true, origin := t.origin, slot := UScalar.cast .U32 j, generation := c.generation, capacity := capacity }, t',
         ?_, c, ?_, hfree, ?_, rfl, rfl, rfl, rfl, ?_, hseq, horig⟩
       · simp only [reservedCell] at ht'
         simp only [hj, ↓reduceIte, lift, bind_ok, array_get_eq, hc, ht', horig]
@@ -375,7 +375,7 @@ theorem reserve_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) 
 
 /-- Capacity is part of a TX grant. The underlying key alone also names RX loans. -/
 def liveTx {N : Usize} (t : LeaseTable N) (res : TxReservation) : Option Cell :=
-  match liveCell t res.«local» res.origin res.slot.val res.generation .Reserved with
+  match liveCell t res.is_local res.origin res.slot.val res.generation .Reserved with
   | some c => if res.capacity = c.capacity then some c else none
   | none => none
 
@@ -383,16 +383,16 @@ theorem live_tx_eq {N : Usize} (t : LeaseTable N) (res : TxReservation) :
     LeaseTable.impl.live_tx t res = ok (liveTx t res) := by
   unfold LeaseTable.impl.live_tx liveTx
   rw [live_eq, bind_ok]
-  cases liveCell t res.«local» res.origin res.slot.val res.generation .Reserved with
+  cases liveCell t res.is_local res.origin res.slot.val res.generation .Reserved with
   | none => rfl
   | some c => by_cases h : res.capacity = c.capacity <;> simp [h]
 
 theorem liveTx_some {N : Usize} {t : LeaseTable N} {res : TxReservation} {c : Cell}
     (h : liveTx t res = some c) :
-    liveCell t res.«local» res.origin res.slot.val res.generation .Reserved = some c ∧
+    liveCell t res.is_local res.origin res.slot.val res.generation .Reserved = some c ∧
       res.capacity = c.capacity := by
   unfold liveTx at h
-  cases he : liveCell t res.«local» res.origin res.slot.val res.generation .Reserved with
+  cases he : liveCell t res.is_local res.origin res.slot.val res.generation .Reserved with
   | none => rw [he] at h; cases h
   | some x =>
     rw [he] at h
@@ -413,12 +413,12 @@ theorem reserved_spec {N : Usize} (t : LeaseTable N) (res : TxReservation) :
 
 theorem ready_len_spec {N : Usize} (t : LeaseTable N) (loan : RxLease) :
     LeaseTable.impl.ready_len t loan =
-      ok (match liveCell t loan.«local» loan.origin loan.slot.val loan.generation .Loaned with
+      ok (match liveCell t loan.is_local loan.origin loan.slot.val loan.generation .Loaned with
           | some c => .Ok c.len
           | none => .Err (codeOf .FailedPrecondition)) := by
   unfold LeaseTable.impl.ready_len
   rw [live_eq]
-  cases liveCell t loan.«local» loan.origin loan.slot.val loan.generation .Loaned <;> simp [refused_eq]
+  cases liveCell t loan.is_local loan.origin loan.slot.val loan.generation .Loaned <;> simp [refused_eq]
 
 /-- `abort`: a live reservation's slot is recycled; a stale or foreign one is refused with the
 table unchanged. -/
@@ -441,13 +441,13 @@ theorem abort_spec {N : Usize} (t : LeaseTable N) (res : TxReservation) :
 unchanged. -/
 theorem release_spec {N : Usize} (t : LeaseTable N) (loan : RxLease) :
     ∃ r t', LeaseTable.impl.release t loan = ok (r, t') ∧
-      match liveCell t loan.«local» loan.origin loan.slot.val loan.generation .Loaned with
+      match liveCell t loan.is_local loan.origin loan.slot.val loan.generation .Loaned with
       | none => r = .Err (rejectRx t.origin loan) ∧ t' = t
       | some c => r = .Ok () ∧ ∃ c', Recycled c c' ∧
           t'.cells.val = t.cells.val.set loan.slot.val c' ∧ t'.next_sequence = t.next_sequence ∧ t'.origin = t.origin := by
   unfold LeaseTable.impl.release
   rw [live_eq]
-  cases h : liveCell t loan.«local» loan.origin loan.slot.val loan.generation .Loaned with
+  cases h : liveCell t loan.is_local loan.origin loan.slot.val loan.generation .Loaned with
   | none => exact ⟨_, _, by simp [reject_rx_spec], rfl, rfl⟩
   | some c =>
     obtain ⟨c', hc', hr⟩ := recycled_spec c
@@ -458,13 +458,13 @@ theorem release_spec {N : Usize} (t : LeaseTable N) (loan : RxLease) :
 kept; a stale or foreign loan is refused with the table unchanged. -/
 theorem unloan_spec {N : Usize} (t : LeaseTable N) (loan : RxLease) :
     ∃ r t', LeaseTable.impl.unloan t loan = ok (r, t') ∧
-      match liveCell t loan.«local» loan.origin loan.slot.val loan.generation .Loaned with
+      match liveCell t loan.is_local loan.origin loan.slot.val loan.generation .Loaned with
       | none => r = .Err (rejectRx t.origin loan) ∧ t' = t
       | some c => r = .Ok () ∧ t'.cells.val = t.cells.val.set loan.slot.val { c with state := .Ready } ∧
           t'.next_sequence = t.next_sequence ∧ t'.origin = t.origin := by
   unfold LeaseTable.impl.unloan
   rw [live_eq]
-  cases h : liveCell t loan.«local» loan.origin loan.slot.val loan.generation .Loaned with
+  cases h : liveCell t loan.is_local loan.origin loan.slot.val loan.generation .Loaned with
   | none => exact ⟨_, _, by simp [reject_rx_spec], rfl, rfl⟩
   | some c =>
     obtain ⟨t', ht', hcells, hseq, horig⟩ := store_spec t loan.slot { c with state := .Ready }
@@ -570,160 +570,28 @@ theorem readySeq_lt_max {c : Cell} {route : frame.RouteHandle} {mark : U64} :
   · intro he; simp only [he, ↓reduceIte]
     have := mark.hBounds; unfold Eligible at he; scalar_tac
 
-/-- The minimum of `b` and the ready sequences of `l`. -/
-def minFrom (l : List Cell) (route : frame.RouteHandle) (mark : U64) (b : Nat) : Nat :=
-  l.foldl (fun acc c => min acc (readySeq c route mark)) b
+/-- Loop invariant of the single-pass `oldest_ready` scan after inspecting indices `0 .. i`. -/
+def BestSoFar (l : List Cell) (route : frame.RouteHandle) (mark : U64) (i : Nat)
+    (bestSeq : U64) (bestIdx : Option Usize) : Prop :=
+  match bestIdx with
+  | none => bestSeq = lease.NONE_READY ∧
+      ∀ k c, k < i → l[k]? = some c → ¬ Eligible c route mark
+  | some j => j.val < i ∧ ∃ c, l[j.val]? = some c ∧ Eligible c route mark ∧
+      c.sequence = bestSeq ∧
+      ∀ k c', k < i → l[k]? = some c' → Eligible c' route mark → bestSeq.val ≤ c'.sequence.val
 
-theorem minFrom_le_init : ∀ (l : List Cell) (route : frame.RouteHandle) (mark : U64) (b : Nat),
-    minFrom l route mark b ≤ b
-  | [], _, _, _ => le_refl _
-  | c :: l, route, mark, b => by
-    unfold minFrom; simp only [List.foldl_cons]
-    exact le_trans (minFrom_le_init l route mark _) (min_le_left _ _)
-
-theorem minFrom_le_mem : ∀ (l : List Cell) (route : frame.RouteHandle) (mark : U64) (b : Nat) (c : Cell),
-    c ∈ l → minFrom l route mark b ≤ readySeq c route mark
-  | [], _, _, _, _, h => by cases h
-  | x :: l, route, mark, b, c, h => by
-    unfold minFrom; simp only [List.foldl_cons]
-    rcases List.mem_cons.mp h with rfl | h
-    · exact le_trans (minFrom_le_init l route mark _) (min_le_right _ _)
-    · exact minFrom_le_mem l route mark _ c h
-
-theorem minFrom_cases : ∀ (l : List Cell) (route : frame.RouteHandle) (mark : U64) (b : Nat),
-    minFrom l route mark b = b ∨ ∃ c ∈ l, minFrom l route mark b = readySeq c route mark
-  | [], _, _, _ => Or.inl rfl
-  | x :: l, route, mark, b => by
-    unfold minFrom; simp only [List.foldl_cons]
-    rcases minFrom_cases l route mark (min b (readySeq x route mark)) with h | ⟨c, hc, h⟩
-    · unfold minFrom at h; rw [h]
-      rcases Nat.le_total b (readySeq x route mark) with hle | hle
-      · left; exact Nat.min_eq_left hle
-      · right; exact ⟨x, List.mem_cons_self, Nat.min_eq_right hle⟩
-    · right; unfold minFrom at h; exact ⟨c, List.mem_cons_of_mem _ hc, h⟩
-
-theorem oldest_sequence_loop_unfold {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) (mark best : U64)
-    (i : Usize) :
-    LeaseTable.impl.oldest_sequence_loop t route mark best i =
-      (do let r ← LeaseTable.impl.oldest_sequence_loop.body t route mark best i
+theorem oldest_ready_loop_unfold {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle)
+    (mark bestSeq : U64) (bestIdx : Option Usize) (i : Usize) :
+    LeaseTable.impl.oldest_ready_loop t route mark bestSeq bestIdx i =
+      (do let r ← LeaseTable.impl.oldest_ready_loop.body t route mark bestSeq bestIdx i
           match r with
-          | ControlFlow.cont (b, j) => LeaseTable.impl.oldest_sequence_loop t route mark b j
+          | ControlFlow.cont (b, idx, j) => LeaseTable.impl.oldest_ready_loop t route mark b idx j
           | ControlFlow.done x => ok x) := by
-  rw [LeaseTable.impl.oldest_sequence_loop, loop.eq_1]
-  congr 1; funext r; rcases r with ⟨b, j⟩ | x <;> rfl
-
-theorem oldest_sequence_loop_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) (mark : U64) :
-    ∀ (m : Nat) (best : U64) (i : Usize), N.val - i.val = m → i.val ≤ N.val →
-      ∃ r, LeaseTable.impl.oldest_sequence_loop t route mark best i = ok r ∧
-        r.val = minFrom (t.cells.val.drop i.val) route mark best.val := by
-  intro m
-  induction m with
-  | zero =>
-    intro best i hm hle
-    rw [oldest_sequence_loop_unfold]; unfold LeaseTable.impl.oldest_sequence_loop.body
-    have h : ¬ i < N := by scalar_tac
-    have hd : t.cells.val.drop i.val = [] := by
-      apply List.drop_eq_nil_of_le; rw [array_len]; omega
-    exact ⟨best, by simp [h], by rw [hd]; rfl⟩
-  | succ m ih =>
-    intro best i hm hle
-    rw [oldest_sequence_loop_unfold]; unfold LeaseTable.impl.oldest_sequence_loop.body
-    have h : i < N := by scalar_tac
-    have hb : i.val < t.cells.val.length := by rw [array_len]; scalar_tac
-    have hg : t.cells.val[i.val]? = some (t.cells.val[i.val]'hb) := List.getElem?_eq_getElem hb
-    obtain ⟨sq, hsq, hsqv⟩ := ready_sequence_spec (t.cells.val[i.val]'hb) route mark
-    have hw : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
-      rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; scalar_tac)]; rfl
-    have hdrop : t.cells.val.drop i.val = t.cells.val[i.val]'hb :: t.cells.val.drop (i.val + 1) :=
-      List.drop_eq_getElem_cons hb
-    by_cases hlt : sq < best
-    · have hlt' : sq.val < best.val := by scalar_tac
-      obtain ⟨r, hr, hp⟩ := ih sq (core.num.Usize.wrapping_add i 1#usize) (by omega) (by omega)
-      refine ⟨r, by simp [h, lift, hg, hsq, hlt', hr], ?_⟩
-      rw [hp, hw, hdrop]; unfold minFrom; simp only [List.foldl_cons]
-      congr 1; rw [← hsqv]; have : sq.val < best.val := by scalar_tac
-      omega
-    · have hlt' : ¬ sq.val < best.val := by scalar_tac
-      obtain ⟨r, hr, hp⟩ := ih best (core.num.Usize.wrapping_add i 1#usize) (by omega) (by omega)
-      refine ⟨r, by simp [h, lift, hg, hsq, hlt', hr], ?_⟩
-      rw [hp, hw, hdrop]; unfold minFrom; simp only [List.foldl_cons]
-      congr 1; rw [← hsqv]; have : best.val ≤ sq.val := by scalar_tac
-      omega
-
-theorem oldest_sequence_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) (mark : U64) :
-    ∃ r, LeaseTable.impl.oldest_sequence t route mark = ok r ∧
-      r.val = minFrom t.cells.val route mark U64.max := by
-  obtain ⟨r, hr, hp⟩ := oldest_sequence_loop_spec t route mark _ lease.NONE_READY 0#usize rfl (by simp)
-  exact ⟨r, hr, by simpa [none_ready_val] using hp⟩
-
-theorem ready_at_loop_unfold {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) (mark sq : U64)
-    (i : Usize) :
-    LeaseTable.impl.ready_at_loop t route mark sq i =
-      (do let r ← LeaseTable.impl.ready_at_loop.body t route mark sq i
-          match r with
-          | ControlFlow.cont j => LeaseTable.impl.ready_at_loop t route mark sq j
-          | ControlFlow.done x => ok x) := by
-  rw [LeaseTable.impl.ready_at_loop, loop.eq_1]
-  congr 1; funext r; rcases r with j | x <;> rfl
-
-/-- `r` is the first index at or after `i` whose ready sequence is `sq`, or `none`. -/
-def FirstAt (l : List Cell) (route : frame.RouteHandle) (mark : U64) (sq : Nat) (i : Nat) (r : Option Usize) :
-    Prop :=
-  match r with
-  | some j => i ≤ j.val ∧ (∃ c, l[j.val]? = some c ∧ readySeq c route mark = sq)
-  | none => ∀ k c, i ≤ k → l[k]? = some c → readySeq c route mark ≠ sq
-
-theorem ready_at_loop_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) (mark sq : U64) :
-    ∀ (m : Nat) (i : Usize), N.val - i.val = m → i.val ≤ N.val →
-      ∃ r, LeaseTable.impl.ready_at_loop t route mark sq i = ok r ∧
-        FirstAt t.cells.val route mark sq.val i.val r := by
-  intro m
-  induction m with
-  | zero =>
-    intro i hm hle
-    rw [ready_at_loop_unfold]; unfold LeaseTable.impl.ready_at_loop.body
-    have h : ¬ i < N := by scalar_tac
-    refine ⟨none, by simp [h], ?_⟩
-    intro k c hk hc
-    have : t.cells.val.length ≤ k := by rw [array_len]; omega
-    rw [List.getElem?_eq_none this] at hc; cases hc
-  | succ m ih =>
-    intro i hm hle
-    rw [ready_at_loop_unfold]; unfold LeaseTable.impl.ready_at_loop.body
-    have h : i < N := by scalar_tac
-    have hb : i.val < t.cells.val.length := by rw [array_len]; scalar_tac
-    have hg : t.cells.val[i.val]? = some (t.cells.val[i.val]'hb) := List.getElem?_eq_getElem hb
-    obtain ⟨x, hx, hxv⟩ := ready_sequence_spec (t.cells.val[i.val]'hb) route mark
-    by_cases he : x = sq
-    · refine ⟨some i, by simp [h, lift, hg, hx, he], le_refl _, _, hg, ?_⟩
-      rw [← hxv, he]
-    · have hne : readySeq (t.cells.val[i.val]'hb) route mark ≠ sq.val := by
-        rw [← hxv]; intro hh; apply he; scalar_tac
-      have hadd := Usize.checked_add_bv_spec i 1#usize
-      cases hc : Usize.checked_add i 1#usize with
-      | none => rw [hc] at hadd; simp only at hadd; scalar_tac
-      | some j =>
-        rw [hc] at hadd
-        obtain ⟨_, hj, _⟩ := hadd
-        have hj' : j.val = i.val + 1 := by simpa using hj
-        obtain ⟨r, hr, hp⟩ := ih j (by omega) (by omega)
-        refine ⟨r, by simp [h, lift, hg, hx, he, hr], ?_⟩
-        cases r with
-        | none =>
-          intro k c hk hkc
-          by_cases hki : k = i.val
-          · subst hki; rw [hg] at hkc; simp only [Option.some.injEq] at hkc; rw [← hkc]; exact hne
-          · exact hp k c (by omega) hkc
-        | some jj => exact ⟨by have := hp.1; omega, hp.2⟩
-
-theorem ready_at_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) (mark sq : U64) :
-    ∃ r, LeaseTable.impl.ready_at t route mark sq = ok r ∧
-      FirstAt t.cells.val route mark sq.val 0 r := by
-  obtain ⟨r, hr, hp⟩ := ready_at_loop_spec t route mark sq _ 0#usize rfl (by simp)
-  exact ⟨r, hr, by simpa using hp⟩
+  rw [LeaseTable.impl.oldest_ready_loop, loop.eq_1]
+  congr 1; funext r; rcases r with ⟨b, idx, j⟩ | x <;> rfl
 
 /-- `oldest_ready`: the index of an eligible cell whose sequence is minimal among eligible
-cells, or `none` when no cell is eligible. -/
+cells, or `none` when no cell is eligible (computed in a single `O(N)` pass). -/
 def Oldest (l : List Cell) (route : frame.RouteHandle) (mark : U64) (r : Option Usize) : Prop :=
   match r with
   | some j => ∃ c, l[j.val]? = some c ∧ Eligible c route mark ∧
@@ -731,45 +599,96 @@ def Oldest (l : List Cell) (route : frame.RouteHandle) (mark : U64) (r : Option 
         c.sequence.val ≤ c'.sequence.val
   | none => ∀ (k : Nat) (c : Cell), l[k]? = some c → ¬ Eligible c route mark
 
+theorem oldest_ready_loop_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) (mark : U64) :
+    ∀ (m : Nat) (bestSeq : U64) (bestIdx : Option Usize) (i : Usize),
+      N.val - i.val = m → i.val ≤ N.val →
+      BestSoFar t.cells.val route mark i.val bestSeq bestIdx →
+      ∃ r, LeaseTable.impl.oldest_ready_loop t route mark bestSeq bestIdx i = ok r ∧
+        Oldest t.cells.val route mark r := by
+  intro m
+  induction m with
+  | zero =>
+    intro bestSeq bestIdx i hm hle hinv
+    rw [oldest_ready_loop_unfold]; unfold LeaseTable.impl.oldest_ready_loop.body
+    have h : ¬ i < N := by scalar_tac
+    have hiN : i.val = N.val := by omega
+    refine ⟨bestIdx, by simp [h], ?_⟩
+    cases bestIdx with
+    | none =>
+      intro k c hk
+      have hlt : k < i.val := by have := getElem?_lt hk; rw [array_len] at this; omega
+      exact hinv.2 k c hlt hk
+    | some j =>
+      obtain ⟨-, c, hc, he, hseq, hmin⟩ := hinv
+      refine ⟨c, hc, he, ?_⟩
+      intro k c' hk he'
+      have hlt : k < i.val := by have := getElem?_lt hk; rw [array_len] at this; omega
+      rw [hseq]; exact hmin k c' hlt hk he'
+  | succ m ih =>
+    intro bestSeq bestIdx i hm hle hinv
+    rw [oldest_ready_loop_unfold]; unfold LeaseTable.impl.oldest_ready_loop.body
+    have h : i < N := by scalar_tac
+    have hb : i.val < t.cells.val.length := by rw [array_len]; scalar_tac
+    have hg : t.cells.val[i.val]? = some (t.cells.val[i.val]'hb) := List.getElem?_eq_getElem hb
+    obtain ⟨sq, hsq, hsqv⟩ := ready_sequence_spec (t.cells.val[i.val]'hb) route mark
+    have hw : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
+      rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; scalar_tac)]; rfl
+    by_cases hlt : sq < bestSeq
+    · have hlt' : sq.val < bestSeq.val := by scalar_tac
+      have hsq_lt_max : readySeq (t.cells.val[i.val]'hb) route mark < U64.max := by
+        have := bestSeq.hBounds; rw [← hsqv]; scalar_tac
+      have he_i : Eligible (t.cells.val[i.val]'hb) route mark := readySeq_lt_max.mp hsq_lt_max
+      have hseq_i : (t.cells.val[i.val]'hb).sequence = sq := by
+        apply UScalar.eq_of_val_eq
+        rw [hsqv]; unfold readySeq; simp [he_i]
+      have hinv' : BestSoFar t.cells.val route mark
+          (core.num.Usize.wrapping_add i 1#usize).val sq (some i) := by
+        rw [hw]
+        refine ⟨by omega, t.cells.val[i.val]'hb, hg, he_i, hseq_i, ?_⟩
+        intro k c' hk hkc he'
+        by_cases hki : k = i.val
+        · subst hki; rw [hg] at hkc; cases hkc; rw [hseq_i]
+        · cases bestIdx with
+          | none => exact absurd he' (hinv.2 k c' (by omega) hkc)
+          | some _ =>
+            have hle' := hinv.2.choose_spec.2.2.2 k c' (by omega) hkc he'
+            omega
+      obtain ⟨r, hr, hp⟩ := ih sq (some i) (core.num.Usize.wrapping_add i 1#usize)
+        (by omega) (by omega) hinv'
+      exact ⟨r, by simp [h, lift, hg, hsq, hlt', hr], hp⟩
+    · have hge : bestSeq.val ≤ sq.val := by scalar_tac
+      have hinv' : BestSoFar t.cells.val route mark
+          (core.num.Usize.wrapping_add i 1#usize).val bestSeq bestIdx := by
+        rw [hw]
+        cases bestIdx with
+        | none =>
+          refine ⟨hinv.1, ?_⟩
+          intro k c' hk hkc
+          by_cases hki : k = i.val
+          · subst hki; rw [hg] at hkc; cases hkc
+            intro he'
+            have hltm := readySeq_lt_max.mpr he'
+            have hmax : bestSeq.val = U64.max := by rw [hinv.1, none_ready_val]
+            omega
+          · exact hinv.2 k c' (by omega) hkc
+        | some j =>
+          obtain ⟨hj, c, hc, he, hseq, hmin⟩ := hinv
+          refine ⟨by omega, c, hc, he, hseq, ?_⟩
+          intro k c' hk hkc he'
+          by_cases hki : k = i.val
+          · subst hki; rw [hg] at hkc; cases hkc
+            have hsq_eq : sq.val = (t.cells.val[i.val]'hb).sequence.val := by
+              rw [hsqv]; unfold readySeq; simp [he']
+            omega
+          · exact hmin k c' (by omega) hkc he'
+      obtain ⟨r, hr, hp⟩ := ih bestSeq bestIdx (core.num.Usize.wrapping_add i 1#usize)
+        (by omega) (by omega) hinv'
+      exact ⟨r, by simp [h, lift, hg, hsq, show ¬ sq.val < bestSeq.val by omega, hr], hp⟩
+
 theorem oldest_ready_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) (mark : U64) :
     ∃ r, LeaseTable.impl.oldest_ready t route mark = ok r ∧ Oldest t.cells.val route mark r := by
-  unfold LeaseTable.impl.oldest_ready
-  obtain ⟨s, hs, hsv⟩ := oldest_sequence_spec t route mark
-  rw [hs, bind_ok]
-  have hmin : ∀ (k : Nat) (c : Cell), t.cells.val[k]? = some c → s.val ≤ readySeq c route mark := by
-    intro k c hc; rw [hsv]; exact minFrom_le_mem _ _ _ _ c (List.mem_of_getElem? hc)
-  by_cases hn : s = lease.NONE_READY
-  · refine ⟨none, by simp [hn], ?_⟩
-    intro k c hc he
-    have h1 := hmin k c hc
-    have h2 := readySeq_lt_max.mpr he
-    have : s.val = U64.max := by rw [hn, none_ready_val]
-    omega
-  · have hlt : s.val < U64.max := by
-      have := s.hBounds
-      have hne : s.val ≠ U64.max := by
-        intro hh; apply hn; have h0 := none_ready_val
-        apply UScalar.eq_of_val_eq; omega
-      scalar_tac
-    obtain ⟨c0, hc0, hc0v⟩ : ∃ c ∈ t.cells.val, s.val = readySeq c route mark := by
-      rcases minFrom_cases t.cells.val route mark U64.max with h | h
-      · rw [← hsv] at h; omega
-      · obtain ⟨c, hc, hh⟩ := h; exact ⟨c, hc, by rw [hsv, hh]⟩
-    obtain ⟨r, hr, hp⟩ := ready_at_spec t route mark s
-    refine ⟨r, by simp [hn, hr], ?_⟩
-    cases r with
-    | none =>
-      exfalso
-      obtain ⟨k, hk, hkv⟩ := List.getElem_of_mem hc0
-      exact hp k c0 (Nat.zero_le _) (by rw [List.getElem?_eq_getElem hk, hkv]) hc0v.symm
-    | some j =>
-      obtain ⟨-, c, hc, hcs⟩ := hp
-      have he : Eligible c route mark := readySeq_lt_max.mp (by omega)
-      refine ⟨c, hc, he, ?_⟩
-      intro k c' hkc he'
-      have h1 := hmin k c' hkc
-      unfold readySeq at hcs h1; simp only [he, he', ↓reduceIte] at hcs h1
-      omega
+  exact oldest_ready_loop_spec t route mark _ lease.NONE_READY none 0#usize rfl (by simp)
+    ⟨rfl, fun _ _ hk => by scalar_tac⟩
 
 /-- `take_ready` loans the oldest eligible cell of the route (state `Loaned`, everything else
 kept), or returns `none` with the table unchanged when no cell is eligible (or, only for tables
@@ -782,7 +701,7 @@ theorem take_ready_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandl
           ((∀ (k : Nat) (c : Cell), t.cells.val[k]? = some c → ¬ Eligible c route mark) ∨
            4294967296 < N.val)
       | some l => ∃ c, t.cells.val[l.slot.val]? = some c ∧ Eligible c route mark ∧
-          l.origin = t.origin ∧ l.generation = c.generation ∧ l.«local» = true ∧
+          l.origin = t.origin ∧ l.generation = c.generation ∧ l.is_local = true ∧
           (∀ (k : Nat) (c' : Cell), t.cells.val[k]? = some c' → Eligible c' route mark →
             c.sequence.val ≤ c'.sequence.val) ∧
           t'.cells.val = t.cells.val.set l.slot.val { c with state := .Loaned } := by
@@ -801,7 +720,7 @@ theorem take_ready_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandl
     · have hj' : j.val ≤ 4294967295 := by scalar_tac
       have hcast := cast_usize_u32 j hj'
       obtain ⟨t', ht', hcells, hseq, horig⟩ := store_spec t (UScalar.cast .U32 j) { c with state := .Loaned }
-      refine ⟨some { «local» := true, origin := t.origin, slot := UScalar.cast .U32 j, generation := c.generation }, t', ?_,
+      refine ⟨some { is_local := true, origin := t.origin, slot := UScalar.cast .U32 j, generation := c.generation }, t', ?_,
         hseq, horig, c, ?_, he, rfl, rfl, rfl, hmin, ?_⟩
       · simp only [hj, ↓reduceIte, lift, bind_ok, array_get_eq, hc]
         simp [ht', horig]
@@ -967,7 +886,7 @@ theorem liveCell_set_recycled {N : Usize} (t t' : LeaseTable N) (slot : Nat) {c 
 
 /-- A mismatched capacity leaves even the next sequence and all credit unchanged. -/
 theorem capacity_refused {N : Usize} (t : LeaseTable N) (res : TxReservation) (len : U32)
-    {c : Cell} (found : liveCell t res.«local» res.origin res.slot.val res.generation .Reserved = some c)
+    {c : Cell} (found : liveCell t res.is_local res.origin res.slot.val res.generation .Reserved = some c)
     (bad : res.capacity ≠ c.capacity) :
     LeaseTable.impl.reserved t res = ok (.Err (codeOf .FailedPrecondition)) ∧
     LeaseTable.impl.commit t res len = ok (.Err (rejectTx t.origin res), t) ∧
@@ -983,7 +902,7 @@ theorem foreign_reservation_refused {N : Usize} (t : LeaseTable N) (res : TxRese
     LeaseTable.impl.commit t res len = ok (.Err (rejectTx t.origin res), t) ∧
     LeaseTable.impl.abort t res = ok (.Err (rejectTx t.origin res), t) := by
   have hd : liveTx t res = none := by
-    simp [liveTx, liveCell_foreign t (own := res.«local») res.slot.val res.generation .Reserved h]
+    simp [liveTx, liveCell_foreign t (own := res.is_local) res.slot.val res.generation .Reserved h]
   refine ⟨by rw [reserved_spec, hd], ?_, ?_⟩
   · obtain ⟨r, t', h1, h2⟩ := commit_spec t res len
     rw [hd] at h2; rw [h1, h2.1, h2.2]
@@ -995,7 +914,7 @@ theorem foreign_loan_refused {N : Usize} (t : LeaseTable N) (loan : RxLease)
     LeaseTable.impl.ready_len t loan = ok (.Err (codeOf .FailedPrecondition)) ∧
     LeaseTable.impl.unloan t loan = ok (.Err (rejectRx t.origin loan), t) ∧
     LeaseTable.impl.release t loan = ok (.Err (rejectRx t.origin loan), t) := by
-  have hd := liveCell_foreign t (own := loan.«local») loan.slot.val loan.generation .Loaned h
+  have hd := liveCell_foreign t (own := loan.is_local) loan.slot.val loan.generation .Loaned h
   refine ⟨by rw [ready_len_spec, hd], ?_, ?_⟩
   · obtain ⟨r, t', h1, h2⟩ := unloan_spec t loan
     rw [hd] at h2; rw [h1, h2.1, h2.2]
@@ -1009,7 +928,7 @@ theorem release_twice_refused {N : Usize} (t : LeaseTable N) (loan : RxLease)
     LeaseTable.impl.release t' loan = ok (.Err (rejectRx t'.origin loan), t') := by
   obtain ⟨r, t1, h1, hp⟩ := release_spec t loan
   rw [h1] at h; simp only [ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
-  cases hl : liveCell t loan.«local» loan.origin loan.slot.val loan.generation .Loaned with
+  cases hl : liveCell t loan.is_local loan.origin loan.slot.val loan.generation .Loaned with
   | none => rw [hl] at hp; cases hp.1
   | some c =>
     rw [hl] at hp
@@ -1030,7 +949,7 @@ theorem abort_then_stale {N : Usize} (t : LeaseTable N) (res : TxReservation)
   | some c =>
     rw [hl] at hp
     obtain ⟨-, c', hrc, hcells, -⟩ := hp
-    have hdead := liveCell_set_recycled t t1 _ hrc hcells res.«local» res.origin res.generation .Reserved (Or.inl rfl)
+    have hdead := liveCell_set_recycled t t1 _ hrc hcells res.is_local res.origin res.generation .Reserved (Or.inl rfl)
     obtain ⟨r2, t2, h2, hp2⟩ := abort_spec t1 res
     have invalid : liveTx t1 res = none := by simp [liveTx,hdead]
     rw [invalid] at hp2
@@ -1111,5 +1030,196 @@ theorem commit_wf {N : Usize} (t : LeaseTable N) (res : TxReservation) (len : U3
         · subst hkk; rw [hcells, List.getElem?_set_self hslot] at hk
           simp only [Option.some.injEq] at hk; subst hk; simp
         · rw [hcells] at hk; have := hw k x (hset _ k x hk hkk) hs; omega
+
+/-! ## Static `.bss` placement and virgin-state origin binding -/
+
+theorem lease_empty_const_spec (N : Usize) :
+    LeaseTable.impl.EMPTY N = LeaseTable.impl.new N 0#u32 := by
+  simp [LeaseTable.impl.EMPTY]
+
+/-- Every cell at index `k ≥ i` is untouched (`Free`, generation zero). -/
+def CellsPristineFrom {N : Usize} (a : Std.Array Cell N) (i : Nat) : Prop :=
+  ∀ (k : Nat) (c : Cell), i ≤ k → a.val[k]? = some c → c.state = .Free ∧ c.generation = 0#u64
+
+/-- A virgin `.bss` table: origin zero, zero commits, and every cell untouched. -/
+def TablePristine {N : Usize} (t : LeaseTable N) : Prop :=
+  t.origin = 0#u32 ∧ t.next_sequence = 0#u64 ∧ CellsPristineFrom t.cells 0
+
+theorem lease_is_pristine_loop_unfold {N : Usize} (a : Std.Array Cell N) (i : Usize) :
+    LeaseTable.impl.is_pristine_loop a i =
+      (do let r ← LeaseTable.impl.is_pristine_loop.body a i
+          match r with
+          | ControlFlow.cont j => LeaseTable.impl.is_pristine_loop a j
+          | ControlFlow.done x => ok x) := by
+  rw [LeaseTable.impl.is_pristine_loop, loop.eq_1]
+  congr 1; funext r; rcases r with j | x <;> rfl
+
+theorem lease_is_pristine_loop_spec {N : Usize} (a : Std.Array Cell N) :
+    ∀ (n : Nat) (i : Usize), N.val - i.val = n → i.val ≤ N.val →
+      ∃ b, LeaseTable.impl.is_pristine_loop a i = ok b ∧ (b = true ↔ CellsPristineFrom a i.val) := by
+  intro n
+  induction n with
+  | zero =>
+    intro i hn hle
+    rw [lease_is_pristine_loop_unfold]
+    unfold LeaseTable.impl.is_pristine_loop.body
+    have h : ¬ i < N := by scalar_tac
+    refine ⟨true, by simp [h], by
+      constructor
+      · intro _ k c hk hget
+        have : a.val.length ≤ k := by rw [array_len]; omega
+        rw [List.getElem?_eq_none this] at hget; cases hget
+      · intro _; rfl⟩
+  | succ n ih =>
+    intro i hn hle
+    rw [lease_is_pristine_loop_unfold]
+    unfold LeaseTable.impl.is_pristine_loop.body
+    have h : i < N := by scalar_tac
+    have hb : i.val < a.val.length := by rw [array_len]; scalar_tac
+    have hg : a.val[i.val]? = some (a.val[i.val]'hb) := List.getElem?_eq_getElem hb
+    generalize a.val[i.val]'hb = cell at hg
+    have hw : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
+      rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; scalar_tac)]; rfl
+    simp only [h, ↓reduceIte, lift, bind_ok, array_get_eq, hg]
+    have hne : core.cmp.PartialEq.ne.trait_default
+        lease.LeaseState.Insts.CoreCmpPartialEqLeaseState cell.state lease.LeaseState.Free =
+        ok (decide (cell.state ≠ lease.LeaseState.Free)) := by
+      simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+        lease_state_eq_eq]
+      by_cases hs : cell.state = .Free <;> simp [hs]
+    rw [hne, bind_ok]
+    by_cases hs : cell.state = .Free
+    · simp only [hs, ne_eq, not_true_eq_false, decide_false, Bool.false_eq_true, ↓reduceIte]
+      by_cases hgen : cell.generation = 0#u64
+      · simp only [hgen, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, bind_ok]
+        obtain ⟨b, hb_eq, hbp⟩ := ih (core.num.Usize.wrapping_add i 1#usize) (by omega) (by omega)
+        refine ⟨b, hb_eq, ?_⟩
+        rw [hbp, hw]
+        constructor
+        · intro hrest k c hk hkc
+          by_cases hki : k = i.val
+          · subst hki; rw [hg] at hkc; cases hkc; exact ⟨hs, hgen⟩
+          · exact hrest k c (by omega) hkc
+        · intro hall k c hk hkc
+          exact hall k c (by omega) hkc
+      · simp only [bne_iff_ne, ne_eq, hgen, not_false_eq_true, ↓reduceIte, bind_ok]
+        refine ⟨false, rfl, by
+          constructor
+          · intro hf; cases hf
+          · intro hall; exact absurd (hall i.val cell (le_refl _) hg).2 hgen⟩
+    · simp only [ne_eq, hs, not_false_eq_true, decide_true, ↓reduceIte, bind_ok]
+      refine ⟨false, rfl, by
+        constructor
+        · intro hf; cases hf
+        · intro hall; exact absurd (hall i.val cell (le_refl _) hg).1 hs⟩
+
+theorem lease_is_pristine_spec {N : Usize} (t : LeaseTable N) :
+    ∃ b, LeaseTable.impl.is_pristine t = ok b ∧ (b = true ↔ TablePristine t) := by
+  unfold LeaseTable.impl.is_pristine TablePristine
+  simp only [origin_ne_eq, bind_ok]
+  by_cases ho : t.origin = 0#u32
+  · simp only [ho, ne_eq, not_true_eq_false, decide_false, Bool.false_eq_true, ↓reduceIte]
+    by_cases hseq : t.next_sequence = 0#u64
+    · simp only [hseq, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+      obtain ⟨b, hb, hp⟩ := lease_is_pristine_loop_spec t.cells _ 0#usize rfl (by simp)
+      refine ⟨b, hb, ?_⟩
+      simpa using hp
+    · simp only [bne_iff_ne, ne_eq, hseq, not_false_eq_true, ↓reduceIte]
+      exact ⟨false, rfl, by simp⟩
+  · simp only [ne_eq, ho, not_false_eq_true, decide_true, ↓reduceIte]
+    exact ⟨false, rfl, by simp⟩
+
+theorem lease_bind_origin_pristine_spec {N : Usize} (t : LeaseTable N) (o : frame.TransportOrigin) :
+    ∃ r t', LeaseTable.impl.bind_origin_pristine t o = ok (r, t') ∧
+      (TablePristine t → r = .Ok () ∧ t' = { t with origin := o }) ∧
+      (¬ TablePristine t → r = .Err (codeOf .FailedPrecondition) ∧ t' = t) := by
+  unfold LeaseTable.impl.bind_origin_pristine
+  obtain ⟨b, hb, hp⟩ := lease_is_pristine_spec t
+  rw [hb, bind_ok]
+  by_cases hpr : TablePristine t
+  · rw [hp.mpr hpr]
+    exact ⟨.Ok (), { t with origin := o }, rfl, fun _ => ⟨rfl, rfl⟩, fun hn => absurd hpr hn⟩
+  · have hbf : b = false := by cases b <;> [rfl; exact absurd (hp.mp rfl) hpr]
+    rw [hbf]
+    exact ⟨.Err (codeOf .FailedPrecondition), t, by simp [refused_eq],
+      fun hp' => absurd hp' hpr, fun _ => ⟨rfl, rfl⟩⟩
+
+theorem lease_clear_all_loop_unfold {N : Usize} (t : LeaseTable N) (i : Usize) :
+    LeaseTable.impl.clear_all_loop t i =
+      (do let r ← LeaseTable.impl.clear_all_loop.body t i
+          match r with
+          | ControlFlow.cont (t1, j) => LeaseTable.impl.clear_all_loop t1 j
+          | ControlFlow.done x => ok x) := by
+  rw [LeaseTable.impl.clear_all_loop, loop.eq_1]
+  congr 1; funext r; rcases r with ⟨t1, j⟩ | x <;> rfl
+
+theorem lease_clear_all_loop_spec {N : Usize} :
+    ∀ (m : Nat) (i : Usize) (t : LeaseTable N), N.val - i.val = m → i.val ≤ N.val →
+      ∃ t', LeaseTable.impl.clear_all_loop t i = ok t' ∧
+        t'.origin = t.origin ∧ t'.next_sequence = t.next_sequence ∧
+        (∀ (k : Nat), k < i.val → t'.cells.val[k]? = t.cells.val[k]?) ∧
+        (∀ (k : Nat) c, i.val ≤ k → t.cells.val[k]? = some c →
+          ∃ c', t'.cells.val[k]? = some c' ∧ Recycled c c') := by
+  intro m
+  induction m with
+  | zero =>
+    intro i t hm hle
+    rw [lease_clear_all_loop_unfold]; unfold LeaseTable.impl.clear_all_loop.body
+    have h : ¬ i < N := by scalar_tac
+    refine ⟨t, by simp [h], rfl, rfl, fun _ _ => rfl, ?_⟩
+    intro k c hk hc
+    have hlt := getElem?_lt hc; rw [array_len] at hlt; omega
+  | succ m ih =>
+    intro i t hm hle
+    rw [lease_clear_all_loop_unfold]
+    have h : i < N := by scalar_tac
+    have hi : i.val < t.cells.val.length := by rw [array_len]; scalar_tac
+    have hg : (Array.to_slice t.cells).val[i.val]? = some (t.cells.val[i.val]'hi) := by
+      simp [Array.to_slice, List.getElem?_eq_getElem hi]
+    obtain ⟨c1, hc1, hrec⟩ := recycled_spec (t.cells.val[i.val]'hi)
+    have hw : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
+      rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; scalar_tac)]; rfl
+    let t1 : LeaseTable N := { t with cells := t.cells.set i c1 }
+    have hset : Array.from_slice t.cells ((Array.to_slice t.cells).set_opt i (some c1)) =
+        t.cells.set i c1 := by
+      apply Std.Array.ext
+      rw [Array.from_slice_val _ _ (by rw [slice_set_some]; simp [Array.to_slice]),
+        slice_set_some, Array.set_val_eq]
+      simp [Array.to_slice]
+    have hbody : LeaseTable.impl.clear_all_loop.body t i =
+        ok (ControlFlow.cont (t1, core.num.Usize.wrapping_add i 1#usize)) := by
+      unfold LeaseTable.impl.clear_all_loop.body
+      simp only [h, ↓reduceIte, lift, Array.to_slice_mut, bind_ok, core.slice.Slice.get_mut,
+        core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, uncurry_apply_pair, hg,
+        hc1, hset, t1]
+    obtain ⟨t', ht', horig, hseq, hlt, hge⟩ :=
+      ih (core.num.Usize.wrapping_add i 1#usize) t1 (by rw [hw]; omega) (by rw [hw]; omega)
+    refine ⟨t', by rw [hbody, bind_ok]; exact ht', horig, hseq, ?_, ?_⟩
+    · intro k hk
+      have h1 := hlt k (by rw [hw]; omega)
+      have hne : k ≠ i.val := by omega
+      simpa [t1, Array.set_val_eq, List.getElem?_set_ne (Ne.symm hne)] using h1
+    · intro k c hk hc
+      by_cases hki : k = i.val
+      · subst hki
+        have hc_eq : c = t.cells.val[i.val]'hi := by
+          rw [List.getElem?_eq_getElem hi] at hc; cases hc; rfl
+        subst hc_eq
+        have h1 := hlt i.val (by rw [hw]; omega)
+        simp only [t1, Array.set_val_eq, List.getElem?_set_self hi] at h1
+        exact ⟨c1, h1, hrec⟩
+      · have hc1' : t1.cells.val[k]? = some c := by
+          simpa [t1, Array.set_val_eq, List.getElem?_set_ne (Ne.symm hki)] using hc
+        exact hge k c (by rw [hw]; omega) hc1'
+
+/-- `LeaseTable::clear_all` recycles every cell to `Free` with a fresh generation, invalidating
+all outstanding tickets while preserving `origin` and `next_sequence`. -/
+theorem lease_clear_all_spec {N : Usize} (t : LeaseTable N) :
+    ∃ t', LeaseTable.impl.clear_all t = ok t' ∧
+      t'.origin = t.origin ∧ t'.next_sequence = t.next_sequence ∧
+      ∀ (k : Nat) c, t.cells.val[k]? = some c →
+        ∃ c', t'.cells.val[k]? = some c' ∧ Recycled c c' := by
+  obtain ⟨t', ht', horig, hseq, -, hge⟩ := lease_clear_all_loop_spec N.val 0#usize t (by simp) (by simp)
+  exact ⟨t', ht', horig, hseq, fun k c hc => hge k c (Nat.zero_le _) hc⟩
 
 end UpCoreTransport

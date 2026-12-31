@@ -55,4 +55,7 @@ name = "UpCorePlatform"
 globs = ["UpCorePlatform.+"]
 
 [[lean_lib]]
+name = "UpCoreProfiles"
+
+[[lean_lib]]
 name = "UpCoreAllProofs"

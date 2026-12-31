@@ -47,8 +47,11 @@ def core.str.Str.impl.as_bytes (s : Str) : Result (Slice Std.U8) := ok s
 def core.hint.black_box {T : Type _} (dummy : T) : Result (T × (T → T)) :=
   ok (dummy, fun back => back)
 
-/-- [core::sync::atomic::compiler_fence]: compiler ordering barrier (no-op in pure model). -/
+/-- [core::sync::atomic::compiler_fence]: compiler ordering barrier.
+    In `core`, `Ordering::Relaxed` panics; stronger orderings are no-ops in the pure model. -/
 @[rust_fun "core::sync::atomic::compiler_fence"]
-def core.sync.atomic.compiler_fence (_order : core.sync.atomic.Ordering) : Result Unit :=
-  ok ()
+def core.sync.atomic.compiler_fence (order : core.sync.atomic.Ordering) : Result Unit :=
+  match order with
+  | .Relaxed => fail .panic
+  | .Release | .Acquire | .AcqRel | .SeqCst => ok ()
 

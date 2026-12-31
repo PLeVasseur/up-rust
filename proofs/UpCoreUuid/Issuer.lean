@@ -589,4 +589,8 @@ theorem issue_full_spec (s : uuid.issuer.UuidIssuer) (log : History) (hs : Repre
       errValue p.1 = issueError log rev.val now.val entropy.val ⦄ :=
   spec_and (issue_spec s log hs rev now entropy) (issue_error_spec s log hs rev now entropy)
 
+theorem issuer_empty_const_spec :
+    uuid.issuer.UuidIssuer.impl.EMPTY = uuid.issuer.UuidIssuer.impl.empty := by
+  simp [uuid.issuer.UuidIssuer.impl.EMPTY]
+
 end UpCoreUuid

@@ -50,15 +50,16 @@
 //! ```
 
 use crate::frame::{
-    AdmissionPath, DrainMark, FrameMeta, RouteHandle, RouteSetup, TransportOrigin, WireFormatId,
+    AdmissionPath, DrainMark, FrameMeta, FrameMetaRef, PayloadSizing, RouteDirection, RouteHandle,
+    RouteSetup, RxRoute, TransportOrigin, TxRoute, WireFormatId,
 };
 use crate::lease::{LeaseTable, RxLease, TxReservation};
-use crate::loan::{wipe_slice, LoanTransform, UZeroCopyTransformCore};
+use crate::loan::{wipe_slice, zero_tail, LoanTransform, UZeroCopyTransformCore};
 use crate::status::{UCode, UStatusCode};
 use crate::transport::{
     copy_frame, copy_into, publish_copy, CommitRefused, HandoffRefused, ReturnRefused, RxCopy,
     RxPoll, ServiceReport, SettledCommitError, UOwnedTransportCore, UTransportCore,
-    UZeroCopyTransportCore,
+    UZeroCopyRefSubmit, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx,
 };
 use crate::UUri;
 
@@ -73,15 +74,6 @@ struct Slot<const MTU: usize> {
 
 impl<const MTU: usize> Slot<MTU> {
     const EMPTY: Self = Self { bytes: [0; MTU] };
-}
-
-/// The route admitted by any capability.
-#[cfg_attr(not(charon), derive(Debug))]
-struct Route {
-    setup: RouteSetup,
-    format: WireFormatId,
-    source: Option<UUri>,
-    sink: Option<UUri>,
 }
 
 // Preparation checks addresses only. A receive template needs no message ID.
@@ -99,6 +91,13 @@ fn valid_endpoints(source: Option<&UUri>, sink: Option<&UUri>) -> bool {
     }
 }
 
+fn payload_bytes(len: Option<u32>) -> usize {
+    match len {
+        Some(len) => len as usize,
+        None => 0,
+    }
+}
+
 fn address_ref(address: &Option<UUri>) -> Option<&UUri> {
     match address {
         Some(value) => Some(value),
@@ -106,21 +105,57 @@ fn address_ref(address: &Option<UUri>) -> Option<&UUri> {
     }
 }
 
-impl Route {
+/// One route index. `generation` is that of the open route, or of the next one.
+/// The largest generation is never issued, so closing always has a next one.
+///
+/// Stored flat without `Option<Route>` so [`Self::EMPTY`] is all-zero and static
+/// [`Loopback`] instances land in `.bss` (`0 B .data`).
+#[cfg_attr(not(charon), derive(Debug))]
+struct RouteEntry {
+    generation: u32,
+    active: bool,
+    path: AdmissionPath,
+    direction: RouteDirection,
+    max_payload_len: u32,
+    sizing: PayloadSizing,
+    format: WireFormatId,
+    source: Option<UUri>,
+    sink: Option<UUri>,
+}
+
+impl RouteEntry {
+    const EMPTY: Self = Self {
+        generation: 0,
+        active: false,
+        path: AdmissionPath::DirectTrustedSealed,
+        direction: RouteDirection::SendOnly,
+        max_payload_len: 0,
+        sizing: PayloadSizing::Bounded,
+        format: WireFormatId(0),
+        source: None,
+        sink: None,
+    };
+
+    const fn closed(generation: u32) -> Self {
+        Self {
+            generation,
+            ..Self::EMPTY
+        }
+    }
+
     /// A prepared route binds addresses and wire format, never the message ID.
-    fn matches<const T: usize, const U: usize>(&self, m: &FrameMeta<T, U>) -> bool {
+    fn accepts_frame_ref(&self, metadata: &FrameMetaRef<'_>) -> bool {
+        self.format == metadata.wire_format()
+            && crate::attributes::same_uuri(address_ref(&self.source), metadata.attributes().source)
+            && crate::attributes::same_uuri(address_ref(&self.sink), metadata.attributes().sink)
+    }
+
+    /// A prepared route binds addresses and wire format, never the message ID.
+    fn accepts_frame<const T: usize, const U: usize>(&self, m: &FrameMeta<T, U>) -> bool {
         self.format == m.wire_format()
             && crate::attributes::same_uuri(address_ref(&self.source), m.attributes().source())
             && crate::attributes::same_uuri(address_ref(&self.sink), m.attributes().sink())
     }
-}
-
-/// One route index. `generation` is that of the open route, or of the next one.
-/// The largest generation is never issued, so closing always has a next one.
-#[cfg_attr(not(charon), derive(Debug))]
-struct RouteEntry {
-    generation: u32,
-    admitted: Option<Route>,
 }
 
 /// The generation at which a route index is used up.
@@ -145,7 +180,8 @@ pub struct Loopback<
 > {
     lanes: LeaseTable<SLOTS>,
     slots: [Slot<MTU>; SLOTS],
-    metas: [Option<FrameMeta<TOKEN_CAP, TRACE_CAP>>; SLOTS],
+    metas: [FrameMeta<TOKEN_CAP, TRACE_CAP>; SLOTS],
+    meta_present: [bool; SLOTS],
     // Meaningful only for a live reservation without stored metadata.
     owned_present: [bool; SLOTS],
     routes: [RouteEntry; SLOTS],
@@ -155,21 +191,45 @@ fn status(code: UCode) -> UStatusCode {
     UStatusCode::from_code(code)
 }
 
-fn zero_slice_tail(bytes: &mut [u8], start: usize) {
-    let mut index = start;
-    while index < bytes.len() {
-        if let Some(byte) = bytes.get_mut(index) {
-            *byte = 0;
+fn apply_disjoint_slots<const MTU: usize, X: LoanTransform>(
+    rx_slot: &Slot<MTU>,
+    rx_meta: &FrameMetaRef<'_>,
+    tx_slot: &mut Slot<MTU>,
+    tx_cap: u32,
+    op: &mut X,
+) -> Result<u32, UStatusCode> {
+    let input = match rx_meta.payload_len() {
+        Some(len) => match rx_slot.bytes.get(..len as usize) {
+            Some(bytes) => Some(bytes),
+            None => return Err(status(UCode::Internal)),
+        },
+        None => None,
+    };
+    let output = match tx_slot.bytes.get_mut(..tx_cap as usize) {
+        Some(bytes) => bytes,
+        None => return Err(status(UCode::Internal)),
+    };
+    match op.apply(rx_meta, input, output) {
+        Ok(written) => {
+            if written <= tx_cap {
+                zero_tail(output, written as usize);
+                Ok(written)
+            } else {
+                wipe_slice(output);
+                Err(status(UCode::OutOfRange))
+            }
         }
-        // `index < bytes.len() <= usize::MAX`, so this never wraps.
-        index = index.wrapping_add(1);
+        Err(refusal) => {
+            wipe_slice(output);
+            Err(CommitRefused::not_exposed(refusal).status())
+        }
     }
 }
 
-fn apply_rx_lt_tx<const MTU: usize, const T: usize, const P: usize, X: LoanTransform<T, P>>(
+fn apply_rx_lt_tx<const MTU: usize, X: LoanTransform>(
     slots: &mut [Slot<MTU>],
     rx_idx: usize,
-    rx_meta: &FrameMeta<T, P>,
+    rx_meta: &FrameMetaRef<'_>,
     tx_idx: usize,
     tx_cap: u32,
     op: &mut X,
@@ -183,38 +243,13 @@ fn apply_rx_lt_tx<const MTU: usize, const T: usize, const P: usize, X: LoanTrans
         Some(slot) => slot,
         None => return Err(status(UCode::Internal)),
     };
-    let input = match rx_meta.payload_len() {
-        Some(len) => match rx_slot.bytes.get(..len as usize) {
-            Some(bytes) => Some(bytes),
-            None => return Err(status(UCode::Internal)),
-        },
-        None => None,
-    };
-    let output = match tx_slot.bytes.get_mut(..tx_cap as usize) {
-        Some(bytes) => bytes,
-        None => return Err(status(UCode::Internal)),
-    };
-    match op.apply(rx_meta, input, output) {
-        Ok(written) => {
-            if written <= tx_cap {
-                zero_slice_tail(output, written as usize);
-                Ok(written)
-            } else {
-                wipe_slice(output);
-                Err(status(UCode::OutOfRange))
-            }
-        }
-        Err(refusal) => {
-            wipe_slice(output);
-            Err(CommitRefused::not_exposed(refusal).status())
-        }
-    }
+    apply_disjoint_slots(rx_slot, rx_meta, tx_slot, tx_cap, op)
 }
 
-fn apply_tx_lt_rx<const MTU: usize, const T: usize, const P: usize, X: LoanTransform<T, P>>(
+fn apply_tx_lt_rx<const MTU: usize, X: LoanTransform>(
     slots: &mut [Slot<MTU>],
     rx_idx: usize,
-    rx_meta: &FrameMeta<T, P>,
+    rx_meta: &FrameMetaRef<'_>,
     tx_idx: usize,
     tx_cap: u32,
     op: &mut X,
@@ -224,58 +259,72 @@ fn apply_tx_lt_rx<const MTU: usize, const T: usize, const P: usize, X: LoanTrans
         Some(slot) => slot,
         None => return Err(status(UCode::Internal)),
     };
-    #[allow(clippy::get_first)]
     let rx_slot = match hi.get(0) {
         Some(slot) => slot,
         None => return Err(status(UCode::Internal)),
     };
-    let input = match rx_meta.payload_len() {
-        Some(len) => match rx_slot.bytes.get(..len as usize) {
-            Some(bytes) => Some(bytes),
-            None => return Err(status(UCode::Internal)),
-        },
-        None => None,
-    };
-    let output = match tx_slot.bytes.get_mut(..tx_cap as usize) {
-        Some(bytes) => bytes,
-        None => return Err(status(UCode::Internal)),
-    };
-    match op.apply(rx_meta, input, output) {
-        Ok(written) => {
-            if written <= tx_cap {
-                zero_slice_tail(output, written as usize);
-                Ok(written)
-            } else {
-                wipe_slice(output);
-                Err(status(UCode::OutOfRange))
-            }
-        }
-        Err(refusal) => {
-            wipe_slice(output);
-            Err(CommitRefused::not_exposed(refusal).status())
-        }
-    }
+    apply_disjoint_slots(rx_slot, rx_meta, tx_slot, tx_cap, op)
 }
 
 impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
     Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>
 {
     /// An empty loopback whose handles and tokens carry `origin`. Give each
-    /// transport its own origin. Construction returns the entire inline pool
-    /// by value. Budget stack for the chosen capacities and measure the target
-    /// build before placing a pool on a constrained stack.
+    /// transport its own origin. Prefer `static` placement with [`Self::EMPTY`]
+    /// and [`Self::bind_origin`] on constrained bare-metal stacks.
     #[must_use = "a new loopback"]
     pub fn new(origin: TransportOrigin) -> Self {
         Loopback {
             lanes: LeaseTable::new(origin),
             slots: core::array::from_fn(|_| Slot::<MTU>::EMPTY),
-            metas: core::array::from_fn(|_| None),
+            metas: core::array::from_fn(|_| FrameMeta::<TOKEN_CAP, TRACE_CAP>::EMPTY),
+            meta_present: [false; SLOTS],
             owned_present: [false; SLOTS],
-            routes: core::array::from_fn(|_| RouteEntry {
-                generation: 0,
-                admitted: None,
-            }),
+            routes: core::array::from_fn(|_| RouteEntry::EMPTY),
         }
+    }
+
+    /// The origin of the handles and tokens this loopback issues.
+    #[must_use = "the transport origin"]
+    pub const fn origin(&self) -> TransportOrigin {
+        self.lanes.origin()
+    }
+
+    /// Whether this loopback is still at its virgin `.bss` state (`TransportOrigin(0)`, no route
+    /// ever opened, and no slot ever reserved).
+    #[must_use]
+    pub fn is_pristine(&self) -> bool {
+        if !self.lanes.is_pristine() {
+            return false;
+        }
+        let mut index: usize = 0;
+        while index < SLOTS {
+            match self.routes.get(index) {
+                Some(entry) => {
+                    if entry.active || entry.generation != 0 {
+                        return false;
+                    }
+                }
+                None => return false,
+            }
+            // `index < SLOTS <= usize::MAX`, so the increment never wraps.
+            index = index.wrapping_add(1);
+        }
+        true
+    }
+
+    /// Assign a transport origin once at boot on a virgin `.bss` loopback (`0` routes or slots
+    /// ever used).
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] if an origin was already bound or any route or slot was used.
+    #[must_use = "handle a loopback that is no longer pristine"]
+    pub fn bind_origin(&mut self, origin: TransportOrigin) -> Result<(), UStatusCode> {
+        if !self.is_pristine() {
+            return Err(status(UCode::FailedPrecondition));
+        }
+        self.lanes.bind_origin_pristine(origin)
     }
 
     /// The number of free slots.
@@ -285,21 +334,18 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     }
 
     /// The open route that `route` names.
-    fn route(&self, route: RouteHandle) -> Result<&Route, UStatusCode> {
+    fn route(&self, route: RouteHandle) -> Result<&RouteEntry, UStatusCode> {
         if route.origin() != self.lanes.origin() {
             return Err(status(UCode::NotFound));
         }
         match self.routes.get(route.index() as usize) {
-            Some(entry) => match &entry.admitted {
-                Some(found) => {
-                    if entry.generation == route.generation() {
-                        Ok(found)
-                    } else {
-                        Err(status(UCode::NotFound))
-                    }
+            Some(entry) => {
+                if entry.active && entry.generation == route.generation() {
+                    Ok(entry)
+                } else {
+                    Err(status(UCode::NotFound))
                 }
-                None => Err(status(UCode::NotFound)),
-            },
+            }
             None => Err(status(UCode::NotFound)),
         }
     }
@@ -308,12 +354,14 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     /// The alignment must be at most 64 bytes and the
     /// largest payload at most `MTU` bytes. Metadata is never encoded, so any
     /// metadata limit is met.
-    fn admit_route(
+    fn admit_route_parts(
         &mut self,
-        metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
+        source: Option<&UUri>,
+        sink: Option<&UUri>,
+        format: WireFormatId,
         setup: RouteSetup,
     ) -> Result<RouteHandle, UStatusCode> {
-        if !valid_endpoints(metadata.attributes().source(), metadata.attributes().sink()) {
+        if !valid_endpoints(source, sink) {
             return Err(status(UCode::InvalidArgument));
         }
         if setup.align() > LOOPBACK_ALIGN {
@@ -337,12 +385,14 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             index,
             RouteEntry {
                 generation,
-                admitted: Some(Route {
-                    setup,
-                    format: metadata.wire_format(),
-                    source: crate::attributes::copy_uuri(metadata.attributes().source()),
-                    sink: crate::attributes::copy_uuri(metadata.attributes().sink()),
-                }),
+                active: true,
+                path: setup.path(),
+                direction: setup.direction(),
+                max_payload_len: setup.max_payload_len(),
+                sizing: setup.sizing(),
+                format,
+                source: crate::attributes::copy_uuri(source),
+                sink: crate::attributes::copy_uuri(sink),
             },
         );
         Ok(RouteHandle::new(
@@ -352,13 +402,38 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         ))
     }
 
+    /// Admit a route described by a borrowed [`FrameMetaRef`].
+    fn admit_route_ref(
+        &mut self,
+        metadata: &FrameMetaRef<'_>,
+        setup: RouteSetup,
+    ) -> Result<RouteHandle, UStatusCode> {
+        let header = metadata.attributes();
+        self.admit_route_parts(header.source, header.sink, metadata.wire_format(), setup)
+    }
+
+    /// Admit a route described by an owned [`FrameMeta`].
+    fn admit_route(
+        &mut self,
+        metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
+        setup: RouteSetup,
+    ) -> Result<RouteHandle, UStatusCode> {
+        let header = metadata.attributes();
+        self.admit_route_parts(
+            header.source(),
+            header.sink(),
+            metadata.wire_format(),
+            setup,
+        )
+    }
+
     /// The first route index that is closed and not used up.
     fn first_closed_route(&self) -> Option<usize> {
         let mut index: usize = 0;
         while index < SLOTS {
             match self.routes.get(index) {
                 Some(entry) => {
-                    if entry.admitted.is_none() && entry.generation != LAST_GENERATION {
+                    if !entry.active && entry.generation != LAST_GENERATION {
                         return Some(index);
                     }
                 }
@@ -393,7 +468,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         if route.generation() < entry.generation {
             return Ok(());
         }
-        if route.generation() > entry.generation || entry.admitted.is_none() {
+        if route.generation() > entry.generation || !entry.active {
             return Err(status(UCode::NotFound));
         }
         let next = match entry.generation.checked_add(1) {
@@ -401,13 +476,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             // Unreachable: the last generation is never opened.
             None => return Err(status(UCode::Internal)),
         };
-        self.set_route(
-            index,
-            RouteEntry {
-                generation: next,
-                admitted: None,
-            },
-        );
+        self.set_route(index, RouteEntry::closed(next));
         self.discard_queued(route);
         Ok(())
     }
@@ -424,27 +493,72 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
     }
 
-    /// Zero a slot's bytes (no effect past the last slot).
-    fn wipe_bytes(&mut self, slot: usize) {
-        if let Some(target) = self.slots.get_mut(slot) {
-            target.bytes.as_mut_slice().fill(0);
-            core::hint::black_box(&mut target.bytes);
-            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    /// Wipe every slot payload and inline metadata entry, close every open route,
+    /// and reset every lane back to [`LeaseState::Free`](crate::LeaseState::Free)
+    /// at its next generation.
+    ///
+    /// Call this on ECU mode reset or before dropping a [`Loopback`] so no
+    /// residual payloads or credentials remain in RAM. All previously issued
+    /// [`RouteHandle`], [`TxReservation`], and [`RxLease`] tokens are invalidated.
+    #[inline(never)]
+    pub fn clear_all(&mut self) {
+        self.lanes.clear_all();
+        let mut index: usize = 0;
+        while index < SLOTS {
+            self.wipe(index);
+            if let Some(present) = self.owned_present.get_mut(index) {
+                *present = false;
+            }
+            if let Some(entry) = self.routes.get_mut(index) {
+                if entry.active {
+                    let next = match entry.generation.checked_add(1) {
+                        Some(next) => next,
+                        None => entry.generation,
+                    };
+                    *entry = RouteEntry::closed(next);
+                }
+            }
+            // `index < SLOTS <= usize::MAX`, so this never wraps.
+            index = index.wrapping_add(1);
         }
     }
 
-    /// Store a slot's metadata (no effect past the last slot).
+    /// Zero a slot's bytes (no effect past the last slot).
+    fn wipe_bytes(&mut self, slot: usize) {
+        if let Some(target) = self.slots.get_mut(slot) {
+            wipe_slice(target.bytes.as_mut_slice());
+        }
+    }
+
+    /// Store a slot's metadata in place from a preflighted [`FrameMetaRef`].
     #[inline(never)]
-    fn set_meta(&mut self, slot: usize, entry: Option<&FrameMeta<TOKEN_CAP, TRACE_CAP>>) {
-        if let Some(target) = self.metas.get_mut(slot) {
-            match entry {
-                Some(metadata) => metadata.write_slot(target),
-                None => {
-                    if let Some(existing) = target {
-                        existing.clear();
-                    }
-                    *target = None;
-                }
+    fn set_meta_ref(&mut self, slot: usize, metadata: &FrameMetaRef<'_>) {
+        if let (Some(target), Some(present)) =
+            (self.metas.get_mut(slot), self.meta_present.get_mut(slot))
+        {
+            FrameMeta::write_slot_ref(metadata, target, present);
+        }
+    }
+
+    /// Store a slot's metadata in place (no effect past the last slot).
+    #[inline(never)]
+    fn set_meta(&mut self, slot: usize, metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>) {
+        if let (Some(target), Some(present)) =
+            (self.metas.get_mut(slot), self.meta_present.get_mut(slot))
+        {
+            metadata.write_slot(target, present);
+        }
+    }
+
+    /// Clear a slot's metadata in place (no effect past the last slot).
+    #[inline(never)]
+    fn clear_meta(&mut self, slot: usize) {
+        if let (Some(target), Some(present)) =
+            (self.metas.get_mut(slot), self.meta_present.get_mut(slot))
+        {
+            if *present {
+                *present = false;
+                target.clear();
             }
         }
     }
@@ -452,17 +566,17 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     /// Zero a slot and drop its metadata.
     fn wipe(&mut self, slot: usize) {
         self.wipe_bytes(slot);
-        self.set_meta(slot, None);
+        self.clear_meta(slot);
     }
 
     /// Claim a zeroed slot of `len` bytes on an open route that sends.
     fn claim(
         &mut self,
         route: RouteHandle,
-        setup: RouteSetup,
+        max_payload_len: u32,
         len: usize,
     ) -> Result<TxReservation, UStatusCode> {
-        if len > setup.max_payload_len() as usize {
+        if len > max_payload_len as usize {
             return Err(status(UCode::InvalidArgument));
         }
         match self.lanes.reserve(route, len as u32) {
@@ -475,14 +589,51 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     }
 
     /// The open route that `route` names, if it sends.
-    fn sending(&self, route: RouteHandle) -> Result<&Route, UStatusCode> {
+    fn sending(&self, route: RouteHandle) -> Result<&RouteEntry, UStatusCode> {
         match self.route(route) {
             Ok(entry) => {
-                if entry.setup.direction().allows_send() {
+                if entry.direction.allows_send() {
                     Ok(entry)
                 } else {
                     Err(status(UCode::FailedPrecondition))
                 }
+            }
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    /// Claim a slot for the frame described by `metadata` without an owned [`FrameMeta`].
+    fn reserve_frame_ref(
+        &mut self,
+        route: RouteHandle,
+        metadata: &FrameMetaRef<'_>,
+    ) -> Result<TxReservation, UStatusCode> {
+        let entry = match self.sending(route) {
+            Ok(entry) => entry,
+            Err(refusal) => return Err(refusal),
+        };
+        if !entry.accepts_frame_ref(metadata) {
+            return Err(status(UCode::InvalidArgument));
+        }
+        match metadata.validate_for_send() {
+            Ok(()) => {}
+            Err(refusal) => return Err(refusal),
+        }
+        let len = payload_bytes(metadata.payload_len());
+        let max_payload_len = entry.max_payload_len;
+        if len > max_payload_len as usize {
+            return Err(status(UCode::InvalidArgument));
+        }
+        if crate::attributes::text_too_long(metadata.attributes().token, TOKEN_CAP) {
+            return Err(status(UCode::ResourceExhausted));
+        }
+        if crate::attributes::text_too_long(metadata.attributes().traceparent, TRACE_CAP) {
+            return Err(status(UCode::ResourceExhausted));
+        }
+        match self.claim(route, max_payload_len, len) {
+            Ok(reservation) => {
+                self.set_meta_ref(reservation.slot() as usize, metadata);
+                Ok(reservation)
             }
             Err(refusal) => Err(refusal),
         }
@@ -499,7 +650,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             Ok(entry) => entry,
             Err(refusal) => return Err(refusal),
         };
-        if !entry.matches(metadata) {
+        if !entry.accepts_frame(metadata) {
             return Err(status(UCode::InvalidArgument));
         }
         match metadata.validate_for_send() {
@@ -510,13 +661,13 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             Some(len) => len as usize,
             None => 0,
         };
-        if len > entry.setup.max_payload_len() as usize {
+        let max_payload_len = entry.max_payload_len;
+        if len > max_payload_len as usize {
             return Err(status(UCode::InvalidArgument));
         }
-        let setup = entry.setup;
-        match self.claim(route, setup, len) {
+        match self.claim(route, max_payload_len, len) {
             Ok(reservation) => {
-                self.set_meta(reservation.slot() as usize, Some(metadata));
+                self.set_meta(reservation.slot() as usize, metadata);
                 Ok(reservation)
             }
             Err(refusal) => Err(refusal),
@@ -551,27 +702,36 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     }
 
     /// Record the written length in the slot's metadata. False, with nothing
-    /// changed, when the length is not admitted or no metadata was reserved.
+    /// changed, when the length is not admitted, the route no longer matches,
+    /// or no metadata was reserved.
+    ///
+    /// Stored metadata was already validated on slot admission (`reserve_frame`
+    /// or `accepts`), and `record_written` preserves payload presence, so
+    /// re-running `validate_for_send` here is unnecessary.
     fn seal(
         &mut self,
         slot: usize,
         sizing: crate::PayloadSizing,
-        matches: bool,
+        route_ok: bool,
         written: Option<u32>,
     ) -> bool {
+        match self.meta_present.get(slot) {
+            Some(true) => {}
+            _ => return false,
+        }
+        if !route_ok {
+            return false;
+        }
         match self.metas.get_mut(slot) {
-            Some(Some(metadata)) if matches => match metadata.validate_for_send() {
-                Ok(()) => metadata.record_written(sizing, written).is_ok(),
-                Err(_) => false,
-            },
-            _ => false,
+            Some(metadata) => metadata.record_written(sizing, written).is_ok(),
+            None => false,
         }
     }
 
     /// Recheck the stored header before sealing.
-    fn matches_slot(&self, entry: &Route, slot: usize) -> bool {
-        match self.metas.get(slot) {
-            Some(Some(metadata)) => entry.matches(metadata),
+    fn matches_slot(&self, entry: &RouteEntry, slot: usize) -> bool {
+        match (self.meta_present.get(slot), self.metas.get(slot)) {
+            (Some(true), Some(metadata)) => entry.accepts_frame(metadata),
             _ => false,
         }
     }
@@ -591,18 +751,18 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         };
         let slot_id = reservation.slot();
         let slot = slot_id as usize;
-        let (sizing, matches, receives) = match self.route(route) {
+        let (sizing, route_ok, receives) = match self.route(route) {
             Ok(entry) => {
-                let matches = self.matches_slot(entry, slot);
-                let receives = entry.setup.direction().allows_receive();
-                (entry.setup.sizing(), matches, receives)
+                let route_ok = self.matches_slot(entry, slot);
+                let receives = entry.direction.allows_receive();
+                (entry.sizing, route_ok, receives)
             }
             Err(refusal) => {
                 let _aborted = self.give_up(reservation);
                 return Err(CommitRefused::not_exposed(refusal));
             }
         };
-        if !self.seal(slot, sizing, matches, written) {
+        if !self.seal(slot, sizing, route_ok, written) {
             let _aborted = self.give_up(reservation);
             return Err(CommitRefused::not_exposed(status(UCode::InvalidArgument)));
         }
@@ -633,7 +793,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     ) -> Result<Option<RxLease>, UStatusCode> {
         match self.route(route) {
             Ok(entry) => {
-                if entry.setup.direction().allows_receive() {
+                if entry.direction.allows_receive() {
                     Ok(self.lanes.take_ready(route, mark))
                 } else {
                     Err(status(UCode::FailedPrecondition))
@@ -649,9 +809,18 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             Ok(_) => {}
             Err(refusal) => return Err(refusal),
         }
-        match self.metas.get(loan.slot() as usize) {
-            Some(Some(metadata)) => Ok(metadata),
+        let slot = loan.slot() as usize;
+        match (self.meta_present.get(slot), self.metas.get(slot)) {
+            (Some(true), Some(metadata)) => Ok(metadata),
             _ => Err(status(UCode::Internal)),
+        }
+    }
+
+    /// The loaned frame's metadata as a capacity-erased borrowed view.
+    fn described_ref(&self, loan: &RxLease) -> Result<FrameMetaRef<'_>, UStatusCode> {
+        match self.described(loan) {
+            Ok(metadata) => Ok(metadata.as_frame_ref()),
+            Err(refusal) => Err(refusal),
         }
     }
 
@@ -731,8 +900,8 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             Some(n) => n,
             None => 0,
         };
-        let setup = entry.setup;
-        match self.claim(route, setup, capacity) {
+        let max_payload_len = entry.max_payload_len;
+        match self.claim(route, max_payload_len, capacity) {
             Ok(tx) => {
                 if let Some(present) = self.owned_present.get_mut(tx.slot() as usize) {
                     *present = len.is_some();
@@ -746,8 +915,8 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     /// Only an Owned reservation leaves metadata unset. Check the original
     /// payload presence independently of the numeric capacity.
     fn check_owned(&self, slot: usize, present: bool) -> Result<(), UStatusCode> {
-        match self.metas.get(slot) {
-            Some(None) => {}
+        match self.meta_present.get(slot) {
+            Some(false) => {}
             _ => return Err(status(UCode::FailedPrecondition)),
         }
         match self.owned_present.get(slot) {
@@ -776,10 +945,10 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             Err(refusal) => return Err(refusal),
         };
         let fits = match metadata.payload_len() {
-            Some(len) => entry.setup.sizing().admits(Some(capacity), Some(len)),
+            Some(len) => entry.sizing.admits(Some(capacity), Some(len)),
             None => true,
         };
-        if fits && entry.matches(metadata) && metadata.describes(payload) {
+        if fits && entry.accepts_frame(metadata) && metadata.describes(payload) {
             metadata.validate_for_send()
         } else {
             Err(status(UCode::InvalidArgument))
@@ -819,7 +988,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         if !self.fill(&reservation, payload) {
             return Err(kept(status(UCode::Internal), reservation));
         }
-        self.set_meta(reservation.slot() as usize, Some(metadata));
+        self.set_meta(reservation.slot() as usize, metadata);
         match self.publish(reservation, metadata.payload_len()) {
             Ok(()) => Ok(()),
             Err(refusal) => Err(HandoffRefused::not_exposed(refusal.status(), None)),
@@ -849,7 +1018,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
 
     fn admission(&self, route: RouteHandle) -> Result<AdmissionPath, UStatusCode> {
         match self.route(route) {
-            Ok(entry) => Ok(entry.setup.path()),
+            Ok(entry) => Ok(entry.path),
             Err(refusal) => Err(refusal),
         }
     }
@@ -1004,9 +1173,86 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
 }
 
 impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
+    UZeroCopyRefSubmit for Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>
+{
+    fn prepare_loan_route_ref(
+        &mut self,
+        metadata: &FrameMetaRef<'_>,
+        setup: RouteSetup,
+    ) -> Result<RouteHandle, UStatusCode> {
+        self.admit_route_ref(metadata, setup)
+    }
+
+    fn reserve_loan_ref(
+        &mut self,
+        route: RouteHandle,
+        metadata: &FrameMetaRef<'_>,
+    ) -> Result<TxReservation, UStatusCode> {
+        self.reserve_frame_ref(route, metadata)
+    }
+}
+
+impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
+    UZeroCopyTx for Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>
+{
+    fn reserve_tx_ref(
+        &mut self,
+        route: TxRoute,
+        metadata: &FrameMetaRef<'_>,
+    ) -> Result<TxReservation, UStatusCode> {
+        self.reserve_frame_ref(route.handle(), metadata)
+    }
+
+    fn tx_slot_mut(&mut self, reservation: &TxReservation) -> Result<&mut [u8], UStatusCode> {
+        self.writable(reservation)
+    }
+
+    fn commit_tx(
+        &mut self,
+        reservation: TxReservation,
+        written: Option<u32>,
+    ) -> Result<(), CommitRefused> {
+        self.publish(reservation, written)
+    }
+
+    fn abort_tx(&mut self, reservation: TxReservation) -> Result<(), CommitRefused> {
+        self.give_up(reservation)
+    }
+}
+
+impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
+    UZeroCopyRx for Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>
+{
+    fn rx_drain_mark(&self) -> DrainMark {
+        self.lanes.drain_mark()
+    }
+
+    fn try_receive_rx(&mut self, route: RxRoute, mark: DrainMark) -> Result<RxPoll, UStatusCode> {
+        match self.take(route.handle(), mark) {
+            Ok(Some(loan)) => Ok(RxPoll::Frame(loan)),
+            Ok(None) => Ok(RxPoll::Empty),
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    fn rx_view(&self, loan: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+        self.readable(loan)
+    }
+
+    fn rx_meta_ref(&self, loan: &RxLease) -> Result<FrameMetaRef<'_>, UStatusCode> {
+        self.described_ref(loan)
+    }
+
+    fn return_rx(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
+        self.give_back(loan)
+    }
+}
+
+impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
     UZeroCopyTransformCore<TOKEN_CAP, TRACE_CAP> for Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>
 {
-    fn transform_into<X: LoanTransform<TOKEN_CAP, TRACE_CAP>>(
+    #[inline(never)]
+    fn transform_into<X: LoanTransform>(
         &mut self,
         rx: &RxLease,
         tx: &TxReservation,
@@ -1028,15 +1274,16 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         if rx_idx >= SLOTS || tx_idx >= SLOTS {
             return Err(status(UCode::Internal));
         }
-        let rx_meta = match self.metas.get(rx_idx) {
-            Some(Some(meta)) => meta,
+        let rx_meta = match (self.meta_present.get(rx_idx), self.metas.get(rx_idx)) {
+            (Some(true), Some(metadata)) => metadata,
             _ => return Err(status(UCode::Internal)),
         };
+        let rx_meta_ref = rx_meta.as_frame_ref();
         if rx_idx < tx_idx {
             apply_rx_lt_tx(
                 self.slots.as_mut_slice(),
                 rx_idx,
-                rx_meta,
+                &rx_meta_ref,
                 tx_idx,
                 tx_cap,
                 op,
@@ -1045,7 +1292,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             apply_tx_lt_rx(
                 self.slots.as_mut_slice(),
                 rx_idx,
-                rx_meta,
+                &rx_meta_ref,
                 tx_idx,
                 tx_cap,
                 op,
@@ -1053,6 +1300,45 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
     }
 }
+
+macro_rules! repeat_const {
+    ($val:expr; 1) => {
+        [$val]
+    };
+    ($val:expr; 2) => {
+        [$val, $val]
+    };
+    ($val:expr; 4) => {
+        [$val, $val, $val, $val]
+    };
+    ($val:expr; 8) => {
+        [$val, $val, $val, $val, $val, $val, $val, $val]
+    };
+}
+
+macro_rules! impl_loopback_empty {
+    ($($slots:tt),+ $(,)?) => {
+        $(
+            impl<const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
+                Loopback<$slots, MTU, TOKEN_CAP, TRACE_CAP>
+            {
+                /// All-zero loopback at [`TransportOrigin(0)`](TransportOrigin) for `.bss` static
+                /// placement (`0 B .data`, `0 B` boot stack). Call [`Self::bind_origin`] once at
+                /// boot before opening any route when a distinct origin is required.
+                pub const EMPTY: Self = Loopback {
+                    lanes: LeaseTable::EMPTY,
+                    slots: repeat_const!(Slot::EMPTY; $slots),
+                    metas: repeat_const!(FrameMeta::EMPTY; $slots),
+                    meta_present: [false; $slots],
+                    owned_present: [false; $slots],
+                    routes: repeat_const!(RouteEntry::EMPTY; $slots),
+                };
+            }
+        )+
+    };
+}
+
+impl_loopback_empty!(1, 2, 4, 8);
 
 /// Prints the size of the slot instead of its bytes.
 #[cfg(not(charon))]

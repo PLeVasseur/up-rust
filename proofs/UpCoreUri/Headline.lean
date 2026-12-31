@@ -114,12 +114,6 @@ theorem hex_nibble_value_refines (b : U8) (h : (Char.ofNat b.val).isHexDigit = t
     ∃ r, UpCoreStatusHex.uri.host.hex_nibble_value b = ok r ∧ (r.val = UPProtocol.Basics.Hex.value (Char.ofNat b.val) ∧ r.val < 16) :=
   ok_of_spec (hex_nibble_value_spec b h)
 
-/-- `uri::host::upper_hex_byte` -/
-theorem upper_hex_byte_refines (nibble : U8) :
-    ∃ r, UpCoreStatusHex.uri.host.upper_hex_byte nibble = ok r ∧ (Char.ofNat r.val = UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 nibble.val) ∧
-      r.val < 128) :=
-  ok_of_spec (upper_hex_byte_spec nibble)
-
 /-- `uri::host::is_host_char` -/
 theorem is_host_char_refines (b : U8) :
     ∃ r, UpCoreStatusHex.uri.host.is_host_char b = ok r ∧ (r = UPProtocol.Basics.UUri.hostChar (Char.ofNat b.val)) :=

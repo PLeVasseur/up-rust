@@ -5,6 +5,7 @@
 //! write the wrong way round. The constructors below take a different type for
 //! each role instead, so a swapped pair does not compile.
 
+use super::header::same_uuid;
 use super::kind::UPriority;
 use super::validate::UAttributesValidationError;
 use super::{UAttributesRef, UMessageType};
@@ -168,14 +169,6 @@ impl<'a> ReplyAddress<'a> {
     }
 }
 
-/// `header`, if it is valid without a payload.
-fn checked(header: UAttributesRef<'_>) -> Result<UAttributesRef<'_>, UAttributesValidationError> {
-    match header.validate(false) {
-        Ok(()) => Ok(header),
-        Err(error) => Err(error),
-    }
-}
-
 impl<'a> UAttributesRef<'a> {
     /// A Publish header from `source`. Set `encoding` before attaching a
     /// payload.
@@ -189,7 +182,10 @@ impl<'a> UAttributesRef<'a> {
         id: UUID,
         source: TopicAddress<'a>,
     ) -> Result<UAttributesRef<'a>, UAttributesValidationError> {
-        checked(UAttributesRef {
+        if !id.is_uprotocol() {
+            return Err(UAttributesValidationError::InvalidId);
+        }
+        Ok(UAttributesRef {
             kind: Some(UMessageType::Publish),
             id: Some(id),
             source: Some(source.address),
@@ -210,7 +206,10 @@ impl<'a> UAttributesRef<'a> {
         source: TopicAddress<'a>,
         sink: ReplyAddress<'a>,
     ) -> Result<UAttributesRef<'a>, UAttributesValidationError> {
-        checked(UAttributesRef {
+        if !id.is_uprotocol() {
+            return Err(UAttributesValidationError::InvalidId);
+        }
+        Ok(UAttributesRef {
             kind: Some(UMessageType::Notification),
             id: Some(id),
             source: Some(source.address),
@@ -262,7 +261,13 @@ impl<'a> UAttributesRef<'a> {
         sink: MethodAddress<'a>,
         ttl_ms: u32,
     ) -> Result<UAttributesRef<'a>, UAttributesValidationError> {
-        checked(UAttributesRef {
+        if ttl_ms == 0 {
+            return Err(UAttributesValidationError::MissingTtl);
+        }
+        if !id.is_uprotocol() {
+            return Err(UAttributesValidationError::InvalidId);
+        }
+        Ok(UAttributesRef {
             kind: Some(UMessageType::Request),
             id: Some(id),
             source: Some(source.address),
@@ -273,7 +278,7 @@ impl<'a> UAttributesRef<'a> {
         })
     }
 
-    /// The Response header to `request`, with its own `id`. It takes the
+    /// The Response header to `request`, with its own distinct `id`. It takes the
     /// reversed addresses, the correlation identifier, the priority and the time
     /// to live from the request (`Rpc.providerReply`), so none of them can be
     /// mixed up. Set `commstatus`, and `encoding` before attaching a payload.
@@ -283,7 +288,7 @@ impl<'a> UAttributesRef<'a> {
     /// [`UAttributesValidationError::NotRequest`] if `request` is of another
     /// type, otherwise the first rule that `request` breaks, otherwise
     /// [`UAttributesValidationError::InvalidId`] if `id` is not a uProtocol
-    /// UUID.
+    /// UUID or equals `request.id`.
     #[must_use = "handle a header that is not a valid request"]
     pub fn response(
         id: UUID,
@@ -297,7 +302,10 @@ impl<'a> UAttributesRef<'a> {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        checked(UAttributesRef {
+        if !id.is_uprotocol() || same_uuid(Some(id), request.id) {
+            return Err(UAttributesValidationError::InvalidId);
+        }
+        Ok(UAttributesRef {
             kind: Some(UMessageType::Response),
             id: Some(id),
             source: request.sink,

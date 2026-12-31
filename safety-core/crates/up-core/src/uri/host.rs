@@ -28,13 +28,6 @@ pub(crate) fn hex_nibble_value(byte: u8) -> u8 {
     hex::decode_nibble(byte).unwrap_or(0)
 }
 
-/// The uppercase digit of the low nibble (`Hex.digit false`), through
-/// [`hex::encode_nibble_upper`]. The masked nibble is at most 15, so the
-/// fallback is unreachable.
-pub(crate) fn upper_hex_byte(nibble: u8) -> u8 {
-    hex::encode_nibble_upper(nibble & 0x0F).unwrap_or(b'0')
-}
-
 pub(crate) fn is_host_char(byte: u8) -> bool {
     is_ascii_lower(byte) || is_ascii_digit(byte) || matches!(byte, b'-' | b'.' | b'_' | b'~')
 }

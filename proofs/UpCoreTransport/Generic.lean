@@ -20,111 +20,6 @@ open UpCoreStatusHex UpCoreAttributes
 
 namespace UpCoreTransport
 
-/-! ## Copying into a slice -/
-
-/-- `bytes` written over `dst` at `offset` (lengths kept). -/
-def overwrite (dst bytes : List U8) (offset : Nat) : List U8 :=
-  dst.take offset ++ bytes ++ dst.drop (offset + bytes.length)
-
-theorem copy_into_loop_unfold (i : Usize) (dst : Slice U8) (offset : Usize) (bytes : Slice U8) :
-    transport.copy_into_loop i dst offset bytes =
-      (do let r ← transport.copy_into_loop.body offset bytes i dst
-          match r with
-          | ControlFlow.cont (j, d) => transport.copy_into_loop j d offset bytes
-          | ControlFlow.done x => ok x) := by
-  rw [transport.copy_into_loop, loop.eq_1]
-  congr 1; funext r; rcases r with ⟨j, d⟩ | x <;> rfl
-
-theorem overwrite_length (dst bytes : List U8) (off : Nat) (h : off + bytes.length ≤ dst.length) :
-    (overwrite dst bytes off).length = dst.length := by
-  unfold overwrite; simp only [List.length_append, List.length_take, List.length_drop]; omega
-
-theorem overwrite_step (dst bytes : List U8) (off i : Nat) (hi : i < bytes.length)
-    (hfit : off + bytes.length ≤ dst.length) :
-    (overwrite dst (bytes.take i) off).set (off + i) (bytes[i]'hi) =
-      overwrite dst (bytes.take (i + 1)) off := by
-  unfold overwrite
-  have hT : (bytes.take i).length = i := by simp; omega
-  have hT1 : (bytes.take (i + 1)).length = i + 1 := by simp; omega
-  rw [hT, hT1]
-  have hlt : off + i < dst.length := by omega
-  rw [List.drop_eq_getElem_cons hlt, List.take_add_one, List.getElem?_eq_getElem hi]
-  have hlen : off + i = (dst.take off ++ bytes.take i).length := by simp; omega
-  have key : ∀ (P R : List U8) (z x : U8) (n : Nat), n = P.length → (P ++ z :: R).set n x = P ++ x :: R := by
-    intro P R z x n hn; subst hn; exact set_mid P R z x
-  rw [key _ _ _ _ _ hlen]
-  simp only [Option.toList_some, List.append_assoc, List.singleton_append,
-    show off + i + 1 = off + (i + 1) by omega]
-
-theorem copy_into_loop_spec (offset : Usize) (bytes dst0 : Slice U8)
-    (hfit : offset.val + bytes.val.length ≤ dst0.val.length) :
-    ∀ (m : Nat) (i : Usize) (d : Slice U8), bytes.val.length - i.val = m → i.val ≤ bytes.val.length →
-      d.val = overwrite dst0.val (bytes.val.take i.val) offset.val →
-      ∃ r, transport.copy_into_loop i d offset bytes = ok r ∧
-        r.val = overwrite dst0.val bytes.val offset.val := by
-  intro m
-  induction m with
-  | zero =>
-    intro i d hm hle hd
-    rw [copy_into_loop_unfold]; unfold transport.copy_into_loop.body
-    have hn : bytes.val[i.val]? = none := List.getElem?_eq_none (by omega)
-    refine ⟨d, by simp [hn], ?_⟩
-    rw [hd, List.take_of_length_le (by omega)]
-  | succ m ih =>
-    intro i d hm hle hd
-    rw [copy_into_loop_unfold]; unfold transport.copy_into_loop.body
-    have hi : i.val < bytes.val.length := by omega
-    have hg : bytes.val[i.val]? = some (bytes.val[i.val]'hi) := List.getElem?_eq_getElem hi
-    have hmax : dst0.val.length ≤ Usize.max := slice_len_le_max dst0
-    have hoff : (core.num.Usize.wrapping_add offset i).val = offset.val + i.val := by
-      rw [usize_wadd _ _ (by omega)]
-    have hj : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
-      rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; omega)]; rfl
-    have hdlen : d.val.length = dst0.val.length := by
-      rw [hd, overwrite_length _ _ _ (by simp; omega)]
-    have hb : offset.val + i.val < d.val.length := by omega
-    have hb' : (core.num.Usize.wrapping_add offset i).val < d.val.length := by rw [hoff]; exact hb
-    obtain ⟨r, hr, hp⟩ := ih (core.num.Usize.wrapping_add i 1#usize)
-      (d.set_opt (core.num.Usize.wrapping_add offset i) (some (bytes.val[i.val]'hi)))
-      (by rw [hj]; omega) (by rw [hj]; omega)
-      (by rw [slice_set_some, hoff, hd, hj, overwrite_step _ _ _ _ hi hfit])
-    refine ⟨r, ?_, hp⟩
-    simp only [slice_get_eq, hg, bind_ok, lift, core.slice.Slice.get_mut,
-      core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get_mut,
-      Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hb']
-    simpa using hr
-
-/-- `copy_into` writes `bytes` at `offset` and reports `true`, or reports `false` with `dst`
-unchanged when the range does not fit. -/
-theorem copy_into_spec (dst : Slice U8) (offset : Usize) (bytes : Slice U8) :
-    ∃ r, transport.copy_into dst offset bytes = ok r ∧
-      if offset.val + bytes.val.length ≤ dst.val.length then
-        r.1 = true ∧ r.2.val = overwrite dst.val bytes.val offset.val
-      else r = (false, dst) := by
-  unfold transport.copy_into
-  have hadd := Usize.checked_add_bv_spec offset (Slice.len bytes)
-  have hlen : (Slice.len bytes).val = bytes.val.length := Slice.len_val bytes
-  have hdl : (Slice.len dst).val = dst.val.length := Slice.len_val dst
-  cases hc : Usize.checked_add offset (Slice.len bytes) with
-  | none =>
-    rw [hc] at hadd; simp only at hadd
-    have hmax : dst.val.length ≤ Usize.max := slice_len_le_max dst
-    have : ¬ offset.val + bytes.val.length ≤ dst.val.length := by omega
-    exact ⟨(false, dst), by simp [lift, hc], by simp [this]⟩
-  | some stop =>
-    rw [hc] at hadd
-    obtain ⟨_, hs, _⟩ := hadd
-    by_cases hf : offset.val + bytes.val.length ≤ dst.val.length
-    · have hng : ¬ stop > Slice.len dst := by scalar_tac
-      have hng' : stop.val ≤ dst.val.length := by omega
-      obtain ⟨r, hr, hp⟩ := copy_into_loop_spec offset bytes dst hf _ 0#usize dst rfl (by simp)
-        (by simp [overwrite])
-      refine ⟨(true, r), by simp [lift, hc, hng', hr], ?_⟩
-      simp [hf, hp]
-    · have hg : stop > Slice.len dst := by scalar_tac
-      have hg' : dst.val.length < stop.val := by omega
-      exact ⟨(false, dst), by simp [lift, hc, hg'], by simp [hf]⟩
-
 /-! ## Generic zero-copy helpers -/
 
 /-- A zero-copy transport whose methods used by the helpers always return. -/
@@ -160,6 +55,9 @@ theorem handoff_invariant (e : status.UStatusCode) (x : transport.Exposure)
   by_cases he : e.raw = 0#i32 <;> cases x <;> cases t <;> simp [he] at h <;>
     subst r <;> simp [he]
 
+theorem commit_has_reservation_spec (e : transport.CommitRefused) :
+    transport.CommitRefused.impl.has_reservation e = ok e.reservation.isSome := by
+  cases h : e.reservation <;> simp [transport.CommitRefused.impl.has_reservation, core.option.Option.is_some, h]
 theorem commit_status_spec (e : transport.CommitRefused) :
     transport.CommitRefused.impl.status e = ok e.status := rfl
 theorem commit_exposure_spec (e : transport.CommitRefused) :
@@ -194,6 +92,9 @@ theorem settled_commit_not_exposed_spec (e : status.UStatusCode) :
   rw [settled_commit_new_spec]
   by_cases h : e.raw = 0#i32 <;> simp [h, from_code_eq]
 
+theorem return_has_loan_spec (e : transport.ReturnRefused) :
+    transport.ReturnRefused.impl.has_loan e = ok e.loan.isSome := by
+  cases h : e.loan <;> simp [transport.ReturnRefused.impl.has_loan, core.option.Option.is_some, h]
 theorem return_into_parts_spec (e : transport.ReturnRefused) :
     transport.ReturnRefused.impl.into_parts e = ok (e.status, e.loan) := rfl
 theorem return_into_settled_spec (e : transport.ReturnRefused) :
@@ -203,6 +104,9 @@ theorem return_into_settled_spec (e : transport.ReturnRefused) :
         | some _ => .Err e) := by
   cases h : e.loan <;> simp [transport.ReturnRefused.impl.into_settled, h]
 
+theorem handoff_has_reservation_spec (e : transport.HandoffRefused) :
+    transport.HandoffRefused.impl.has_reservation e = ok e.reservation.isSome := by
+  cases h : e.reservation <;> simp [transport.HandoffRefused.impl.has_reservation, core.option.Option.is_some, h]
 theorem handoff_status_spec (e : transport.HandoffRefused) :
     transport.HandoffRefused.impl.status e = ok e.status := rfl
 theorem handoff_exposure_spec (e : transport.HandoffRefused) :
@@ -222,17 +126,66 @@ theorem handoff_not_exposed_spec (e : status.UStatusCode) (t : Option lease.TxRe
     transport.HandoffRefused.impl.not_exposed e t = ok ⟨refusalStatus e, .NotExposed, t⟩ := by
   simp [transport.HandoffRefused.impl.not_exposed, not_exposed_spec, notExposed]
 
-/-- What a payload leaves in the output: an absent one writes nothing. -/
+theorem delivery_error_status_spec (e : transport.DeliveryError) :
+    transport.DeliveryError.impl.status e = ok (match e with
+      | .Poll c => refusalStatus c
+      | .Retained c _ => refusalStatus c
+      | .Return r => r.status) := by
+  cases e <;> simp [transport.DeliveryError.impl.status, not_exposed_spec,
+    commit_status_spec, notExposed, transport.ReturnRefused.impl.status]
+
+theorem delivery_error_has_loan_spec (e : transport.DeliveryError) :
+    transport.DeliveryError.impl.has_loan e = ok (match e with
+      | .Poll _ => false
+      | .Retained _ _ => true
+      | .Return r => r.loan.isSome) := by
+  cases e with
+  | Poll _ => rfl
+  | Retained _ _ => rfl
+  | Return r => exact return_has_loan_spec r
+
+theorem delivery_error_into_loan_spec (e : transport.DeliveryError) :
+    transport.DeliveryError.impl.into_loan e = ok (match e with
+      | .Poll _ => none
+      | .Retained _ l => some l
+      | .Return r => r.loan) := by
+  cases e <;> rfl
+
+theorem delivery_error_into_parts_spec (e : transport.DeliveryError) :
+    transport.DeliveryError.impl.into_parts e = ok (match e with
+      | .Poll c => (refusalStatus c, none)
+      | .Retained c l => (refusalStatus c, some l)
+      | .Return r => (r.status, r.loan)) := by
+  cases e <;> simp [transport.DeliveryError.impl.into_parts, not_exposed_spec,
+    commit_status_spec, notExposed, return_into_parts_spec]
+
+theorem delivery_error_into_settled_spec (e : transport.DeliveryError) :
+    transport.DeliveryError.impl.into_settled e = ok (match e with
+      | .Poll c => .Ok (refusalStatus c)
+      | .Retained _ _ => .Err e
+      | .Return r => match r.loan with
+        | none => .Ok r.status
+        | some _ => .Err e) := by
+  cases e with
+  | Poll c =>
+    simp [transport.DeliveryError.impl.into_settled, not_exposed_spec,
+      commit_status_spec, notExposed]
+  | Retained _ _ => rfl
+  | Return r =>
+    simp only [transport.DeliveryError.impl.into_settled, return_into_settled_spec, bind_ok]
+    cases r.loan <;> rfl
+
+/-- What a payload leaves in the output: the payload bytes followed by zeroed tail bytes. -/
 def written (p : Option (Slice U8)) (out : List U8) : List U8 :=
   match p with
-  | none => out
-  | some b => overwrite out b.val 0
+  | none => List.replicate out.length 0#u8
+  | some b => b.val ++ List.replicate (out.length - b.val.length) 0#u8
 
 /-- The length of a payload, zero when it is absent. -/
 def bytesLen (p : Option (Slice U8)) : Nat := (p.map (·.val.length)).getD 0
 
 /-- Both views, shape and capacity are checked before any output is changed.
-The receiver observes the active header and the exact payload on success. -/
+The receiver observes the active header, the exact payload, and zeroed trailing bytes on success. -/
 theorem copy_frame_spec {N M : Usize}
     (v : core.result.Result (Option (Slice U8)) status.UStatusCode)
     (m : core.result.Result (frame.FrameMeta N M) status.UStatusCode)
@@ -244,7 +197,7 @@ theorem copy_frame_spec {N M : Usize}
       | .Ok p, .Ok d =>
         (¬ Describes d p → r = (.Err (codeOf .InvalidArgument), mo, po)) ∧
         (Describes d p → if bytesLen p ≤ po.val.length then
-            r.1 = .Ok (.Frame d.payload_len) ∧ r.2.1 = canonFrame d ∧
+            r.1 = .Ok (.Frame d.payload_len) ∧ r.2.1 = canonFrame mo d ∧
               SameFrame r.2.1 d ∧ r.2.2.val = written p po.val
           else r = (.Err (codeOf .ResourceExhausted), mo, po)) := by
   unfold transport.copy_frame
@@ -264,8 +217,10 @@ theorem copy_frame_spec {N M : Usize}
     simp only [hb, bind_ok, ↓reduceIte, frame_payload_len_spec]
     cases p with
     | none =>
-      exact ⟨(.Ok (.Frame d.payload_len), canonFrame d, po), by simp [write_to_spec],
-        by simp [hd, bytesLen, written, SameFrame_canonFrame]⟩
+      obtain ⟨o0, ho0, ho0v⟩ := loan_zero_tail_spec po 0#usize
+      refine ⟨(.Ok (.Frame d.payload_len), canonFrame mo d, o0),
+        by simp [ho0, write_to_spec], ?_⟩
+      simp [hd, bytesLen, written, SameFrame_canonFrame, ho0v, zeroTailList]
     | some bytes =>
       by_cases large : Slice.len bytes > Slice.len po
       · have hn : ¬ bytes.val.length ≤ po.val.length := by
@@ -276,8 +231,15 @@ theorem copy_frame_spec {N M : Usize}
         obtain ⟨⟨c,o⟩,hc,hp⟩ := copy_into_spec po 0#usize bytes
         simp only [show (0#usize).val = 0 from rfl, Nat.zero_add, hf, ↓reduceIte] at hp
         obtain ⟨rfl,ho⟩ := hp
-        exact ⟨(.Ok (.Frame d.payload_len), canonFrame d, o), by simp [large, hc, write_to_spec],
-          by simp [hd, bytesLen, hf, written, ho, SameFrame_canonFrame]⟩
+        obtain ⟨o2, ho2, ho2v⟩ := loan_zero_tail_spec o (Slice.len bytes)
+        have ho_len : o.val.length = po.val.length := by
+          rw [ho, overwrite_length _ _ _ (by simp [hf])]
+        have ho2_eq : o2.val = bytes.val ++ List.replicate (po.val.length - bytes.val.length) 0#u8 := by
+          rw [ho2v, zeroTailList, ho_len, Slice.len_val, ho, overwrite]
+          simp [List.take_left' (l₁ := bytes.val) rfl]
+        exact ⟨(.Ok (.Frame d.payload_len), canonFrame mo d, o2),
+          by simp [large, hc, ho2, write_to_spec],
+          by simp [hd, bytesLen, hf, written, ho2_eq, SameFrame_canonFrame]⟩
 
 /-- `write_at`: through the core's in-place `slot_mut`, copy `bytes` at `offset`; a range that
 does not fit is refused with `OutOfRange` and the slot unchanged. -/
@@ -482,16 +444,6 @@ The entire destination is cleared even if the codec first changed some bytes. -/
 def cleared (out : Slice U8) : Slice U8 :=
   Slice.from (List.replicate out.val.length 0#u8) (by simp)
 
-theorem clear_eq (out : Slice U8) :
-    core.slice.Slice.fill core.clone.CloneU8 out 0#u8 = ok (cleared out) := by
-  obtain ⟨s, hs, _, hv⟩ := ok_of_spec (core.slice.Slice.fill.spec core.clone.CloneU8 out 0#u8
-    (by change WP.spec (ok 0#u8) _; exact (WP.spec_ok _).mpr rfl))
-  rw [hs]
-  congr 1
-  apply Slice.ext
-  simpa [cleared] using hv
-
-
 /-- `encode_checked` preserves bounded success. Over-reporting and a zero refusal code
 produce `Internal`, and every error clears the destination. -/
 theorem encode_checked_spec {W M : Type} (w : wire.USerializedWire W M) (codec : W) (msg : M)
@@ -507,14 +459,14 @@ theorem encode_checked_spec {W M : Type} (w : wire.USerializedWire W M) (codec :
   rw [he, bind_ok]
   cases er with
   | Err e =>
-    exact ⟨_, by simp [clear_eq, core.hint.black_box, core.sync.atomic.compiler_fence,
-      not_exposed_spec, commit_status_spec, notExposed], _, _, rfl, rfl⟩
+    exact ⟨_, by simp [wipe_slice_spec, cleared, not_exposed_spec, commit_status_spec, notExposed],
+      _, _, rfl, rfl⟩
   | Ok used =>
     have hl : (Slice.len out1).val = out1.val.length := Slice.len_val out1
     by_cases hu : used.val ≤ out1.val.length
     · exact ⟨(.Ok used, out1), by simp [hu], _, _, rfl, by simp [hu]⟩
     · exact ⟨(.Err (codeOf .Internal), cleared out1), by
-        simp [hu, from_code_eq, clear_eq, core.hint.black_box, core.sync.atomic.compiler_fence],
+        simp [hu, from_code_eq, wipe_slice_spec, cleared],
         _, _, rfl, by simp [hu]⟩
 
 theorem encode_checked_bounded {W M : Type} (w : wire.USerializedWire W M) (codec : W) (msg : M)
@@ -545,14 +497,14 @@ theorem write_checked_spec {W M : Type} (w : wire.UNativeWire W M) (codec : W) (
   rw [he, bind_ok]
   cases er with
   | Err e =>
-    exact ⟨_, by simp [clear_eq, core.hint.black_box, core.sync.atomic.compiler_fence,
-      not_exposed_spec, commit_status_spec, notExposed], _, _, rfl, rfl⟩
+    exact ⟨_, by simp [wipe_slice_spec, cleared, not_exposed_spec, commit_status_spec, notExposed],
+      _, _, rfl, rfl⟩
   | Ok used =>
     have hl : (Slice.len out1).val = out1.val.length := Slice.len_val out1
     by_cases hu : used.val ≤ out1.val.length
     · exact ⟨(.Ok used, out1), by simp [hu], _, _, rfl, by simp [hu]⟩
     · exact ⟨(.Err (codeOf .Internal), cleared out1), by
-        simp [hu, from_code_eq, clear_eq, core.hint.black_box, core.sync.atomic.compiler_fence],
+        simp [hu, from_code_eq, wipe_slice_spec, cleared],
         _, _, rfl, by simp [hu]⟩
 
 theorem write_checked_bounded {W M : Type} (w : wire.UNativeWire W M) (codec : W) (msg : M)
@@ -591,23 +543,19 @@ theorem inspect_checked_spec {W A : Type} (w : wire.UNativeWire W A) (copy : cor
         fun h => absurd rfl h, fun _ => ⟨_, hx, rfl⟩⟩
   · exact ⟨_, by simp [h, from_code_eq], fun _ => rfl, fun h' => absurd h' h⟩
 
-/-- Exact ordered diagnostics. The required alignment uses the route specification.
-The supplied alignment can be any nonzero multiple of that power of two. -/
-theorem validate_layout_spec {L : Type} (u : wire.UpNativeLayout L) (len align : Usize)
+/-- Exact coherence and fit conditions of `layout_admits` (including ZSTs `SIZE = 0`). -/
+theorem layout_admits_spec {L : Type} (u : wire.UpNativeLayout L) (len align : Usize)
     (init size al : Usize) (hi : u.INITIALIZED = ok init) (hs : u.SIZE = ok size)
     (ha : u.ALIGN = ok al) :
-    wire.validate_layout u len align =
-      ok (if init.val > size.val ∨ UPProtocol.Transport.alignmentOk al.val = false then
-            .Err .IncoherentDeclaration
-          else if len.val < size.val then .Err .ShortRegion
-          else if align.val = 0 ∨ align.val &&& (al.val - 1) ≠ 0 then .Err .IncompatibleAlignment
-          else .Ok ()) := by
-  unfold wire.validate_layout UPProtocol.Transport.alignmentOk
+    wire.layout_admits u len align =
+      ok (decide (init.val ≤ size.val ∧ size.val ≤ len.val ∧ align.val ≠ 0 ∧ 0 < al.val ∧
+        al.val &&& (al.val - 1) = 0 ∧ align.val &&& (al.val - 1) = 0)) := by
+  unfold wire.layout_admits
   rw [hi, hs, bind_ok, bind_ok]
   by_cases h1 : init > size
-  · have h : init.val > size.val := by scalar_tac
+  · have h : ¬ init.val ≤ size.val := by scalar_tac
     simp [h1, h]
-  have h1' : ¬ init.val > size.val := by scalar_tac
+  have h1' : init.val ≤ size.val := by scalar_tac
   simp only [h1, ↓reduceIte, ha, bind_ok, lift]
   have hsub := Usize.checked_sub_bv_spec al 1#usize
   cases hc : Usize.checked_sub al 1#usize with
@@ -619,31 +567,12 @@ theorem validate_layout_spec {L : Type} (u : wire.UpNativeLayout L) (len align :
     rw [hc] at hsub
     obtain ⟨hm1, hm2, _⟩ := hsub
     have hm : mask.val = al.val - 1 := by simp at hm2; omega
-    have hn : al.val ≠ 0 := by simp at hm1; omega
+    have hn : 0 < al.val := by simp at hm1; omega
     have zero (x : Usize) : x = 0#usize ↔ x.val = 0 :=
       ⟨fun h => by rw [h]; rfl, fun h => UScalar.eq_of_val_eq h⟩
     have small : len < size ↔ len.val < size.val := by scalar_tac
     simp [zero, UScalar.val_and, hm, hn, h1', small]
     split_ifs <;> simp_all
-
-/-- The Boolean wrapper is exactly success of the extracted diagnostic, on every result. -/
-theorem layout_admits_iff_ok {L : Type} (u : wire.UpNativeLayout L) (len align : Usize)
-    (r : core.result.Result Unit wire.LayoutError) (h : wire.validate_layout u len align = ok r) :
-    wire.layout_admits u len align = ok r.ok? := by
-  unfold wire.layout_admits
-  rw [h, bind_ok]
-  cases r <;> rfl
-
-/-- Exact coherence and fit conditions of the convenience predicate. -/
-theorem layout_admits_spec {L : Type} (u : wire.UpNativeLayout L) (len align : Usize)
-    (init size al : Usize) (hi : u.INITIALIZED = ok init) (hs : u.SIZE = ok size)
-    (ha : u.ALIGN = ok al) :
-    wire.layout_admits u len align =
-      ok (decide (init.val ≤ size.val ∧ size.val ≤ len.val ∧ align.val ≠ 0 ∧ 0 < al.val ∧
-        al.val &&& (al.val - 1) = 0 ∧ align.val &&& (al.val - 1) = 0)) := by
-  rw [layout_admits_iff_ok u len align _ (validate_layout_spec u len align init size al hi hs ha)]
-  unfold UPProtocol.Transport.alignmentOk
-  split_ifs <;> simp [core.result.Result.ok?] at * <;> grind
 
 /-- For a power-of-two alignment `2^k`, the mask test is divisibility: no division is used. -/
 theorem layout_mask_is_mod (x k : Nat) : x &&& (2 ^ k - 1) = x % 2 ^ k :=

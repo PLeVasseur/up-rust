@@ -93,9 +93,6 @@ theorem is_hex_digit_refines_w : type_of% (is_hex_digit_refines 97#u8) :=
 theorem hex_nibble_value_refines_w : type_of% (hex_nibble_value_refines 65#u8 (by decide)) :=
   hex_nibble_value_refines 65#u8 (by decide)
 
-theorem upper_hex_byte_refines_w : type_of% (upper_hex_byte_refines 11#u8) :=
-  upper_hex_byte_refines 11#u8
-
 theorem is_host_char_refines_w : type_of% (is_host_char_refines 97#u8) :=
   is_host_char_refines 97#u8
 

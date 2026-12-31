@@ -64,54 +64,60 @@ def oddAlignLayout : wire.UpNativeLayout Unit where
   ALIGN := ok 3#usize
   LITTLE_ENDIAN := ok false
 
+def zstLayout : wire.UpNativeLayout Unit where
+  LAYOUT_ID := ok 1#u32
+  GENERATION := ok 1#u32
+  SIZE := ok 0#usize
+  INITIALIZED := ok 0#usize
+  ALIGN := ok 8#usize
+  LITTLE_ENDIAN := ok false
+
+def zstWord : platform.NativeAbiDescriptor :=
+  ⟨1#u32, 1#u32, 0#u32, 0#u32, 8#u32, .Big, .Bits32, none⟩
+
 theorem admission_edges :
-    platform.NativeAbiDescriptor.impl.try_from_layout layout local32 none = ok (.Ok word) ∧
-    platform.NativeAbiDescriptor.impl.try_from_layout oddAlignLayout local32 none =
-      ok (.Err .InvalidAlignment) ∧
     platform.NativeAbiDescriptor.impl.from_layout layout local32 none = ok (some word) ∧
-    platform.NativeAbiDescriptor.impl.check_admits_on word local32 8#u64 8#u32 8#u32 =
-      ok (.Err .EndianMismatch) ∧
-    platform.NativeAbiDescriptor.impl.check_admits_on word ⟨.Bits32, .Big⟩ 8#u64 8#u32 4#u32 =
-      ok (.Err .AlignmentExceedsRoute) ∧
+    platform.NativeAbiDescriptor.impl.from_layout oddAlignLayout local32 none = ok none ∧
+    platform.NativeAbiDescriptor.impl.from_layout zstLayout local32 none = ok (some zstWord) ∧
     platform.NativeAbiDescriptor.impl.admits_on word local32 8#u64 8#u32 8#u32 = ok false ∧
+    platform.NativeAbiDescriptor.impl.admits_on word ⟨.Bits32, .Big⟩ 8#u64 8#u32 4#u32 = ok false ∧
     platform.NativeAbiDescriptor.impl.admits_on word ⟨.Bits32, .Big⟩ 8#u64 8#u32 8#u32 = ok true ∧
+    platform.NativeAbiDescriptor.impl.admits_on zstWord ⟨.Bits32, .Big⟩ 0#u64 8#u32 8#u32 = ok true ∧
+    platform.NativeAbiDescriptor.impl.admits_on zstWord ⟨.Bits32, .Big⟩ 8#u64 8#u32 8#u32 = ok true ∧
     platform.NativeAbiDescriptor.impl.admits_on wide local32 8192#u64 8192#u32 4096#u32 = ok false ∧
     platform.NativeAbiDescriptor.impl.admits_on wide local32 8192#u64 8192#u32 8192#u32 = ok true := by
   have hw : PowerOfTwoWf wide.align := ⟨13, by decide, rfl⟩
-  rw [try_from_layout_spec layout local32 none 1#u32 1#u32 8#usize 8#usize 8#usize false
-    rfl rfl rfl rfl rfl rfl]
-  rw [try_from_layout_spec oddAlignLayout local32 none 1#u32 1#u32 8#usize 8#usize 3#usize false
-    rfl rfl rfl rfl rfl rfl]
+  have hz : PowerOfTwoWf zstWord.align := ⟨3, by decide, rfl⟩
   rw [from_layout_spec layout local32 none 1#u32 1#u32 8#usize 8#usize 8#usize false
     rfl rfl rfl rfl rfl rfl]
-  simp only [check_admits_on_spec word _ _ _ _ word_alignment,
-    admits_on_spec word _ _ _ _ word_alignment, admits_on_spec wide _ _ _ _ hw]
-  have hc : UScalar.cast .U32 8#usize = 8#u32 := by
+  rw [from_layout_spec oddAlignLayout local32 none 1#u32 1#u32 8#usize 8#usize 3#usize false
+    rfl rfl rfl rfl rfl rfl]
+  rw [from_layout_spec zstLayout local32 none 1#u32 1#u32 0#usize 0#usize 8#usize false
+    rfl rfl rfl rfl rfl rfl]
+  simp only [admits_on_spec word _ _ _ _ word_alignment,
+    admits_on_spec zstWord _ _ _ _ hz, admits_on_spec wide _ _ _ _ hw]
+  have hc8 : UScalar.cast .U32 8#usize = 8#u32 := by
     apply UScalar.eq_of_val_eq
     simp [UScalar.cast_val_eq]
-  simp only [expectedLayout, expectedAdmission, hc, show (8#usize).val = 8 from by simp,
-    show (3#usize).val = 3 from by simp]
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have hc0 : UScalar.cast .U32 0#usize = 0#u32 := by
+    apply UScalar.eq_of_val_eq
+    simp [UScalar.cast_val_eq]
+  simp only [hc8, hc0, show (8#usize).val = 8 from by simp,
+    show (3#usize).val = 3 from by simp, show (0#usize).val = 0 from by simp]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 def capacity : platform.CapacityProfile :=
   ⟨512#u32, 128#u32, 2#u32, 32#u32, 0#u32, 0#u32, 4096#u32⟩
 
 theorem capacity_edges :
-    platform.CapacityProfile.impl.check_fits_on capacity local32 = ok (.Ok ()) ∧
-    platform.CapacityProfile.impl.check_fits_on { capacity with stack_bytes := 0#u32 } local32 =
-      ok (.Err .ZeroStackBudget) ∧
-    platform.CapacityProfile.impl.check_fits_on { capacity with slots := 0#u32 } local32 =
-      ok (.Err .UnpairedSlotDimensions) ∧
-    platform.CapacityProfile.impl.check_fits_on { capacity with token := 2147483647#u32 } local32 =
-      ok (.Err .CombinedTextExceedsObjectMax) ∧
-    platform.CapacityProfile.impl.check_fits_on { capacity with slots := 67108864#u32 } local32 =
-      ok (.Err .ArenaExceedsObjectMax) ∧
-    platform.CapacityProfile.impl.check_fits_on { capacity with waiters := 2147483648#u32 } local32 =
-      ok (.Err .WaitersExceedObjectMax) ∧
     platform.CapacityProfile.impl.fits_on capacity local32 = ok true ∧
-    platform.CapacityProfile.impl.fits_on { capacity with slots := 0#u32 } local32 = ok false := by
-  simp only [check_fits_on_spec, fits_on_spec, expectedCapacityFit]
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    platform.CapacityProfile.impl.fits_on { capacity with stack_bytes := 0#u32 } local32 = ok false ∧
+    platform.CapacityProfile.impl.fits_on { capacity with slots := 0#u32 } local32 = ok false ∧
+    platform.CapacityProfile.impl.fits_on { capacity with token := 2147483647#u32 } local32 = ok false ∧
+    platform.CapacityProfile.impl.fits_on { capacity with slots := 67108864#u32 } local32 = ok false ∧
+    platform.CapacityProfile.impl.fits_on { capacity with waiters := 2147483648#u32 } local32 = ok false := by
+  simp only [fits_on_spec]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 def speed : Slice U8 :=
   Slice.from [6#u8, 4#u8, 0#u8, 0#u8, 0#u8, 0#u8, 0#u8, 0#u8] (by scalar_tac)

@@ -383,20 +383,6 @@ theorem copy_authority_to_text_spec
   simp only [↓reduceIte, WP.spec_ok]
   exact ⟨cursor, rfl, hp, ha⟩
 
-private theorem u16_shr_val (n : U16) (k : U32) (hk : k.val < 16) :
-    (core.num.U16.wrapping_shr n k).val = n.val / 2 ^ k.val := by
-  simp only [core.num.U16.wrapping_shr, UScalar.wrapping_shr, UScalar.val]
-  have hmod : k.val % 16 = k.val := Nat.mod_eq_of_lt hk
-  change n.val >>> (k.val % 16) = n.val / 2 ^ k.val
-  rw [hmod, Nat.shiftRight_eq_div_pow]
-
-private theorem fin16_ofNat_cast_u8_u16 (x : U16) :
-    Fin.ofNat 16 (UScalar.cast .U8 x).val = Fin.ofNat 16 x.val := by
-  apply Fin.ext
-  rw [Fin.val_ofNat, Fin.val_ofNat, UScalar.cast_val_eq]
-  change (x.val % 256) % 16 = x.val % 16
-  omega
-
 private theorem hex_digit_ascii (d : Fin 16) :
     (UPProtocol.Basics.Hex.digit false d).toNat < 128 := by
   unfold UPProtocol.Basics.Hex.digit
@@ -438,155 +424,61 @@ theorem write_short_hex_u16_spec (buf : Array U8 160#usize) (pos : Usize) (n : U
         absArrayBytes res.2 p.val =
           absArrayBytes buf pos.val ++ asciiToBytes (UPProtocol.Basics.Hex.short n.val) ⦄ := by
   have hmax : 160 ≤ Usize.max := by scalar_tac
-  have hu1 : (1#usize).val = 1 := by scalar_tac
-  have hu2 : (2#usize).val = 2 := by scalar_tac
-  have hu3 : (3#usize).val = 3 := by scalar_tac
-  have hu4 : (4#usize).val = 4 := by scalar_tac
   unfold UpCoreStatusHex.uri.render.write_short_hex_u16
-  by_cases h1 : n.val < 16
-  · have h1' : n < 16#u16 := h1
-    simp only [h1', ↓reduceIte, lift, bind_ok]
-    step with upper_hex_byte_spec (UScalar.cast .U8 n) as ⟨b0, hb0, hb0a⟩
-    step with write_byte_spec buf pos b0 (by scalar_tac) as ⟨w0, buf1, hw0, hbuf1⟩
-    subst hw0
-    simp only [↓reduceIte, WP.spec_ok]
-    have hp1 : (core.num.Usize.wrapping_add pos 1#usize).val = pos.val + 1 := by
-      simpa [hu1] using wrapping_add_usize_val pos 1#usize (by omega)
-    have hshort : UPProtocol.Basics.Hex.short n.val = [UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 n.val)] := by
-      simp [UPProtocol.Basics.Hex.short, UPProtocol.Basics.Hex.width, h1, UPProtocol.Basics.Hex.digits]
-    rw [hshort]
-    refine ⟨_, rfl, by simpa using hp1, ?_⟩
-    rw [hp1, absArrayBytes_set_append buf buf1 pos.val b0 (by scalar_tac) hbuf1]
-    congr 1; simp only [asciiToBytes_cons, asciiToBytes_nil]
-    congr 1; rw [toUInt8_eq_asciiToByte b0 hb0a, hb0, fin16_ofNat_cast_u8_u16]
-  · have h1' : ¬ n < 16#u16 := h1
-    simp only [h1', ↓reduceIte]
-    by_cases h2 : n.val < 256
-    · have h2' : n < 256#u16 := h2
-      simp only [h2', ↓reduceIte, lift, bind_ok]
-      step with upper_hex_byte_spec (UScalar.cast .U8 (core.num.U16.wrapping_shr n 4#u32)) as ⟨b0, hb0, hb0a⟩
-      step with write_byte_spec buf pos b0 (by scalar_tac) as ⟨w0, buf1, hw0, hbuf1⟩
-      subst hw0
-      simp only [↓reduceIte]
-      set p1 := core.num.Usize.wrapping_add pos 1#usize
-      have hp1 : p1.val = pos.val + 1 := by simpa [p1, hu1] using wrapping_add_usize_val pos 1#usize (by omega)
-      step with upper_hex_byte_spec (UScalar.cast .U8 n) as ⟨b1, hb1, hb1a⟩
-      step with write_byte_spec buf1 p1 b1 (by scalar_tac) as ⟨w1, buf2, hw1, hbuf2⟩
-      subst hw1
-      simp only [↓reduceIte, WP.spec_ok]
-      have hp2 : (core.num.Usize.wrapping_add pos 2#usize).val = pos.val + 2 := by
-        simpa [hu2] using wrapping_add_usize_val pos 2#usize (by omega)
-      have hshort : UPProtocol.Basics.Hex.short n.val =
-          [UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 (n.val / 16)),
-           UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 n.val)] := by
-        simp [UPProtocol.Basics.Hex.short, UPProtocol.Basics.Hex.width, h1, h2, UPProtocol.Basics.Hex.digits]
-      rw [hshort]
-      refine ⟨_, rfl, by simpa using hp2, ?_⟩
-      have ha1 := absArrayBytes_set_append buf buf1 pos.val b0 (by scalar_tac) hbuf1
-      have ha2 := absArrayBytes_set_append buf1 buf2 p1.val b1 (by scalar_tac) hbuf2
-      rw [hp2, show pos.val + 2 = p1.val + 1 by omega, ha2, hp1, ha1, List.append_assoc]
-      congr 1; simp only [List.singleton_append, asciiToBytes_cons, asciiToBytes_nil]
-      have hshr4 : (core.num.U16.wrapping_shr n 4#u32).val = n.val / 16 := u16_shr_val n 4#u32 (by decide)
-      congr 1
-      · rw [toUInt8_eq_asciiToByte b0 hb0a, hb0, fin16_ofNat_cast_u8_u16, hshr4]
-      · congr 1; rw [toUInt8_eq_asciiToByte b1 hb1a, hb1, fin16_ofNat_cast_u8_u16]
-    · have h2' : ¬ n < 256#u16 := h2
-      simp only [h2', ↓reduceIte]
-      by_cases h3 : n.val < 4096
-      · have h3' : n < 4096#u16 := h3
-        simp only [h3', ↓reduceIte, lift, bind_ok]
-        step with upper_hex_byte_spec (UScalar.cast .U8 (core.num.U16.wrapping_shr n 8#u32)) as ⟨b0, hb0, hb0a⟩
-        step with write_byte_spec buf pos b0 (by scalar_tac) as ⟨w0, buf1, hw0, hbuf1⟩
-        subst hw0
-        simp only [↓reduceIte]
-        set p1 := core.num.Usize.wrapping_add pos 1#usize
-        have hp1 : p1.val = pos.val + 1 := by simpa [p1, hu1] using wrapping_add_usize_val pos 1#usize (by omega)
-        step with upper_hex_byte_spec (UScalar.cast .U8 (core.num.U16.wrapping_shr n 4#u32)) as ⟨b1, hb1, hb1a⟩
-        step with write_byte_spec buf1 p1 b1 (by scalar_tac) as ⟨w1, buf2, hw1, hbuf2⟩
-        subst hw1
-        simp only [↓reduceIte]
-        set p2 := core.num.Usize.wrapping_add pos 2#usize
-        have hp2 : p2.val = pos.val + 2 := by simpa [p2, hu2] using wrapping_add_usize_val pos 2#usize (by omega)
-        step with upper_hex_byte_spec (UScalar.cast .U8 n) as ⟨b2, hb2, hb2a⟩
-        step with write_byte_spec buf2 p2 b2 (by scalar_tac) as ⟨w2, buf3, hw2, hbuf3⟩
-        subst hw2
-        simp only [↓reduceIte, WP.spec_ok]
-        have hp3 : (core.num.Usize.wrapping_add pos 3#usize).val = pos.val + 3 := by
-          simpa [hu3] using wrapping_add_usize_val pos 3#usize (by omega)
-        have hshort : UPProtocol.Basics.Hex.short n.val =
-            [UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 (n.val / 256)),
-             UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 (n.val / 16)),
-             UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 n.val)] := by
-          simp [UPProtocol.Basics.Hex.short, UPProtocol.Basics.Hex.width, h1, h2, h3,
-            UPProtocol.Basics.Hex.digits, Nat.div_div_eq_div_mul]
-        rw [hshort]
-        refine ⟨_, rfl, by simpa using hp3, ?_⟩
-        have ha1 := absArrayBytes_set_append buf buf1 pos.val b0 (by scalar_tac) hbuf1
-        have ha2 := absArrayBytes_set_append buf1 buf2 p1.val b1 (by scalar_tac) hbuf2
-        have ha3 := absArrayBytes_set_append buf2 buf3 p2.val b2 (by scalar_tac) hbuf3
-        rw [hp3, show pos.val + 3 = p2.val + 1 by omega, ha3, show p2.val = p1.val + 1 by omega, ha2, hp1, ha1,
-          List.append_assoc, List.append_assoc]
-        congr 1; simp only [List.singleton_append, asciiToBytes_cons, asciiToBytes_nil]
-        have hshr8 : (core.num.U16.wrapping_shr n 8#u32).val = n.val / 256 := u16_shr_val n 8#u32 (by decide)
-        have hshr4 : (core.num.U16.wrapping_shr n 4#u32).val = n.val / 16 := u16_shr_val n 4#u32 (by decide)
-        congr 1
-        · rw [toUInt8_eq_asciiToByte b0 hb0a, hb0, fin16_ofNat_cast_u8_u16, hshr8]
-        · congr 1
-          · rw [toUInt8_eq_asciiToByte b1 hb1a, hb1, fin16_ofNat_cast_u8_u16, hshr4]
-          · congr 1; rw [toUInt8_eq_asciiToByte b2 hb2a, hb2, fin16_ofNat_cast_u8_u16]
-      · have h3' : ¬ n < 4096#u16 := h3
-        simp only [h3', ↓reduceIte, lift, bind_ok]
-        step with upper_hex_byte_spec (UScalar.cast .U8 (core.num.U16.wrapping_shr n 12#u32)) as ⟨b0, hb0, hb0a⟩
-        step with write_byte_spec buf pos b0 (by scalar_tac) as ⟨w0, buf1, hw0, hbuf1⟩
-        subst hw0
-        simp only [↓reduceIte]
-        set p1 := core.num.Usize.wrapping_add pos 1#usize
-        have hp1 : p1.val = pos.val + 1 := by simpa [p1, hu1] using wrapping_add_usize_val pos 1#usize (by omega)
-        step with upper_hex_byte_spec (UScalar.cast .U8 (core.num.U16.wrapping_shr n 8#u32)) as ⟨b1, hb1, hb1a⟩
-        step with write_byte_spec buf1 p1 b1 (by scalar_tac) as ⟨w1, buf2, hw1, hbuf2⟩
-        subst hw1
-        simp only [↓reduceIte]
-        set p2 := core.num.Usize.wrapping_add pos 2#usize
-        have hp2 : p2.val = pos.val + 2 := by simpa [p2, hu2] using wrapping_add_usize_val pos 2#usize (by omega)
-        step with upper_hex_byte_spec (UScalar.cast .U8 (core.num.U16.wrapping_shr n 4#u32)) as ⟨b2, hb2, hb2a⟩
-        step with write_byte_spec buf2 p2 b2 (by scalar_tac) as ⟨w2, buf3, hw2, hbuf3⟩
-        subst hw2
-        simp only [↓reduceIte]
-        set p3 := core.num.Usize.wrapping_add pos 3#usize
-        have hp3 : p3.val = pos.val + 3 := by simpa [p3, hu3] using wrapping_add_usize_val pos 3#usize (by omega)
-        step with upper_hex_byte_spec (UScalar.cast .U8 n) as ⟨b3, hb3, hb3a⟩
-        step with write_byte_spec buf3 p3 b3 (by scalar_tac) as ⟨w3, buf4, hw3, hbuf4⟩
-        subst hw3
-        simp only [↓reduceIte, WP.spec_ok]
-        have hp4 : (core.num.Usize.wrapping_add pos 4#usize).val = pos.val + 4 := by
-          simpa [hu4] using wrapping_add_usize_val pos 4#usize (by omega)
-        have hshort : UPProtocol.Basics.Hex.short n.val =
-            [UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 (n.val / 4096)),
-             UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 (n.val / 256)),
-             UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 (n.val / 16)),
-             UPProtocol.Basics.Hex.digit false (Fin.ofNat 16 n.val)] := by
-          simp [UPProtocol.Basics.Hex.short, UPProtocol.Basics.Hex.width, h1, h2, h3,
-            UPProtocol.Basics.Hex.digits, Nat.div_div_eq_div_mul]
-        rw [hshort]
-        refine ⟨_, rfl, by simpa using hp4, ?_⟩
-        have ha1 := absArrayBytes_set_append buf buf1 pos.val b0 (by scalar_tac) hbuf1
-        have ha2 := absArrayBytes_set_append buf1 buf2 p1.val b1 (by scalar_tac) hbuf2
-        have ha3 := absArrayBytes_set_append buf2 buf3 p2.val b2 (by scalar_tac) hbuf3
-        have ha4 := absArrayBytes_set_append buf3 buf4 p3.val b3 (by scalar_tac) hbuf4
-        rw [hp4, show pos.val + 4 = p3.val + 1 by omega, ha4, show p3.val = p2.val + 1 by omega, ha3,
-          show p2.val = p1.val + 1 by omega, ha2, hp1, ha1,
-          List.append_assoc, List.append_assoc, List.append_assoc]
-        congr 1; simp only [List.singleton_append, asciiToBytes_cons, asciiToBytes_nil]
-        have hshr12 : (core.num.U16.wrapping_shr n 12#u32).val = n.val / 4096 := u16_shr_val n 12#u32 (by decide)
-        have hshr8 : (core.num.U16.wrapping_shr n 8#u32).val = n.val / 256 := u16_shr_val n 8#u32 (by decide)
-        have hshr4 : (core.num.U16.wrapping_shr n 4#u32).val = n.val / 16 := u16_shr_val n 4#u32 (by decide)
-        congr 1
-        · rw [toUInt8_eq_asciiToByte b0 hb0a, hb0, fin16_ofNat_cast_u8_u16, hshr12]
-        · congr 1
-          · rw [toUInt8_eq_asciiToByte b1 hb1a, hb1, fin16_ofNat_cast_u8_u16, hshr8]
-          · congr 1
-            · rw [toUInt8_eq_asciiToByte b2 hb2a, hb2, fin16_ofNat_cast_u8_u16, hshr4]
-            · congr 1; rw [toUInt8_eq_asciiToByte b3 hb3a, hb3, fin16_ofNat_cast_u8_u16]
+  obtain ⟨⟨digits, len⟩, henc, hchars, hlen, _⟩ :=
+    UpCoreStatusHex.ok_of_spec (UpCoreStatusHex.encode_u16_short_upper_spec n)
+  have hshort_len : (UPProtocol.Basics.Hex.short n.val).length = len.val := by
+    have h1 := congrArg List.length hchars
+    simp only [UpCoreStatusHex.absChars, List.length_map, List.length_take] at h1
+    have hle4 : len.val ≤ 4 := by
+      rw [hlen]; unfold UPProtocol.Basics.Hex.width; split_ifs <;> omega
+    have hd4 : digits.val.length = 4 := by simp
+    omega
+  have hlen4 : len.val ≤ 4 := by rw [← hshort_len]; exact hex_short_length_le_4 n.val
+  have hd_len : (Array.to_slice digits).length = 4 := by simp [Array.to_slice, Slice.length]
+  let slice : Slice U8 :=
+    Slice.from ((Array.to_slice digits).val.slice 0 len.val) (by
+      have := digits.property; simp [Array.to_slice, List.slice]; scalar_tac)
+  have hslice_val : slice.val = digits.val.take len.val := by
+    simp [slice, Array.to_slice, List.slice]
+  have hslice_len : slice.val.length = len.val := by
+    rw [hslice_val, List.length_take]; simp; omega
+  obtain ⟨⟨b, s2⟩, hc, hcp⟩ := UpCoreStatusHex.copy_into_spec (Array.to_slice buf) pos slice
+  have hfit : pos.val + slice.val.length ≤ (Array.to_slice buf).val.length := by
+    simp [Array.to_slice, hslice_len]; omega
+  simp only [hfit, ↓reduceIte] at hcp
+  obtain ⟨hb, hs2_val⟩ := hcp
+  subst hb
+  have hs2_len : s2.val.length = 160 := by
+    rw [hs2_val, UpCoreStatusHex.overwrite_length _ _ _ hfit]; simp [Array.to_slice]
+  have hp : (core.num.Usize.wrapping_add pos len).val = pos.val + len.val :=
+    wrapping_add_usize_val pos len (by omega)
+  simp only [henc, lift, bind_ok, core.slice.Slice.get,
+    core.slice.index.SliceIndexRangeToUsizeSlice.get, hd_len, hlen4, ↓reduceIte,
+    Array.to_slice_mut, uncurry_apply_pair]
+  have hc' : UpCoreStatusHex.transport.copy_into (Array.to_slice buf) pos
+      (Slice.from ((Array.to_slice digits).val.slice 0 len.val) (by
+        have := digits.property; simp [Array.to_slice, List.slice]; scalar_tac)) =
+      ok (true, s2) := hc
+  simp only [hc', bind_ok, uncurry_apply_pair, ↓reduceIte, WP.spec_ok]
+  refine ⟨core.num.Usize.wrapping_add pos len, rfl, by rw [hp, hshort_len], ?_⟩
+  have hbuf1 : (Array.from_slice buf s2).val = UpCoreStatusHex.overwrite buf.val (digits.val.take len.val) pos.val := by
+    rw [Array.from_slice_val _ _ hs2_len, hs2_val, hslice_val]; simp [Array.to_slice]
+  have htake : (UpCoreStatusHex.overwrite buf.val (digits.val.take len.val) pos.val).take (pos.val + len.val) =
+      buf.val.take pos.val ++ digits.val.take len.val := by
+    unfold UpCoreStatusHex.overwrite
+    have hpt : (buf.val.take pos.val ++ digits.val.take len.val).length = pos.val + len.val := by
+      simp only [List.length_append, List.length_take]; simp; omega
+    rw [List.take_append_of_le_length (by omega), List.take_of_length_le (by omega)]
+  have hascii : (digits.val.take len.val).map toUInt8 = asciiToBytes (UPProtocol.Basics.Hex.short n.val) := by
+    rw [← hchars]
+    simp only [UpCoreStatusHex.absChars, asciiToBytes, List.map_map]
+    apply List.map_congr_left
+    intro x _
+    have hx : x.val < 256 := by have := x.hBounds; simp at this; omega
+    simp only [Function.comp_apply, toUInt8, char_ofNat_toNat_of_lt x.val (by omega)]
+  unfold absArrayBytes
+  rw [hp, hbuf1, htake, List.map_append, hascii]
 
 /-- Shared tail lemma for writing `/<type>/<inst>/<major>/<res>` into `buf` at `pos ≤ 133`. -/
 private theorem render_tail_spec (u : UpCoreStatusHex.uri.UUri) (buf : Array U8 160#usize) (pos : Usize)

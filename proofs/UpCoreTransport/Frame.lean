@@ -70,6 +70,24 @@ theorem checked_len_spec (len : Option Usize) (e : Option Id16) :
           Option.isSome_some, Option.map_some]
         exact ⟨_, rfl, by simp only [Option.map_some, cast_usize_u32 n (by omega)]⟩
 
+/-- Borrowed view of an owned frame header. -/
+def frameMetaRefView {N M : Usize} (m : frame.FrameMeta N M) : frame.FrameMetaRef :=
+  { attributes := ownedView m.attributes, payload_len := m.payload_len, format := m.format }
+
+theorem as_frame_ref_eq {N M : Usize} (m : frame.FrameMeta N M) :
+    frame.FrameMeta.impl.as_frame_ref m = ok (frameMetaRefView m) := by
+  unfold frame.FrameMeta.impl.as_frame_ref frameMetaRefView
+  rw [as_attributes_ref_eq, bind_ok]
+
+theorem frame_ref_payload_len_spec (m : frame.FrameMetaRef) :
+    frame.FrameMetaRef.impl.payload_len m = ok m.payload_len := rfl
+
+theorem frame_ref_wire_format_spec (m : frame.FrameMetaRef) :
+    frame.FrameMetaRef.impl.wire_format m = ok m.format := rfl
+
+theorem frame_ref_attributes_spec (m : frame.FrameMetaRef) :
+    frame.FrameMetaRef.impl.attributes m = ok m.attributes := rfl
+
 /-- The abstract encoding of a borrowed header. -/
 theorem view_encoding (h : attributes.header.UAttributesRef) :
     (absView h).encoding = h.encoding.map absU16 := rfl
@@ -123,8 +141,7 @@ theorem from_attributes_spec {N M : Usize} (a : attributes.owned.UAttributes N M
   rw [view_encoding, show (ownedView a).encoding = a.encoding from rfl]
   cases lr with
   | Err e =>
-    exact ⟨_, .Err e,
-      by simp only [clear_spec, attributes.owned.UAttributes.impl.empty_raw, bind_ok], ho, rfl⟩
+    exact ⟨_, .Err e, by simp only [clear_spec, bind_ok], ho, rfl⟩
   | Ok l => exact ⟨_, .Ok l, rfl, ho, rfl⟩
 
 /-- **A frame is described exactly when its body is valid.** For text that fits and a length of at
@@ -235,7 +252,7 @@ theorem check_attributes_len_spec {N M : Usize} (a : attributes.owned.UAttribute
   refine ⟨lr, hl, ho, ?_⟩
   cases lr <;> simp only [frame.FrameMeta.impl.check_attributes_len,
     frame.FrameMeta.impl.from_attributes, attributes.owned.UAttributes.impl.encoding,
-    is_some_eq, hl, clear_spec, attributes.owned.UAttributes.impl.empty_raw, bind_ok, and_self]
+    is_some_eq, hl, clear_spec, bind_ok, and_self]
 
 /-- Admission refers to the actual payload presence and the pinned default policy. -/
 abbrev SendOK {N M : Usize} (m : FrameMeta N M) : Prop :=
@@ -287,21 +304,26 @@ theorem owned_fits {N M : Usize} (a : attributes.owned.UAttributes N M) :
     TokenFits N (ownedView a) ∧ TraceFits M (ownedView a) := by
   constructor
   · intro s hs
-    change a.token.map tokenBytes = some s at hs
-    obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp hs
-    exact stored_fits t.text
+    change tokenSlotBytes a.token = some s at hs
+    unfold tokenSlotBytes at hs
+    cases hp : a.token.present with
+    | false => simp [hp] at hs
+    | true =>
+      simp only [hp, ↓reduceIte, Option.some.injEq] at hs
+      subst hs
+      exact stored_fits a.token.text
   · intro s hs
     change a.traceparent.map traceBytes = some s at hs
     obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp hs
     exact stored_fits t.text
 
-/-- Canonical zero-padded copy of a frame header. -/
-def canonFrame {N M : Usize} (m : FrameMeta N M) : FrameMeta N M :=
-  { m with attributes := canonAttrs m.attributes }
+/-- Canonical zero-padded copy of a frame header written into `out`. -/
+def canonFrame {N M : Usize} (out m : FrameMeta N M) : FrameMeta N M :=
+  { m with attributes := canonAttrs out.attributes m.attributes }
 
-theorem SameFrame_canonFrame {N M : Usize} (m : FrameMeta N M) :
-    SameFrame (canonFrame m) m :=
-  ⟨ownedView_canonAttrs m.attributes, rfl, rfl⟩
+theorem SameFrame_canonFrame {N M : Usize} (out m : FrameMeta N M) :
+    SameFrame (canonFrame out m) m :=
+  ⟨ownedView_canonAttrs out.attributes m.attributes, rfl, rfl⟩
 
 theorem frame_empty_raw_spec (N M : Usize) :
     ∃ m, frame.FrameMeta.impl.empty_raw N M = ok m ∧
@@ -310,6 +332,10 @@ theorem frame_empty_raw_spec (N M : Usize) :
       m.payload_len = none ∧ m.format = 0#u16 := by
   obtain ⟨a, ha, hv, -⟩ := empty_raw_spec N M
   exact ⟨⟨a, none, 0#u16⟩, by simp [frame.FrameMeta.impl.empty_raw, ha], hv, rfl, rfl⟩
+
+theorem frame_empty_const_spec (N M : Usize) :
+    frame.FrameMeta.impl.EMPTY N M = frame.FrameMeta.impl.empty_raw N M := by
+  simp [frame.FrameMeta.impl.EMPTY]
 
 theorem frame_copy_from_raw_ref_spec {N M : Usize} (self : FrameMeta N M)
     (h : attributes.header.UAttributesRef) (len : Option Usize) (fmt : WireFormatId) :
@@ -345,23 +371,21 @@ theorem frame_copy_from_raw_ref_spec {N M : Usize} (self : FrameMeta N M)
         fun hh => absurd hh.1 ht, fun _ => ⟨rfl, rfl⟩⟩
 
 theorem write_to_spec {N M : Usize} (m out : FrameMeta N M) :
-    frame.FrameMeta.impl.write_to m out = ok (canonFrame m) := by
+    frame.FrameMeta.impl.write_to m out = ok (canonFrame out m) := by
   simp [frame.FrameMeta.impl.write_to, (snapshot_into_spec m.attributes out.attributes).1,
     canonFrame]
 
-theorem write_slot_spec {N M : Usize} (m : FrameMeta N M) (old : Option (FrameMeta N M)) :
-    frame.FrameMeta.impl.write_slot m old = ok (some (canonFrame m)) := by
-  unfold frame.FrameMeta.impl.write_slot
-  cases old with
-  | none =>
-    obtain ⟨e, he, -⟩ := frame_empty_raw_spec N M
-    simp [core.option.Option.is_none, he, write_to_spec]
-  | some dst =>
-    simp [core.option.Option.is_none, write_to_spec]
+theorem write_slot_spec {N M : Usize} (m dst : FrameMeta N M) (present : Bool) :
+    frame.FrameMeta.impl.write_slot m dst present = ok (canonFrame dst m, true) := by
+  simp [frame.FrameMeta.impl.write_slot, write_to_spec]
+
+/-- Result of clearing a frame metadata slot in place. -/
+def clearedFrame {N M : Usize} (self : FrameMeta N M) : FrameMeta N M :=
+  ⟨clearedAttrs self.attributes, none, 0#u16⟩
 
 theorem frame_clear_spec {N M : Usize} (self : FrameMeta N M) :
-    frame.FrameMeta.impl.clear self = frame.FrameMeta.impl.empty_raw N M := by
-  unfold frame.FrameMeta.impl.clear frame.FrameMeta.impl.empty_raw
+    frame.FrameMeta.impl.clear self = ok (clearedFrame self) := by
+  unfold frame.FrameMeta.impl.clear clearedFrame
   simp [clear_spec]
 
 theorem wire_format_clone_spec (f : WireFormatId) :
@@ -399,7 +423,7 @@ def Describes {N M : Usize} (m : FrameMeta N M) (p : Option (Slice U8)) : Prop :
 
 theorem describes_spec {N M : Usize} (m : FrameMeta N M) (p : Option (Slice U8)) :
     ∃ r, frame.FrameMeta.impl.describes m p = ok r ∧ (r = true ↔ Describes m p) := by
-  unfold frame.FrameMeta.impl.describes Describes
+  unfold frame.FrameMeta.impl.describes frame.len_describes Describes
   rcases m.payload_len with _ | l <;> rcases p with _ | b
   · exact ⟨true, rfl, by simp⟩
   · exact ⟨false, rfl, by simp⟩
@@ -617,5 +641,312 @@ theorem handle_clone_spec (h : RouteHandle) :
 theorem origin_clone_spec (o : TransportOrigin) :
     frame.TransportOrigin.Insts.CoreCloneClone.clone o = ok o := rfl
 theorem mark_clone_spec (m : DrainMark) : frame.DrainMark.Insts.CoreCloneClone.clone m = ok m := rfl
+
+/-! ## Borrowed frame views (`FrameMetaRef`), sizing constants, widening, and validated init -/
+
+theorem frame_ref_for_len_spec (h : attributes.header.UAttributesRef) (len : Option Usize)
+    (fmt : WireFormatId) :
+    ∃ r lr, frame.FrameMetaRef.impl.for_len h len fmt = ok r ∧
+      LenOut (absView h).encoding len lr ∧
+      match lr with
+      | .Err e => r = .Err e
+      | .Ok l => r = .Ok { attributes := h, payload_len := l, format := fmt } := by
+  unfold frame.FrameMetaRef.impl.for_len
+  obtain ⟨lr, hl, ho⟩ := checked_len_spec len (h.encoding.map absU16)
+  rw [Option.isSome_map] at hl
+  simp only [is_some_eq, hl, bind_ok]
+  rw [view_encoding]
+  cases lr with
+  | Err e => exact ⟨_, .Err e, rfl, ho, rfl⟩
+  | Ok l =>
+    obtain ⟨h', hh', rfl, -⟩ := attributes_ref_clone_spec h
+    exact ⟨_, .Ok l, by simp only [hh', bind_ok], ho, rfl⟩
+
+theorem frame_ref_describe_spec (h : attributes.header.UAttributesRef)
+    (p : Option (Slice U8)) (fmt : WireFormatId) :
+    ∃ r lr, frame.FrameMetaRef.impl.describe h p fmt = ok r ∧
+      LenOut (absView h).encoding (p.map Slice.len) lr ∧
+      match lr with
+      | .Err e => r = .Err e
+      | .Ok l => r = .Ok { attributes := h, payload_len := l, format := fmt } := by
+  unfold frame.FrameMetaRef.impl.describe
+  cases p with
+  | none => exact frame_ref_for_len_spec h none fmt
+  | some b => exact frame_ref_for_len_spec h (some (Slice.len b)) fmt
+
+def DescribesRef (m : FrameMetaRef) (p : Option (Slice U8)) : Prop :=
+  m.payload_len.map (·.val) = p.map (·.val.length)
+
+theorem frame_ref_describes_spec (m : FrameMetaRef) (p : Option (Slice U8)) :
+    ∃ r, frame.FrameMetaRef.impl.describes m p = ok r ∧ (r = true ↔ DescribesRef m p) := by
+  unfold frame.FrameMetaRef.impl.describes frame.len_describes DescribesRef
+  rcases m.payload_len with _ | l <;> rcases p with _ | b
+  · exact ⟨true, rfl, by simp⟩
+  · exact ⟨false, rfl, by simp⟩
+  · exact ⟨false, rfl, by simp⟩
+  · have hl := l.hBounds
+    have hb : (Slice.len b).val = b.val.length := Slice.len_val b
+    have hc := cast_u32_usize l
+    simp only [lift, bind_ok]
+    by_cases h : Slice.len b ≤ frame.MAX_FRAME_LEN
+    · refine ⟨decide (UScalar.cast .Usize l = Slice.len b), by simp only [h, ↓reduceIte], ?_⟩
+      simp only [decide_eq_true_eq, Option.map_some, Option.some.injEq]
+      constructor
+      · intro he; rw [← hc, he, hb]
+      · intro he; apply UScalar.eq_of_val_eq; omega
+    · refine ⟨false, by simp only [h, ↓reduceIte], ?_⟩
+      have : 4294967295 < b.val.length := by have := max_frame_len_val; scalar_tac
+      simp only [Bool.false_eq_true, Option.map_some, Option.some.injEq, false_iff]
+      scalar_tac
+
+/-- Whether a borrowed frame view is valid for sending under the pinned specification. -/
+abbrev SendOKRef (m : FrameMetaRef) : Prop :=
+  valid (absView m.attributes) m.payload_len.isSome = true
+
+theorem frame_ref_validate_for_send_spec (m : FrameMetaRef) :
+    frame.FrameMetaRef.impl.validate_for_send m =
+      ok (if SendOKRef m then .Ok () else .Err (codeOf .InvalidArgument)) := by
+  obtain ⟨r, hr, _, hi⟩ := validate_spec m.attributes m.payload_len.isSome
+  unfold frame.FrameMetaRef.impl.validate_for_send
+  simp only [is_some_eq, hr, bind_ok]
+  cases r with
+  | Ok u => cases u; simp [show SendOKRef m from hi.mp rfl]
+  | Err e =>
+    have hn : ¬ SendOKRef m := by intro h; cases hi.mpr h
+    simp [hn, from_code_eq]
+
+theorem frame_ref_eq_spec (a b : FrameMetaRef) :
+    ∃ r, frame.FrameMetaRef.Insts.CoreCmpPartialEqFrameMetaRef.eq a b = ok r ∧
+      (r = true ↔ a.payload_len = b.payload_len ∧ a.format = b.format ∧
+        RefSame a.attributes b.attributes) := by
+  unfold frame.FrameMetaRef.Insts.CoreCmpPartialEqFrameMetaRef.eq
+  obtain ⟨b1, h1, i1⟩ := same_u32_spec a.payload_len b.payload_len
+  obtain ⟨b2, h2, i2⟩ := ref_eq_same a.attributes b.attributes
+  simp only [h1, wire_format_eq_spec, bind_ok]
+  exact chain_step i1 (chain_step (decide_eq_true_iff) ⟨b2, h2, i2⟩)
+
+theorem frame_ref_ne_spec (a b : FrameMetaRef) :
+    ∃ r, core.cmp.PartialEq.ne.trait_default
+      frame.FrameMetaRef.Insts.CoreCmpPartialEqFrameMetaRef a b = ok r ∧
+      (r = true ↔ ¬ (a.payload_len = b.payload_len ∧ a.format = b.format ∧
+        RefSame a.attributes b.attributes)) := by
+  obtain ⟨e, he, hi⟩ := frame_ref_eq_spec a b
+  refine ⟨!e, ?_, by rw [Bool.not_eq_true', Bool.eq_false_iff]; exact not_congr hi⟩
+  simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, he]
+  cases e <;> simp
+
+theorem frame_ref_from_meta_spec {N M : Usize} (m : FrameMeta N M) :
+    frame.FrameMetaRef.Insts.CoreConvertFromSharedAFrameMeta.from m = ok (frameMetaRefView m) ∧
+      (frame.FrameMetaRef.Insts.CoreConvertFromSharedAFrameMeta N M).1 m =
+        ok (frameMetaRefView m) := by
+  exact ⟨as_frame_ref_eq m, as_frame_ref_eq m⟩
+
+theorem frame_max_meta_bytes_spec (N M : Usize) :
+    frame.FrameMeta.impl.MAX_FRAME_META_BYTES N M = profiles.max_frame_meta_bytes N M := by
+  simp [frame.FrameMeta.impl.MAX_FRAME_META_BYTES]
+
+theorem frame_stack_safe_by_value_spec (N M : Usize) :
+    frame.FrameMeta.impl.STACK_SAFE_BY_VALUE N M =
+      (do let n ← profiles.max_frame_meta_bytes N M
+          ok (n <= profiles.STACK_VALUE_LIMIT)) := by
+  simp [frame.FrameMeta.impl.STACK_SAFE_BY_VALUE, frame.FrameMeta.impl.MAX_FRAME_META_BYTES]
+
+/-- `FrameMeta::init_validated` checks body length/encoding consistency, validates the header
+against the pinned spec, and preflights text capacities before overwriting `self`. -/
+theorem frame_init_validated_spec {N M : Usize} (self : FrameMeta N M)
+    (h : attributes.header.UAttributesRef) (len : Option Usize) (fmt : WireFormatId) :
+    ∃ r out lr, frame.FrameMeta.impl.init_validated self h len fmt = ok (r, out) ∧
+      LenOut (absView h).encoding len lr ∧
+      match lr with
+      | .Err e => r = .Err e ∧ out = self
+      | .Ok l =>
+        (valid (absView h) l.isSome = false → r = .Err (codeOf .InvalidArgument) ∧ out = self) ∧
+        (valid (absView h) l.isSome = true →
+          (TokenFits N h ∧ TraceFits M h →
+            r = .Ok () ∧ ownedView out.attributes = h ∧ out.payload_len = l ∧ out.format = fmt) ∧
+          (¬ (TokenFits N h ∧ TraceFits M h) →
+            r = .Err (codeOf .ResourceExhausted) ∧ out = self)) := by
+  unfold frame.FrameMeta.impl.init_validated
+  obtain ⟨lr, hl, ho⟩ := checked_len_spec len (h.encoding.map absU16)
+  rw [Option.isSome_map] at hl
+  simp only [is_some_eq, hl, bind_ok]
+  rw [view_encoding]
+  cases lr with
+  | Err e => exact ⟨.Err e, self, .Err e, rfl, ho, ⟨rfl, rfl⟩⟩
+  | Ok l =>
+    obtain ⟨vr, hvr, _, hvi⟩ := validate_spec h l.isSome
+    simp only [hvr, bind_ok]
+    cases vr with
+    | Err _ =>
+      have hbad : valid (absView h) l.isSome = false := by
+        cases hv : valid (absView h) l.isSome
+        · rfl
+        · cases hvi.mpr hv
+      exact ⟨.Err (codeOf .InvalidArgument), self, .Ok l, by simp [from_code_eq], ho,
+        ⟨fun _ => ⟨rfl, rfl⟩, fun hv => by rw [hbad] at hv; cases hv⟩⟩
+    | Ok u =>
+      cases u
+      have hgood : valid (absView h) l.isSome = true := hvi.mp rfl
+      obtain ⟨cr, aout, hcr, hok, htok, htr⟩ := copy_from_raw_ref_spec self.attributes h
+      simp only [hcr, bind_ok]
+      by_cases ht : TokenFits N h
+      · by_cases hp : TraceFits M h
+        · obtain ⟨hr, hout, hview, -⟩ := hok ht hp
+          subst hr; subst hout
+          exact ⟨.Ok (), ⟨canonFromView self.attributes h ht hp, l, fmt⟩, .Ok l, rfl, ho,
+            ⟨fun hf => (by rw [hgood] at hf; cases hf),
+             fun _ => ⟨fun _ => ⟨rfl, hview, rfl, rfl⟩, fun hn => absurd ⟨ht, hp⟩ hn⟩⟩⟩
+        · obtain ⟨hr, hout⟩ := htr ht hp
+          subst hr; rw [hout]
+          rcases self with ⟨sa, sl, sf⟩
+          exact ⟨.Err (codeOf .ResourceExhausted), ⟨sa, sl, sf⟩, .Ok l, by simp [from_code_eq], ho,
+            ⟨fun hf => (by rw [hgood] at hf; cases hf),
+             fun _ => ⟨fun hth => absurd hth.2 hp, fun _ => ⟨rfl, rfl⟩⟩⟩⟩
+      · obtain ⟨hr, hout⟩ := htok ht
+        subst hr; rw [hout]
+        rcases self with ⟨sa, sl, sf⟩
+        exact ⟨.Err (codeOf .ResourceExhausted), ⟨sa, sl, sf⟩, .Ok l, by simp [from_code_eq], ho,
+          ⟨fun hf => (by rw [hgood] at hf; cases hf),
+           fun _ => ⟨fun hth => absurd hth.1 ht, fun _ => ⟨rfl, rfl⟩⟩⟩⟩
+
+theorem frame_copy_from_meta_ref_spec {N M : Usize} (self : FrameMeta N M) (src : FrameMetaRef) :
+    ∃ r out, frame.FrameMeta.impl.copy_from_meta_ref self src = ok (r, out) ∧
+      (∀ (ht : TokenFits N src.attributes) (hp : TraceFits M src.attributes),
+        r = .Ok () ∧ out = ⟨canonFromView self.attributes src.attributes ht hp,
+          src.payload_len, src.format⟩ ∧ frameMetaRefView out = src) ∧
+      (¬ TokenFits N src.attributes →
+        ∃ cap, attributes.owned.cap_u32 N = ok cap ∧
+          r = .Err { field := .Token, capacity := cap } ∧ out = self) ∧
+      (TokenFits N src.attributes → ¬ TraceFits M src.attributes →
+        ∃ cap, attributes.owned.cap_u32 M = ok cap ∧
+          r = .Err { field := .TraceParent, capacity := cap } ∧ out = self) := by
+  unfold frame.FrameMeta.impl.copy_from_meta_ref
+  obtain ⟨r0, aout, hcp, hok, htok, htr⟩ := copy_from_ref_budget_spec self.attributes src.attributes
+  simp only [hcp, bind_ok]
+  by_cases ht : TokenFits N src.attributes
+  · by_cases hp : TraceFits M src.attributes
+    · obtain ⟨hr, hout, hview⟩ := hok ht hp
+      subst hr; subst hout
+      refine ⟨.Ok (), _, rfl, ?_, fun h => absurd ht h, fun _ h => absurd hp h⟩
+      intro _ _
+      refine ⟨rfl, rfl, ?_⟩
+      rcases src with ⟨sa, sl, sf⟩
+      simp only [frameMetaRefView] at hview ⊢
+      simp [hview]
+    · obtain ⟨cap, hcap, hr, hout⟩ := htr ht hp
+      subst hr; rw [hout]
+      rcases self with ⟨sa, sl, sf⟩
+      exact ⟨.Err { field := .TraceParent, capacity := cap }, ⟨sa, sl, sf⟩, rfl,
+        fun _ h => absurd h hp, fun h => absurd ht h, fun _ _ => ⟨cap, hcap, rfl, rfl⟩⟩
+  · obtain ⟨cap, hcap, hr, hout⟩ := htok ht
+    subst hr; rw [hout]
+    rcases self with ⟨sa, sl, sf⟩
+    exact ⟨.Err { field := .Token, capacity := cap }, ⟨sa, sl, sf⟩, rfl,
+      fun h _ => absurd h ht, fun _ => ⟨cap, hcap, rfl, rfl⟩, fun h _ => absurd h ht⟩
+
+theorem frame_copy_from_profile_spec {N M ST SR : Usize}
+    (self : FrameMeta N M) (src : FrameMeta ST SR) :
+    ∃ r out, frame.FrameMeta.impl.copy_from_profile self src = ok (r, out) ∧
+      (TokenFits N (ownedView src.attributes) → TraceFits M (ownedView src.attributes) →
+        r = .Ok () ∧ frameMetaRefView out = frameMetaRefView src) ∧
+      (¬ TokenFits N (ownedView src.attributes) →
+        ∃ cap, attributes.owned.cap_u32 N = ok cap ∧
+          r = .Err { field := .Token, capacity := cap } ∧ out = self) ∧
+      (TokenFits N (ownedView src.attributes) → ¬ TraceFits M (ownedView src.attributes) →
+        ∃ cap, attributes.owned.cap_u32 M = ok cap ∧
+          r = .Err { field := .TraceParent, capacity := cap } ∧ out = self) := by
+  unfold frame.FrameMeta.impl.copy_from_profile
+  rw [as_frame_ref_eq, bind_ok]
+  obtain ⟨r, out, hcp, hok, htok, htr⟩ := frame_copy_from_meta_ref_spec self (frameMetaRefView src)
+  exact ⟨r, out, hcp, fun ht hp => let ⟨h1, _, h3⟩ := hok ht hp; ⟨h1, h3⟩, htok, htr⟩
+
+theorem frame_widen_from_spec {N M ST SR : Usize}
+    (inst : profiles.WidensTo (profiles.Custom ST SR) (profiles.Custom N M))
+    (self : FrameMeta N M) (src : FrameMeta ST SR)
+    (ht : ST.val ≤ N.val) (hr : SR.val ≤ M.val) :
+    ∃ out, frame.FrameMeta.impl.widen_from inst self src = ok out ∧
+      frameMetaRefView out = frameMetaRefView src := by
+  unfold frame.FrameMeta.impl.widen_from
+  obtain ⟨r, out, hcp, hok, -⟩ := frame_copy_from_profile_spec self src
+  obtain ⟨rfl, hview⟩ := hok (owned_token_fits_of_le src.attributes ht)
+    (owned_trace_fits_of_le src.attributes hr)
+  exact ⟨out, by simp [hcp], hview⟩
+
+theorem frame_write_slot_ref_spec {N M : Usize} (src : FrameMetaRef)
+    (dst : FrameMeta N M) (present : Bool)
+    (ht : TokenFits N src.attributes) (hp : TraceFits M src.attributes) :
+    frame.FrameMeta.impl.write_slot_ref src dst present =
+      ok (⟨canonFromView dst.attributes src.attributes ht hp,
+            src.payload_len, src.format⟩, true) := by
+  unfold frame.FrameMeta.impl.write_slot_ref
+  obtain ⟨r, out, hcp, hok, -⟩ := frame_copy_from_meta_ref_spec dst src
+  obtain ⟨rfl, rfl, -⟩ := hok ht hp
+  simp [hcp]
+
+/-! ## Split `TxRoute`, `RxRoute`, and `BidiRoute` tokens -/
+
+theorem tx_route_new_spec (h : RouteHandle) : frame.TxRoute.impl.new h = ok h := rfl
+theorem tx_route_handle_spec (r : TxRoute) : frame.TxRoute.impl.handle r = ok r := rfl
+theorem tx_route_from_setup_spec (h : RouteHandle) (s : RouteSetup) :
+    frame.TxRoute.impl.from_setup h s =
+      ok (if (directionAllows s.direction).1 then .Ok h
+          else .Err (codeOf .FailedPrecondition)) := by
+  unfold frame.TxRoute.impl.from_setup
+  simp only [setup_direction_spec, allows_send_spec, bind_ok]
+  cases (directionAllows s.direction).1 <;> simp [from_code_eq]
+
+theorem tx_route_eq_spec (a b : TxRoute) :
+    frame.TxRoute.Insts.CoreCmpPartialEqTxRoute.eq a b = ok (decide (a = b)) :=
+  route_handle_eq_eq a b
+
+theorem tx_route_ne_spec (a b : TxRoute) :
+    core.cmp.PartialEq.ne.trait_default frame.TxRoute.Insts.CoreCmpPartialEqTxRoute a b =
+      ok (decide (a ≠ b)) := by
+  simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, tx_route_eq_spec]
+  by_cases h : a = b <;> simp [h]
+
+theorem rx_route_new_spec (h : RouteHandle) : frame.RxRoute.impl.new h = ok h := rfl
+theorem rx_route_handle_spec (r : RxRoute) : frame.RxRoute.impl.handle r = ok r := rfl
+theorem rx_route_from_setup_spec (h : RouteHandle) (s : RouteSetup) :
+    frame.RxRoute.impl.from_setup h s =
+      ok (if (directionAllows s.direction).2 then .Ok h
+          else .Err (codeOf .FailedPrecondition)) := by
+  unfold frame.RxRoute.impl.from_setup
+  simp only [setup_direction_spec, allows_receive_spec, bind_ok]
+  cases (directionAllows s.direction).2 <;> simp [from_code_eq]
+
+theorem rx_route_eq_spec (a b : RxRoute) :
+    frame.RxRoute.Insts.CoreCmpPartialEqRxRoute.eq a b = ok (decide (a = b)) :=
+  route_handle_eq_eq a b
+
+theorem rx_route_ne_spec (a b : RxRoute) :
+    core.cmp.PartialEq.ne.trait_default frame.RxRoute.Insts.CoreCmpPartialEqRxRoute a b =
+      ok (decide (a ≠ b)) := by
+  simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, rx_route_eq_spec]
+  by_cases h : a = b <;> simp [h]
+
+theorem bidi_route_new_spec (h : RouteHandle) : frame.BidiRoute.impl.new h = ok h := rfl
+theorem bidi_route_handle_spec (r : BidiRoute) : frame.BidiRoute.impl.handle r = ok r := rfl
+theorem bidi_route_tx_spec (r : BidiRoute) : frame.BidiRoute.impl.tx r = ok r := rfl
+theorem bidi_route_rx_spec (r : BidiRoute) : frame.BidiRoute.impl.rx r = ok r := rfl
+theorem bidi_route_split_spec (r : BidiRoute) : frame.BidiRoute.impl.split r = ok (r, r) := rfl
+theorem bidi_route_from_setup_spec (h : RouteHandle) (s : RouteSetup) :
+    frame.BidiRoute.impl.from_setup h s =
+      ok (if (directionAllows s.direction).1 && (directionAllows s.direction).2 then .Ok h
+          else .Err (codeOf .FailedPrecondition)) := by
+  unfold frame.BidiRoute.impl.from_setup
+  simp only [setup_direction_spec, allows_send_spec, allows_receive_spec, bind_ok]
+  cases (directionAllows s.direction).1 <;> cases (directionAllows s.direction).2 <;>
+    simp [from_code_eq]
+
+theorem bidi_route_eq_spec (a b : BidiRoute) :
+    frame.BidiRoute.Insts.CoreCmpPartialEqBidiRoute.eq a b = ok (decide (a = b)) :=
+  route_handle_eq_eq a b
+
+theorem bidi_route_ne_spec (a b : BidiRoute) :
+    core.cmp.PartialEq.ne.trait_default frame.BidiRoute.Insts.CoreCmpPartialEqBidiRoute a b =
+      ok (decide (a ≠ b)) := by
+  simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, bidi_route_eq_spec]
+  by_cases h : a = b <;> simp [h]
 
 end UpCoreTransport

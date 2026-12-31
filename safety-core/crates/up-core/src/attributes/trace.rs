@@ -4,8 +4,9 @@
 //! Text is read as bytes. A value the specification accepts is ASCII, and a byte outside
 //! visible ASCII is refused, so reading bytes agrees with reading UTF-8 characters.
 
-use super::text::{bytes_equal, BoundedText};
+use super::text::BoundedText;
 use super::UAttributesError;
+use crate::status::bytes_eq;
 
 /// An owned traceparent of at most `N` bytes. Holding one does not mean it is valid: check it
 /// with [`TraceParent::validate`].
@@ -26,6 +27,11 @@ pub struct TraceParent<const N: usize> {
 }
 
 impl<const N: usize> TraceParent<N> {
+    /// All-zero empty traceparent buffer (`0` active bytes), suitable for `.bss` static placement.
+    pub const EMPTY: Self = Self {
+        text: BoundedText::ZERO,
+    };
+
     /// Copy `text`.
     ///
     /// # Errors
@@ -106,7 +112,7 @@ impl<const N: usize> TraceParent<N> {
 /// Equal stored bytes.
 impl<const N: usize> PartialEq for TraceParent<N> {
     fn eq(&self, other: &Self) -> bool {
-        bytes_equal(self.as_bytes(), other.as_bytes())
+        bytes_eq(self.as_bytes(), other.as_bytes())
     }
 }
 

@@ -381,11 +381,12 @@ fn shared_errors_display_and_terminate() {
 mod attributes {
     use super::{hash_of, size_of, Debug, Display, Error, Hash};
     use up_core::{
-        AuthTokenBuf, CompactAttributes, EcuAttributes, EcuToken, EcuTraceParent, EncodingClass,
-        EncodingId, EndpointError, LargeToken, LargeTokenAttributes, MethodAddress, RefusalCode,
+        BudgetExceeded, CompactAttributes, EcuAttributes, EcuToken, EcuTraceParent, EncodingClass,
+        EncodingId, EndpointError, HeaderTextField, LargeToken, LargeTokenAttributes,
+        LargeTokenTraceParent, MethodAddress, NarrowToken, NarrowTraceParent, RefusalCode,
         ReplyAddress, SendDecision, SendOutcomes, SendRefusal, StandardAttributes, StandardToken,
-        TokenBuf, TopicAddress, TraceParent, TraceParentError, TraceRules, TracedAttributes,
-        TracedTraceParent, UAttributes, UAttributesError, UAttributesRef,
+        StandardTraceParent, TokenBuf, TopicAddress, TraceParent, TraceParentError, TraceRules,
+        TracedAttributes, TracedTraceParent, UAttributes, UAttributesError, UAttributesRef,
         UAttributesValidationError, UMessage, UMessageType, UPriority, UStatusCode, UUri,
         UUriError, UUID,
     };
@@ -459,11 +460,20 @@ mod attributes {
     const _: fn(CompactAttributes) -> UAttributes<0, 0> = |h| h;
     const _: fn(TracedAttributes) -> UAttributes<0, 55> = |h| h;
     const _: fn(TracedTraceParent) -> TraceParent<55> = |t| t;
+    const _: fn(NarrowToken) -> TokenBuf<256> = |t| t;
+    const _: fn(NarrowTraceParent) -> TraceParent<128> = |t| t;
     const _: fn(EcuAttributes) -> UAttributes<512, 128> = |h| h;
     const _: fn(StandardAttributes) -> UAttributes<2048, 128> = |h| h;
-    const _: fn(AuthTokenBuf) -> TokenBuf<2048> = |t| t;
+    const _: fn(StandardTraceParent) -> TraceParent<128> = |t| t;
     const _: fn(LargeTokenAttributes) -> UAttributes<4096, 128> = |h| h;
     const _: fn(LargeToken) -> TokenBuf<4096> = |t| t;
+    const _: fn(LargeTokenTraceParent) -> TraceParent<128> = |t| t;
+
+    assert_impl!(HeaderTextField, BudgetExceeded => Send + Sync + Debug + PartialEq + Eq + Hash);
+    assert_impl!(BudgetExceeded => Display + Error);
+    assert_small_copy!(HeaderTextField, 1);
+    assert_small_copy!(BudgetExceeded, 8);
+    const _: () = assert!(size_of::<BudgetExceeded>() == 8);
 
     const _: fn(&TraceParent<57>, TraceRules) -> Result<(), TraceParentError> =
         TraceParent::<57>::validate;
@@ -775,26 +785,35 @@ mod attributes {
 mod transport {
     use super::{hash_of, size_of, Debug, Display, Error, Hash};
     use up_core::{
-        deliver_copy, deliver_loan, AcquiredOutcome, AdmissionPath, CapacityFitError,
-        CommitRefused, CompactBus, CompactFrame, DeliveryError, DrainMark, EcuBus, EcuEthernetBus,
-        EcuFrame, EncodingId, Exposure, FrameMeta, HandoffRefused, LargeTokenBus, LargeTokenFrame,
-        LayoutError, LeaseState, LeaseTable, Loopback, NativeAdmissionError, NativeLayoutError,
-        PayloadSizing, PublishFailure, ReceiveFailure, ReceiveFault, ReceiveOutcome, ReturnRefused,
-        RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, ServiceReport,
-        SettledCommitError, SlotCursor, StandardBus, StandardEthernetBus, StandardFrame, TracedBus,
-        TracedFrame, TransformFailure, TransportOrigin, TxReservation, UAttributes, UAttributesRef,
-        UCode, UOwnedTransportCore, UStatus, UStatusCode, UTransportCore, UZeroCopyTransformCore,
-        UZeroCopyTransportCore, WireFormatId, WriteFault,
+        deliver_copy, deliver_loan, AcquiredOutcome, AdmissionPath, BidiRoute, CommitRefused,
+        CompactBus, CompactFrame, DeliveryError, DrainMark, EcuBus, EcuEthernetBus, EcuFrame,
+        EncodingId, Exposure, FrameMeta, FrameMetaRef, HandoffRefused, LargeTokenBus,
+        LargeTokenFrame, LeaseState, LeaseTable, Loopback, PayloadSizing, PublishFailure,
+        ReceiveFailure, ReceiveFault, ReceiveOutcome, ReturnRefused, RouteDirection, RouteHandle,
+        RoutePort, RouteSetup, RxCopy, RxLease, RxPoll, RxRoute, ServiceReport, SettledCommitError,
+        SlotCursor, StandardBus, StandardEthernetBus, StandardFrame, TracedBus, TracedFrame,
+        TransformFailure, TransportOrigin, TxReservation, TxRoute, UAttributes, UAttributesRef,
+        UCode, UOwnedTransportCore, UStatus, UStatusCode, UTransportCore, UZeroCopyRefSubmit,
+        UZeroCopyRx, UZeroCopyTransformCore, UZeroCopyTransportCore, UZeroCopyTx, WireFormatId,
+        WriteFault,
     };
 
     assert_impl!(
-        AdmissionPath, CommitRefused, DeliveryError, ReturnRefused, DrainMark, Exposure,
-        EcuFrame, StandardFrame, FrameMeta<8, 300>, HandoffRefused, LeaseState, PayloadSizing,
-        PublishFailure, ReceiveFailure, ReceiveFault, ReceiveOutcome, AcquiredOutcome,
-        RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, ServiceReport,
-        SettledCommitError, SlotCursor, TransformFailure, TransportOrigin, TxReservation,
-        WireFormatId, WriteFault => Send + Sync + Debug + PartialEq + Eq
+        AdmissionPath, BidiRoute, CommitRefused, DeliveryError, ReturnRefused, DrainMark, Exposure,
+        EcuFrame, StandardFrame, FrameMeta<8, 300>, FrameMetaRef<'static>, HandoffRefused,
+        LeaseState, PayloadSizing, PublishFailure, ReceiveFailure, ReceiveFault, ReceiveOutcome,
+        AcquiredOutcome, RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, RxRoute,
+        ServiceReport, SettledCommitError, SlotCursor, TransformFailure, TransportOrigin,
+        TxReservation, TxRoute, WireFormatId, WriteFault => Send + Sync + Debug + PartialEq + Eq
     );
+    assert_impl!(FrameMetaRef<'static> => Clone);
+    assert_not_impl!(FrameMetaRef<'static>: Copy);
+    assert_not_impl!(FrameMetaRef<'static>: Hash);
+    assert_impl!(RoutePort<'static, CompactBus<2, 8>, 0, 0> => Send + Sync + Debug);
+    assert_small_copy!(TxRoute, 12);
+    assert_small_copy!(RxRoute, 12);
+    assert_small_copy!(BidiRoute, 12);
+    assert_impl!(TxRoute, RxRoute, BidiRoute => Hash + Ord);
     assert_impl!(LeaseTable<4>, EcuBus<4, 64> => Send + Sync + Debug);
     assert_not_impl!(EcuFrame: Clone);
     assert_not_impl!(CompactFrame: Clone);
@@ -808,17 +827,11 @@ mod transport {
     );
     // Tier 2 settled and non-custodial errors implement core::error::Error without lossy UStatus conversions.
     assert_impl!(
-        SettledCommitError, UStatusCode, WriteFault, ReceiveFault,
-        NativeLayoutError, NativeAdmissionError, CapacityFitError => Send + Sync + Debug + PartialEq + Eq + Hash + Display + Error
+        SettledCommitError, UStatusCode, WriteFault, ReceiveFault
+            => Send + Sync + Debug + PartialEq + Eq + Hash + Display + Error
     );
-    const _: () = assert!(size_of::<NativeLayoutError>() == 1);
-    const _: () = assert!(size_of::<NativeAdmissionError>() == 1);
-    const _: () = assert!(size_of::<CapacityFitError>() == 1);
     assert_small_copy!(WriteFault, 64);
     assert_small_copy!(ReceiveFault, 64);
-    assert_small_copy!(NativeLayoutError, 64);
-    assert_small_copy!(NativeAdmissionError, 64);
-    assert_small_copy!(CapacityFitError, 8);
     assert_not_impl!(UStatus<'static>: From<SettledCommitError>);
     assert_not_impl!(UStatusCode: From<SettledCommitError>);
     // Tier 1 live custody carriers implement Display, never Error/Copy/Clone.
@@ -871,8 +884,6 @@ mod transport {
     assert_not_impl!(UStatusCode: From<ReturnRefused>);
     assert_small_copy!(DrainMark, 64);
     assert_small_copy!(Exposure, 64);
-    assert_impl!(LayoutError => Send + Sync + Debug + PartialEq + Eq + Hash + Display + Error);
-    assert_small_copy!(LayoutError, 64);
     assert_small_copy!(LeaseState, 64);
     assert_small_copy!(PayloadSizing, 64);
     assert_small_copy!(RouteDirection, 64);
@@ -909,6 +920,9 @@ mod transport {
                     + UOwnedTransportCore<$tok, $tr>
                     + UZeroCopyTransportCore<$tok, $tr>
                     + UZeroCopyTransformCore<$tok, $tr>
+                    + UZeroCopyRefSubmit
+                    + UZeroCopyTx
+                    + UZeroCopyRx
             );
         };
     }
@@ -921,7 +935,7 @@ mod transport {
     const _: fn(StandardEthernetBus<2>) -> StandardBus<2, 1500> = |b| b;
 
     #[test]
-    fn native_layout_diagnostics() {
+    fn native_layout_predicate_signature() {
         struct Word;
         impl up_core::UpNativeLayout for Word {
             const LAYOUT_ID: u32 = 4;
@@ -931,17 +945,10 @@ mod transport {
             const GENERATION: u32 = 1;
             const INITIALIZED: usize = 9;
         }
-        let validate: fn(usize, usize) -> Result<(), LayoutError> =
-            up_core::validate_layout::<Word>;
         let admits: fn(usize, usize) -> bool = up_core::layout_admits::<Word>;
-        assert_eq!(validate(12, 4).is_ok(), admits(12, 4));
-        for error in [
-            LayoutError::IncoherentDeclaration,
-            LayoutError::ShortRegion,
-            LayoutError::IncompatibleAlignment,
-        ] {
-            assert!(!error.to_string().is_empty());
-        }
+        assert!(admits(12, 4));
+        assert!(!admits(11, 4));
+        assert!(!admits(12, 2));
     }
 
     /// Exact signatures. A frame is described and a slot reserved without the

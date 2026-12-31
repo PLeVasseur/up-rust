@@ -58,10 +58,12 @@ large_enum_variant = "deny"
 # Keep branches explicit in the subset of core modelled by Aeneas.
 question_mark = "allow"
 manual_map = "allow"
+manual_ok_err = "allow"
 manual_range_contains = "allow"
 manual_unwrap_or = "allow"
 manual_unwrap_or_default = "allow"
 match_like_matches_macro = "allow"
+get_first = "allow"
 
 # Charon reads `flags`. The keys `rustflags` and `args` are silently ignored,
 # which pulls `core::fmt` into the extracted model.

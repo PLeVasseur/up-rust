@@ -560,7 +560,7 @@ fn compare_pairs<T: DetailEq>(left: &T, right: &T, len: usize) -> bool {
 }
 
 /// Byte-wise equality of two byte slices.
-fn bytes_eq(left: &[u8], right: &[u8]) -> bool {
+pub(crate) fn bytes_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
     }

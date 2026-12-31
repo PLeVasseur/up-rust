@@ -995,7 +995,7 @@ fn native_preparation_and_binding_agree_before_installing_a_route() -> TestResul
         },
         LayoutIdentity {
             size: 0,
-            initialized: 0,
+            initialized: 1,
             ..base
         },
         LayoutIdentity {

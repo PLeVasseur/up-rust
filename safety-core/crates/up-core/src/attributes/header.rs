@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Borrowed headers and messages.
 
-use super::text::bytes_equal;
 use super::{EncodingId, UMessageType, UPriority};
-use crate::status::UStatusCode;
+use crate::status::{bytes_eq, UStatusCode};
 use crate::uri::UUri;
 use crate::uuid::UUID;
 
@@ -106,7 +105,7 @@ pub(crate) fn same_uuri(left: Option<&UUri>, right: Option<&UUri>) -> bool {
     }
 }
 
-pub(super) fn same_u32(left: Option<u32>, right: Option<u32>) -> bool {
+pub(crate) fn same_u32(left: Option<u32>, right: Option<u32>) -> bool {
     match (left, right) {
         (Some(a), Some(b)) => a == b,
         (None, None) => true,
@@ -124,7 +123,7 @@ pub(super) fn same_status(left: Option<UStatusCode>, right: Option<UStatusCode>)
 
 pub(super) fn same_text(left: Option<&[u8]>, right: Option<&[u8]>) -> bool {
     match (left, right) {
-        (Some(a), Some(b)) => bytes_equal(a, b),
+        (Some(a), Some(b)) => bytes_eq(a, b),
         (None, None) => true,
         _ => false,
     }
@@ -247,5 +246,23 @@ impl<'a> UAttributesRef<'a> {
     pub const fn with_commstatus(mut self, code: UStatusCode) -> Self {
         self.commstatus = Some(code);
         self
+    }
+
+    /// Explicitly expose the borrowed credential bytes, if present, for
+    /// auditable auth and wire boundaries and never for logging.
+    #[must_use]
+    pub const fn expose_token(&self) -> Option<&'a [u8]> {
+        self.token
+    }
+
+    /// Constant-time comparison of the borrowed token against `expected`.
+    /// Returns `false` when no token is present.
+    #[must_use]
+    pub fn token_ct_eq(&self, expected: &[u8]) -> bool {
+        let token = self.token;
+        match token {
+            Some(bytes) => super::text::ct_eq_bytes(bytes, expected),
+            None => false,
+        }
     }
 }

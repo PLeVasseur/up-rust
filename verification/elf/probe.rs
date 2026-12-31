@@ -6,7 +6,9 @@
 
 use core::hint::black_box;
 use core::str::FromStr;
+use up_core::attributes::ct_eq_bytes;
 use up_core::hex;
+use up_core::loan::wipe_slice;
 use up_core::platform::{CapacityProfile, Endian};
 use up_core::{CompactBus, EcuAttributes, EcuBus, NarrowAttributes, StandardAttributes, TracedBus, TracedFrame};
 use up_core::{EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, TopicAddress};
@@ -15,13 +17,14 @@ use up_core::{UAttributes, UAttributesError, UAttributesRef, UMessage, UMessageT
 use up_core::{RefusalCode, UCode, UStatus, UStatusCode};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
 use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
-use up_core::{deliver_copy, publish_copy, write_at, CommitRefused, DeliveryError, Exposure, HandoffRefused, SettledCommitError};
-use up_core::{encode_checked, inspect_checked, layout_admits, validate_layout, write_checked, LayoutError};
-use up_core::{AdmissionPath, DrainMark, FrameMeta, PayloadSizing, RouteDirection, RouteHandle};
+use up_core::{deliver_copy, prepare_bidi_route, publish_copy, write_at, write_tx_at, CommitRefused, DeliveryError, Exposure, HandoffRefused, SettledCommitError};
+use up_core::{encode_checked, inspect_checked, layout_admits, write_checked};
+use up_core::{AdmissionPath, BidiRoute, DrainMark, FrameMeta, FrameMetaRef, PayloadSizing, RouteDirection, RouteHandle, RxRoute, TxRoute};
 use up_core::{LeaseState, LeaseTable, Loopback, RouteSetup, RxCopy, RxLease, RxPoll, ServiceReport};
 use up_core::{TransportOrigin, TxReservation, UNativeWire, USerializedWire, USerializedWireInPlace, UpNativeLayout, WireFormatId};
-use up_core::{UOwnedTransportCore, UTransportCore, UZeroCopyTransportCore};
-use up_core::{publish_with, receive_with, transform_with, LoanReader, LoanTransform, LoanWriter, PublishFailure, ReceiveOutcome, SliceWriter, SlotCursor, UZeroCopyTransformCore};
+use up_core::{UOwnedTransportCore, UTransportCore, UZeroCopyRefSubmit, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx};
+use up_core::{publish_ref_with, publish_tx_with, publish_with, receive_rx_with, receive_with, transform_with, LoanReader, LoanTransform, LoanWriter, PublishFailure, ReceiveOutcome, RoutePort, SliceWriter, SlotCursor, UZeroCopyTransformCore};
+use up_core::profiles::{capacity_profile, widen_attributes_into, widen_frame_into, Compact, Ecu, HeaderProfile, LargeTokenProfile, Standard, Traced};
 
 #[no_mangle]
 pub fn audit_code(raw: i32) -> i32 {
@@ -367,12 +370,18 @@ fn audit_in_place(view: &UAttributesRef<'_>, len: Option<usize>) -> u32 {
 }
 #[no_mangle]
 pub fn audit_text(text: &[u8]) -> u32 {
-    let mut acc = 0u32;
-    if let Ok(t) = TokenBuf::<256>::from_bytes(black_box(text)) {
-        acc ^= t.len() as u32 ^ u32::from(t.is_empty()) ^ t.capacity() as u32 ^ t.as_bytes().len() as u32;
+    let mut acc = u32::from(ct_eq_bytes(black_box(text), black_box(b"bearer")));
+    let mut scratch = [0xA5u8; 16];
+    wipe_slice(black_box(&mut scratch));
+    acc ^= u32::from(scratch[0]);
+    if let Ok(mut t) = TokenBuf::<256>::from_bytes(black_box(text)) {
+        acc ^= t.len() as u32 ^ u32::from(t.is_empty()) ^ t.capacity() as u32 ^ t.expose_secret().len() as u32;
+        acc ^= u32::from(t.ct_eq_bytes(black_box(b"bearer")));
         if let Ok(fresh) = TokenBuf::<256>::from_bytes(black_box(text)) {
-            acc ^= u32::from(t == fresh);
+            acc ^= u32::from(t == fresh) ^ u32::from(t.ct_eq(&fresh)) << 1;
         }
+        t.clear();
+        acc ^= t.len() as u32;
     }
     if let Ok(t) = TraceParent::<128>::from_bytes(black_box(text)) {
         acc ^= t.len() as u32 ^ u32::from(t.is_empty()) ^ t.capacity() as u32 ^ t.as_bytes().len() as u32;
@@ -408,7 +417,8 @@ pub fn audit_constructors(id: &UUID, a: &UUri, b: &UUri, ttl: u32) -> u32 {
     }
     if let (Ok(m), Ok(r)) = (method, reply) {
         if let Ok(request) = UAttributesRef::request(*id, r, m, black_box(ttl)) {
-            acc ^= UAttributesRef::response(*id, &request).map_or(2, |x| x.ttl);
+            let reply_id = UUID::from_words(id.msb(), id.lsb() ^ 1);
+            acc ^= UAttributesRef::response(reply_id, &request).map_or(2, |x| x.ttl);
         }
     }
     acc
@@ -638,8 +648,8 @@ impl LoanWriter for CursorWriter {
 }
 
 struct ByteSum(u32);
-impl LoanReader<0, 55> for ByteSum {
-    fn read(&mut self, meta: &Meta, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
+impl LoanReader for ByteSum {
+    fn read(&mut self, meta: &FrameMetaRef<'_>, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
         self.0 ^= meta.payload_len().unwrap_or(0);
         if let Some(slice) = bytes {
             self.0 ^= slice.first().copied().map_or(0, u32::from);
@@ -649,8 +659,8 @@ impl LoanReader<0, 55> for ByteSum {
 }
 
 struct CopyXor;
-impl LoanTransform<0, 55> for CopyXor {
-    fn apply(&mut self, _meta: &Meta, input: Option<&[u8]>, out: &mut [u8]) -> Result<u32, UStatusCode> {
+impl LoanTransform for CopyXor {
+    fn apply(&mut self, _meta: &FrameMetaRef<'_>, input: Option<&[u8]>, out: &mut [u8]) -> Result<u32, UStatusCode> {
         let Some(src) = input else { return Ok(0); };
         let mut cursor = SlotCursor::new();
         cursor.put_slice(out, src)?;
@@ -831,12 +841,6 @@ impl UpNativeLayout for FullWord {
 #[no_mangle]
 pub fn audit_wire(bytes: &[u8], out: &mut [u8], len: usize, align: usize) -> u32 {
     let mut acc = u32::from(layout_admits::<Word>(black_box(len), black_box(align)));
-    acc ^= match validate_layout::<Word>(black_box(len), black_box(align)) {
-        Ok(()) => 0,
-        Err(LayoutError::IncoherentDeclaration) => 1 << 8,
-        Err(LayoutError::ShortRegion) => 2 << 8,
-        Err(LayoutError::IncompatibleAlignment) => 3 << 8,
-    };
     acc ^= encode_checked(&Word, black_box(&5), out).map_or_else(code, |n| n as u32);
     acc ^= write_checked(&Word, black_box(&6), out).map_or_else(code, |n| n as u32) << 1;
     let mut decoded = 0u8;
@@ -906,7 +910,8 @@ fn exercise_bus(high: u64, low: u64, payload: &[u8]) -> u32 {
     acc = acc.rotate_left(5) ^ black_box(audit_copy_cores(&mut bus, meta, payload, &mut out, black_box(setup)));
     acc = acc.rotate_left(5) ^ black_box(audit_owned_core(&mut bus, meta, payload, &mut out, black_box(setup)));
     acc ^= bus.free_slots() as u32 ^ UTransportCore::classic_drain_mark(&bus).0 as u32;
-    acc ^ u32::from(black_box(&out)[0]) ^ meta.attributes().id().map_or(0, |id| id.lsb() as u32)
+    bus.clear_all();
+    acc ^ u32::from(black_box(&out)[0]) ^ meta.attributes().id().map_or(0, |id| id.lsb() as u32) ^ bus.free_slots() as u32
 }
 
 /// `Loopback::new` at a small compact profile.
@@ -985,13 +990,11 @@ fn platform_ops(seed: u32) -> u64 {
     if let Some(a) = pal::PowerOfTwoAlign::new(black_box(seed)) {
         acc ^= u64::from(a.bytes()) ^ u64::from(a.sum_is_aligned_u64(n, black_box(3)));
         acc ^= a.round_up_u64(n).unwrap_or(0) ^ a.round_up_usize(at).unwrap_or(0) as u64;
-        if let Ok(d) = pal::NativeAbiDescriptor::try_from_layout::<FullWord>(target, black_box(Some(n))) {
+        if let Some(d) = pal::NativeAbiDescriptor::from_layout::<FullWord>(target, black_box(Some(n))) {
             let local = black_box(d);
-            acc ^= u64::from(local.check_admits_on(target, n, a, black_box(a)).is_ok());
             acc ^= u64::from(local.admits_on(target, n, a, black_box(a)));
             acc ^= u64::from(local.agrees(black_box(&d)));
         }
-        acc ^= u64::from(pal::NativeAbiDescriptor::from_layout::<FullWord>(target, black_box(Some(n))).is_some());
     }
     acc
 }
@@ -1003,15 +1006,244 @@ pub fn audit_platform(seed: u32) -> u32 {
     let profile = dimensions(None::<&EcuBus<2, 32>>);
     let mut bad = profile;
     bad.stack_bytes = 0;
-    let fit = match black_box(profile).check_fits_on(target) {
-        Ok(()) => 1u32,
-        Err(err) => u32::from(err as u8) + 2,
-    } ^ match black_box(bad).check_fits_on(target) {
-        Ok(()) => 0u32,
-        Err(err) => u32::from(err as u8) + 1,
-    } ^ u32::from(black_box(profile).fits_on(target));
+    let fit = u32::from(black_box(profile).fits_on(target))
+        ^ (u32::from(black_box(bad).fits_on(target)) << 1);
     let observed = platform_ops(seed);
     observed as u32 ^ (observed >> 32) as u32 ^ fit
+}
+
+/// Minimal ref-only zero-copy TX port modeling SHM/DMA/wire transports that encode
+/// `&FrameMetaRef<'_>` directly without materializing `StandardFrame` or `LargeTokenFrame`.
+struct RefTxPort {
+    origin: TransportOrigin,
+    slot: [u8; 32],
+    last_token_len: u32,
+}
+
+impl RefTxPort {
+    fn new(origin: TransportOrigin) -> Self {
+        Self {
+            origin,
+            slot: [0; 32],
+            last_token_len: 0,
+        }
+    }
+}
+
+impl UZeroCopyRefSubmit for RefTxPort {
+    fn prepare_loan_route_ref(
+        &mut self,
+        metadata: &FrameMetaRef<'_>,
+        _setup: RouteSetup,
+    ) -> Result<RouteHandle, UStatusCode> {
+        self.last_token_len = metadata.attributes().token.map_or(0, |t| t.len() as u32);
+        Ok(RouteHandle::new(self.origin, 0, 0))
+    }
+
+    fn reserve_loan_ref(
+        &mut self,
+        _route: RouteHandle,
+        metadata: &FrameMetaRef<'_>,
+    ) -> Result<TxReservation, UStatusCode> {
+        metadata.validate_for_send()?;
+        let cap = metadata.payload_len().unwrap_or(0);
+        if cap as usize > self.slot.len() {
+            return Err(UStatusCode::from_code(UCode::InvalidArgument));
+        }
+        self.last_token_len = metadata.attributes().token.map_or(0, |t| t.len() as u32);
+        Ok(TxReservation::issue(self.origin, 0, 1, cap))
+    }
+}
+
+impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>
+    for RefTxPort
+{
+    fn prepare_loan_route(
+        &mut self,
+        metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
+        setup: RouteSetup,
+    ) -> Result<RouteHandle, UStatusCode> {
+        self.prepare_loan_route_ref(&metadata.as_frame_ref(), setup)
+    }
+    fn close_route(&mut self, _route: RouteHandle) -> Result<(), UStatusCode> {
+        Ok(())
+    }
+    fn admission(&self, _route: RouteHandle) -> Result<AdmissionPath, UStatusCode> {
+        Ok(AdmissionPath::DirectTrustedSealed)
+    }
+    fn reserve_loan(
+        &mut self,
+        route: RouteHandle,
+        metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
+    ) -> Result<TxReservation, UStatusCode> {
+        self.reserve_loan_ref(route, &metadata.as_frame_ref())
+    }
+    fn slot_mut(&mut self, reservation: &TxReservation) -> Result<&mut [u8], UStatusCode> {
+        self.slot
+            .get_mut(..reservation.capacity() as usize)
+            .ok_or(UStatusCode::from_code(UCode::OutOfRange))
+    }
+    fn commit_loan(
+        &mut self,
+        _reservation: TxReservation,
+        _written: Option<u32>,
+    ) -> Result<(), CommitRefused> {
+        Ok(())
+    }
+    fn abort_loan(&mut self, _reservation: TxReservation) -> Result<(), CommitRefused> {
+        Ok(())
+    }
+    fn loan_drain_mark(&self) -> DrainMark {
+        DrainMark(0)
+    }
+    fn try_receive_loan(
+        &mut self,
+        _route: RouteHandle,
+        _mark: DrainMark,
+    ) -> Result<RxPoll, UStatusCode> {
+        Ok(RxPoll::Empty)
+    }
+    fn view(&self, _loan: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+        Err(UStatusCode::from_code(UCode::FailedPrecondition))
+    }
+    fn lease_meta(&self, _loan: &RxLease) -> Result<&FrameMeta<TOKEN_CAP, TRACE_CAP>, UStatusCode> {
+        Err(UStatusCode::from_code(UCode::FailedPrecondition))
+    }
+    fn return_loan(&mut self, loan: RxLease) -> Result<(), up_core::ReturnRefused> {
+        Err(up_core::ReturnRefused::rejected(self.origin, loan))
+    }
+    fn service(&mut self, _work_limit: u32) -> Result<ServiceReport, UStatusCode> {
+        Ok(ServiceReport {
+            completed: 0,
+            faulted: 0,
+            more_work: false,
+        })
+    }
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_standard_ref_tx(token: &[u8], payload: &[u8]) -> u32 {
+    static REPLY: UUri =
+        UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10AB, 1), 1, 0);
+    static METHOD: UUri =
+        UUri::from_packed_fields(AuthorityName::empty(), EntityId::from_parts(0x10AB, 1), 1, 7);
+    let id = UUID::from_words(0x0189_c7a6_8a3c_7123, 0xb456_789a_bcde_f012);
+    let hdr = UAttributesRef {
+        kind: Some(UMessageType::Request),
+        id: Some(id),
+        source: Some(black_box(&REPLY)),
+        sink: Some(black_box(&METHOD)),
+        priority: 5,
+        ttl: 500,
+        token: Some(black_box(token)),
+        encoding: Some(EncodingId(1)),
+        ..UAttributesRef::empty()
+    };
+    let Ok(meta) = FrameMetaRef::describe(black_box(&hdr), Some(black_box(payload)), WireFormatId(1))
+    else {
+        return 1;
+    };
+    let Ok(setup) = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::SendOnly, 8, 32)
+    else {
+        return 2;
+    };
+    let mut port = RefTxPort::new(TransportOrigin(5));
+    let Ok(route) = port.prepare_loan_route_ref(&meta, setup) else {
+        return 3;
+    };
+    let mut writer = SliceWriter(payload);
+    let r_std = publish_ref_with::<RefTxPort, SliceWriter<'_>, { Standard::TOKEN_CAP }, { Standard::TRACE_CAP }>(
+        &mut port, route, &meta, &mut writer,
+    );
+    let mut writer2 = SliceWriter(payload);
+    let r_large = publish_ref_with::<RefTxPort, SliceWriter<'_>, { LargeTokenProfile::TOKEN_CAP }, { LargeTokenProfile::TRACE_CAP }>(
+        &mut port, route, &meta, &mut writer2,
+    );
+    let mut rp = RoutePort::<RefTxPort, { Standard::TOKEN_CAP }, { Standard::TRACE_CAP }>::new(&mut port, route);
+    let mut writer3 = SliceWriter(payload);
+    let r_rp = rp.publish_ref_with(&meta, &mut writer3);
+    let route_idx = rp.route().index();
+    let drain = rp.drain_mark().0 as u32;
+    port.last_token_len
+        ^ u32::from(r_std.is_ok())
+        ^ (u32::from(r_large.is_ok()) << 1)
+        ^ (u32::from(r_rp.is_ok()) << 2)
+        ^ route_idx
+        ^ drain
+        ^ u32::from(meta == black_box(&meta).clone())
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_profiles_and_widening(seed: u32) -> u32 {
+    let header = UAttributesRef::empty().with_ttl(seed);
+    let mut acc = capacity_profile::<Ecu>(2, 64, 0, 0, 4096).map_or(0, |p| p.token ^ p.trace);
+    acc ^= Standard::MAX_FRAME_META_BYTES as u32 ^ u32::from(Compact::STACK_SAFE_BY_VALUE);
+    let mut compact_attrs = up_core::CompactAttributes::empty_raw();
+    let mut traced_attrs = up_core::TracedAttributes::empty_raw();
+    if let Err(err) = compact_attrs.copy_from_ref_budget(black_box(&header)) {
+        acc ^= code(err.to_status_code()) ^ u32::from(matches!(err.to_attributes_error(), UAttributesError::TokenTooLong));
+    }
+    widen_attributes_into::<Compact, Traced>(&compact_attrs, &mut traced_attrs);
+    traced_attrs.widen_from(&compact_attrs);
+    let mut compact_frame = up_core::CompactFrame::empty_raw();
+    let mut traced_frame = up_core::TracedFrame::empty_raw();
+    if let Ok(mref) = FrameMetaRef::for_len(black_box(&header), Some(4), WireFormatId(1)) {
+        let _ = compact_frame.copy_from_meta_ref(&mref);
+        acc ^= u32::from(mref.describes(Some(b"abcd")));
+    }
+    let _ = compact_frame.init_validated(black_box(&header), Some(4), WireFormatId(1));
+    widen_frame_into::<Compact, Traced>(&compact_frame, &mut traced_frame);
+    traced_frame.widen_from(&compact_frame);
+    acc ^ traced_frame.payload_len().unwrap_or(0)
+}
+
+#[inline(never)]
+fn split_tx_rx_steps(
+    bus: &mut Bus,
+    meta: &FrameMetaRef<'_>,
+    setup: RouteSetup,
+    payload: &[u8],
+) -> u32 {
+    let Ok(bidi): Result<BidiRoute, UStatusCode> = prepare_bidi_route(bus, meta, setup) else {
+        return 3;
+    };
+    let (tx_route, rx_route): (TxRoute, RxRoute) = bidi.split();
+    let mut writer = SliceWriter(payload);
+    let mut acc = u32::from(publish_tx_with(bus, tx_route, meta, &mut writer).is_ok());
+    if let Ok(tx) = UZeroCopyTx::reserve_tx_ref(bus, tx_route, meta) {
+        acc ^= u32::from(write_tx_at(bus, &tx, 0, payload).is_ok()) << 1;
+        acc ^= commit_code(UZeroCopyTx::commit_tx(bus, tx, Some(payload.len() as u32))) << 2;
+    }
+    let mark = UZeroCopyRx::rx_drain_mark(bus);
+    let mut reader = ByteSum(0);
+    acc ^= match receive_rx_with(bus, rx_route, mark, &mut reader) {
+        Ok(ReceiveOutcome::Frame) => reader.0,
+        _ => 7,
+    };
+    if let Ok(RxPoll::Frame(rx)) = UZeroCopyRx::try_receive_rx(bus, rx_route, mark) {
+        acc ^= UZeroCopyRx::rx_meta_ref(bus, &rx).map_or_else(code, |m| m.payload_len().unwrap_or(0));
+        acc ^= UZeroCopyRx::return_rx(bus, rx).map_or_else(|e| code(e.status()), |()| 1);
+    }
+    acc ^ u32::from(bidi.tx() == tx_route) ^ u32::from(bidi.rx() == rx_route)
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_split_tx_rx(seed: u32) -> u32 {
+    let id = UUID::from_words(0x0189_c7a6_8a3c_7123, 0x8000_0000_0000_0000 | u64::from(seed));
+    let hdr = route_header(id);
+    let payload = black_box(b"split!");
+    let Ok(meta) = FrameMetaRef::describe(black_box(&hdr), Some(payload), WireFormatId(3)) else {
+        return 1;
+    };
+    let Ok(setup) = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 8, 32)
+    else {
+        return 2;
+    };
+    let mut bus = make_bus(black_box(TransportOrigin(11)));
+    split_tx_rx_steps(&mut bus, &meta, setup, payload)
 }
 
 /// Entry driven by the harness runtime; black_box keeps every probe live.
@@ -1056,6 +1288,9 @@ fn audit_primitives() {
     black_box(audit_authority(black_box(b"[2001:db8::7]"), black_box(0xAA), black_box(1), black_box(2), black_box(0x8001)));
     black_box(audit_kinds(black_box(5), black_box(0xF000)));
     black_box(audit_text(black_box(b"bearer")));
+    black_box(audit_standard_ref_tx(black_box(b"bearer-jwt"), black_box(b"dma!")));
+    black_box(audit_profiles_and_widening(black_box(1)));
+    black_box(audit_split_tx_rx(black_box(1)));
 }
 
 #[inline(never)]

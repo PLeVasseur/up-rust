@@ -6,18 +6,23 @@ use core::cmp::Ordering;
 
 /// The message kinds (`UMessageType` without its unset sentinel, which is
 /// `None`).
+///
+/// Discriminants match the uProtocol wire values `1..=4` so `0` is uninhabited
+/// and `Option<UMessageType>::None` uses the all-zero niche (`0x00`), keeping
+/// static empty headers and frames in `.bss` (`0 B .data`).
 #[must_use]
+#[repr(u8)]
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialOrd, Ord))]
 pub enum UMessageType {
     /// Publish event (`1`, `"up-pub.v1"`).
-    Publish,
+    Publish = 1,
     /// RPC request (`2`, `"up-req.v1"`).
-    Request,
+    Request = 2,
     /// RPC response (`3`, `"up-res.v1"`).
-    Response,
+    Response = 3,
     /// Notification (`4`, `"up-not.v1"`).
-    Notification,
+    Notification = 4,
 }
 
 impl PartialEq for UMessageType {
@@ -62,6 +67,50 @@ impl UMessageType {
             UMessageType::Request => "up-req.v1",
             UMessageType::Response => "up-res.v1",
             UMessageType::Notification => "up-not.v1",
+        }
+    }
+
+    /// The wire message type byte, `1..=4` (`(descriptor kind).1`). The unset
+    /// type is `0`.
+    ///
+    /// ```
+    /// use up_core::UMessageType;
+    ///
+    /// assert_eq!(UMessageType::Publish.as_wire_u8(), 1);
+    /// assert_eq!(UMessageType::Notification.as_wire_u8(), 4);
+    /// ```
+    #[must_use]
+    pub const fn as_wire_u8(self) -> u8 {
+        match self {
+            UMessageType::Publish => 1,
+            UMessageType::Request => 2,
+            UMessageType::Response => 3,
+            UMessageType::Notification => 4,
+        }
+    }
+
+    /// Read a wire message type byte (`kind?`). `Ok(None)` is the unset type `0`.
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesError::UnknownMessageType`] for a byte outside `0..=4`.
+    ///
+    /// ```
+    /// use up_core::{UAttributesError, UMessageType};
+    ///
+    /// assert_eq!(UMessageType::from_wire_u8(3), Ok(Some(UMessageType::Response)));
+    /// assert_eq!(UMessageType::from_wire_u8(0), Ok(None));
+    /// assert_eq!(UMessageType::from_wire_u8(5), Err(UAttributesError::UnknownMessageType));
+    /// ```
+    #[must_use = "handle an unknown message type"]
+    pub const fn from_wire_u8(raw: u8) -> Result<Option<UMessageType>, UAttributesError> {
+        match raw {
+            0 => Ok(None),
+            1 => Ok(Some(UMessageType::Publish)),
+            2 => Ok(Some(UMessageType::Request)),
+            3 => Ok(Some(UMessageType::Response)),
+            4 => Ok(Some(UMessageType::Notification)),
+            _ => Err(UAttributesError::UnknownMessageType),
         }
     }
 

@@ -6,27 +6,32 @@ use super::UAttributesError;
 /// Largest text length representable by the `u32` length field (`2^32 - 1`).
 pub(super) const MAX_TEXT_LEN: usize = 4_294_967_295;
 
-/// Equal lengths and equal bytes.
-pub(crate) fn bytes_equal(left: &[u8], right: &[u8]) -> bool {
+/// Constant-time byte equality over equal-length slices.
+///
+/// Returns `false` immediately when lengths differ; when lengths match,
+/// inspects every byte without early exit and passes the accumulated XOR
+/// difference through [`core::hint::black_box`] so the comparison loop emits
+/// no secret-dependent conditional branches.
+#[inline(never)]
+#[must_use]
+pub fn ct_eq_bytes(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
     }
+    let mut diff: u8 = 0;
     let mut index: usize = 0;
     while index < left.len() {
         match (left.get(index), right.get(index)) {
             (Some(a), Some(b)) => {
-                if *a != *b {
-                    return false;
-                }
+                diff |= *a ^ *b;
             }
+            // Unreachable: `index < left.len() == right.len()`.
             _ => return false,
         }
-        match index.checked_add(1) {
-            Some(next) => index = next,
-            None => return false,
-        }
+        // `index < left.len() <= usize::MAX`, so this never wraps.
+        index = index.wrapping_add(1);
     }
-    true
+    *core::hint::black_box(&mut diff) == 0
 }
 
 /// At most `N` bytes (capped at `u32::MAX`). Text that does not fit is refused, never shortened.
@@ -66,11 +71,12 @@ impl<const N: usize> BoundedText<N> {
         })
     }
 
-    /// Zero every stored byte and reset length to zero.
+    /// Zero every stored byte and reset length to zero with DSE barriers.
     pub(super) fn clear(&mut self) {
         self.bytes.as_mut_slice().fill(0);
         self.length = 0;
         core::hint::black_box(&mut self.bytes);
+        core::hint::black_box(&mut self.length);
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 
@@ -80,22 +86,9 @@ impl<const N: usize> BoundedText<N> {
         if text.len() > N || text.len() > MAX_TEXT_LEN {
             return;
         }
-        let mut index: usize = 0;
-        while index < text.len() {
-            match (text.get(index), self.bytes.get_mut(index)) {
-                (Some(value), Some(slot)) => *slot = *value,
-                _ => return,
-            }
-            // `index < text.len() <= MAX_TEXT_LEN <= usize::MAX`, so this never wraps.
-            index = index.wrapping_add(1);
-        }
-        while index < N {
-            if let Some(slot) = self.bytes.get_mut(index) {
-                *slot = 0;
-            }
-            // `index < N <= usize::MAX`, so this never wraps.
-            index = index.wrapping_add(1);
-        }
+        let storage = self.bytes.as_mut_slice();
+        storage.fill(0);
+        let _ = crate::transport::copy_into(storage, 0, text);
         self.length = text.len() as u32;
         core::hint::black_box(&mut self.bytes);
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
@@ -128,8 +121,8 @@ impl<const N: usize> BoundedText<N> {
 /// use up_core::{TokenBuf, UAttributesError};
 ///
 /// let token = TokenBuf::<8>::from_bytes(b"abc")?;
-/// assert_eq!(token.as_bytes(), b"abc");
-/// assert_eq!(format!("{token:?}"), "TokenBuf { capacity: 8, .. }");
+/// assert_eq!(token.expose_secret(), b"abc");
+/// assert_eq!(format!("{token:?}"), "TokenBuf { capacity: 8, bytes: <redacted> }");
 /// assert_eq!(TokenBuf::<2>::from_bytes(b"abc").err(), Some(UAttributesError::TokenTooLong));
 /// # Ok::<(), UAttributesError>(())
 /// ```
@@ -146,6 +139,11 @@ pub struct TokenBuf<const N: usize> {
 }
 
 impl<const N: usize> TokenBuf<N> {
+    /// All-zero empty token buffer (`0` active bytes), suitable for `.bss` static placement.
+    pub const EMPTY: Self = Self {
+        text: BoundedText::ZERO,
+    };
+
     /// Copy `text`.
     ///
     /// # Errors
@@ -159,33 +157,58 @@ impl<const N: usize> TokenBuf<N> {
         }
     }
 
-    /// Overwrite an optional token slot in place, zeroing cleared storage and unused tails.
-    /// Callers must preflight `bytes` length against `N` and `MAX_TEXT_LEN`.
-    pub(super) fn put_into(dst: &mut Option<Self>, bytes: Option<&[u8]>) {
-        match bytes {
-            None => {
-                if let Some(stored) = dst {
-                    stored.text.clear();
-                }
-                *dst = None;
-            }
-            Some(text) => {
-                if dst.is_none() {
-                    *dst = Some(Self {
-                        text: BoundedText::ZERO,
-                    });
-                }
-                if let Some(stored) = dst {
-                    stored.text.copy_from_bytes(text);
-                }
-            }
-        }
+    /// Zero every stored credential byte and reset the active length to zero
+    /// in place, with an optimization barrier preventing dead-store elimination.
+    #[inline(never)]
+    pub fn clear(&mut self) {
+        self.text.clear();
+    }
+
+    /// Explicitly expose the stored credential bytes, for auditable auth and
+    /// wire boundaries and never for logging.
+    #[must_use]
+    pub fn expose_secret(&self) -> &[u8] {
+        self.text.as_bytes()
     }
 
     /// The stored bytes, for explicit use and never for logging.
+    ///
+    /// Prefer [`Self::expose_secret`] at credential boundaries so secret reads
+    /// stay grep-auditable.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        self.text.as_bytes()
+        self.expose_secret()
+    }
+
+    /// Constant-time equality against another [`TokenBuf<N>`].
+    ///
+    /// Compares both the stored length and all `N` backing bytes without early
+    /// exit, hiding content and runtime length because unused tails remain zero.
+    #[inline(never)]
+    #[must_use]
+    pub fn ct_eq(&self, other: &Self) -> bool {
+        let mut diff: u32 = self.text.length ^ other.text.length;
+        let mut byte_diff: u8 = 0;
+        let mut index: usize = 0;
+        while index < N {
+            match (self.text.bytes.get(index), other.text.bytes.get(index)) {
+                (Some(a), Some(b)) => {
+                    byte_diff |= *a ^ *b;
+                }
+                // Unreachable: `index < N`.
+                _ => return false,
+            }
+            // `index < N <= usize::MAX`, so this never wraps.
+            index = index.wrapping_add(1);
+        }
+        diff |= u32::from(byte_diff);
+        *core::hint::black_box(&mut diff) == 0
+    }
+
+    /// Constant-time equality of the active token bytes against `expected`.
+    #[must_use]
+    pub fn ct_eq_bytes(&self, expected: &[u8]) -> bool {
+        ct_eq_bytes(self.expose_secret(), expected)
     }
 
     /// The number of stored bytes.
@@ -207,11 +230,80 @@ impl<const N: usize> TokenBuf<N> {
     }
 }
 
+/// Inline optional token storage inside [`super::UAttributes`].
+///
+/// Uses an explicit `present: bool` (`false = 0x00`) alongside `BoundedText<N>` so
+/// [`Self::EMPTY`] is all-zero (`.bss`) and first-install [`Self::put_into`] overwrites in
+/// place without constructing a zeroed `Option<TokenBuf<N>>` temporary or double-zeroing `N`
+/// bytes.
+#[must_use]
+pub(super) struct TokenSlot<const N: usize> {
+    present: bool,
+    text: BoundedText<N>,
+}
+
+impl<const N: usize> TokenSlot<N> {
+    /// All-zero absent token slot (`0 B .data`).
+    pub(super) const EMPTY: Self = Self {
+        present: false,
+        text: BoundedText::ZERO,
+    };
+
+    /// Copy `text` into a present token slot.
+    pub(super) fn from_bytes(text: &[u8]) -> Result<Self, UAttributesError> {
+        match BoundedText::from_bytes(text) {
+            Some(copy) => Ok(Self {
+                present: true,
+                text: copy,
+            }),
+            None => Err(UAttributesError::TokenTooLong),
+        }
+    }
+
+    /// Overwrite the slot in place, zeroing cleared storage and unused tails once.
+    /// Callers must preflight `bytes` length against `N` and `MAX_TEXT_LEN`.
+    pub(super) fn put_into(&mut self, bytes: Option<&[u8]>) {
+        match bytes {
+            None => {
+                if self.present {
+                    self.present = false;
+                    self.text.clear();
+                }
+            }
+            Some(text) => {
+                self.present = true;
+                self.text.copy_from_bytes(text);
+            }
+        }
+    }
+
+    /// Borrow stored bytes when present.
+    #[must_use]
+    pub(super) fn as_bytes(&self) -> Option<&[u8]> {
+        if self.present {
+            Some(self.text.as_bytes())
+        } else {
+            None
+        }
+    }
+
+    /// Constant-time equality of the stored token bytes against `expected`.
+    /// Returns `false` when no token is present.
+    #[must_use]
+    pub(super) fn ct_eq_bytes(&self, expected: &[u8]) -> bool {
+        if self.present {
+            ct_eq_bytes(self.text.as_bytes(), expected)
+        } else {
+            false
+        }
+    }
+}
+
 /// Equal stored bytes. Not constant-time, so do not use it to check a
 /// credential.
 impl<const N: usize> PartialEq for TokenBuf<N> {
     fn eq(&self, other: &Self) -> bool {
-        bytes_equal(self.as_bytes(), other.as_bytes())
+        crate::status::bytes_eq(self.as_bytes(), other.as_bytes())
     }
 }
 

@@ -49,7 +49,8 @@ def loan : lease.RxLease := ⟨true, 1#u32, 0#u32, 0#u64⟩
 
 def setup : frame.RouteSetup :=
   ⟨.DirectTrustedSealed, .Bidirectional, 8#u32, 8#u32, none, .Bounded⟩
-def openedRoute : loopback.Route := ⟨setup, 3#u16, some UpCoreAttributes.NonVacuity.topicUri, none⟩
+def openedRoute : loopback.RouteEntry :=
+  openEntry 0#u32 setup 3#u16 (some UpCoreAttributes.NonVacuity.topicUri) none
 /-- This fixture is a structurally valid four-byte description with a bad trace. -/
 def badTrace : frame.FrameMeta 4#usize 4#usize :=
   ⟨UpCoreAttributes.Witness.ownedHeader, some 4#u32, 3#u16⟩
@@ -60,15 +61,15 @@ open UpCoreUuid.Witness (idA)
 def body4 : Slice U8 := Slice.from [65#u8,66#u8,67#u8,68#u8] (by scalar_tac)
 
 def publish4 (id : uuid.UUID) : frame.FrameMeta 4#usize 4#usize :=
-  ⟨⟨some .Publish, some id, some topicUri, none, 0#i32, 0#u32, none, none,
+  ⟨⟨some .Publish, some id, some topicUri, none, 0#i32, 0#u32, none, emptyTokenSlot 4#usize,
     none, none, none, some 1#u16⟩, some 4#u32, 3#u16⟩
 
 def meta4 := publish4 idA
 def badId := publish4 (row 0x60#u8 0x80#u8)
 
 def badCorrelation : frame.FrameMeta 4#usize 4#usize :=
-  ⟨⟨some .Response, some idA, some methodUri, some replyUri, 5#i32, 1000#u32, none, none,
-    some (row 0x60#u8 0x80#u8), none, none, some 1#u16⟩, some 4#u32, 3#u16⟩
+  ⟨⟨some .Response, some idA, some methodUri, some replyUri, 5#i32, 1000#u32, none,
+    emptyTokenSlot 4#usize, some (row 0x60#u8 0x80#u8), none, none, some 1#u16⟩, some 4#u32, 3#u16⟩
 
 set_option maxRecDepth 8000
 set_option maxHeartbeats 4000000
@@ -102,10 +103,10 @@ def zeros : loopback.Slot 8#usize := zeroSlot 8#usize
 
 /-- A loopback whose slot 0 is in state `st`, with route 0 as given. -/
 def busIn (st : lease.LeaseState) (entry : loopback.RouteEntry) : LB 2#usize 8#usize 4#usize 4#usize :=
-  ⟨tableIn st, Array.make 2#usize [zeros, zeros], Array.make 2#usize [some meta4, none],
-    Array.make 2#usize [true, false], Array.make 2#usize [entry, freshEntry]⟩
-def opened : loopback.RouteEntry := ⟨0#u32, some openedRoute⟩
-def closed : loopback.RouteEntry := ⟨1#u32, none⟩
+  ⟨tableIn st, Array.make 2#usize [zeros, zeros], Array.make 2#usize [meta4, emptyFrame 4#usize 4#usize],
+    Array.make 2#usize [true, false], Array.make 2#usize [true, false], Array.make 2#usize [entry, freshEntry]⟩
+def opened : loopback.RouteEntry := openedRoute
+def closed : loopback.RouteEntry := closedEntry 1#u32
 
 /-! ## The premises hold -/
 
@@ -118,7 +119,7 @@ theorem rel_loaned : PoolRel (tableIn .Loaned) (poolOf ⟨1, .shared attrs⟩) :
 
 theorem tx_live : liveTx (tableIn .Reserved) tx =
     some (cellIn .Reserved) := rfl
-theorem loan_live : liveCell (tableIn .Loaned) loan.«local» loan.origin loan.slot.val loan.generation .Loaned =
+theorem loan_live : liveCell (tableIn .Loaned) loan.is_local loan.origin loan.slot.val loan.generation .Loaned =
     some (cellIn .Loaned) := rfl
 theorem route_open (st) : openRoute (busIn st opened) route = some openedRoute := rfl
 theorem route_closed (st) : openRoute (busIn st closed) route = none := rfl
@@ -157,15 +158,15 @@ theorem queue_rel : QueueRel specHandle (tableIn .Ready) route 5#u64 (port.queue
 /-- The invariant holds for a loopback that holds a reservation. -/
 theorem bus_wf : Wf (busIn .Reserved opened) := by
   constructor
-  · intro k e x hk hx
+  · intro k e hk hx
     match k with
-    | 0 => cases hk; cases hx; decide
-    | 1 => cases hk; cases hx
+    | 0 => cases hk; decide
+    | 1 => cases hk; simp [freshEntry] at hx
     | n + 2 => cases hk
-  · intro k c mo hc hm
+  · intro k c hc
     match k with
     | 0 =>
-      cases hc; cases hm
+      cases hc
       exact ⟨fun _ => by decide, fun h => by simp [cellIn] at h,
         fun _ _ he => by cases he; exact meta4_admitted⟩
     | 1 => cases hc; simp [SlotWf, freshCell]
@@ -222,14 +223,14 @@ theorem closed_precedes_invalid :
 
 /-- A length-only grant has no frame to seal until the handoff succeeds. -/
 def heldRoom : LB 2#usize 8#usize 4#usize 4#usize :=
-  { busIn .Reserved opened with metas := Array.make 2#usize [none,none] }
+  { busIn .Reserved opened with meta_present := Array.make 2#usize [false, false] }
 
 theorem room_cannot_seal :
     loopback.Loopback.impl.seal heldRoom 0#usize .Bounded true (some 4#u32) =
       ok (false,heldRoom) := by
   apply (seal_spec heldRoom 0#usize .Bounded (some 4#u32)).2
   intro m hm
-  change some none = some (some m) at hm
+  change none = some m at hm
   cases hm
 
 theorem invalid_owned :
@@ -280,7 +281,7 @@ theorem actual_commit_and_submit :
   let p := poolOf ⟨1,.writer written⟩
   obtain ⟨b,hb,-,-,-,-,hs⟩ := zc_commit_and_submit (lb := busIn .Reserved opened)
     (p := p) (h := specHandle) tx (some 4#u32) .normal (cellIn .Reserved) openedRoute meta4
-    written tx_live rfl rfl rfl ⟨meta4_matches,meta4_admitted,by simp [Admits,meta4,publish4]⟩
+    written tx_live rfl rfl rfl meta4_admitted ⟨meta4_matches, by simp [SealOK, Admits, meta4, publish4]⟩
     (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) (bound _ _) rfl ⟨by decide +kernel,rfl,rfl⟩ meta4_agrees rfl
     prepared meta4_wellformed projected_publish_valid rfl rfl rfl
   exact ⟨b,hb,congrArg Prod.fst hs⟩
@@ -301,7 +302,7 @@ theorem actual_grant :
 
 theorem actual_write :
     ∃ b, loopback.Loopback.impl.fill (busIn .Reserved opened) tx (some body4) = ok (true,b) := by
-  obtain ⟨f,b,hf,_,_,_,_,hp⟩ := fill_spec (busIn .Reserved opened) tx (some body4)
+  obtain ⟨f,b,hf,_,_,_,_,_,hp⟩ := fill_spec (busIn .Reserved opened) tx (some body4)
   obtain ⟨rfl,_⟩ := hp body4 (cellIn .Reserved) zeros rfl tx_live rfl (by decide) (by decide)
   exact ⟨b,hf⟩
 
@@ -326,7 +327,7 @@ theorem actual_commit :
   dsimp only at hp
   have ho : openRoute (busIn .Reserved opened) (cellIn .Reserved).route = some openedRoute := rfl
   rw [ho] at hp
-  obtain ⟨q,t,hc,hq⟩ := hp.2 meta4 rfl ⟨meta4_matches,meta4_admitted, by simp [Admits,meta4,publish4]⟩
+  obtain ⟨q,t,hc,hq⟩ := hp.2 meta4 rfl ⟨meta4_matches, by simp [SealOK, Admits, meta4, publish4]⟩
   obtain ⟨q',t',hc',h⟩ := commit_spec (tableIn .Reserved) tx 4#u32
   change lease.LeaseTable.impl.commit (tableIn .Reserved) tx 4#u32 = _ at hc
   rw [hc] at hc'
@@ -337,7 +338,7 @@ theorem actual_commit :
     show (tableIn .Reserved).next_sequence.val ≠ U64.max from by
       change 1 ≠ U64.max
       simp [U64.max, U64.numBits_def], ↓reduceIte] at h
-  have hrecv : (directionAllows openedRoute.setup.direction).2 = true := rfl
+  have hrecv : (directionAllows openedRoute.direction).2 = true := rfl
   rw [h.1, hrecv] at hq
   simp only [Bool.true_eq_false, and_false, ↓reduceIte] at hq
   rw [hq] at hr
@@ -345,24 +346,24 @@ theorem actual_commit :
 
 def sendOnlySetup : frame.RouteSetup :=
   ⟨.DirectTrustedSealed, .SendOnly, 8#u32, 8#u32, none, .Bounded⟩
-def sendOnlyRoute : loopback.Route :=
-  ⟨sendOnlySetup, 3#u16, some UpCoreAttributes.NonVacuity.topicUri, none⟩
-def openedSendOnly : loopback.RouteEntry := ⟨0#u32, some sendOnlyRoute⟩
+def sendOnlyRoute : loopback.RouteEntry :=
+  openEntry 0#u32 sendOnlySetup 3#u16 (some UpCoreAttributes.NonVacuity.topicUri) none
+def openedSendOnly : loopback.RouteEntry := sendOnlyRoute
 def dirtySlot : loopback.Slot 8#usize := ⟨Array.repeat 8#usize 0xA5#u8⟩
 def dirtySendOnlyBus : LB 2#usize 8#usize 4#usize 4#usize :=
   { busIn .Reserved openedSendOnly with slots := Array.make 2#usize [dirtySlot, zeros] }
 
 theorem dirtySendOnlyBus_wf : Wf dirtySendOnlyBus := by
   constructor
-  · intro k e x hk hx
+  · intro k e hk hx
     match k with
-    | 0 => cases hk; cases hx; decide
-    | 1 => cases hk; cases hx
+    | 0 => cases hk; decide
+    | 1 => cases hk; simp [freshEntry] at hx
     | n + 2 => cases hk
-  · intro k c mo hc hm
+  · intro k c hc
     match k with
     | 0 =>
-      cases hc; cases hm
+      cases hc
       exact ⟨fun _ => by decide, fun h => by simp [cellIn] at h,
         fun _ _ he => by cases he; exact meta4_admitted⟩
     | 1 => cases hc; simp [SlotWf, freshCell]
@@ -376,7 +377,7 @@ theorem actual_send_only_reclaim :
     ∃ b, loopback.Loopback.impl.publish dirtySendOnlyBus tx (some 4#u32) = ok (.Ok (), b) ∧
       Wf b ∧
       b.slots.val[0]? = some zeros ∧
-      b.metas.val[0]? = some none ∧
+      slotMeta b 0 = none ∧
       (∃ c, b.lanes.cells.val[0]? = some c ∧ c.state = .Free ∧ c.generation.val = 1) ∧
       loopback.Loopback.impl.free_slots b = ok 2#usize := by
   obtain ⟨r, hr, hp⟩ := publish_spec dirtySendOnlyBus tx (some 4#u32)
@@ -386,7 +387,7 @@ theorem actual_send_only_reclaim :
   have ho : openRoute dirtySendOnlyBus (cellIn .Reserved).route = some sendOnlyRoute := rfl
   rw [ho] at hp
   have hmatch : Matches sendOnlyRoute meta4 := ⟨rfl, rfl, trivial⟩
-  obtain ⟨q, t, hc, hq⟩ := hp.2 meta4 rfl ⟨hmatch, meta4_admitted, by simp [Admits, meta4, publish4]⟩
+  obtain ⟨q, t, hc, hq⟩ := hp.2 meta4 rfl ⟨hmatch, by simp [SealOK, Admits, meta4, publish4]⟩
   obtain ⟨q', t', hc', hcp⟩ := commit_spec (tableIn .Reserved) tx 4#u32
   change lease.LeaseTable.impl.commit (tableIn .Reserved) tx 4#u32 = _ at hc
   rw [hc] at hc'
@@ -398,7 +399,7 @@ theorem actual_send_only_reclaim :
       change 1 ≠ U64.max
       simp [U64.max, U64.numBits_def], ↓reduceIte] at hcp
   obtain ⟨rfl, hcells, -⟩ := hcp
-  have hdir : (directionAllows sendOnlyRoute.setup.direction).2 = false := rfl
+  have hdir : (directionAllows sendOnlyRoute.direction).2 = false := rfl
   simp only [hdir, and_self, ↓reduceIte] at hq
   obtain ⟨d, lt', hd, hreq⟩ := hq
   rw [hreq] at hr
@@ -475,7 +476,7 @@ theorem mismatch_preserves_writer (n : U32) (bad : n ≠ 8#u32) :
         ok (.Err ⟨codeOf .FailedPrecondition,.NotExposed,some res⟩,b) := by
   let res := ticket8 n
   let c := { cellIn .Reserved with capacity := 8#u32, len := 0#u32 }
-  have key : liveCell table8 res.«local» res.origin res.slot.val res.generation .Reserved = some c := rfl
+  have key : liveCell table8 res.is_local res.origin res.slot.val res.generation .Reserved = some c := rfl
   have diff : res.capacity ≠ c.capacity := bad
   have missing : liveTx table8 res = none := by simp [liveTx,key,diff]
   have raw : ZeroCopy.lookup specHandle pool8 (poolKey specHandle pool8 res.slot res.generation) =
@@ -563,65 +564,66 @@ def tableTxRx : lease.LeaseTable 2#usize :=
 
 /-- A `Wf` 2-slot loopback with slot 0 loaned (`rx`) and slot 1 reserved (`tx`). -/
 def busRxTx : LB 2#usize 8#usize 4#usize 4#usize :=
-  ⟨tableRxTx, Array.make 2#usize [zeros, zeros], Array.make 2#usize [some meta4, some meta4],
-    Array.make 2#usize [true, true], Array.make 2#usize [opened, freshEntry]⟩
+  ⟨tableRxTx, Array.make 2#usize [zeros, zeros], Array.make 2#usize [meta4, meta4],
+    Array.make 2#usize [true, true], Array.make 2#usize [true, true], Array.make 2#usize [opened, freshEntry]⟩
 
 /-- A `Wf` 2-slot loopback with slot 0 reserved (`tx`) and slot 1 loaned (`rx`). -/
 def busTxRx : LB 2#usize 8#usize 4#usize 4#usize :=
-  ⟨tableTxRx, Array.make 2#usize [zeros, zeros], Array.make 2#usize [some meta4, some meta4],
-    Array.make 2#usize [true, true], Array.make 2#usize [opened, freshEntry]⟩
+  ⟨tableTxRx, Array.make 2#usize [zeros, zeros], Array.make 2#usize [meta4, meta4],
+    Array.make 2#usize [true, true], Array.make 2#usize [true, true], Array.make 2#usize [opened, freshEntry]⟩
 
 theorem busRxTx_wf : Wf busRxTx := by
   constructor
-  · intro k e x hk hx
+  · intro k e hk hx
     match k with
-    | 0 => cases hk; cases hx; decide
-    | 1 => cases hk; cases hx
+    | 0 => cases hk; decide
+    | 1 => cases hk; simp [freshEntry] at hx
     | n + 2 => cases hk
-  · intro k c mo hc hm
+  · intro k c hc
     match k with
     | 0 =>
-      cases hc; cases hm
+      cases hc
       exact ⟨fun _ => by decide, fun _ => ⟨meta4, rfl, by decide, meta4_admitted⟩,
         fun h => by simp [cellIn] at h⟩
     | 1 =>
-      cases hc; cases hm
+      cases hc
       exact ⟨fun _ => by decide, fun h => by simp [cellIn] at h,
         fun _ _ he => by cases he; exact meta4_admitted⟩
     | n + 2 => cases hc
 
 theorem busTxRx_wf : Wf busTxRx := by
   constructor
-  · intro k e x hk hx
+  · intro k e hk hx
     match k with
-    | 0 => cases hk; cases hx; decide
-    | 1 => cases hk; cases hx
+    | 0 => cases hk; decide
+    | 1 => cases hk; simp [freshEntry] at hx
     | n + 2 => cases hk
-  · intro k c mo hc hm
+  · intro k c hc
     match k with
     | 0 =>
-      cases hc; cases hm
+      cases hc
       exact ⟨fun _ => by decide, fun h => by simp [cellIn] at h,
         fun _ _ he => by cases he; exact meta4_admitted⟩
     | 1 =>
-      cases hc; cases hm
+      cases hc
       exact ⟨fun _ => by decide, fun _ => ⟨meta4, rfl, by decide, meta4_admitted⟩,
         fun h => by simp [cellIn] at h⟩
     | n + 2 => cases hc
 
-def passTransform : loan.LoanTransform Unit 4#usize 4#usize where
+def passTransform : loan.LoanTransform Unit where
   apply _ _ _ out := ok (.Ok 4#u32, (), out)
 
 private theorem actual_transform_rx_lt_tx_state :
     ∃ lb' : loopback.Loopback 2#usize 8#usize 4#usize 4#usize,
       loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore.transform_into
         passTransform busRxTx loan tx1 () = ok (core.result.Result.Ok 4#u32, lb', ()) ∧
-      lb'.lanes = busRxTx.lanes ∧ lb'.metas = busRxTx.metas ∧ lb'.routes = busRxTx.routes := by
-  obtain ⟨r, lb', op', h, hlanes, hmetas, hroutes, hpost⟩ :=
+      lb'.lanes = busRxTx.lanes ∧ lb'.metas = busRxTx.metas ∧
+      lb'.meta_present = busRxTx.meta_present ∧ lb'.routes = busRxTx.routes := by
+  obtain ⟨r, lb', op', h, hlanes, hmetas, hpres, hroutes, hpost⟩ :=
     loopback_transform_into_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
       busRxTx loan tx1 () busRxTx_wf
   cases op'
-  have hrx : liveCell busRxTx.lanes loan.«local» loan.origin loan.slot.val loan.generation .Loaned =
+  have hrx : liveCell busRxTx.lanes loan.is_local loan.origin loan.slot.val loan.generation .Loaned =
       some (cellIn .Loaned) := rfl
   have htx : liveTx busRxTx.lanes tx1 = some (cellIn .Reserved) := rfl
   rw [hrx, htx] at hpost
@@ -631,7 +633,7 @@ private theorem actual_transform_rx_lt_tx_state :
   simp only [transformResultBytes, show (4#u32).val ≤ (cellIn .Reserved).capacity.val by decide,
     ↓reduceIte] at hr
   subst hr
-  exact ⟨lb', h, hlanes, hmetas, hroutes⟩
+  exact ⟨lb', h, hlanes, hmetas, hpres, hroutes⟩
 
 theorem actual_transform_rx_lt_tx :
     ∃ lb',
@@ -644,11 +646,11 @@ theorem actual_transform_tx_lt_rx :
     ∃ lb',
       (loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore 2#usize 8#usize 4#usize 4#usize).transform_into
         passTransform busTxRx loan1 tx () = ok (core.result.Result.Ok 4#u32, lb', ()) := by
-  obtain ⟨r, lb', op', h, -, -, -, hpost⟩ :=
+  obtain ⟨r, lb', op', h, -, -, -, -, hpost⟩ :=
     loopback_transform_into_spec passTransform (fun _ _ _ o => ⟨.Ok 4#u32, (), o, rfl, rfl⟩)
       busTxRx loan1 tx () busTxRx_wf
   cases op'
-  have hrx : liveCell busTxRx.lanes loan1.«local» loan1.origin loan1.slot.val loan1.generation .Loaned =
+  have hrx : liveCell busTxRx.lanes loan1.is_local loan1.origin loan1.slot.val loan1.generation .Loaned =
       some (cellIn .Loaned) := rfl
   have htx : liveTx busTxRx.lanes tx = some (cellIn .Reserved) := rfl
   rw [hrx, htx] at hpost
@@ -665,7 +667,7 @@ theorem actual_transform_with :
       loan.transform_with
         (loopback.Loopback.Insts.Up_coreLoanUZeroCopyTransformCore 2#usize 8#usize 4#usize 4#usize)
         passTransform busRxTx loan tx1 true () = ok (core.result.Result.Ok 4#u32, lb', ()) := by
-  obtain ⟨lb1, htr, hlanes, hmetas, hroutes⟩ := actual_transform_rx_lt_tx_state
+  obtain ⟨lb1, htr, hlanes, hmetas, hpres, hroutes⟩ := actual_transform_rx_lt_tx_state
   have htx : liveTx busRxTx.lanes tx1 = some (cellIn .Reserved) := rfl
   obtain ⟨r, lb', op', htw, ans, p1, htr2, p2, cause, written, txRef, rxRef, htx_set, hrx_set, hr_eq⟩ :=
     transform_with_spec
@@ -683,10 +685,11 @@ theorem actual_transform_with :
   have hlive1 : liveTx lb1.lanes tx1 = some (cellIn .Reserved) := by rw [hlanes]; exact htx
   have hopen1 : openRoute lb1 (cellIn .Reserved).route = some openedRoute := by
     simp only [openRoute, hlanes, hroutes]; rfl
-  have hmeta1 : lb1.metas.val[tx1.slot.val]? = some (some meta4) := by rw [hmetas]; rfl
+  have hmeta1 : slotMeta lb1 tx1.slot.val = some meta4 := by
+    simp only [slotMeta, hpres, hmetas]; rfl
   rw [hlive1] at hpub_post; dsimp only at hpub_post; rw [hopen1] at hpub_post
   obtain ⟨qc, tc, hlc, hq⟩ := hpub_post.2 meta4 hmeta1
-    ⟨meta4_matches, meta4_admitted, by simp [Admits, meta4, publish4]⟩
+    ⟨meta4_matches, by simp [SealOK, Admits, meta4, publish4]⟩
   obtain ⟨qc', tc', hlc', hcpost⟩ := commit_spec lb1.lanes tx1 4#u32
   change lease.LeaseTable.impl.commit lb1.lanes tx1 4#u32 = _ at hlc
   rw [hlc] at hlc'; simp only [ok.injEq, Prod.mk.injEq] at hlc'; obtain ⟨rfl, rfl⟩ := hlc'
@@ -696,7 +699,7 @@ theorem actual_transform_with :
   simp only [show ¬ (cellIn .Reserved).capacity.val < (4#u32).val from by decide, hseq1,
     ↓reduceIte] at hcpost
   obtain ⟨rfl, htc_cells, -, htc_orig⟩ := hcpost
-  have hrecv : (directionAllows openedRoute.setup.direction).2 = true := rfl
+  have hrecv : (directionAllows openedRoute.direction).2 = true := rfl
   rw [hrecv] at hq
   simp only [Bool.true_eq_false, and_false, ↓reduceIte] at hq
   rw [hq] at hpub
@@ -709,7 +712,7 @@ theorem actual_transform_with :
   obtain ⟨rrel', lt3', hrel', hrel_post⟩ := release_spec tc loan
   change lease.LeaseTable.impl.release tc loan = _ at hrel
   rw [hrel] at hrel'; simp only [ok.injEq, Prod.mk.injEq] at hrel'; obtain ⟨rfl, rfl⟩ := hrel'
-  have hloan2 : liveCell tc loan.«local» loan.origin loan.slot.val loan.generation .Loaned =
+  have hloan2 : liveCell tc loan.is_local loan.origin loan.slot.val loan.generation .Loaned =
       some (cellIn .Loaned) := by
     simp only [liveCell, htc_orig, htc_cells, hlanes]
     rfl

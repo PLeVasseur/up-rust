@@ -373,7 +373,10 @@ fn exchange<S: SlotStorage>(dma: &mut Dma<S>, align: u32) -> TestResult {
             assert_eq!(meta, sent);
             let bytes = payload.unwrap_or_default();
             assert_eq!(&out[..bytes.len()], bytes);
-            assert!(out[bytes.len()..].iter().all(|byte| *byte == 0xEE));
+            // Empty/absent payloads succeeded on `&mut []` without touching `out`; non-empty retries
+            // through `deliver_loan` zero residual tail bytes via `up_core::copy_frame`.
+            let expected_tail = if bytes.is_empty() { 0xEE } else { 0 };
+            assert!(out[bytes.len()..].iter().all(|byte| *byte == expected_tail));
             // `Ok` meant that the return was accepted. `service` makes the slot free.
             assert_eq!(dma.slots.free_slots(), SLOTS - 1);
             assert_eq!(dma.service(8)?.completed, 1);

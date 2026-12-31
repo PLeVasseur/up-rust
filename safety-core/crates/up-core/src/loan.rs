@@ -5,13 +5,13 @@
 //! [`TransformFailure`]) are move-only (`!Copy`, `!Clone`, `!Error`) so callers
 //! must inspect and settle retained slot tokens explicitly.
 
-use crate::frame::{DrainMark, FrameMeta, RouteHandle};
+use crate::frame::{DrainMark, FrameMeta, FrameMetaRef, RouteHandle, RxRoute, TxRoute};
 use crate::lease::{RxLease, TxReservation};
 use crate::platform::Endian;
 use crate::status::{UCode, UStatusCode};
 use crate::transport::{
     copy_into, CommitRefused, Exposure, ReturnRefused, RxPoll, SettledCommitError,
-    UZeroCopyTransportCore,
+    UZeroCopyRefSubmit, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx,
 };
 
 /// Largest payload length expressible as a `u32` byte count (`2^32 - 1`).
@@ -27,23 +27,25 @@ const fn refusal_status(code: UStatusCode) -> UStatusCode {
     }
 }
 
-/// Zero every byte of `bytes` with an optimization barrier preventing DSE.
-#[inline]
-pub(crate) fn wipe_slice(bytes: &mut [u8]) {
-    bytes.fill(0);
-    core::hint::black_box(&mut *bytes);
+/// Zero every byte of `buf` with an optimization barrier preventing dead-store elimination.
+///
+/// Out-of-line (`#[inline(never)]`) so fat-slice erasure call sites share one
+/// compact helper without inflating caller stack frames or ROM. Because `up-core`
+/// forbids `unsafe`, this barrier protects live mutable slices against dead-store
+/// elimination without claiming control over prior by-value caller move residue.
+#[inline(never)]
+pub fn wipe_slice(buf: &mut [u8]) {
+    buf.fill(0);
+    core::hint::black_box(&mut *buf);
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
-/// Zero every byte from `start` through the end of `slot`.
-fn zero_tail(slot: &mut [u8], start: usize) {
-    let mut index = start;
-    while index < slot.len() {
-        if let Some(byte) = slot.get_mut(index) {
-            *byte = 0;
-        }
-        // `index < slot.len() <= usize::MAX`, so this never wraps.
-        index = index.wrapping_add(1);
+/// Zero every byte from `start` through the end of `slot`, followed by a
+/// dead-store-elimination barrier (`black_box` + `SeqCst` compiler fence).
+pub(crate) fn zero_tail(slot: &mut [u8], start: usize) {
+    if start < slot.len() {
+        let (_head, tail) = slot.split_at_mut(start);
+        wipe_slice(tail);
     }
 }
 
@@ -126,7 +128,7 @@ impl SlotCursor {
             return Err(UStatusCode::from_code(UCode::OutOfRange));
         }
         let next = match self.written.checked_add(data.len()) {
-            Some(end) if end <= MAX_LOAN_LEN => end,
+            Some(stop) if stop <= MAX_LOAN_LEN => stop,
             _ => {
                 self.overrun = true;
                 return Err(UStatusCode::from_code(UCode::OutOfRange));
@@ -150,7 +152,7 @@ impl SlotCursor {
             return Err(UStatusCode::from_code(UCode::OutOfRange));
         }
         let next = match self.written.checked_add(count) {
-            Some(end) if end <= MAX_LOAN_LEN && end <= slot.len() => end,
+            Some(stop) if stop <= MAX_LOAN_LEN && stop <= slot.len() => stop,
             _ => {
                 self.overrun = true;
                 return Err(UStatusCode::from_code(UCode::OutOfRange));
@@ -327,6 +329,23 @@ impl PublishFailure {
         }
     }
 
+    /// Recover any retained foreign reservation from an abort or commit refusal.
+    #[must_use]
+    pub fn into_reservation(self) -> Option<TxReservation> {
+        match self {
+            PublishFailure::Reserve(_) => None,
+            PublishFailure::Write {
+                abort_refused: None,
+                ..
+            } => None,
+            PublishFailure::Write {
+                abort_refused: Some(debt),
+                ..
+            } => debt.into_reservation(),
+            PublishFailure::Commit(debt) => debt.into_reservation(),
+        }
+    }
+
     /// Convert into a settled error only when no reservation custody remains.
     ///
     /// # Errors
@@ -390,37 +409,18 @@ fn write_into_slot<W: LoanWriter>(
     }
 }
 
-/// Reserve a slot, run `writer` for present payloads, and settle once.
-///
-/// An absent payload (`meta.payload_len() == None`) bypasses `writer` and
-/// commits `None`. A present empty payload (`Some(0)`) invokes `writer` once
-/// with an empty mutable slice. Pre-commit slot, writer, or overclaim faults
-/// wipe the slot and call `abort_loan` once; a consuming commit refusal (such
-/// as a short write on a fixed route) is returned directly without a second abort.
-///
-/// # Errors
-///
-/// [`PublishFailure`] preserving reserve, write/abort, or commit custody.
-#[must_use = "handle publication failure and recover any retained reservation"]
-pub fn publish_with<P, W, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
+/// Run `writer` (when `payload_len` is `Some`) on an already-reserved slot and settle once.
+fn finish_publish<P, W, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
     port: &mut P,
-    route: RouteHandle,
-    meta: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
+    tx: TxReservation,
+    payload_len: Option<u32>,
     writer: &mut W,
 ) -> Result<(), PublishFailure>
 where
     P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>,
     W: LoanWriter,
 {
-    let tx = match port.reserve_loan(route, meta) {
-        Ok(tx) => tx,
-        Err(refusal) => {
-            return Err(PublishFailure::Reserve(
-                CommitRefused::not_exposed(refusal).status(),
-            ))
-        }
-    };
-    let capacity = match meta.payload_len() {
+    let capacity = match payload_len {
         None => {
             return match port.commit_loan(tx, None) {
                 Ok(()) => Ok(()),
@@ -453,17 +453,225 @@ where
     }
 }
 
+/// Reserve a slot, run `writer` for present payloads, and settle once.
+///
+/// An absent payload (`metadata.payload_len() == None`) bypasses `writer` and
+/// commits `None`. A present empty payload (`Some(0)`) invokes `writer` once
+/// with an empty mutable slice. Pre-commit slot, writer, or overclaim faults
+/// wipe the slot and call `abort_loan` once; a consuming commit refusal (such
+/// as a short write on a fixed route) is returned directly without a second abort.
+///
+/// # Errors
+///
+/// [`PublishFailure`] preserving reserve, write/abort, or commit custody.
+#[must_use = "handle publication failure and recover any retained reservation"]
+pub fn publish_with<P, W, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
+    port: &mut P,
+    route: RouteHandle,
+    metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
+    writer: &mut W,
+) -> Result<(), PublishFailure>
+where
+    P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>,
+    W: LoanWriter,
+{
+    let tx = match port.reserve_loan(route, metadata) {
+        Ok(tx) => tx,
+        Err(refusal) => {
+            return Err(PublishFailure::Reserve(
+                CommitRefused::not_exposed(refusal).status(),
+            ))
+        }
+    };
+    finish_publish(port, tx, metadata.payload_len(), writer)
+}
+
+/// Reserve a slot from capacity-erased [`FrameMetaRef`], run `writer` for present
+/// payloads, and settle once without allocating an owned [`FrameMeta`] on the caller's stack.
+///
+/// # Errors
+///
+/// [`PublishFailure`] preserving reserve, write/abort, or commit custody.
+#[must_use = "handle publication failure and recover any retained reservation"]
+pub fn publish_ref_with<P, W, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
+    port: &mut P,
+    route: RouteHandle,
+    metadata: &FrameMetaRef<'_>,
+    writer: &mut W,
+) -> Result<(), PublishFailure>
+where
+    P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> + UZeroCopyRefSubmit,
+    W: LoanWriter,
+{
+    let tx = match port.reserve_loan_ref(route, metadata) {
+        Ok(tx) => tx,
+        Err(refusal) => {
+            return Err(PublishFailure::Reserve(
+                CommitRefused::not_exposed(refusal).status(),
+            ))
+        }
+    };
+    finish_publish(port, tx, metadata.payload_len(), writer)
+}
+
+/// Run `writer` (when `payload_len` is `Some`) on an already-reserved split TX slot and settle once.
+fn finish_tx_publish<P: UZeroCopyTx, W: LoanWriter>(
+    port: &mut P,
+    tx: TxReservation,
+    payload_len: Option<u32>,
+    writer: &mut W,
+) -> Result<(), PublishFailure> {
+    let capacity = match payload_len {
+        None => {
+            return match port.commit_tx(tx, None) {
+                Ok(()) => Ok(()),
+                Err(debt) => Err(PublishFailure::Commit(debt)),
+            };
+        }
+        Some(len) => len,
+    };
+    let outcome = match port.tx_slot_mut(&tx) {
+        Ok(slot) => write_into_slot(writer, slot, capacity),
+        Err(refusal) => Err(WriteFault::Slot(
+            CommitRefused::not_exposed(refusal).status(),
+        )),
+    };
+    match outcome {
+        Ok(written) => match port.commit_tx(tx, Some(written)) {
+            Ok(()) => Ok(()),
+            Err(debt) => Err(PublishFailure::Commit(debt)),
+        },
+        Err(fault) => match port.abort_tx(tx) {
+            Ok(()) => Err(PublishFailure::Write {
+                fault,
+                abort_refused: None,
+            }),
+            Err(debt) => Err(PublishFailure::Write {
+                fault,
+                abort_refused: Some(debt),
+            }),
+        },
+    }
+}
+
+/// Reserve a slot on a split [`UZeroCopyTx`] handle using a directional [`TxRoute`]
+/// and capacity-erased [`FrameMetaRef`], run `writer` for present payloads, and settle once.
+///
+/// # Errors
+///
+/// [`PublishFailure`] preserving reserve, write/abort, or commit custody.
+#[must_use = "handle publication failure and recover any retained reservation"]
+pub fn publish_tx_with<P: UZeroCopyTx, W: LoanWriter>(
+    port: &mut P,
+    route: TxRoute,
+    metadata: &FrameMetaRef<'_>,
+    writer: &mut W,
+) -> Result<(), PublishFailure> {
+    let tx = match port.reserve_tx_ref(route, metadata) {
+        Ok(tx) => tx,
+        Err(refusal) => {
+            return Err(PublishFailure::Reserve(
+                CommitRefused::not_exposed(refusal).status(),
+            ))
+        }
+    };
+    finish_tx_publish(port, tx, metadata.payload_len(), writer)
+}
+
+/// Borrowed handle pairing a zero-copy transport port with one prepared
+/// [`RouteHandle`], eliminating repeated `(port, route)` arguments.
+#[must_use]
+#[cfg_attr(not(charon), derive(Debug))]
+pub struct RoutePort<'p, P, const TOKEN_CAP: usize, const TRACE_CAP: usize> {
+    port: &'p mut P,
+    route: RouteHandle,
+}
+
+impl<'p, P, const TOKEN_CAP: usize, const TRACE_CAP: usize> RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>
+where
+    P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>,
+{
+    /// Bind `port` to a prepared `route`.
+    pub fn new(port: &'p mut P, route: RouteHandle) -> Self {
+        Self { port, route }
+    }
+
+    /// The bound prepared route handle.
+    #[must_use = "the bound route handle"]
+    pub const fn route(&self) -> RouteHandle {
+        self.route
+    }
+
+    /// Current drain mark on the underlying zero-copy transport.
+    #[must_use = "pass the mark to receive_with"]
+    pub fn drain_mark(&self) -> DrainMark {
+        self.port.loan_drain_mark()
+    }
+
+    /// Scoped zero-copy publish using owned [`FrameMeta`].
+    ///
+    /// # Errors
+    ///
+    /// As [`publish_with`].
+    #[must_use = "handle publication failure and recover any retained reservation"]
+    pub fn publish_with<W: LoanWriter>(
+        &mut self,
+        metadata: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
+        writer: &mut W,
+    ) -> Result<(), PublishFailure> {
+        publish_with(self.port, self.route, metadata, writer)
+    }
+
+    /// Scoped zero-copy receive and automatic return on the bound route.
+    ///
+    /// # Errors
+    ///
+    /// As [`receive_with`].
+    #[must_use = "handle return refusal before handling the receive outcome"]
+    pub fn receive_with<Rd: LoanReader>(
+        &mut self,
+        mark: DrainMark,
+        reader: &mut Rd,
+    ) -> Result<ReceiveOutcome, ReceiveFailure> {
+        receive_with(self.port, self.route, mark, reader)
+    }
+}
+
+impl<'p, P, const TOKEN_CAP: usize, const TRACE_CAP: usize> RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>
+where
+    P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP> + UZeroCopyRefSubmit,
+{
+    /// Scoped zero-copy publish using borrowed [`FrameMetaRef`] without a
+    /// caller-side owned [`FrameMeta`] temporary.
+    ///
+    /// # Errors
+    ///
+    /// As [`publish_ref_with`].
+    #[must_use = "handle publication failure and recover any retained reservation"]
+    pub fn publish_ref_with<W: LoanWriter>(
+        &mut self,
+        metadata: &FrameMetaRef<'_>,
+        writer: &mut W,
+    ) -> Result<(), PublishFailure> {
+        publish_ref_with(self.port, self.route, metadata, writer)
+    }
+}
+
 /// Inspect a borrowed received frame without owning the [`RxLease`].
-pub trait LoanReader<const TOKEN_CAP: usize, const TRACE_CAP: usize> {
-    /// Observe the frame metadata and optional payload bytes (`None` absent,
-    /// `Some(&[])` present empty).
+///
+/// Carries zero const-generic capacity parameters: the same reader implementation
+/// works across `Compact`, `Traced`, `Narrow`, `Ecu`, `Standard`, and `LargeToken`
+/// transports.
+pub trait LoanReader {
+    /// Observe the capacity-erased frame metadata (`8` B reference) and optional
+    /// payload bytes (`None` absent, `Some(&[])` present empty).
     ///
     /// # Errors
     ///
     /// A refusal still ends the borrow and attempts `return_loan` once.
     fn read(
         &mut self,
-        meta: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
+        metadata: &FrameMetaRef<'_>,
         bytes: Option<&[u8]>,
     ) -> Result<(), UStatusCode>;
 }
@@ -546,25 +754,81 @@ impl ReceiveFailure {
         &self.return_refused
     }
 
+    /// The nonzero return-refusal status code.
+    ///
+    /// Borrows the status without settling custody; use [`Self::into_settled`]
+    /// before discarding `self`.
+    pub const fn status(&self) -> UStatusCode {
+        self.return_refused.status()
+    }
+
+    /// Recover any retained foreign lease from the return refusal.
+    #[must_use]
+    pub fn into_loan(self) -> Option<RxLease> {
+        self.return_refused.into_loan()
+    }
+
     /// Decompose into the acquired observation outcome and the return refusal.
     #[must_use = "recover any retained lease"]
     pub fn into_parts(self) -> (AcquiredOutcome, ReturnRefused) {
         (self.outcome, self.return_refused)
     }
+
+    /// Return the nonzero refusal status only when no loan custody remains.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)` intact when a foreign [`RxLease`] is still held.
+    #[must_use = "recover any retained lease on Err"]
+    pub fn into_settled(self) -> Result<UStatusCode, Self> {
+        if self.return_refused.has_loan() {
+            return Err(self);
+        }
+        Ok(self.return_refused.status())
+    }
 }
 
+#[inline(never)]
 fn inspect_loan<R, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
     reader: &mut R,
-    meta: Result<&FrameMeta<TOKEN_CAP, TRACE_CAP>, UStatusCode>,
+    metadata: Result<&FrameMeta<TOKEN_CAP, TRACE_CAP>, UStatusCode>,
     payload: Result<Option<&[u8]>, UStatusCode>,
 ) -> AcquiredOutcome
 where
-    R: LoanReader<TOKEN_CAP, TRACE_CAP>,
+    R: LoanReader,
 {
-    let header = match meta {
+    let header = match metadata {
         Ok(header) => header,
         Err(refusal) => {
             return AcquiredOutcome::AccessFailed(CommitRefused::not_exposed(refusal).status())
+        }
+    };
+    let bytes = match payload {
+        Ok(bytes) => bytes,
+        Err(refusal) => {
+            return AcquiredOutcome::AccessFailed(CommitRefused::not_exposed(refusal).status())
+        }
+    };
+    if !header.describes(bytes) {
+        return AcquiredOutcome::AccessFailed(UStatusCode::from_code(UCode::Internal));
+    }
+    let header_ref = header.as_frame_ref();
+    match reader.read(&header_ref, bytes) {
+        Ok(()) => AcquiredOutcome::Frame,
+        Err(refusal) => AcquiredOutcome::ReaderFailed(CommitRefused::not_exposed(refusal).status()),
+    }
+}
+
+#[inline(never)]
+fn inspect_loan_ref<R: LoanReader>(
+    reader: &mut R,
+    metadata: &Result<FrameMetaRef<'_>, UStatusCode>,
+    payload: Result<Option<&[u8]>, UStatusCode>,
+) -> AcquiredOutcome {
+    let header = match metadata {
+        Ok(header) => header,
+        Err(refusal) => {
+            return AcquiredOutcome::AccessFailed(CommitRefused::not_exposed(*refusal).status())
         }
     };
     let bytes = match payload {
@@ -599,7 +863,7 @@ pub fn receive_with<P, R, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
 ) -> Result<ReceiveOutcome, ReceiveFailure>
 where
     P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>,
-    R: LoanReader<TOKEN_CAP, TRACE_CAP>,
+    R: LoanReader,
 {
     let rx = match port.try_receive_loan(route, mark) {
         Ok(RxPoll::Frame(rx)) => rx,
@@ -629,18 +893,64 @@ where
     }
 }
 
+/// Poll once on a split [`UZeroCopyRx`] handle using a directional [`RxRoute`],
+/// observe any acquired frame via a capacity-erased [`LoanReader`], and attempt
+/// `return_rx` once on the same lease.
+///
+/// # Errors
+///
+/// [`ReceiveFailure`] when `return_rx` is refused on an acquired lease.
+#[must_use = "handle return refusal before handling the receive outcome"]
+pub fn receive_rx_with<P: UZeroCopyRx, R: LoanReader>(
+    port: &mut P,
+    route: RxRoute,
+    mark: DrainMark,
+    reader: &mut R,
+) -> Result<ReceiveOutcome, ReceiveFailure> {
+    let rx = match port.try_receive_rx(route, mark) {
+        Ok(RxPoll::Frame(rx)) => rx,
+        Ok(RxPoll::Empty) => return Ok(ReceiveOutcome::Empty),
+        Ok(RxPoll::WorkLimit) => return Ok(ReceiveOutcome::WorkLimit),
+        Err(refusal) => {
+            return Ok(ReceiveOutcome::Failed(ReceiveFault::Poll(
+                CommitRefused::not_exposed(refusal).status(),
+            )))
+        }
+    };
+    let metadata = port.rx_meta_ref(&rx);
+    let outcome = inspect_loan_ref(reader, &metadata, port.rx_view(&rx));
+    match port.return_rx(rx) {
+        Ok(()) => match outcome {
+            AcquiredOutcome::Frame => Ok(ReceiveOutcome::Frame),
+            AcquiredOutcome::AccessFailed(code) => {
+                Ok(ReceiveOutcome::Failed(ReceiveFault::Access(code)))
+            }
+            AcquiredOutcome::ReaderFailed(code) => {
+                Ok(ReceiveOutcome::Failed(ReceiveFault::Reader(code)))
+            }
+        },
+        Err(return_refused) => Err(ReceiveFailure {
+            outcome,
+            return_refused,
+        }),
+    }
+}
+
 /// Transform a loaned RX frame directly into a reserved TX slot without
 /// leaking references across the call.
-pub trait LoanTransform<const TOKEN_CAP: usize, const TRACE_CAP: usize> {
-    /// Read `rx_meta` and `input`, write into `output`, and return the written
-    /// byte count (`<= output.len()`).
+///
+/// Carries zero const-generic capacity parameters: the same transform works
+/// across all capacity profiles.
+pub trait LoanTransform {
+    /// Read capacity-erased `rx_meta` (`8` B reference) and `input`, write into
+    /// `output`, and return the written byte count (`<= output.len()`).
     ///
     /// # Errors
     ///
     /// Any refusal wipes `output` and leaves both leases unsettled for the caller.
     fn apply(
         &mut self,
-        rx_meta: &FrameMeta<TOKEN_CAP, TRACE_CAP>,
+        rx_meta: &FrameMetaRef<'_>,
         input: Option<&[u8]>,
         output: &mut [u8],
     ) -> Result<u32, UStatusCode>;
@@ -661,7 +971,7 @@ pub trait UZeroCopyTransformCore<const TOKEN_CAP: usize, const TRACE_CAP: usize>
     ///
     /// [`UCode::FailedPrecondition`] for stale, foreign, or aliased tokens,
     /// [`UCode::OutOfRange`] on callback overclaim, or the callback's refusal.
-    fn transform_into<X: LoanTransform<TOKEN_CAP, TRACE_CAP>>(
+    fn transform_into<X: LoanTransform>(
         &mut self,
         rx: &RxLease,
         tx: &TxReservation,
@@ -704,6 +1014,33 @@ impl TransformFailure {
         }
     }
 
+    /// The representative nonzero status code (TX debt, then RX debt, then cause).
+    ///
+    /// Borrows the status without settling custody; use [`Self::into_settled`]
+    /// before discarding `self`.
+    pub const fn status(&self) -> UStatusCode {
+        match (&self.tx_refused, &self.rx_refused, self.cause) {
+            (Some(tx), _, _) => tx.status(),
+            (None, Some(rx), _) => rx.status(),
+            (None, None, Some(code)) => refusal_status(code),
+            (None, None, None) => UStatusCode::from_code(UCode::Internal),
+        }
+    }
+
+    /// Whether any receiver may have observed the transformed TX frame.
+    ///
+    /// When both `cause` and `tx_refused` are `None`, TX commit already succeeded
+    /// before RX return failed, so exposure is [`Exposure::Uncertain`].
+    pub const fn exposure(&self) -> Exposure {
+        match &self.tx_refused {
+            Some(tx) => tx.exposure(),
+            None => match self.cause {
+                Some(_) => Exposure::NotExposed,
+                None => Exposure::Uncertain,
+            },
+        }
+    }
+
     /// Decompose into `(transform_cause, tx_settlement_refusal, rx_return_refusal)`.
     #[must_use = "recover any retained TX reservation or RX lease"]
     pub fn into_parts(
@@ -714,6 +1051,34 @@ impl TransformFailure {
         Option<ReturnRefused>,
     ) {
         (self.cause, self.tx_refused, self.rx_refused)
+    }
+
+    /// Convert into [`SettledCommitError`] only when neither a TX reservation
+    /// nor an RX lease remains attached.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)` intact when `tx_refused` holds a live
+    /// [`TxReservation`] or `rx_refused` holds a live [`RxLease`].
+    #[must_use = "recover any retained TX reservation or RX lease on Err"]
+    pub fn into_settled(self) -> Result<SettledCommitError, Self> {
+        let tx_held = match &self.tx_refused {
+            Some(debt) => debt.has_reservation(),
+            None => false,
+        };
+        let rx_held = match &self.rx_refused {
+            Some(debt) => debt.has_loan(),
+            None => false,
+        };
+        if tx_held || rx_held {
+            return Err(self);
+        }
+        let code = self.status();
+        let exposure = self.exposure();
+        match SettledCommitError::new(code, exposure) {
+            Some(settled) => Ok(settled),
+            None => Ok(SettledCommitError::not_exposed(code)),
+        }
     }
 }
 
@@ -738,13 +1103,12 @@ pub fn transform_with<P, X, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
 ) -> Result<u32, TransformFailure>
 where
     P: UZeroCopyTransformCore<TOKEN_CAP, TRACE_CAP>,
-    X: LoanTransform<TOKEN_CAP, TRACE_CAP>,
+    X: LoanTransform,
 {
     let answer = port.transform_into(&rx, &tx, op);
     let (cause, written, tx_refused) = match answer {
         Ok(len) => {
             let commit_len = if tx_has_payload { Some(len) } else { None };
-            #[allow(clippy::manual_ok_err)]
             let tx_err = match port.commit_loan(tx, commit_len) {
                 Ok(()) => None,
                 Err(debt) => Some(debt),
@@ -753,7 +1117,6 @@ where
         }
         Err(refusal) => {
             let normalized = CommitRefused::not_exposed(refusal).status();
-            #[allow(clippy::manual_ok_err)]
             let tx_err = match port.abort_loan(tx) {
                 Ok(()) => None,
                 Err(debt) => Some(debt),
@@ -761,7 +1124,6 @@ where
             (Some(normalized), 0, tx_err)
         }
     };
-    #[allow(clippy::manual_ok_err)]
     let rx_refused = match port.return_loan(rx) {
         Ok(()) => None,
         Err(debt) => Some(debt),

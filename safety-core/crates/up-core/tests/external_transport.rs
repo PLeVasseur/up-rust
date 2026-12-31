@@ -847,7 +847,7 @@ fn contract<T: UZeroCopyTransportCore<TOKEN, 128>>(
             }
         );
         assert!(received == sent);
-        assert_eq!(out.get(1), Some(&0xEE));
+        assert_eq!(out.get(1), Some(&0x00));
         settle(bus)?;
     }
 

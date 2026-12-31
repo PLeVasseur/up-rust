@@ -9,13 +9,12 @@ use core::error::Error;
 use up_core::loopback::LOOPBACK_ALIGN;
 use up_core::{
     deliver_copy, deliver_loan, encode_checked, inspect_checked, layout_admits, publish_copy,
-    validate_layout, write_at, write_checked, AdmissionPath, CommitRefused, DeliveryError,
-    DrainMark, EncodingId, Exposure, FrameMeta, HandoffRefused, LayoutError, LeaseState,
-    LeaseTable, Loopback, PayloadSizing, ReturnRefused, RouteDirection, RouteHandle, RouteSetup,
-    RxCopy, RxLease, RxPoll, ServiceReport, SettledCommitError, StandardBus, StandardFrame,
-    TransportOrigin, TxReservation, UAttributes, UAttributesRef, UCode, UMessageType, UNativeWire,
-    UOwnedTransportCore, USerializedWire, UStatusCode, UTransportCore, UZeroCopyTransportCore,
-    UpNativeLayout, WireFormatId,
+    write_at, write_checked, AdmissionPath, CommitRefused, DeliveryError, DrainMark, EncodingId,
+    Exposure, FrameMeta, HandoffRefused, LeaseState, LeaseTable, Loopback, PayloadSizing,
+    ReturnRefused, RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, ServiceReport,
+    SettledCommitError, StandardBus, StandardFrame, TransportOrigin, TxReservation, UAttributes,
+    UAttributesRef, UCode, UMessageType, UNativeWire, UOwnedTransportCore, USerializedWire,
+    UStatusCode, UTransportCore, UZeroCopyTransportCore, UpNativeLayout, WireFormatId,
 };
 
 type Outcome = Result<(), Box<dyn Error>>;
@@ -529,7 +528,7 @@ fn classic_receive_keeps_a_frame_that_does_not_fit() -> Outcome {
             payload_len: Some(5)
         }
     );
-    assert_eq!(&out, b"hello\xEE\xEE\xEE");
+    assert_eq!(&out, b"hello\x00\x00\x00");
     assert!(meta == five);
     let copied = UTransportCore::try_receive_classic(&mut bus, route, mark, &mut meta, &mut out)?;
     assert_eq!(copied, RxCopy::Empty); // the second frame came after the mark
@@ -740,14 +739,14 @@ fn copy_helpers_abort_a_failed_write_and_retry_the_same_loan() -> Outcome {
             payload_len: Some(3)
         }
     );
-    assert!(meta == three && room == *b"abc\xEE");
+    assert!(meta == three && room == *b"abc\x00");
     assert_eq!(
         ok(deliver_copy(&mut bus, route, mark, &mut meta, &mut out))?,
         RxCopy::Frame {
             payload_len: Some(1)
         }
     );
-    assert!(meta == one && out == [b'z', 0xEE]);
+    assert!(meta == one && out == [b'z', 0x00]);
     assert_eq!(bus.free_slots(), 4);
     assert_eq!(
         ok(deliver_copy(&mut bus, route, mark, &mut meta, &mut out))?,
@@ -959,40 +958,30 @@ impl<const S: usize, const A: usize, const I: usize> UpNativeLayout for Layout<S
 
 #[test]
 fn a_layout_is_admitted_only_when_it_fits() {
-    use LayoutError::{IncoherentDeclaration, IncompatibleAlignment, ShortRegion};
     type Word = Layout<12, 4, 9>;
-    const ACCEPTED: Result<(), LayoutError> = validate_layout::<Word>(12, 4);
-    const FITS: bool = layout_admits::<Word>(12, 4);
-    assert_eq!(ACCEPTED, Ok(()));
-    assert_eq!(FITS, ACCEPTED.is_ok());
-    fn check<T: UpNativeLayout>(len: usize, align: usize, expected: Result<(), LayoutError>) {
-        let actual = validate_layout::<T>(len, align);
-        assert_eq!(actual, expected);
-        assert_eq!(layout_admits::<T>(len, align), actual.is_ok());
-    }
-    check::<Word>(11, 4, Err(ShortRegion));
-    check::<Word>(12, 2, Err(IncompatibleAlignment));
-    check::<Word>(12, 4, Ok(()));
-    check::<Layout<16, 8, 12>>(16, 8, Ok(()));
-    check::<Layout<16, 8, 12>>(20, 64, Ok(()));
-    check::<Layout<16, 8, 12>>(15, 8, Err(ShortRegion));
-    check::<Layout<16, 8, 12>>(16, 4, Err(IncompatibleAlignment));
-    check::<Layout<16, 8, 12>>(16, 0, Err(IncompatibleAlignment));
-    check::<Layout<16, 8, 17>>(32, 8, Err(IncoherentDeclaration));
-    check::<Layout<16, 6, 16>>(32, 12, Err(IncoherentDeclaration));
-    check::<Layout<16, 0, 16>>(32, 8, Err(IncoherentDeclaration));
+    const _: () = assert!(layout_admits::<Word>(12, 4));
+    assert!(!layout_admits::<Word>(11, 4));
+    assert!(!layout_admits::<Word>(12, 2));
+    assert!(layout_admits::<Word>(12, 4));
+    assert!(layout_admits::<Layout<16, 8, 12>>(16, 8));
+    assert!(layout_admits::<Layout<16, 8, 12>>(20, 64));
+    assert!(!layout_admits::<Layout<16, 8, 12>>(15, 8));
+    assert!(!layout_admits::<Layout<16, 8, 12>>(16, 4));
+    assert!(!layout_admits::<Layout<16, 8, 12>>(16, 0));
+    assert!(!layout_admits::<Layout<16, 8, 17>>(32, 8));
+    assert!(!layout_admits::<Layout<16, 6, 16>>(32, 12));
+    assert!(!layout_admits::<Layout<16, 0, 16>>(32, 8));
+    // ZST layout admission (`SIZE == 0, INITIALIZED == 0`)
+    assert!(layout_admits::<Layout<0, 1, 0>>(0, 1));
+    assert!(layout_admits::<Layout<0, 8, 0>>(0, 8));
+    assert!(!layout_admits::<Layout<0, 8, 0>>(0, 4));
+    assert!(!layout_admits::<Layout<0, 8, 1>>(8, 8));
     for len in [0, 11, 12, 13, usize::MAX] {
         for align in [0, 1, 2, 3, 4, 8, 12, usize::MAX] {
-            let expected = if len < 12 {
-                Err(ShortRegion)
-            } else if align == 0 || align % 4 != 0 {
-                Err(IncompatibleAlignment)
-            } else {
-                Ok(())
-            };
-            check::<Word>(len, align, expected);
-            check::<Layout<12, 4, 13>>(len, align, Err(IncoherentDeclaration));
-            check::<Layout<12, 3, 9>>(len, align, Err(IncoherentDeclaration));
+            let expected = len >= 12 && align != 0 && align % 4 == 0;
+            assert_eq!(layout_admits::<Word>(len, align), expected);
+            assert!(!layout_admits::<Layout<12, 4, 13>>(len, align));
+            assert!(!layout_admits::<Layout<12, 3, 9>>(len, align));
         }
     }
 }
@@ -1804,5 +1793,259 @@ fn send_only_routes_preserve_receive_and_validation_refusals() -> Outcome {
     assert_eq!(bus.free_slots(), 4);
 
     assert_all_slots_zeroed(&mut bus, bidi)?;
+    Ok(())
+}
+
+#[test]
+fn empty_consts_and_bind_origin_pristine_lifecycle() -> Outcome {
+    use up_core::{CompactBus, EcuBus, LeaseTable, UuidIssuer};
+
+    const _EMPTY_LEASE: LeaseTable<4> = LeaseTable::EMPTY;
+    const _EMPTY_FRAME: Frame = Frame::EMPTY;
+    const _EMPTY_ISSUER: UuidIssuer = UuidIssuer::EMPTY;
+    const _EMPTY_BUS_1: CompactBus<1, 8> = CompactBus::<1, 8>::EMPTY;
+    const _EMPTY_BUS_2: CompactBus<2, 8> = CompactBus::<2, 8>::EMPTY;
+    const _EMPTY_BUS_4: EcuBus<4, 32> = EcuBus::<4, 32>::EMPTY;
+    const _EMPTY_BUS_8: CompactBus<8, 8> = CompactBus::<8, 8>::EMPTY;
+
+    let mut table = LeaseTable::<2>::EMPTY;
+    assert_eq!(table.origin(), TransportOrigin(0));
+    assert!(table.is_pristine());
+    assert_eq!(table.bind_origin_pristine(TransportOrigin(7)), Ok(()));
+    assert_eq!(table.origin(), TransportOrigin(7));
+    assert!(!table.is_pristine());
+    assert_eq!(
+        table.bind_origin_pristine(TransportOrigin(9)),
+        refused(UCode::FailedPrecondition)
+    );
+    assert_eq!(table.origin(), TransportOrigin(7));
+
+    // Using any slot on an origin-0 table permanently retires pristine state.
+    let mut used_table = LeaseTable::<2>::EMPTY;
+    let dummy_route = RouteHandle::new(TransportOrigin(0), 0, 0);
+    let tx = used_table.reserve(dummy_route, 8)?;
+    ok(used_table.abort(tx))?;
+    assert!(!used_table.is_pristine());
+    assert_eq!(
+        used_table.bind_origin_pristine(TransportOrigin(3)),
+        refused(UCode::FailedPrecondition)
+    );
+
+    // Virgin Loopback::EMPTY accepts bind_origin once, then serves traffic cleanly.
+    let mut empty_bus = Bus::EMPTY;
+    assert_eq!(empty_bus.origin(), TransportOrigin(0));
+    assert!(empty_bus.is_pristine());
+    assert_eq!(empty_bus.bind_origin(TransportOrigin(42)), Ok(()));
+    assert_eq!(empty_bus.origin(), TransportOrigin(42));
+    assert!(!empty_bus.is_pristine());
+    assert_eq!(
+        empty_bus.bind_origin(TransportOrigin(43)),
+        refused(UCode::FailedPrecondition)
+    );
+
+    let meta = frame(Some(4), 2)?;
+    let bidi = setup(RouteDirection::Bidirectional, 32)?;
+    let route = UZeroCopyTransportCore::prepare_loan_route(&mut empty_bus, &meta, bidi)?;
+    assert_eq!(route.origin(), TransportOrigin(42));
+    ok(publish_copy(&mut empty_bus, route, &meta, Some(b"ping")))?;
+    let RxPoll::Frame(rx) = UZeroCopyTransportCore::try_receive_loan(&mut empty_bus, route, ALL)?
+    else {
+        return Err("missing frame on bound empty bus".into());
+    };
+    assert_eq!(empty_bus.view(&rx)?, Some(&b"ping"[..]));
+    assert_eq!(empty_bus.lease_meta(&rx)?, &meta);
+    ok(empty_bus.return_loan(rx))?;
+    assert_all_slots_zeroed(&mut empty_bus, route)?;
+
+    // Opening and closing a route at origin 0 also retires pristine state.
+    let mut used_bus = Loopback::<2, 32, 16, 128>::EMPTY;
+    let route0 = UZeroCopyTransportCore::prepare_loan_route(&mut used_bus, &meta, bidi)?;
+    UZeroCopyTransportCore::close_route(&mut used_bus, route0)?;
+    assert!(!used_bus.is_pristine());
+    assert_eq!(
+        used_bus.bind_origin(TransportOrigin(5)),
+        refused(UCode::FailedPrecondition)
+    );
+    Ok(())
+}
+
+#[test]
+fn copy_frame_zeroes_residual_payload_tail_on_short_and_absent_frames() -> Outcome {
+    let mut bus = Bus::new(ONE);
+    let route = UTransportCore::prepare_classic_route(
+        &mut bus,
+        &frame(Some(8), 2)?,
+        setup(RouteDirection::Bidirectional, 8)?,
+    )?;
+
+    // Frame 1: 8-byte secret payload.
+    UTransportCore::send(&mut bus, route, &frame(Some(8), 2)?, Some(b"SECRET64"))?;
+    // Frame 2: 2-byte short payload.
+    UTransportCore::send(&mut bus, route, &frame(Some(2), 2)?, Some(b"ok"))?;
+    // Frame 3: absent payload.
+    UTransportCore::send(&mut bus, route, &frame(None, 2)?, None)?;
+
+    let mark = UTransportCore::classic_drain_mark(&bus);
+    let mut meta = frame(None, 0)?;
+    let mut buf = [0xAA; 8];
+
+    assert_eq!(
+        UTransportCore::try_receive_classic(&mut bus, route, mark, &mut meta, &mut buf)?,
+        RxCopy::Frame {
+            payload_len: Some(8)
+        }
+    );
+    assert_eq!(&buf, b"SECRET64");
+
+    // Frame 2 overwrites prefix and zeroes stale bytes [2..8].
+    assert_eq!(
+        UTransportCore::try_receive_classic(&mut bus, route, mark, &mut meta, &mut buf)?,
+        RxCopy::Frame {
+            payload_len: Some(2)
+        }
+    );
+    assert_eq!(&buf, b"ok\x00\x00\x00\x00\x00\x00");
+
+    // Refill with non-zero bytes, then deliver absent payload -> entire buffer zeroed.
+    buf.fill(0xCC);
+    assert_eq!(
+        UTransportCore::try_receive_classic(&mut bus, route, mark, &mut meta, &mut buf)?,
+        RxCopy::Frame { payload_len: None }
+    );
+    assert_eq!(buf, [0u8; 8]);
+    Ok(())
+}
+
+#[test]
+fn loopback_clear_all_wipes_active_slots_and_invalidates_tokens() -> Outcome {
+    use UZeroCopyTransportCore as Z;
+    let mut bus = Bus::new(ONE);
+    let meta = frame(Some(8), 1)?;
+
+    let route = Z::prepare_loan_route(&mut bus, &meta, setup(RouteDirection::Bidirectional, 16)?)?;
+    // Slot 0: Ready
+    ok(publish_copy(&mut bus, route, &meta, Some(b"ready123")))?;
+    // Slot 1: Loaned
+    ok(publish_copy(&mut bus, route, &meta, Some(b"loaned12")))?;
+    let RxPoll::Frame(rx) = Z::try_receive_loan(&mut bus, route, ALL)? else {
+        return Err("expected ready frame".into());
+    };
+    // Slot 2: Reserved (with dirty bytes written)
+    let tx = Z::reserve_loan(&mut bus, route, &meta)?;
+    bus.slot_mut(&tx)?.copy_from_slice(b"reserved");
+    assert_eq!(bus.free_slots(), 1);
+
+    bus.clear_all();
+    assert_eq!(bus.free_slots(), 4);
+
+    // Previously issued route, reservation, and loan are all stale.
+    assert_eq!(bus.admission(route), refused(UCode::NotFound));
+    assert_eq!(
+        Z::commit_loan(&mut bus, tx, Some(8))
+            .err()
+            .ok_or("stale tx accepted")?
+            .into_settled()
+            .map_err(|_| "local stale tx must settle")?
+            .status(),
+        UCode::FailedPrecondition.into()
+    );
+    assert_eq!(
+        Z::return_loan(&mut bus, rx)
+            .err()
+            .ok_or("stale rx accepted")?
+            .into_settled()
+            .map_err(|_| "local stale rx must settle")?,
+        UCode::FailedPrecondition.into()
+    );
+
+    // Bus can be cleanly reused and every reclaimed slot starts all-zero.
+    let fresh_route =
+        Z::prepare_loan_route(&mut bus, &meta, setup(RouteDirection::Bidirectional, 16)?)?;
+    for _ in 0..4 {
+        let fresh_tx = Z::reserve_loan(&mut bus, fresh_route, &meta)?;
+        assert_eq!(bus.slot_mut(&fresh_tx)?, [0u8; 8]);
+        ok(Z::abort_loan(&mut bus, fresh_tx))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn delivery_error_uniform_settlement_and_custody_preservation() -> Outcome {
+    let poll = DeliveryError::Poll(UCode::Unavailable.into());
+    assert_eq!(poll.status(), UCode::Unavailable.into());
+    assert!(!poll.has_loan());
+    assert_eq!(poll.into_settled(), Ok(UCode::Unavailable.into()));
+
+    let poll_zero = DeliveryError::Poll(UCode::Ok.into());
+    assert_eq!(poll_zero.status(), UCode::Internal.into());
+    assert_eq!(poll_zero.into_parts(), (UCode::Internal.into(), None));
+
+    let foreign_loan = RxLease::issue(TransportOrigin(2), 0, 7);
+    let retained = DeliveryError::Retained(UCode::ResourceExhausted.into(), foreign_loan);
+    assert_eq!(retained.status(), UCode::ResourceExhausted.into());
+    assert!(retained.has_loan());
+    let held = retained
+        .into_settled()
+        .err()
+        .ok_or("Retained must not settle")?;
+    let (status, recovered) = held.into_parts();
+    assert_eq!(status, UCode::ResourceExhausted.into());
+    assert_eq!(recovered, Some(RxLease::issue(TransportOrigin(2), 0, 7)));
+
+    let consumed_ret = DeliveryError::Return(ReturnRefused::consumed(UCode::DataLoss.into()));
+    assert!(!consumed_ret.has_loan());
+    assert_eq!(consumed_ret.status(), UCode::DataLoss.into());
+    assert_eq!(consumed_ret.into_settled(), Ok(UCode::DataLoss.into()));
+
+    let foreign_ret = DeliveryError::Return(ReturnRefused::rejected(
+        ONE,
+        RxLease::issue(TransportOrigin(2), 1, 9),
+    ));
+    assert!(foreign_ret.has_loan());
+    let still_held = foreign_ret
+        .into_settled()
+        .err()
+        .ok_or("foreign ReturnRefused must not settle")?;
+    assert_eq!(
+        still_held.into_loan(),
+        Some(RxLease::issue(TransportOrigin(2), 1, 9))
+    );
+    Ok(())
+}
+
+#[test]
+fn one_pass_take_ready_preserves_fifo_order_and_drain_marks() -> Outcome {
+    let mut table = LeaseTable::<4>::new(ONE);
+    let r1 = RouteHandle::new(ONE, 0, 0);
+    let r2 = RouteHandle::new(ONE, 1, 0);
+
+    let s0 = table.reserve(r1, 8)?;
+    let s1 = table.reserve(r2, 8)?;
+    let s2 = table.reserve(r1, 8)?;
+    let s3 = table.reserve(r1, 8)?;
+
+    // Commit in reverse slot order so the oldest ready frame sits at the tail slot.
+    ok(table.commit(s3, 3))?;
+    ok(table.commit(s1, 1))?;
+    let mark = table.drain_mark();
+    ok(table.commit(s2, 2))?;
+    ok(table.commit(s0, 4))?;
+
+    let first = table.take_ready(r1, mark).ok_or("expected slot 3")?;
+    assert_eq!(first.slot(), 3);
+    assert_eq!(table.ready_len(&first)?, 3);
+    assert!(table.take_ready(r1, mark).is_none());
+    ok(table.release(first))?;
+
+    let second = table.take_ready(r1, ALL).ok_or("expected slot 2")?;
+    assert_eq!(second.slot(), 2);
+    ok(table.release(second))?;
+    let third = table.take_ready(r1, ALL).ok_or("expected slot 0")?;
+    assert_eq!(third.slot(), 0);
+    ok(table.release(third))?;
+    let other = table.take_ready(r2, mark).ok_or("expected slot 1")?;
+    assert_eq!(other.slot(), 1);
+    ok(table.release(other))?;
+    assert_eq!(table.free_slots(), 4);
     Ok(())
 }
