@@ -655,15 +655,33 @@ impl ReceiveFailure {
     }
 }
 
+pub(crate) trait ReadPolicy<R> {
+    fn read(
+        &self,
+        reader: &mut R,
+        meta: &FrameMetaRef<'_>,
+        bytes: Option<&[u8]>,
+    ) -> Result<(), UStatusCode>;
+}
+
+impl<R: LoanReader> ReadPolicy<R> for () {
+    fn read(
+        &self,
+        reader: &mut R,
+        meta: &FrameMetaRef<'_>,
+        bytes: Option<&[u8]>,
+    ) -> Result<(), UStatusCode> {
+        reader.read(meta, bytes)
+    }
+}
+
 #[inline(never)]
-fn inspect_loan<R, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
+fn inspect_loan<R, F: ReadPolicy<R>, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
+    policy: &F,
     reader: &mut R,
     metadata: Result<&FrameMeta<TOKEN_CAP, TRACE_CAP>, UStatusCode>,
     payload: Result<Option<&[u8]>, UStatusCode>,
-) -> AcquiredOutcome
-where
-    R: LoanReader,
-{
+) -> AcquiredOutcome {
     let header = match metadata {
         Ok(header) => header,
         Err(refusal) => {
@@ -680,7 +698,7 @@ where
         return AcquiredOutcome::AccessFailed(UStatusCode::from_code(UCode::Internal));
     }
     let header_ref = header.as_frame_ref();
-    match reader.read(&header_ref, bytes) {
+    match policy.read(reader, &header_ref, bytes) {
         Ok(()) => AcquiredOutcome::Frame,
         Err(refusal) => AcquiredOutcome::ReaderFailed(CommitRefused::not_exposed(refusal).status()),
     }
@@ -705,6 +723,20 @@ where
     P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>,
     R: LoanReader,
 {
+    receive_with_policy(port, route, mark, &(), reader)
+}
+
+pub(crate) fn receive_with_policy<P, R, F, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
+    port: &mut P,
+    route: RouteHandle,
+    mark: DrainMark,
+    policy: &F,
+    reader: &mut R,
+) -> Result<ReceiveOutcome, ReceiveFailure>
+where
+    P: UZeroCopyTransportCore<TOKEN_CAP, TRACE_CAP>,
+    F: ReadPolicy<R>,
+{
     let rx = match port.try_receive_loan(route, mark) {
         Ok(RxPoll::Frame(rx)) => rx,
         Ok(RxPoll::Empty) => return Ok(ReceiveOutcome::Empty),
@@ -715,7 +747,7 @@ where
             )))
         }
     };
-    let outcome = inspect_loan(reader, port.lease_meta(&rx), port.view(&rx));
+    let outcome = inspect_loan(policy, reader, port.lease_meta(&rx), port.view(&rx));
     cursor::finish_return_outcome(port.return_loan(rx), outcome)
 }
 

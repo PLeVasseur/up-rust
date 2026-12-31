@@ -1313,6 +1313,7 @@ impl<'a> UNativeWireView<'a> for NativeU32Wire {
 }
 
 /// First-order zero-copy `LoanReader` (pairs with `VerifiedReader`).
+#[derive(Default)]
 struct NativeViewCatcher {
     last: Option<u32>,
     calls: usize,
@@ -1476,11 +1477,21 @@ fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> 
     let val = 0xCAFE_BABEu32;
     let mut enw = EnvelopedNativeWriter::new(&mut env_tx, &NativeU32Wire, &val);
     ok(enw.publish_on(&mut bus, route, &route_meta))?;
-    let mut catcher = NativeViewCatcher {
-        last: None,
-        calls: 0,
-    };
-    let mut vr_nat = VerifiedReader::new(&mut env_rx, &mut catcher);
+    struct Forward(Bus, RouteHandle);
+    impl LoanReader for Forward {
+        fn read(&mut self, m: &FrameMetaRef<'_>, p: Option<&[u8]>) -> Result<(), UStatusCode> {
+            let mut writer = SliceWriter(p.ok_or(UCode::InvalidArgument)?);
+            up_core::loan::publish_ref_with(&mut self.0, self.1, m, &mut writer)
+                .map_err(|e| e.status())?;
+            assert_eq!(m.payload_len(), Some(4));
+            Ok(())
+        }
+    }
+    let mut dst = Bus::new(TWO);
+    let setup = bidi(16)?.with_sizing(PayloadSizing::Fixed);
+    let fixed = dst.prepare_loan_route(&frame(None, 0x42)?, setup)?;
+    let mut forward = Forward(dst, fixed);
+    let mut vr_nat = VerifiedReader::new(&mut env_rx, &mut forward);
     assert_eq!(
         ok(vr_nat.receive_on(&mut bus, route, ALL))?,
         ReceiveOutcome::Frame
@@ -1489,8 +1500,12 @@ fn slot_cursor_framing_and_enveloped_combinators_roundtrip_and_fail_closed() -> 
         vr_nat.last_verified(),
         Some(VerifiedSpan::Payload { offset: 8, len: 4 })
     );
+    let mut catcher = NativeViewCatcher::default();
+    let received = ok(receive_with(&mut forward.0, fixed, ALL, &mut catcher))?;
+    assert_eq!(received, ReceiveOutcome::Frame);
     assert_eq!(catcher.last, Some(0xCAFE_BABE));
     assert_eq!(catcher.calls, 1);
+    assert_eq!((bus.free_slots(), forward.0.free_slots()), (4, 4));
 
     let val2 = 0xDEAD_BEEFu32;
     let mut enw2 = EnvelopedNativeWriter::new(&mut env_tx, &NativeU32Wire, &val2);

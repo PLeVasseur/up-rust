@@ -12058,10 +12058,10 @@ def loan.cursor.RoutePort.impl.publish_with
   ok (r, { self with port := t }, back'p, writer1)
 
 /-- [up_core::loan::inspect_loan]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 659:0-687:1 -/
+    Source: 'crates/up-core/src/loan/mod.rs', lines 679:0-705:1 -/
 def loan.inspect_loan
-  {R : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize} (LoanReaderInst
-  : loan.LoanReader R) (reader : R)
+  {R : Type _} {F : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (ReadPolicyInst : loan.ReadPolicy F R) (policy : F) (reader : R)
   (metadata : core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
   status.UStatusCode)
   (payload : core.result.Result (Option (Slice Std.U8)) status.UStatusCode) :
@@ -12075,7 +12075,7 @@ def loan.inspect_loan
       if b
       then
         let header_ref ← frame.FrameMeta.impl.as_frame_ref header
-        let (r, reader1) ← LoanReaderInst.read reader header_ref bytes
+        let (r, reader1) ← ReadPolicyInst.read policy reader header_ref bytes
         match r with
         | core.result.Result.Ok _ => ok (loan.AcquiredOutcome.Frame, reader1)
         | core.result.Result.Err refusal =>
@@ -12094,14 +12094,14 @@ def loan.inspect_loan
     let uc ← transport.CommitRefused.impl.status cr
     ok (loan.AcquiredOutcome.AccessFailed uc, reader)
 
-/-- [up_core::loan::receive_with]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 698:0-720:1
-    Visibility: public -/
-def loan.receive_with
-  {P : Type _} {R : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
-  (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore P
-  TOKEN_CAP TRACE_CAP) (LoanReaderInst : loan.LoanReader R) (port : P)
-  (route : frame.RouteHandle) (mark : frame.DrainMark) (reader : R) :
+/-- [up_core::loan::receive_with_policy]:
+    Source: 'crates/up-core/src/loan/mod.rs', lines 729:0-752:1 -/
+def loan.receive_with_policy
+  {P : Type _} {R : Type _} {F : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
+  Std.Usize} (transportUZeroCopyTransportCoreInst :
+  transport.UZeroCopyTransportCore P TOKEN_CAP TRACE_CAP) (ReadPolicyInst :
+  loan.ReadPolicy F R) (port : P) (route : frame.RouteHandle)
+  (mark : frame.DrainMark) (policy : F) (reader : R) :
   Result ((core.result.Result loan.ReceiveOutcome loan.ReceiveFailure) × P ×
     R)
   := do
@@ -12113,7 +12113,8 @@ def loan.receive_with
     | transport.RxPoll.Frame rx =>
       let r1 ← transportUZeroCopyTransportCoreInst.lease_meta port1 rx
       let r2 ← transportUZeroCopyTransportCoreInst.view port1 rx
-      let (outcome, reader1) ← loan.inspect_loan LoanReaderInst reader r1 r2
+      let (outcome, reader1) ←
+        loan.inspect_loan ReadPolicyInst policy reader r1 r2
       let (r3, port2) ←
         transportUZeroCopyTransportCoreInst.return_loan port1 rx
       let r4 ← loan.cursor.finish_return_outcome r3 outcome
@@ -12127,6 +12128,38 @@ def loan.receive_with
     let uc ← transport.CommitRefused.impl.status cr
     ok (core.result.Result.Ok (loan.ReceiveOutcome.Failed
       (loan.ReceiveFault.Poll uc)), port1, reader)
+
+/-- [up_core::loan::{impl up_core::loan::ReadPolicy<R> for ()}::read]:
+    Source: 'crates/up-core/src/loan/mod.rs', lines 668:4-675:5 -/
+def Tuple.Insts.Up_coreLoanReadPolicy.read
+  {R : Type _} (LoanReaderInst : loan.LoanReader R) (_ : Unit) (reader : R)
+  («meta» : frame.FrameMetaRef) (bytes : Option (Slice Std.U8)) :
+  Result ((core.result.Result Unit status.UStatusCode) × R)
+  := do
+  LoanReaderInst.read reader «meta» bytes
+
+/-- Trait implementation: [up_core::loan::{impl up_core::loan::ReadPolicy<R> for ()}]
+    Source: 'crates/up-core/src/loan/mod.rs', lines 667:0-676:1 -/
+@[reducible]
+def Tuple.Insts.Up_coreLoanReadPolicy {R : Type _} (LoanReaderInst :
+  loan.LoanReader R) : loan.ReadPolicy Unit R := {
+  read := Tuple.Insts.Up_coreLoanReadPolicy.read LoanReaderInst
+}
+
+/-- [up_core::loan::receive_with]:
+    Source: 'crates/up-core/src/loan/mod.rs', lines 716:0-727:1
+    Visibility: public -/
+def loan.receive_with
+  {P : Type _} {R : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
+  (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore P
+  TOKEN_CAP TRACE_CAP) (LoanReaderInst : loan.LoanReader R) (port : P)
+  (route : frame.RouteHandle) (mark : frame.DrainMark) (reader : R) :
+  Result ((core.result.Result loan.ReceiveOutcome loan.ReceiveFailure) × P ×
+    R)
+  := do
+  loan.receive_with_policy transportUZeroCopyTransportCoreInst
+    (Tuple.Insts.Up_coreLoanReadPolicy LoanReaderInst) port route mark ()
+    reader
 
 /-- [up_core::loan::cursor::{up_core::loan::cursor::RoutePort<'p, P, TOKEN_CAP, TRACE_CAP>}::receive_with]:
     Source: 'crates/up-core/src/loan/cursor.rs', lines 695:4-701:5
@@ -12651,14 +12684,14 @@ def loan.ReceiveFailure.impl.into_settled
     ok (core.result.Result.Ok uc)
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::cause]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 799:4-801:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 831:4-833:5
     Visibility: public -/
 def loan.TransformFailure.impl.cause
   (self : loan.TransformFailure) : Result (Option status.UStatusCode) := do
   ok self.cause
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::tx_refused]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 805:4-810:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 837:4-842:5
     Visibility: public -/
 def loan.TransformFailure.impl.tx_refused
   (self : loan.TransformFailure) :
@@ -12669,7 +12702,7 @@ def loan.TransformFailure.impl.tx_refused
   | some _ => ok self.tx_refused
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::rx_refused]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 814:4-819:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 846:4-851:5
     Visibility: public -/
 def loan.TransformFailure.impl.rx_refused
   (self : loan.TransformFailure) :
@@ -12680,7 +12713,7 @@ def loan.TransformFailure.impl.rx_refused
   | some _ => ok self.rx_refused
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::status]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 825:4-832:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 857:4-864:5
     Visibility: public -/
 def loan.TransformFailure.impl.status
   (self : loan.TransformFailure) : Result status.UStatusCode := do
@@ -12695,7 +12728,7 @@ def loan.TransformFailure.impl.status
   | some tx => transport.CommitRefused.impl.status tx
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::exposure]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 838:4-846:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 870:4-878:5
     Visibility: public -/
 def loan.TransformFailure.impl.exposure
   (self : loan.TransformFailure) : Result transport.Exposure := do
@@ -12707,7 +12740,7 @@ def loan.TransformFailure.impl.exposure
   | some tx => transport.CommitRefused.impl.exposure tx
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::into_parts]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 850:4-858:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 882:4-890:5
     Visibility: public -/
 def loan.TransformFailure.impl.into_parts
   (self : loan.TransformFailure) :
@@ -12736,7 +12769,7 @@ def transport.SettledCommitError.impl.new
   | some status => ok (some { status, exposure })
 
 /-- [up_core::loan::{up_core::loan::TransformFailure}::into_settled]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 868:4-886:5
+    Source: 'crates/up-core/src/loan/mod.rs', lines 900:4-918:5
     Visibility: public -/
 def loan.TransformFailure.impl.into_settled
   (self : loan.TransformFailure) :
@@ -12832,7 +12865,7 @@ def loan.transform.settle_transform_loans
   else ok (core.result.Result.Err { cause, tx_refused, rx_refused }, port2)
 
 /-- [up_core::loan::transform_with]:
-    Source: 'crates/up-core/src/loan/mod.rs', lines 901:0-914:1
+    Source: 'crates/up-core/src/loan/mod.rs', lines 933:0-946:1
     Visibility: public -/
 def loan.transform_with
   {P : Type _} {X : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -12915,7 +12948,7 @@ def loan.readers.verify_frame_span
       ok (core.result.Result.Err uc, verifier1, none)
 
 /-- [up_core::loan::readers::{impl up_core::loan::readers::VerifiedInner<R> for up_core::loan::readers::LoanReaderInner}::apply_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 82:4-92:5 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 82:4-98:5 -/
 def
   loan.readers.LoanReaderInner.Insts.Up_coreLoanReadersVerifiedInner.apply_verified
   {R : Type _} (LoanReaderInst : loan.LoanReader R)
@@ -12923,16 +12956,22 @@ def
   (inner : Slice Std.U8) (out : R) :
   Result ((core.result.Result Unit status.UStatusCode) × R)
   := do
-  let (r, out1) ← LoanReaderInst.read out metadata (some inner)
+  let ur ← frame.FrameMetaRef.impl.attributes metadata
+  let wfi ← frame.FrameMetaRef.impl.wire_format metadata
+  let r ← frame.FrameMetaRef.impl.describe ur (some inner) wfi
   match r with
-  | core.result.Result.Ok _ => ok (core.result.Result.Ok (), out1)
-  | core.result.Result.Err code =>
-    let cr ← transport.CommitRefused.impl.not_exposed code
-    let uc ← transport.CommitRefused.impl.status cr
-    ok (core.result.Result.Err uc, out1)
+  | core.result.Result.Ok fmr =>
+    let (r1, out1) ← LoanReaderInst.read out fmr (some inner)
+    match r1 with
+    | core.result.Result.Ok _ => ok (core.result.Result.Ok (), out1)
+    | core.result.Result.Err code =>
+      let cr ← transport.CommitRefused.impl.not_exposed code
+      let uc ← transport.CommitRefused.impl.status cr
+      ok (core.result.Result.Err uc, out1)
+  | core.result.Result.Err code => ok (core.result.Result.Err code, out)
 
 /-- Trait implementation: [up_core::loan::readers::{impl up_core::loan::readers::VerifiedInner<R> for up_core::loan::readers::LoanReaderInner}]
-    Source: 'crates/up-core/src/loan/readers.rs', lines 81:0-93:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 81:0-99:1 -/
 @[reducible]
 def loan.readers.LoanReaderInner.Insts.Up_coreLoanReadersVerifiedInner {R :
   Type _} (LoanReaderInst : loan.LoanReader R) : loan.readers.VerifiedInner
@@ -12966,7 +13005,7 @@ def wire.inspect_checked
       ok (core.result.Result.Err uc)
 
 /-- [up_core::loan::readers::{impl up_core::loan::readers::VerifiedInner<Clause0_Native> for up_core::loan::readers::NativeInner<'_0, W, Clause0_Native>}::apply_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 104:4-117:5 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 110:4-123:5 -/
 def
   loan.readers.NativeInner.Insts.Up_coreLoanReadersVerifiedInner.apply_verified
   {W : Type _} {Clause0_Native : Type _} (wireUNativeWireInst :
@@ -12984,7 +13023,7 @@ def
   | core.result.Result.Err code => ok (core.result.Result.Err code, out)
 
 /-- Trait implementation: [up_core::loan::readers::{impl up_core::loan::readers::VerifiedInner<Clause0_Native> for up_core::loan::readers::NativeInner<'_0, W, Clause0_Native>}]
-    Source: 'crates/up-core/src/loan/readers.rs', lines 100:0-118:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 106:0-124:1 -/
 @[reducible]
 def loan.readers.NativeInner.Insts.Up_coreLoanReadersVerifiedInner {W : Type _}
   {Clause0_Native : Type _} (wireUNativeWireInst : wire.UNativeWire W
@@ -13024,7 +13063,7 @@ def wire.decode_into_checked
       ok (core.result.Result.Err uc, out1)
 
 /-- [up_core::loan::readers::{impl up_core::loan::readers::VerifiedInner<Clause0_Message> for up_core::loan::readers::SerializedInner<'_0, W, Clause0_Message>}::apply_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 123:4-130:5 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 129:4-136:5 -/
 def
   loan.readers.SerializedInner.Insts.Up_coreLoanReadersVerifiedInner.apply_verified
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -13038,7 +13077,7 @@ def
   wire.decode_into_checked wireUSerializedWireCoreInst self wfi inner out
 
 /-- Trait implementation: [up_core::loan::readers::{impl up_core::loan::readers::VerifiedInner<Clause0_Message> for up_core::loan::readers::SerializedInner<'_0, W, Clause0_Message>}]
-    Source: 'crates/up-core/src/loan/readers.rs', lines 122:0-131:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 128:0-137:1 -/
 @[reducible]
 def loan.readers.SerializedInner.Insts.Up_coreLoanReadersVerifiedInner {W :
   Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -13050,7 +13089,7 @@ def loan.readers.SerializedInner.Insts.Up_coreLoanReadersVerifiedInner {W :
 }
 
 /-- [up_core::loan::readers::enveloped_read_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 133:0-154:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 139:0-160:1 -/
 def loan.readers.enveloped_read_verified
   {V : Type _} {D : Type _} {Out : Type _} (wireWireEnvelopeVerifyInst :
   wire.WireEnvelopeVerify V) (VerifiedInnerInst : loan.readers.VerifiedInner D
@@ -13076,7 +13115,7 @@ def loan.readers.enveloped_read_verified
     ok (core.result.Result.Err code, verifier1, last_verified1, out)
 
 /-- [up_core::loan::readers::enveloped_inspect_loan]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 156:0-189:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 162:0-195:1 -/
 def loan.readers.enveloped_inspect_loan
   {V : Type _} {D : Type _} {Out : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (wireWireEnvelopeVerifyInst : wire.WireEnvelopeVerify V)
@@ -13119,7 +13158,7 @@ def loan.readers.enveloped_inspect_loan
     ok (loan.AcquiredOutcome.AccessFailed uc, verifier, none, out)
 
 /-- [up_core::loan::readers::enveloped_inspect_rx]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 191:0-223:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 197:0-229:1 -/
 def loan.readers.enveloped_inspect_rx
   {V : Type _} {D : Type _} {Out : Type _} (wireWireEnvelopeVerifyInst :
   wire.WireEnvelopeVerify V) (VerifiedInnerInst : loan.readers.VerifiedInner D
@@ -13160,7 +13199,7 @@ def loan.readers.enveloped_inspect_rx
     ok (loan.AcquiredOutcome.AccessFailed uc, verifier, none, out)
 
 /-- [up_core::loan::readers::enveloped_receive_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 225:0-258:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 231:0-264:1 -/
 def loan.readers.enveloped_receive_on
   {P : Type _} {V : Type _} {D : Type _} {Out : Type _} {TOKEN_CAP : Std.Usize}
   {TRACE_CAP : Std.Usize} (transportUZeroCopyTransportCoreInst :
@@ -13201,7 +13240,7 @@ def loan.readers.enveloped_receive_on
       (loan.ReceiveFault.Poll uc)), port1, verifier, none, out)
 
 /-- [up_core::loan::readers::enveloped_receive_rx_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 260:0-294:1 -/
+    Source: 'crates/up-core/src/loan/readers.rs', lines 266:0-300:1 -/
 def loan.readers.enveloped_receive_rx_on
   {P : Type _} {V : Type _} {D : Type _} {Out : Type _}
   (transportUZeroCopyRxInst : transport.UZeroCopyRx P)
@@ -13239,7 +13278,7 @@ def loan.readers.enveloped_receive_rx_on
       (loan.ReceiveFault.Poll uc)), port1, verifier, none, out)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::WireInPlaceReader<'a, W, Clause0_Message>}::new]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 307:4-309:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 313:4-315:5
     Visibility: public -/
 def loan.readers.WireInPlaceReader.impl.new
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -13272,7 +13311,7 @@ def wire.NoEnvelope.Insts.Up_coreWireWireEnvelopeVerify :
 }
 
 /-- [up_core::loan::readers::{up_core::loan::readers::WireInPlaceReader<'a, W, Clause0_Message>}::read_into]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 318:4-333:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 324:4-339:5
     Visibility: public -/
 def loan.readers.WireInPlaceReader.impl.read_into
   {W : Type _} {Clause0_Message : Type _} (wireUSerializedWireCoreInst :
@@ -13293,7 +13332,7 @@ def loan.readers.WireInPlaceReader.impl.read_into
   ok (r, { self with out := t }, back'a)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::WireInPlaceReader<'a, W, Clause0_Message>}::receive_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 342:4-361:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 348:4-367:5
     Visibility: public -/
 def loan.readers.WireInPlaceReader.impl.receive_on
   {W : Type _} {P : Type _} {Clause0_Message : Type _} {TOKEN_CAP : Std.Usize}
@@ -13318,7 +13357,7 @@ def loan.readers.WireInPlaceReader.impl.receive_on
   ok (r, { self with out := t }, back'a, port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::WireInPlaceReader<'a, W, Clause0_Message>}::receive_rx_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 370:4-386:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 376:4-392:5
     Visibility: public -/
 def loan.readers.WireInPlaceReader.impl.receive_rx_on
   {W : Type _} {P : Type _} {Clause0_Message : Type _}
@@ -13341,7 +13380,7 @@ def loan.readers.WireInPlaceReader.impl.receive_rx_on
   ok (r, { self with out := t }, back'a, port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'a, V, R>}::new]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 406:4-412:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 412:4-418:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.new
   {V : Type _} {R : Type _} (wireWireEnvelopeVerifyInst :
@@ -13353,7 +13392,7 @@ def loan.readers.VerifiedReader.impl.new
   ok ({ verifier, inner, last_verified := none }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'a, V, R>}::last_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 416:4-418:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 422:4-424:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.last_verified
   {V : Type _} {R : Type _} (wireWireEnvelopeVerifyInst :
@@ -13363,7 +13402,7 @@ def loan.readers.VerifiedReader.impl.last_verified
   ok self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'a, V, R>}::header_only_status]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 422:4-424:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 428:4-430:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.header_only_status
   {V : Type _} {R : Type _} (wireWireEnvelopeVerifyInst :
@@ -13373,7 +13412,7 @@ def loan.readers.VerifiedReader.impl.header_only_status
   loan.readers.header_only_from_span self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'_0, V, R>}::read_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 435:4-448:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 441:4-454:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.read_verified
   {V : Type _} {R : Type _} (wireWireEnvelopeVerifyInst :
@@ -13393,7 +13432,7 @@ def loan.readers.VerifiedReader.impl.read_verified
   ok (r, { verifier := t, inner := t1, last_verified := o }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'_0, V, R>}::receive_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 457:4-474:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 463:4-480:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.receive_on
   {V : Type _} {R : Type _} {P : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
@@ -13416,7 +13455,7 @@ def loan.readers.VerifiedReader.impl.receive_on
   ok (r, { verifier := t, inner := t1, last_verified := o }, back, port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::VerifiedReader<'_0, V, R>}::receive_rx_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 483:4-497:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 489:4-503:5
     Visibility: public -/
 def loan.readers.VerifiedReader.impl.receive_rx_on
   {V : Type _} {R : Type _} {P : Type _} (wireWireEnvelopeVerifyInst :
@@ -13438,7 +13477,7 @@ def loan.readers.VerifiedReader.impl.receive_rx_on
   ok (r, { verifier := t, inner := t1, last_verified := o }, back, port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'a, V, W, Clause1_Native>}::new]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 513:4-521:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 519:4-527:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.new
   {V : Type _} {W : Type _} {Clause1_Native : Type _}
@@ -13453,7 +13492,7 @@ def loan.readers.EnvelopedNativeReader.impl.new
   ok ({ verifier, codec, layout_id, out, last_verified := none }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'a, V, W, Clause1_Native>}::last_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 525:4-527:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 531:4-533:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.last_verified
   {V : Type _} {W : Type _} {Clause1_Native : Type _}
@@ -13465,7 +13504,7 @@ def loan.readers.EnvelopedNativeReader.impl.last_verified
   ok self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'a, V, W, Clause1_Native>}::header_only_status]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 531:4-533:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 537:4-539:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.header_only_status
   {V : Type _} {W : Type _} {Clause1_Native : Type _}
@@ -13477,7 +13516,7 @@ def loan.readers.EnvelopedNativeReader.impl.header_only_status
   loan.readers.header_only_from_span self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'_0, V, W, Clause1_Native>}::read_native]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 547:4-562:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 553:4-568:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.read_native
   {V : Type _} {W : Type _} {Clause1_Native : Type _}
@@ -13527,7 +13566,7 @@ def loan.readers.EnvelopedNativeReader.impl.read_native
       { self with verifier := t, last_verified := o }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'_0, V, W, Clause1_Native>}::receive_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 571:4-592:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 577:4-598:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.receive_on
   {V : Type _} {W : Type _} {P : Type _} {Clause1_Native : Type _} {TOKEN_CAP :
@@ -13556,7 +13595,7 @@ def loan.readers.EnvelopedNativeReader.impl.receive_on
     port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedNativeReader<'_0, V, W, Clause1_Native>}::receive_rx_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 601:4-619:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 607:4-625:5
     Visibility: public -/
 def loan.readers.EnvelopedNativeReader.impl.receive_rx_on
   {V : Type _} {W : Type _} {P : Type _} {Clause1_Native : Type _}
@@ -13583,7 +13622,7 @@ def loan.readers.EnvelopedNativeReader.impl.receive_rx_on
     port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'a, V, W, Clause1_Message>}::new]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 635:4-642:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 641:4-648:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.new
   {V : Type _} {W : Type _} {Clause1_Message : Type _}
@@ -13598,7 +13637,7 @@ def loan.readers.EnvelopedInPlaceReader.impl.new
   ok ({ verifier, codec, out, last_verified := none }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'a, V, W, Clause1_Message>}::last_verified]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 650:4-652:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 656:4-658:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.last_verified
   {V : Type _} {W : Type _} {Clause1_Message : Type _}
@@ -13610,7 +13649,7 @@ def loan.readers.EnvelopedInPlaceReader.impl.last_verified
   ok self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'a, V, W, Clause1_Message>}::header_only_status]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 656:4-658:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 662:4-664:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.header_only_status
   {V : Type _} {W : Type _} {Clause1_Message : Type _}
@@ -13622,7 +13661,7 @@ def loan.readers.EnvelopedInPlaceReader.impl.header_only_status
   loan.readers.header_only_from_span self.last_verified
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'_0, V, W, Clause1_Message>}::read_into]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 669:4-682:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 675:4-688:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.read_into
   {V : Type _} {W : Type _} {Clause1_Message : Type _}
@@ -13645,7 +13684,7 @@ def loan.readers.EnvelopedInPlaceReader.impl.read_into
   ok (r, { self with verifier := t, out := t1, last_verified := o }, back)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'_0, V, W, Clause1_Message>}::receive_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 691:4-708:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 697:4-714:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.receive_on
   {V : Type _} {W : Type _} {P : Type _} {Clause1_Message : Type _} {TOKEN_CAP
@@ -13673,7 +13712,7 @@ def loan.readers.EnvelopedInPlaceReader.impl.receive_on
     port1)
 
 /-- [up_core::loan::readers::{up_core::loan::readers::EnvelopedInPlaceReader<'_0, V, W, Clause1_Message>}::receive_rx_on]:
-    Source: 'crates/up-core/src/loan/readers.rs', lines 717:4-731:5
+    Source: 'crates/up-core/src/loan/readers.rs', lines 723:4-737:5
     Visibility: public -/
 def loan.readers.EnvelopedInPlaceReader.impl.receive_rx_on
   {V : Type _} {W : Type _} {P : Type _} {Clause1_Message : Type _}
@@ -18847,14 +18886,14 @@ def loopback.Loopback8MTUTOKEN_CAPTRACE_CAP.impl.EMPTY (MTU : Std.Usize)
     }
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::SendOpts<'a>}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 50:15-50:20
+    Source: 'crates/up-core/src/messaging.rs', lines 51:15-51:20
     Visibility: public -/
 def messaging.SendOpts.Insts.CoreCloneClone.clone
   (self : messaging.SendOpts) : Result messaging.SendOpts := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::SendOpts<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 50:15-50:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 51:15-51:20 -/
 @[reducible]
 def messaging.SendOpts.Insts.CoreCloneClone : core.clone.Clone
   messaging.SendOpts := {
@@ -18862,7 +18901,7 @@ def messaging.SendOpts.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::SendOpts<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 50:9-50:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 51:9-51:13 -/
 @[reducible]
 def messaging.SendOpts.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.SendOpts := {
@@ -18870,13 +18909,13 @@ def messaging.SendOpts.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{up_core::messaging::SendOpts<'a>}::new]:
-    Source: 'crates/up-core/src/messaging.rs', lines 60:4-66:5
+    Source: 'crates/up-core/src/messaging.rs', lines 61:4-67:5
     Visibility: public -/
 def messaging.SendOpts.impl.new : Result messaging.SendOpts := do
   ok { ttl := none, priority := none, traceparent := none }
 
 /-- [up_core::messaging::{up_core::messaging::SendOpts<'a>}::with_ttl]:
-    Source: 'crates/up-core/src/messaging.rs', lines 70:4-73:5
+    Source: 'crates/up-core/src/messaging.rs', lines 71:4-74:5
     Visibility: public -/
 def messaging.SendOpts.impl.with_ttl
   (self : messaging.SendOpts) (ttl : time.TtlMs) :
@@ -18885,7 +18924,7 @@ def messaging.SendOpts.impl.with_ttl
   ok { self with ttl := (some ttl) }
 
 /-- [up_core::messaging::{up_core::messaging::SendOpts<'a>}::with_priority]:
-    Source: 'crates/up-core/src/messaging.rs', lines 77:4-80:5
+    Source: 'crates/up-core/src/messaging.rs', lines 78:4-81:5
     Visibility: public -/
 def messaging.SendOpts.impl.with_priority
   (self : messaging.SendOpts) (priority : attributes.kind.UPriority) :
@@ -18894,7 +18933,7 @@ def messaging.SendOpts.impl.with_priority
   ok { self with priority := (some priority) }
 
 /-- [up_core::messaging::{up_core::messaging::SendOpts<'a>}::with_traceparent]:
-    Source: 'crates/up-core/src/messaging.rs', lines 84:4-87:5
+    Source: 'crates/up-core/src/messaging.rs', lines 85:4-88:5
     Visibility: public -/
 def messaging.SendOpts.impl.with_traceparent
   (self : messaging.SendOpts) (traceparent : Slice Std.U8) :
@@ -18903,14 +18942,14 @@ def messaging.SendOpts.impl.with_traceparent
   ok { self with traceparent := (some traceparent) }
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Publisher<'a>}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 92:15-92:20
+    Source: 'crates/up-core/src/messaging.rs', lines 93:15-93:20
     Visibility: public -/
 def messaging.Publisher.Insts.CoreCloneClone.clone
   (self : messaging.Publisher) : Result messaging.Publisher := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Publisher<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 92:15-92:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 93:15-93:20 -/
 @[reducible]
 def messaging.Publisher.Insts.CoreCloneClone : core.clone.Clone
   messaging.Publisher := {
@@ -18918,7 +18957,7 @@ def messaging.Publisher.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::Publisher<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 92:9-92:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 93:9-93:13 -/
 @[reducible]
 def messaging.Publisher.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.Publisher := {
@@ -18926,7 +18965,7 @@ def messaging.Publisher.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::from_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 106:4-121:5
+    Source: 'crates/up-core/src/messaging.rs', lines 107:4-122:5
     Visibility: public -/
 def messaging.Publisher.impl.from_route
   (route : frame.RouteHandle) (topic : attributes.endpoint.TopicAddress)
@@ -18945,7 +18984,7 @@ def messaging.Publisher.impl.from_route
     }
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::with_authority_sink]:
-    Source: 'crates/up-core/src/messaging.rs', lines 125:4-128:5
+    Source: 'crates/up-core/src/messaging.rs', lines 126:4-129:5
     Visibility: public -/
 def messaging.Publisher.impl.with_authority_sink
   (self : messaging.Publisher) (sink : attributes.endpoint.AuthoritySink) :
@@ -18954,7 +18993,7 @@ def messaging.Publisher.impl.with_authority_sink
   ok { self with sink := (some sink) }
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::with_ttl]:
-    Source: 'crates/up-core/src/messaging.rs', lines 132:4-135:5
+    Source: 'crates/up-core/src/messaging.rs', lines 133:4-136:5
     Visibility: public -/
 def messaging.Publisher.impl.with_ttl
   (self : messaging.Publisher) (ttl : time.TtlMs) :
@@ -18963,7 +19002,7 @@ def messaging.Publisher.impl.with_ttl
   ok { self with default_ttl := (some ttl) }
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::with_priority]:
-    Source: 'crates/up-core/src/messaging.rs', lines 139:4-142:5
+    Source: 'crates/up-core/src/messaging.rs', lines 140:4-143:5
     Visibility: public -/
 def messaging.Publisher.impl.with_priority
   (self : messaging.Publisher) (priority : attributes.kind.UPriority) :
@@ -18972,35 +19011,35 @@ def messaging.Publisher.impl.with_priority
   ok { self with default_priority := priority }
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 145:4-147:5
+    Source: 'crates/up-core/src/messaging.rs', lines 146:4-148:5
     Visibility: public -/
 def messaging.Publisher.impl.route
   (self : messaging.Publisher) : Result frame.RouteHandle := do
   ok self.route
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::encoding]:
-    Source: 'crates/up-core/src/messaging.rs', lines 150:4-152:5
+    Source: 'crates/up-core/src/messaging.rs', lines 151:4-153:5
     Visibility: public -/
 def messaging.Publisher.impl.encoding
   (self : messaging.Publisher) : Result attributes.encoding.EncodingId := do
   ok self.encoding
 
 /-- [up_core::messaging::{up_core::messaging::Publisher<'a>}::wire_format]:
-    Source: 'crates/up-core/src/messaging.rs', lines 155:4-157:5
+    Source: 'crates/up-core/src/messaging.rs', lines 156:4-158:5
     Visibility: public -/
 def messaging.Publisher.impl.wire_format
   (self : messaging.Publisher) : Result frame.WireFormatId := do
   ok self.format
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Notifier<'a>}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 162:15-162:20
+    Source: 'crates/up-core/src/messaging.rs', lines 163:15-163:20
     Visibility: public -/
 def messaging.Notifier.Insts.CoreCloneClone.clone
   (self : messaging.Notifier) : Result messaging.Notifier := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Notifier<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 162:15-162:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 163:15-163:20 -/
 @[reducible]
 def messaging.Notifier.Insts.CoreCloneClone : core.clone.Clone
   messaging.Notifier := {
@@ -19008,7 +19047,7 @@ def messaging.Notifier.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::Notifier<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 162:9-162:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 163:9-163:13 -/
 @[reducible]
 def messaging.Notifier.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.Notifier := {
@@ -19016,7 +19055,7 @@ def messaging.Notifier.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{up_core::messaging::Notifier<'a>}::from_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 176:4-192:5
+    Source: 'crates/up-core/src/messaging.rs', lines 177:4-193:5
     Visibility: public -/
 def messaging.Notifier.impl.from_route
   (route : frame.RouteHandle) (topic : attributes.endpoint.TopicAddress)
@@ -19036,7 +19075,7 @@ def messaging.Notifier.impl.from_route
     }
 
 /-- [up_core::messaging::{up_core::messaging::Notifier<'a>}::with_ttl]:
-    Source: 'crates/up-core/src/messaging.rs', lines 196:4-199:5
+    Source: 'crates/up-core/src/messaging.rs', lines 197:4-200:5
     Visibility: public -/
 def messaging.Notifier.impl.with_ttl
   (self : messaging.Notifier) (ttl : time.TtlMs) :
@@ -19045,7 +19084,7 @@ def messaging.Notifier.impl.with_ttl
   ok { self with default_ttl := (some ttl) }
 
 /-- [up_core::messaging::{up_core::messaging::Notifier<'a>}::with_priority]:
-    Source: 'crates/up-core/src/messaging.rs', lines 203:4-206:5
+    Source: 'crates/up-core/src/messaging.rs', lines 204:4-207:5
     Visibility: public -/
 def messaging.Notifier.impl.with_priority
   (self : messaging.Notifier) (priority : attributes.kind.UPriority) :
@@ -19054,21 +19093,21 @@ def messaging.Notifier.impl.with_priority
   ok { self with default_priority := priority }
 
 /-- [up_core::messaging::{up_core::messaging::Notifier<'a>}::route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 209:4-211:5
+    Source: 'crates/up-core/src/messaging.rs', lines 210:4-212:5
     Visibility: public -/
 def messaging.Notifier.impl.route
   (self : messaging.Notifier) : Result frame.RouteHandle := do
   ok self.route
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Subscriber}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 216:15-216:20
+    Source: 'crates/up-core/src/messaging.rs', lines 217:15-217:20
     Visibility: public -/
 def messaging.Subscriber.Insts.CoreCloneClone.clone
   (self : messaging.Subscriber) : Result messaging.Subscriber := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::Subscriber}]
-    Source: 'crates/up-core/src/messaging.rs', lines 216:15-216:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 217:15-217:20 -/
 @[reducible]
 def messaging.Subscriber.Insts.CoreCloneClone : core.clone.Clone
   messaging.Subscriber := {
@@ -19076,7 +19115,7 @@ def messaging.Subscriber.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::Subscriber}]
-    Source: 'crates/up-core/src/messaging.rs', lines 216:9-216:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 217:9-217:13 -/
 @[reducible]
 def messaging.Subscriber.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.Subscriber := {
@@ -19084,7 +19123,7 @@ def messaging.Subscriber.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{up_core::messaging::Subscriber}::from_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 226:4-236:5
+    Source: 'crates/up-core/src/messaging.rs', lines 227:4-237:5
     Visibility: public -/
 def messaging.Subscriber.impl.from_route
   (route : frame.RouteHandle)
@@ -19095,14 +19134,14 @@ def messaging.Subscriber.impl.from_route
   ok { route, expected_encoding, format }
 
 /-- [up_core::messaging::{up_core::messaging::Subscriber}::route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 239:4-241:5
+    Source: 'crates/up-core/src/messaging.rs', lines 240:4-242:5
     Visibility: public -/
 def messaging.Subscriber.impl.route
   (self : messaging.Subscriber) : Result frame.RouteHandle := do
   ok self.route
 
 /-- [up_core::messaging::{up_core::messaging::Subscriber}::expected_encoding]:
-    Source: 'crates/up-core/src/messaging.rs', lines 245:4-247:5
+    Source: 'crates/up-core/src/messaging.rs', lines 246:4-248:5
     Visibility: public -/
 def messaging.Subscriber.impl.expected_encoding
   (self : messaging.Subscriber) :
@@ -19111,21 +19150,28 @@ def messaging.Subscriber.impl.expected_encoding
   ok self.expected_encoding
 
 /-- [up_core::messaging::{up_core::messaging::Subscriber}::wire_format]:
-    Source: 'crates/up-core/src/messaging.rs', lines 250:4-252:5
+    Source: 'crates/up-core/src/messaging.rs', lines 251:4-253:5
     Visibility: public -/
 def messaging.Subscriber.impl.wire_format
   (self : messaging.Subscriber) : Result frame.WireFormatId := do
   ok self.format
 
+/-- [up_core::messaging::{up_core::messaging::Subscriber}::filter]:
+    Source: 'crates/up-core/src/messaging.rs', lines 255:4-261:5 -/
+def messaging.Subscriber.impl.filter
+  (self : messaging.Subscriber) : Result messaging.RxFilter := do
+  ok
+    { kind := none, encoding := self.expected_encoding, format := self.format }
+
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RpcServer<'a>}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 258:15-258:20
+    Source: 'crates/up-core/src/messaging.rs', lines 267:15-267:20
     Visibility: public -/
 def messaging.RpcServer.Insts.CoreCloneClone.clone
   (self : messaging.RpcServer) : Result messaging.RpcServer := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RpcServer<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 258:15-258:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 267:15-267:20 -/
 @[reducible]
 def messaging.RpcServer.Insts.CoreCloneClone : core.clone.Clone
   messaging.RpcServer := {
@@ -19133,7 +19179,7 @@ def messaging.RpcServer.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::RpcServer<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 258:9-258:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 267:9-267:13 -/
 @[reducible]
 def messaging.RpcServer.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.RpcServer := {
@@ -19141,7 +19187,7 @@ def messaging.RpcServer.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{up_core::messaging::RpcServer<'a>}::from_routes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 271:4-286:5
+    Source: 'crates/up-core/src/messaging.rs', lines 280:4-295:5
     Visibility: public -/
 def messaging.RpcServer.impl.from_routes
   (routes : (frame.RouteHandle × frame.RouteHandle))
@@ -19154,42 +19200,42 @@ def messaging.RpcServer.impl.from_routes
   ok { req_route := rh, resp_route := rh1, method, caller, encoding, format }
 
 /-- [up_core::messaging::{up_core::messaging::RpcServer<'a>}::req_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 289:4-291:5
+    Source: 'crates/up-core/src/messaging.rs', lines 298:4-300:5
     Visibility: public -/
 def messaging.RpcServer.impl.req_route
   (self : messaging.RpcServer) : Result frame.RouteHandle := do
   ok self.req_route
 
 /-- [up_core::messaging::{up_core::messaging::RpcServer<'a>}::resp_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 294:4-296:5
+    Source: 'crates/up-core/src/messaging.rs', lines 303:4-305:5
     Visibility: public -/
 def messaging.RpcServer.impl.resp_route
   (self : messaging.RpcServer) : Result frame.RouteHandle := do
   ok self.resp_route
 
 /-- [up_core::messaging::{up_core::messaging::RpcServer<'a>}::method]:
-    Source: 'crates/up-core/src/messaging.rs', lines 299:4-301:5
+    Source: 'crates/up-core/src/messaging.rs', lines 308:4-310:5
     Visibility: public -/
 def messaging.RpcServer.impl.method
   (self : messaging.RpcServer) : Result attributes.endpoint.MethodAddress := do
   ok self.method
 
 /-- [up_core::messaging::{up_core::messaging::RpcServer<'a>}::caller]:
-    Source: 'crates/up-core/src/messaging.rs', lines 304:4-306:5
+    Source: 'crates/up-core/src/messaging.rs', lines 313:4-315:5
     Visibility: public -/
 def messaging.RpcServer.impl.caller
   (self : messaging.RpcServer) : Result attributes.endpoint.ReplyAddress := do
   ok self.caller
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RpcClient<'a>}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 311:15-311:20
+    Source: 'crates/up-core/src/messaging.rs', lines 320:15-320:20
     Visibility: public -/
 def messaging.RpcClient.Insts.CoreCloneClone.clone
   (self : messaging.RpcClient) : Result messaging.RpcClient := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RpcClient<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 311:15-311:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 320:15-320:20 -/
 @[reducible]
 def messaging.RpcClient.Insts.CoreCloneClone : core.clone.Clone
   messaging.RpcClient := {
@@ -19197,7 +19243,7 @@ def messaging.RpcClient.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::RpcClient<'a>}]
-    Source: 'crates/up-core/src/messaging.rs', lines 311:9-311:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 320:9-320:13 -/
 @[reducible]
 def messaging.RpcClient.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.RpcClient := {
@@ -19210,7 +19256,7 @@ def messaging.RpcClient.Insts.CoreMarkerCopy : core.marker.Copy
 @[global_simps, irreducible] def time.TtlMs.impl.SEC_1 : time.TtlMs := 1000#u32
 
 /-- [up_core::messaging::{up_core::messaging::RpcClient<'a>}::from_routes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 327:4-344:5
+    Source: 'crates/up-core/src/messaging.rs', lines 336:4-353:5
     Visibility: public -/
 def messaging.RpcClient.impl.from_routes
   (routes : (frame.RouteHandle × frame.RouteHandle))
@@ -19233,7 +19279,7 @@ def messaging.RpcClient.impl.from_routes
     }
 
 /-- [up_core::messaging::{up_core::messaging::RpcClient<'a>}::with_ttl]:
-    Source: 'crates/up-core/src/messaging.rs', lines 348:4-351:5
+    Source: 'crates/up-core/src/messaging.rs', lines 357:4-360:5
     Visibility: public -/
 def messaging.RpcClient.impl.with_ttl
   (self : messaging.RpcClient) (ttl : time.TtlMs) :
@@ -19242,7 +19288,7 @@ def messaging.RpcClient.impl.with_ttl
   ok { self with default_ttl := ttl }
 
 /-- [up_core::messaging::{up_core::messaging::RpcClient<'a>}::with_priority]:
-    Source: 'crates/up-core/src/messaging.rs', lines 355:4-358:5
+    Source: 'crates/up-core/src/messaging.rs', lines 364:4-367:5
     Visibility: public -/
 def messaging.RpcClient.impl.with_priority
   (self : messaging.RpcClient) (priority : attributes.endpoint.RpcPriority) :
@@ -19251,14 +19297,14 @@ def messaging.RpcClient.impl.with_priority
   ok { self with default_priority := priority }
 
 /-- [up_core::messaging::{up_core::messaging::RpcClient<'a>}::req_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 361:4-363:5
+    Source: 'crates/up-core/src/messaging.rs', lines 370:4-372:5
     Visibility: public -/
 def messaging.RpcClient.impl.req_route
   (self : messaging.RpcClient) : Result frame.RouteHandle := do
   ok self.req_route
 
 /-- [up_core::messaging::{up_core::messaging::RpcClient<'a>}::resp_route]:
-    Source: 'crates/up-core/src/messaging.rs', lines 366:4-368:5
+    Source: 'crates/up-core/src/messaging.rs', lines 375:4-377:5
     Visibility: public -/
 def messaging.RpcClient.impl.resp_route
   (self : messaging.RpcClient) : Result frame.RouteHandle := do
@@ -19279,7 +19325,7 @@ def status.UStatusCode.impl.INVALID_ARGUMENT : Result status.UStatusCode :=
   status.UStatusCode.impl.from_code status.UCode.InvalidArgument
 
 /-- [up_core::messaging::{up_core::messaging::MessagingError}::status]:
-    Source: 'crates/up-core/src/messaging.rs', lines 387:4-394:5
+    Source: 'crates/up-core/src/messaging.rs', lines 396:4-403:5
     Visibility: public -/
 def messaging.MessagingError.impl.status
   (self : messaging.MessagingError) : Result status.UStatusCode := do
@@ -19292,7 +19338,7 @@ def messaging.MessagingError.impl.status
     loan.PublishFailure.impl.status failure
 
 /-- [up_core::messaging::{up_core::messaging::MessagingError}::exposure]:
-    Source: 'crates/up-core/src/messaging.rs', lines 397:4-402:5
+    Source: 'crates/up-core/src/messaging.rs', lines 406:4-411:5
     Visibility: public -/
 def messaging.MessagingError.impl.exposure
   (self : messaging.MessagingError) : Result transport.Exposure := do
@@ -19304,7 +19350,7 @@ def messaging.MessagingError.impl.exposure
     loan.PublishFailure.impl.exposure failure
 
 /-- [up_core::messaging::{up_core::messaging::MessagingError}::into_settled]:
-    Source: 'crates/up-core/src/messaging.rs', lines 410:4-418:5
+    Source: 'crates/up-core/src/messaging.rs', lines 419:4-427:5
     Visibility: public -/
 def messaging.MessagingError.impl.into_settled
   (self : messaging.MessagingError) :
@@ -19333,14 +19379,14 @@ def messaging.MessagingError.impl.into_settled
         still_held))
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RxBytesOutcome}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 423:15-423:20
+    Source: 'crates/up-core/src/messaging.rs', lines 432:15-432:20
     Visibility: public -/
 def messaging.RxBytesOutcome.Insts.CoreCloneClone.clone
   (self : messaging.RxBytesOutcome) : Result messaging.RxBytesOutcome := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RxBytesOutcome}]
-    Source: 'crates/up-core/src/messaging.rs', lines 423:15-423:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 432:15-432:20 -/
 @[reducible]
 def messaging.RxBytesOutcome.Insts.CoreCloneClone : core.clone.Clone
   messaging.RxBytesOutcome := {
@@ -19348,7 +19394,7 @@ def messaging.RxBytesOutcome.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::RxBytesOutcome}]
-    Source: 'crates/up-core/src/messaging.rs', lines 423:9-423:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 432:9-432:13 -/
 @[reducible]
 def messaging.RxBytesOutcome.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.RxBytesOutcome := {
@@ -19356,14 +19402,14 @@ def messaging.RxBytesOutcome.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RxFilter}::clone]:
-    Source: 'crates/up-core/src/messaging.rs', lines 446:15-446:20
+    Source: 'crates/up-core/src/messaging.rs', lines 455:15-455:20
     Visibility: public -/
 def messaging.RxFilter.Insts.CoreCloneClone.clone
   (self : messaging.RxFilter) : Result messaging.RxFilter := do
   ok self
 
 /-- Trait implementation: [up_core::messaging::{impl core::clone::Clone for up_core::messaging::RxFilter}]
-    Source: 'crates/up-core/src/messaging.rs', lines 446:15-446:20 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 455:15-455:20 -/
 @[reducible]
 def messaging.RxFilter.Insts.CoreCloneClone : core.clone.Clone
   messaging.RxFilter := {
@@ -19371,7 +19417,7 @@ def messaging.RxFilter.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::messaging::{impl core::marker::Copy for up_core::messaging::RxFilter}]
-    Source: 'crates/up-core/src/messaging.rs', lines 446:9-446:13 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 455:9-455:13 -/
 @[reducible]
 def messaging.RxFilter.Insts.CoreMarkerCopy : core.marker.Copy
   messaging.RxFilter := {
@@ -19379,7 +19425,7 @@ def messaging.RxFilter.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::messaging::check_rx_filter]:
-    Source: 'crates/up-core/src/messaging.rs', lines 453:0-470:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 476:0-493:1 -/
 def messaging.check_rx_filter
   (header : frame.RxHeader) (filter : messaging.RxFilter) : Result Bool := do
   let wfi ← frame.RxHeader.impl.wire_format header
@@ -19429,6 +19475,32 @@ def messaging.check_rx_filter
               else ok false
         else ok false
 
+/-- [up_core::messaging::{impl up_core::loan::ReadPolicy<R> for up_core::messaging::RxFilter}::read]:
+    Source: 'crates/up-core/src/messaging.rs', lines 463:4-473:5 -/
+def messaging.RxFilter.Insts.Up_coreLoanReadPolicy.read
+  {R : Type _} (loanLoanReaderInst : loan.LoanReader R)
+  (self : messaging.RxFilter) (reader : R) (metadata : frame.FrameMetaRef)
+  (payload : Option (Slice Std.U8)) :
+  Result ((core.result.Result Unit status.UStatusCode) × R)
+  := do
+  let rh ← frame.RxHeader.impl.from_meta_ref metadata
+  let b ← messaging.check_rx_filter rh self
+  if b
+  then loanLoanReaderInst.read reader metadata payload
+  else
+    let uc ← status.UStatusCode.impl.INVALID_ARGUMENT
+    ok (core.result.Result.Err uc, reader)
+
+/-- Trait implementation: [up_core::messaging::{impl up_core::loan::ReadPolicy<R> for up_core::messaging::RxFilter}]
+    Source: 'crates/up-core/src/messaging.rs', lines 462:0-474:1 -/
+@[reducible]
+def messaging.RxFilter.Insts.Up_coreLoanReadPolicy {R : Type _}
+  (loanLoanReaderInst : loan.LoanReader R) : loan.ReadPolicy messaging.RxFilter
+  R := {
+  read := messaging.RxFilter.Insts.Up_coreLoanReadPolicy.read
+    loanLoanReaderInst
+}
+
 /-- [up_core::status::{up_core::status::UStatusCode}::INTERNAL]
     Source: 'crates/up-core/src/status.rs', lines 410:4-410:64
     Visibility: public -/
@@ -19437,7 +19509,7 @@ def status.UStatusCode.impl.INTERNAL : Result status.UStatusCode :=
   status.UStatusCode.impl.from_code status.UCode.Internal
 
 /-- [up_core::messaging::validate_rx_loan]:
-    Source: 'crates/up-core/src/messaging.rs', lines 472:0-501:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 495:0-524:1 -/
 def messaging.validate_rx_loan
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (metadata : core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
@@ -19474,7 +19546,7 @@ def messaging.validate_rx_loan
     ok (core.result.Result.Err (loan.AcquiredOutcome.AccessFailed uc))
 
 /-- [up_core::messaging::finish_rx_bytes_return]:
-    Source: 'crates/up-core/src/messaging.rs', lines 503:0-520:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 526:0-543:1 -/
 def messaging.finish_rx_bytes_return
   (returned : core.result.Result Unit transport.ReturnRefused)
   (outcome : loan.AcquiredOutcome) (header : frame.RxHeader) :
@@ -19496,7 +19568,7 @@ def messaging.finish_rx_bytes_return
     ok (core.result.Result.Err rf)
 
 /-- [up_core::messaging::inspect_copy_loan]:
-    Source: 'crates/up-core/src/messaging.rs', lines 523:0-542:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 546:0-565:1 -/
 def messaging.inspect_copy_loan
   {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (metadata : core.result.Result (frame.FrameMeta TOKEN_CAP TRACE_CAP)
@@ -19524,7 +19596,7 @@ def messaging.inspect_copy_loan
     ok ((outcome, rh), out)
 
 /-- [up_core::messaging::inspect_wire_loan]:
-    Source: 'crates/up-core/src/messaging.rs', lines 545:0-578:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 568:0-601:1 -/
 def messaging.inspect_wire_loan
   {W : Type _} {Clause0_Message : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP :
   Std.Usize} (wireUSerializedWireCoreInst : wire.USerializedWireCore W
@@ -19572,7 +19644,7 @@ def messaging.inspect_wire_loan
     ok ((outcome, rh), out)
 
 /-- [up_core::messaging::route_setup_with_direction]:
-    Source: 'crates/up-core/src/messaging.rs', lines 580:0-597:1 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 603:0-620:1 -/
 def messaging.route_setup_with_direction
   (setup : frame.RouteSetup) (direction : frame.RouteDirection) :
   Result (core.result.Result frame.RouteSetup status.UStatusCode)
@@ -19595,7 +19667,7 @@ def messaging.route_setup_with_direction
   | core.result.Result.Err _ => ok r
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::transport]:
-    Source: 'crates/up-core/src/messaging.rs', lines 617:4-619:5
+    Source: 'crates/up-core/src/messaging.rs', lines 640:4-642:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.transport
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19605,7 +19677,7 @@ def messaging.McuEndpoint.impl.transport
   ok self.transport
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::transport_mut]:
-    Source: 'crates/up-core/src/messaging.rs', lines 623:4-625:5
+    Source: 'crates/up-core/src/messaging.rs', lines 646:4-648:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.transport_mut
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19616,7 +19688,7 @@ def messaging.McuEndpoint.impl.transport_mut
   ok (self.transport, back)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::issuer]:
-    Source: 'crates/up-core/src/messaging.rs', lines 629:4-631:5
+    Source: 'crates/up-core/src/messaging.rs', lines 652:4-654:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.issuer
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19626,7 +19698,7 @@ def messaging.McuEndpoint.impl.issuer
   ok self.issuer
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::issuer_mut]:
-    Source: 'crates/up-core/src/messaging.rs', lines 635:4-637:5
+    Source: 'crates/up-core/src/messaging.rs', lines 658:4-660:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.issuer_mut
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19638,7 +19710,7 @@ def messaging.McuEndpoint.impl.issuer_mut
   ok (self.issuer, back)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::drain_mark]:
-    Source: 'crates/up-core/src/messaging.rs', lines 645:4-647:5
+    Source: 'crates/up-core/src/messaging.rs', lines 668:4-670:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.drain_mark
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19649,7 +19721,7 @@ def messaging.McuEndpoint.impl.drain_mark
   transportUZeroCopyTransportCoreInst.loan_drain_mark self.transport
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::receive_with]:
-    Source: 'crates/up-core/src/messaging.rs', lines 655:4-662:5
+    Source: 'crates/up-core/src/messaging.rs', lines 678:4-685:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.receive_with
   {T : Type _} {R : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19660,13 +19732,15 @@ def messaging.McuEndpoint.impl.receive_with
   Result ((core.result.Result loan.ReceiveOutcome loan.ReceiveFailure) ×
     (messaging.McuEndpoint T TOKEN_CAP TRACE_CAP) × R)
   := do
+  let rf ← messaging.Subscriber.impl.filter sub
   let (r, t, reader1) ←
-    loan.receive_with transportUZeroCopyTransportCoreInst loanLoanReaderInst
-      self.transport sub.route mark reader
+    loan.receive_with_policy transportUZeroCopyTransportCoreInst
+      (messaging.RxFilter.Insts.Up_coreLoanReadPolicy loanLoanReaderInst)
+      self.transport sub.route mark rf reader
   ok (r, { self with transport := t }, reader1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::receive_copy_checked]:
-    Source: 'crates/up-core/src/messaging.rs', lines 665:4-689:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 688:4-712:5 -/
 def messaging.McuEndpoint.impl.receive_copy_checked
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -19703,7 +19777,7 @@ def messaging.McuEndpoint.impl.receive_copy_checked
       (loan.ReceiveFault.Poll uc)), { self with transport := t }, out)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::receive_into]:
-    Source: 'crates/up-core/src/messaging.rs', lines 699:4-711:5
+    Source: 'crates/up-core/src/messaging.rs', lines 722:4-729:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.receive_into
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19713,13 +19787,12 @@ def messaging.McuEndpoint.impl.receive_into
   Result ((core.result.Result messaging.RxBytesOutcome loan.ReceiveFailure) ×
     (messaging.McuEndpoint T TOKEN_CAP TRACE_CAP) × (Slice Std.U8))
   := do
+  let rf ← messaging.Subscriber.impl.filter sub
   messaging.McuEndpoint.impl.receive_copy_checked
-    transportUZeroCopyTransportCoreInst self sub.route mark
-    { kind := none, encoding := sub.expected_encoding, format := sub.format }
-    out
+    transportUZeroCopyTransportCoreInst self sub.route mark rf out
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::receive_wire_into]:
-    Source: 'crates/up-core/src/messaging.rs', lines 721:4-751:5
+    Source: 'crates/up-core/src/messaging.rs', lines 739:4-764:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.receive_wire_into
   {T : Type _} {W : Type _} {Clause1_Message : Type _} {TOKEN_CAP : Std.Usize}
@@ -19741,13 +19814,10 @@ def messaging.McuEndpoint.impl.receive_wire_into
     | transport.RxPoll.Frame rx =>
       let r1 ← transportUZeroCopyTransportCoreInst.lease_meta t rx
       let r2 ← transportUZeroCopyTransportCoreInst.view t rx
+      let rf ← messaging.Subscriber.impl.filter sub
       let ((outcome, header), out1) ←
-        messaging.inspect_wire_loan wireUSerializedWireCoreInst r1 r2
-          {
-            kind := none,
-            encoding := sub.expected_encoding,
-            format := sub.format
-          } codec out
+        messaging.inspect_wire_loan wireUSerializedWireCoreInst r1 r2 rf codec
+          out
       let (r3, t1) ← transportUZeroCopyTransportCoreInst.return_loan t rx
       let r4 ← messaging.finish_rx_bytes_return r3 outcome header
       ok (r4, { self with transport := t1 }, out1)
@@ -19764,7 +19834,7 @@ def messaging.McuEndpoint.impl.receive_wire_into
       (loan.ReceiveFault.Poll uc)), { self with transport := t }, out)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::poll_request]:
-    Source: 'crates/up-core/src/messaging.rs', lines 761:4-773:5
+    Source: 'crates/up-core/src/messaging.rs', lines 774:4-786:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.poll_request
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19783,7 +19853,7 @@ def messaging.McuEndpoint.impl.poll_request
     } out
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::poll_response]:
-    Source: 'crates/up-core/src/messaging.rs', lines 783:4-795:5
+    Source: 'crates/up-core/src/messaging.rs', lines 796:4-808:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.poll_response
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19802,7 +19872,7 @@ def messaging.McuEndpoint.impl.poll_response
     } out
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_publisher]:
-    Source: 'crates/up-core/src/messaging.rs', lines 809:4-821:5
+    Source: 'crates/up-core/src/messaging.rs', lines 822:4-834:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.open_publisher
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19831,7 +19901,7 @@ def messaging.McuEndpoint.impl.open_publisher
     ok (core.result.Result.Err uc, { self with transport := t })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_notifier]:
-    Source: 'crates/up-core/src/messaging.rs', lines 830:4-843:5
+    Source: 'crates/up-core/src/messaging.rs', lines 843:4-856:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.open_notifier
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19863,7 +19933,7 @@ def messaging.McuEndpoint.impl.open_notifier
     ok (core.result.Result.Err uc, { self with transport := t })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_subscriber]:
-    Source: 'crates/up-core/src/messaging.rs', lines 852:4-867:5
+    Source: 'crates/up-core/src/messaging.rs', lines 865:4-880:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.open_subscriber
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19890,7 +19960,7 @@ def messaging.McuEndpoint.impl.open_subscriber
     ok (core.result.Result.Err uc, { self with transport := t })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_rpc_routes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 869:4-909:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 882:4-922:5 -/
 def messaging.McuEndpoint.impl.open_rpc_routes
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -19952,7 +20022,7 @@ def messaging.McuEndpoint.impl.open_rpc_routes
   | core.result.Result.Err code => ok (core.result.Result.Err code, self)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_rpc_server]:
-    Source: 'crates/up-core/src/messaging.rs', lines 923:4-937:5
+    Source: 'crates/up-core/src/messaging.rs', lines 936:4-950:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.open_rpc_server
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -19979,7 +20049,7 @@ def messaging.McuEndpoint.impl.open_rpc_server
   | core.result.Result.Err code => ok (core.result.Result.Err code, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::open_rpc_client]:
-    Source: 'crates/up-core/src/messaging.rs', lines 947:4-961:5
+    Source: 'crates/up-core/src/messaging.rs', lines 960:4-974:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.open_rpc_client
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20006,7 +20076,7 @@ def messaging.McuEndpoint.impl.open_rpc_client
   | core.result.Result.Err code => ok (core.result.Result.Err code, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_frame_writer]:
-    Source: 'crates/up-core/src/messaging.rs', lines 964:4-980:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 977:4-993:5 -/
 def messaging.McuEndpoint.impl.send_frame_writer
   {T : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -20036,7 +20106,7 @@ def messaging.McuEndpoint.impl.send_frame_writer
       writer)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_frame_empty]:
-    Source: 'crates/up-core/src/messaging.rs', lines 983:4-998:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 996:4-1011:5 -/
 def messaging.McuEndpoint.impl.send_frame_empty
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -20202,7 +20272,7 @@ def uuid.issuer.UuidIssuer.impl.issue_next
   uuid.issuer.UuidIssuer.impl.issue self self.issued_count i i1
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::build_publish_header]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1000:4-1034:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 1013:4-1047:5 -/
 def messaging.McuEndpoint.impl.build_publish_header
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -20266,7 +20336,7 @@ def messaging.McuEndpoint.impl.build_publish_header
       { self with issuer := ui })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_bytes_opts]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1043:4-1062:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1056:4-1075:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_bytes_opts
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20295,7 +20365,7 @@ def messaging.McuEndpoint.impl.send_bytes_opts
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_bytes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1071:4-1078:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1084:4-1091:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_bytes
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20314,7 +20384,7 @@ def messaging.McuEndpoint.impl.send_bytes
     handle stamp so bytes
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_empty]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1087:4-1097:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1100:4-1110:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_empty
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20339,7 +20409,7 @@ def messaging.McuEndpoint.impl.send_empty
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_with]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1130:4-1147:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1143:4-1160:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_with
   {T : Type _} {W : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20366,7 +20436,7 @@ def messaging.McuEndpoint.impl.send_with
     ok (core.result.Result.Err err, self1, writer)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::send_wire]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1108:4-1121:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1121:4-1134:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.send_wire
   {T : Type _} {W : Type _} {Clause2_Message : Type _} {TOKEN_CAP : Std.Usize}
@@ -20399,7 +20469,7 @@ def messaging.McuEndpoint.impl.send_wire
     ok (r, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::notify_bytes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1156:4-1184:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1169:4-1197:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.notify_bytes
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20446,7 +20516,7 @@ def messaging.McuEndpoint.impl.notify_bytes
       { self with issuer := ui })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::build_response_header]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1186:4-1206:5 -/
+    Source: 'crates/up-core/src/messaging.rs', lines 1199:4-1219:5 -/
 def messaging.McuEndpoint.impl.build_response_header
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
   (transportUZeroCopyTransportCoreInst : transport.UZeroCopyTransportCore T
@@ -20479,7 +20549,7 @@ def messaging.McuEndpoint.impl.build_response_header
       { self with issuer := ui })
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::reply_ok]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1218:4-1243:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1231:4-1256:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.reply_ok
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20509,7 +20579,7 @@ def messaging.McuEndpoint.impl.reply_ok
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::reply_status]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1252:4-1264:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1265:4-1277:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.reply_status
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}
@@ -20534,7 +20604,7 @@ def messaging.McuEndpoint.impl.reply_status
   | core.result.Result.Err err => ok (core.result.Result.Err err, self1)
 
 /-- [up_core::messaging::{up_core::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>}::call_bytes]:
-    Source: 'crates/up-core/src/messaging.rs', lines 1273:4-1295:5
+    Source: 'crates/up-core/src/messaging.rs', lines 1286:4-1308:5
     Visibility: public -/
 def messaging.McuEndpoint.impl.call_bytes
   {T : Type _} {TOKEN_CAP : Std.Usize} {TRACE_CAP : Std.Usize}

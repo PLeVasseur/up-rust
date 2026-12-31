@@ -489,22 +489,29 @@ theorem loan_reader_inner_spec {R : Type} (lr : loan.LoanReader R)
         ok (r, out') ∧
       loan.readers.LoanReaderInner.Insts.Up_coreLoanReadersVerifiedInner.apply_verified lr () m inner out =
         ok (r, out') ∧
-      ∃ rr, lr.read out m (some inner) = ok (rr, out') ∧
-        r = match rr with | .Ok _ => .Ok () | .Err e => .Err (refusalStatus e) := by
-  obtain ⟨rr, out', hread⟩ := hlr out m (some inner)
-  cases rr with
-  | Ok _ =>
-    exact ⟨.Ok (), out',
-      by simp [loan.readers.LoanReaderInner.Insts.Up_coreLoanReadersVerifiedInner.apply_verified, hread],
-      by simp [loan.readers.LoanReaderInner.Insts.Up_coreLoanReadersVerifiedInner.apply_verified, hread],
-      .Ok (), hread, rfl⟩
-  | Err e =>
-    exact ⟨.Err (refusalStatus e), out',
-      by simp [loan.readers.LoanReaderInner.Insts.Up_coreLoanReadersVerifiedInner.apply_verified, hread,
-        not_exposed_spec, commit_status_spec, notExposed],
-      by simp [loan.readers.LoanReaderInner.Insts.Up_coreLoanReadersVerifiedInner.apply_verified, hread,
-        not_exposed_spec, commit_status_spec, notExposed],
-      .Err e, hread, rfl⟩
+      ∃ desc, frame.FrameMetaRef.impl.describe m.attributes (some inner) m.format = ok desc ∧
+        match desc with
+        | .Err e => r = .Err e ∧ out' = out
+        | .Ok body => DescribesRef body (some inner) ∧ body.attributes = m.attributes ∧
+            body.format = m.format ∧ ∃ rr, lr.read out body (some inner) = ok (rr, out') ∧
+              r = match rr with | .Ok _ => .Ok () | .Err e => .Err (refusalStatus e) := by
+  obtain ⟨desc, len, hd, hl, he⟩ := frame_ref_describe_spec m.attributes (some inner) m.format
+  simp only [loan.readers.LoanReaderInner.Insts.Up_coreLoanReadersVerifiedInner.apply_verified,
+    frame_ref_attributes_spec, frame_ref_wire_format_spec, hd, bind_ok, and_self_left]
+  cases len with
+  | Err e => subst desc; exact ⟨_, out, rfl, _, rfl, rfl, rfl⟩
+  | Ok l =>
+    subst desc
+    have hlen : l.map (·.val) = some inner.val.length := by
+      unfold LenOut at hl
+      split at hl <;> first | contradiction | split at hl
+      · obtain ⟨_, heq, h⟩ := hl
+        cases heq
+        simpa [Slice.len_val] using h
+      · contradiction
+    obtain ⟨rr, out', hread⟩ := hlr out ⟨m.attributes, l, m.format⟩ (some inner)
+    cases rr <;> exact ⟨_, out', by simp [hread, not_exposed_spec, commit_status_spec, notExposed],
+      _, rfl, hlen, rfl, rfl, _, hread, rfl⟩
 
 theorem native_inner_spec {W N : Type} (w : wire.UNativeWire W N) (hw : NativeWireTotal w)
     (copy : core.marker.Copy N) (ni : loan.readers.NativeInner W N)

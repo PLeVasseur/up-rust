@@ -30,8 +30,9 @@ use crate::frame::{
     RxHeader, WireFormatId,
 };
 use crate::loan::{
-    publish_ref_with, receive_with, refusal_status, AcquiredOutcome, LoanReader, LoanWriter,
-    PublishFailure, ReceiveFailure, ReceiveFault, ReceiveOutcome, SliceWriter, WireWriter,
+    publish_ref_with, receive_with_policy, refusal_status, AcquiredOutcome, LoanReader, LoanWriter,
+    PublishFailure, ReadPolicy, ReceiveFailure, ReceiveFault, ReceiveOutcome, SliceWriter,
+    WireWriter,
 };
 use crate::status::{UCode, UStatusCode};
 use crate::time::{Entropy62, EpochMs, TtlMs};
@@ -250,6 +251,14 @@ impl Subscriber {
     pub const fn wire_format(self) -> WireFormatId {
         self.format
     }
+
+    fn filter(self) -> RxFilter {
+        RxFilter {
+            kind: None,
+            encoding: self.expected_encoding,
+            format: self.format,
+        }
+    }
 }
 
 /// Role-bound RPC Server handle (`Copy`): pairs request RX and response TX routes
@@ -448,6 +457,20 @@ struct RxFilter {
     kind: Option<UMessageType>,
     encoding: Option<EncodingId>,
     format: WireFormatId,
+}
+
+impl<R: LoanReader> ReadPolicy<R> for RxFilter {
+    fn read(
+        &self,
+        reader: &mut R,
+        metadata: &FrameMetaRef<'_>,
+        payload: Option<&[u8]>,
+    ) -> Result<(), UStatusCode> {
+        if !check_rx_filter(RxHeader::from_meta_ref(metadata), *self) {
+            return Err(UStatusCode::INVALID_ARGUMENT);
+        }
+        reader.read(metadata, payload)
+    }
 }
 
 fn check_rx_filter(header: RxHeader, filter: RxFilter) -> bool {
@@ -658,7 +681,7 @@ where
         mark: DrainMark,
         reader: &mut R,
     ) -> Result<ReceiveOutcome, ReceiveFailure> {
-        receive_with(&mut self.transport, sub.route, mark, reader)
+        receive_with_policy(&mut self.transport, sub.route, mark, &sub.filter(), reader)
     }
 
     #[inline(never)]
@@ -702,12 +725,7 @@ where
         mark: DrainMark,
         out: &mut [u8],
     ) -> Result<RxBytesOutcome, ReceiveFailure> {
-        let filter = RxFilter {
-            kind: None,
-            encoding: sub.expected_encoding,
-            format: sub.format,
-        };
-        self.receive_copy_checked(sub.route, mark, filter, out)
+        self.receive_copy_checked(sub.route, mark, sub.filter(), out)
     }
 
     /// Receive and decode a frame in place from the loaned slot via [`USerializedWireCore`],
@@ -735,15 +753,10 @@ where
                 )));
             }
         };
-        let filter = RxFilter {
-            kind: None,
-            encoding: sub.expected_encoding,
-            format: sub.format,
-        };
         let (outcome, header) = inspect_wire_loan(
             self.transport.lease_meta(&rx),
             self.transport.view(&rx),
-            filter,
+            sub.filter(),
             codec,
             out,
         );

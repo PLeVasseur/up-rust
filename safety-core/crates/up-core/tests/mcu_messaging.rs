@@ -439,6 +439,41 @@ fn ecu_ep(origin: u32) -> McuEndpoint<EcuBus<4, 64>, 512, 128> {
 }
 
 #[test]
+fn receive_with_filters_before_calling_the_reader() -> common::Outcome {
+    use ReceiveOutcome::{Failed, Frame};
+    struct Called(bool);
+    impl LoanReader for Called {
+        fn read(&mut self, _: &FrameMetaRef<'_>, _: Option<&[u8]>) -> Result<(), UStatusCode> {
+            self.0 = true;
+            Ok(())
+        }
+    }
+    let mut ep = ecu_ep(1);
+    let setup = bidi_setup(64)?;
+    let tx = ep.open_publisher(SENSOR_TOPIC, EncodingId(2), WireFormatId(7), setup)?;
+    let reject = Failed(ReceiveFault::Reader(UStatusCode::INVALID_ARGUMENT));
+    for enc in [Some(EncodingId(1)), Some(tx.encoding()), None] {
+        for fmt in [tx.wire_format(), WireFormatId(8)] {
+            let sub = Subscriber::from_route(tx.route(), enc, fmt);
+            for body in [Some(b"x".as_slice()), Some(&[]), None] {
+                common::ok(match body {
+                    Some(bytes) => ep.send_bytes(tx, stamp(1000, 1), bytes),
+                    None => ep.send_empty(tx, stamp(1000, 1)),
+                })?;
+                let accept = fmt == tx.wire_format()
+                    && (enc.is_none() || enc == body.map(|_| tx.encoding()));
+                let mut called = Called(false);
+                let got = common::ok(ep.receive_with(sub, ep.drain_mark(), &mut called))?;
+                let expected = if accept { Frame } else { reject };
+                assert_eq!(got, expected);
+                assert_eq!((called.0, ep.transport.free_slots()), (accept, 4));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn combined_mcu_pubsub_rpc_application() {
     let mut ecu = ecu_ep(1);
     let bidi = bidi_setup(64).expect("setup");

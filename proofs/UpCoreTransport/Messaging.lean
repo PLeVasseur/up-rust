@@ -1178,17 +1178,42 @@ theorem mcu_endpoint_accessors_spec {T : Type} {N M : Usize}
     messaging.McuEndpoint.impl.drain_mark z ep = z.loan_drain_mark ep.transport :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+theorem filtered_read_spec {R : Type} (lr : loan.LoanReader R)
+    (hlr : ∀ r m p, ∃ out r', lr.read r m p = ok (out, r'))
+    (f : messaging.RxFilter) (reader : R) (m : frame.FrameMetaRef) (p : Option (Slice U8)) :
+    ∃ r reader', messaging.RxFilter.Insts.Up_coreLoanReadPolicy.read lr f reader m p = ok (r, reader') ∧
+      ∃ h, frame.RxHeader.impl.from_meta_ref m = ok h ∧
+        (RxFilterMatches h f → lr.read reader m p = ok (r, reader')) ∧
+        (¬ RxFilterMatches h f → r = .Err (codeOf .InvalidArgument) ∧ reader' = reader) := by
+  obtain ⟨h, hm, -⟩ := rx_header_from_meta_ref_spec m
+  obtain ⟨b, hb, iff⟩ := check_rx_filter_spec h f
+  simp only [messaging.RxFilter.Insts.Up_coreLoanReadPolicy.read, hm, hb, bind_ok]
+  cases b with
+  | false => exact ⟨_, reader, by simp [status_invalid_arg_eq], h, rfl, by simp [← iff], fun _ => ⟨rfl, rfl⟩⟩
+  | true =>
+    obtain ⟨r, reader', hr⟩ := hlr reader m p
+    exact ⟨r, reader', hr, h, rfl, fun _ => hr, by simp [iff.mp rfl]⟩
+
 theorem mcu_endpoint_receive_with_spec {T R : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore T N M) (hz : ZcTotal z)
     (lr : loan.LoanReader R) (hlr : ∀ r m p, ∃ out r', lr.read r m p = ok (out, r'))
     (ep : messaging.McuEndpoint T N M) (sub : messaging.Subscriber)
     (mark : frame.DrainMark) (reader : R) :
+    let f : messaging.RxFilter := ⟨none, sub.expected_encoding, sub.format⟩
     ∃ r t' reader',
-      loan.receive_with z lr ep.transport sub.route mark reader = ok (r, t', reader') ∧
+      loan.receive_with_policy z (messaging.RxFilter.Insts.Up_coreLoanReadPolicy lr)
+        ep.transport sub.route mark f reader = ok (r, t', reader') ∧
       messaging.McuEndpoint.impl.receive_with z lr ep sub mark reader =
         ok (r, { ep with transport := t' }, reader') := by
-  obtain ⟨r, t', reader', hrec, -⟩ := receive_with_spec z hz lr hlr ep.transport sub.route mark reader
-  exact ⟨r, t', reader', hrec, by simp [messaging.McuEndpoint.impl.receive_with, hrec]⟩
+  intro f
+  let filtered : loan.LoanReader R := ⟨messaging.RxFilter.Insts.Up_coreLoanReadPolicy.read lr f⟩
+  obtain ⟨r, t', reader', hrec, -⟩ := receive_with_spec z hz filtered
+    (fun a m p => by obtain ⟨r, a', h, -⟩ := filtered_read_spec lr hlr f a m p; exact ⟨r, a', h⟩)
+    ep.transport sub.route mark reader
+  change loan.receive_with_policy z (messaging.RxFilter.Insts.Up_coreLoanReadPolicy lr)
+    ep.transport sub.route mark f reader = _ at hrec
+  exact ⟨r, t', reader', hrec, by simp [messaging.McuEndpoint.impl.receive_with,
+    messaging.Subscriber.impl.filter, hrec, f]⟩
 
 theorem mcu_endpoint_receive_copy_checked_spec {T : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore T N M) (hz : ZcTotal z)
@@ -1243,7 +1268,8 @@ theorem mcu_endpoint_receive_into_spec {T : Type} {N M : Usize}
     (sub : messaging.Subscriber) (mark : frame.DrainMark) (out : Slice U8) :
     messaging.McuEndpoint.impl.receive_into z ep sub mark out =
       messaging.McuEndpoint.impl.receive_copy_checked z ep sub.route mark
-        ⟨none, sub.expected_encoding, sub.format⟩ out := rfl
+        ⟨none, sub.expected_encoding, sub.format⟩ out := by
+  simp [messaging.McuEndpoint.impl.receive_into, messaging.Subscriber.impl.filter]
 
 theorem mcu_endpoint_receive_wire_into_spec {T W Msg : Type} {N M : Usize}
     (z : transport.UZeroCopyTransportCore T N M) (hz : ZcTotal z)
@@ -1270,7 +1296,7 @@ theorem mcu_endpoint_receive_wire_into_spec {T W Msg : Type} {N M : Usize}
                 | .Frame => .Frame hdr
                 | .AccessFailed c => .Failed (.Access c)
                 | .ReaderFailed c => .Failed (.Reader c)) := by
-  unfold messaging.McuEndpoint.impl.receive_wire_into
+  unfold messaging.McuEndpoint.impl.receive_wire_into messaging.Subscriber.impl.filter
   obtain ⟨⟨pr, t1⟩, hpoll⟩ := hz.try_receive ep.transport sub.route mark
   simp only [hpoll, bind_ok, uncurry_apply_pair]
   cases pr with

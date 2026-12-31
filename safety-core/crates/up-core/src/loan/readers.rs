@@ -85,7 +85,13 @@ impl<R: LoanReader> VerifiedInner<R> for LoanReaderInner {
         inner: &[u8],
         out: &mut R,
     ) -> Result<(), UStatusCode> {
-        match out.read(metadata, Some(inner)) {
+        let payload = Some(inner);
+        let meta =
+            match FrameMetaRef::describe(metadata.attributes(), payload, metadata.wire_format()) {
+                Ok(meta) => meta,
+                Err(code) => return Err(code),
+            };
+        match out.read(&meta, payload) {
             Ok(()) => Ok(()),
             Err(code) => Err(CommitRefused::not_exposed(code).status()),
         }

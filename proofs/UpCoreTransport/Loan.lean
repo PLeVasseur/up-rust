@@ -552,7 +552,8 @@ theorem inspect_loan_spec {R : Type} {N M : Usize}
     (reader : R)
     (meta_ : core.result.Result (frame.FrameMeta N M) status.UStatusCode)
     (payload : core.result.Result (Option (Slice U8)) status.UStatusCode) :
-    ∃ out reader', loan.inspect_loan lr reader meta_ payload = ok (out, reader') ∧
+    ∃ out reader', loan.inspect_loan ⟨Tuple.Insts.Up_coreLoanReadPolicy.read lr⟩ () reader meta_ payload =
+      ok (out, reader') ∧
       match meta_, payload with
       | .Err e, _ => out = .AccessFailed (refusalStatus e) ∧ reader' = reader
       | .Ok _, .Err e => out = .AccessFailed (refusalStatus e) ∧ reader' = reader
@@ -561,7 +562,7 @@ theorem inspect_loan_spec {R : Type} {N M : Usize}
           ∃ rr, lr.read reader (frameMetaRefView h) p = ok (rr, reader') ∧
             out = match rr with | .Ok _ => .Frame | .Err e => .ReaderFailed (refusalStatus e)) ∧
         (¬ Describes h p → out = .AccessFailed (codeOf .Internal) ∧ reader' = reader) := by
-  unfold loan.inspect_loan
+  simp only [loan.inspect_loan, Tuple.Insts.Up_coreLoanReadPolicy.read]
   cases meta_ with
   | Err e =>
     exact ⟨_, reader, by simp [not_exposed_spec, commit_status_spec, notExposed], rfl, rfl⟩
@@ -602,7 +603,7 @@ theorem receive_with_spec {P R : Type} {N M : Usize}
         | .Ok .WorkLimit => r = .Ok .WorkLimit ∧ port' = port1 ∧ reader' = reader
         | .Ok (.Frame rx) =>
           ∃ dm dv outcome rr, z.lease_meta port1 rx = ok dm ∧ z.view port1 rx = ok dv ∧
-            loan.inspect_loan lr reader dm dv = ok (outcome, reader') ∧
+            loan.inspect_loan (Tuple.Insts.Up_coreLoanReadPolicy lr) () reader dm dv = ok (outcome, reader') ∧
             z.return_loan port1 rx = ok (rr, port') ∧
             match rr with
             | .Err d => r = .Err ⟨outcome, d⟩
@@ -610,7 +611,7 @@ theorem receive_with_spec {P R : Type} {N M : Usize}
                 | .Frame => .Frame
                 | .AccessFailed c => .Failed (.Access c)
                 | .ReaderFailed c => .Failed (.Reader c)) := by
-  unfold loan.receive_with loan.cursor.finish_return_outcome
+  unfold loan.receive_with loan.receive_with_policy loan.cursor.finish_return_outcome
   obtain ⟨⟨pr, port1⟩, hpoll⟩ := hz.try_receive port route mark
   simp only [hpoll, bind_ok, uncurry_apply_pair]
   cases pr with
