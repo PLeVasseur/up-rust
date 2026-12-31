@@ -223,10 +223,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "up-binding-core"
+version = "0.2.0"
+dependencies = [
+ "up-core",
+]
+
+[[package]]
+name = "up-core"
+version = "0.1.0"
+
+[[package]]
 name = "up-rust-diag-binding-loom"
 version = "0.1.0"
 dependencies = [
  "loom",
+ "up-binding-core",
+ "up-core",
 ]
 
 [[package]]

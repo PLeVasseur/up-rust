@@ -7,6 +7,8 @@ use crate::platform::REFUSAL_INVALID_ARGUMENT as INVALID;
 use up_core::platform::PowerOfTwoAlign;
 use up_core::RefusalCode;
 
+const UNCACHEABLE_GRANULE: PowerOfTwoAlign = PowerOfTwoAlign::new(1).unwrap();
+
 /// Explicit separation of inter-CPU memory ordering (`DMB`) from full device/MMIO
 /// completion synchronization (`DSB SY`). A bare `compiler_fence` NEVER satisfies this trait.
 ///
@@ -73,8 +75,10 @@ pub unsafe trait CacheMaintenance {
 /// Setup-attested token for hardware-coherent or uncached mappings ONLY.
 ///
 /// Replaces any ambient no-op cache marker: callers cannot construct `CoherentCacheToken`
-/// without invoking [`Self::new_attested`] against a valid [`RegionDescriptor`] that declares
-/// its cache-line granule. Never attest this token for noncoherent DMA.
+/// without invoking [`Self::new_attested`] or [`Self::new_uncached_attested`] against a valid
+/// [`RegionDescriptor`]. Never attest this token for noncoherent cached DMA, and never back
+/// Rust byte-slice payload buffers with ARM Device memory (`nGnRnE`/`nGnRE`; use Normal
+/// Non-Cacheable or Normal Write-Back memory attributes).
 #[must_use]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CoherentCacheToken {
@@ -88,7 +92,7 @@ impl CoherentCacheToken {
     /// # Safety
     /// Caller MUST establish at system integration time that the device and memory attributes
     /// for `descriptor` require zero software cache-line clean or invalidate operations for
-    /// either TX or RX.
+    /// either TX or RX, and that byte-slice payload buffers use Normal (never ARM Device) memory.
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument`) if `descriptor.is_geometry_valid()` is false or
@@ -99,6 +103,30 @@ impl CoherentCacheToken {
         }
         let Some(line) = descriptor.line() else {
             return Err(INVALID);
+        };
+        Ok(Self { line })
+    }
+
+    /// Attest that the hardware target has no CPU D-cache (for example, Cortex-M4F) or maps
+    /// `descriptor` as MPU/MMU Normal Non-Cacheable SRAM requiring zero software cache maintenance
+    /// (`UPProtocol.Platform.Dma`, coherent/uncached granule `1` when `descriptor.line()` is `None`).
+    ///
+    /// # Safety
+    /// Caller MUST establish at system integration time that `descriptor` refers to uncached
+    /// Normal Non-Cacheable or hardware-coherent RAM (never ARM Device memory `nGnRnE`/`nGnRE`
+    /// for byte-slice payload buffers) requiring zero software cache clean/invalidate operations.
+    ///
+    /// # Errors
+    /// [`RefusalCode`] (`InvalidArgument`) if `descriptor.is_geometry_valid()` is false.
+    pub unsafe fn new_uncached_attested(
+        descriptor: &RegionDescriptor,
+    ) -> Result<Self, RefusalCode> {
+        if !descriptor.is_geometry_valid() {
+            return Err(INVALID);
+        }
+        let line = match descriptor.line() {
+            Some(line) => line,
+            None => UNCACHEABLE_GRANULE,
         };
         Ok(Self { line })
     }
@@ -124,30 +152,28 @@ unsafe impl CacheMaintenance for CoherentCacheToken {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::region::RegionSpec;
 
     #[test]
     fn coherent_token_requires_valid_granule_and_preserves_line() -> Result<(), RefusalCode> {
         let align = PowerOfTwoAlign::new(32).ok_or(INVALID)?;
-        let base_desc = RegionDescriptor::from_spec(RegionSpec {
-            backing: 1,
-            mapping: 1,
-            generation: 1,
-            offset: 0,
-            slots: 2,
-            slot_len: 32,
-            stride: 32,
-            align,
-        });
+        let base_desc = RegionDescriptor::new(2, 32, 32, align);
         // SAFETY: Missing line causes immediate Err before constructing any token.
         let missing = unsafe { CoherentCacheToken::new_attested(&base_desc) };
         assert_eq!(missing, Err(INVALID));
+
+        // SAFETY: Cacheless/MPU Normal Non-Cacheable local test descriptor (`line == None`).
+        let uncached = unsafe { CoherentCacheToken::new_uncached_attested(&base_desc) }?;
+        assert_eq!(uncached.line().bytes(), 1);
+        assert_eq!(uncached.line_bytes().bytes(), 1);
 
         let desc = base_desc.with_line(Some(align));
         // SAFETY: Descriptor geometry and 32-byte granule are valid for local coherent RAM.
         let token = unsafe { CoherentCacheToken::new_attested(&desc) }?;
         assert_eq!(token.line(), align);
         assert_eq!(token.line_bytes(), align);
+        // SAFETY: `new_uncached_attested` preserves an explicit `Some(line)` granule.
+        let uncached_with_line = unsafe { CoherentCacheToken::new_uncached_attested(&desc) }?;
+        assert_eq!(uncached_with_line.line(), align);
 
         #[repr(C, align(32))]
         struct Line([u8; 32]);

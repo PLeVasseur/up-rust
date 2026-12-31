@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Physical memory, observation, synchronization and teardown contracts.
+//! Physical memory, alignment, observation, synchronization, and teardown contracts.
 #![forbid(unsafe_code)]
 
-pub mod atomic;
+pub mod align;
 pub mod providers;
+pub use providers as ports;
 
-/// Exclusive transmit grants and immutable receive loans.
+/// Bounded operations with 32-bit atomic words.
+pub mod atomic {
+    pub use crate::atomic::*;
+}
+/// Slot-arena descriptors, read-only mapped arenas, immutable receive loans, and one-shot statics.
 pub mod region {
     pub use crate::region::*;
+    pub use crate::rx_impl::{RxBacking, RxPin};
 }
-/// Checked write-once payload initialization.
+/// Word-wide volatile erasure and checked write-once slot initialization.
 pub mod uninit {
     pub use crate::uninit::*;
 }
@@ -21,38 +27,48 @@ pub mod barrier {
 pub mod teardown {
     pub use crate::teardown::*;
 }
+/// Wait-free `.bss`-native SPSC aligned slot pool.
+pub mod spsc_pool {
+    pub use crate::spsc_pool::*;
+}
 
+pub use crate::custody::CustodyRefused;
+pub use crate::trust::WriterTrust;
+pub use align::{
+    Align1, Align128, Align16, Align32, Align4, Align64, Alignment, CacheAligned, ALIGN_1,
+    ALIGN_128, ALIGN_16, ALIGN_32, ALIGN_4, ALIGN_64,
+};
 pub use atomic::{
-    Consumer, PortableCounter64, Producer, SeqLockCopy, SeqLockReader, SeqLockWriter, SpscRing,
+    Consumer, PortableCounter64, Producer, SeqLockCopy, SeqLockReader, SeqLockWriter, SeqStamp,
+    SpscRing,
 };
 pub use barrier::{CacheMaintenance, CoherentCacheToken, HardwareBarrier};
 pub use providers::{
     draw_exact, ClockDomain, ClockProvider, DrawFault, EntropyProvider, EntropyUse, ReadFault,
 };
 pub use region::{
-    ForeignReadGrant, OwnedReadMapping, RegionDescriptor, RegionSpec, RxSlotRegion, SharedRxPin,
-    StaticOnce, TxSlotRegion, VerifiedRawSpan,
+    MappedArena, MappedMemory, MappedRange, MappingAccess, RegionDescriptor, RxBacking, RxPin,
+    StaticOnce,
 };
-pub use teardown::{Active, PinnedForeignOwner, RevokeFence};
-pub use uninit::UninitWriteCursor;
+pub use spsc_pool::{SlotRead, SlotRx, SlotTx, SlotWrite, SpscSlotPool};
+pub use teardown::{Active, ActiveRef, PinnedForeignOwner, RevokeFence, TeardownBarriers};
+pub use uninit::{volatile_zero, volatile_zero_uninit, zero_init_uninit, SlotWriter, WriteError};
 
 use up_core::{RefusalCode, UCode};
 
-// Only constant initializers use this conversion. A success code fails compilation.
 pub(crate) const REFUSAL_INVALID_ARGUMENT: RefusalCode =
     RefusalCode::from_code(UCode::InvalidArgument).unwrap();
 pub(crate) const REFUSAL_INTERNAL: RefusalCode = RefusalCode::from_code(UCode::Internal).unwrap();
-#[cfg(target_has_atomic = "32")]
 pub(crate) const REFUSAL_FAILED_PRECONDITION: RefusalCode =
     RefusalCode::from_code(UCode::FailedPrecondition).unwrap();
-#[cfg(target_has_atomic = "32")]
+pub(crate) const REFUSAL_OUT_OF_RANGE: RefusalCode =
+    RefusalCode::from_code(UCode::OutOfRange).unwrap();
+pub(crate) const REFUSAL_UNAVAILABLE: RefusalCode =
+    RefusalCode::from_code(UCode::Unavailable).unwrap();
 pub(crate) const REFUSAL_RESOURCE_EXHAUSTED: RefusalCode =
     RefusalCode::from_code(UCode::ResourceExhausted).unwrap();
 #[cfg(target_has_atomic = "32")]
 pub(crate) const REFUSAL_ABORTED: RefusalCode = RefusalCode::from_code(UCode::Aborted).unwrap();
-#[cfg(target_has_atomic = "32")]
-pub(crate) const REFUSAL_OUT_OF_RANGE: RefusalCode =
-    RefusalCode::from_code(UCode::OutOfRange).unwrap();
 #[cfg(target_has_atomic = "32")]
 pub(crate) const REFUSAL_DATA_LOSS: RefusalCode = RefusalCode::from_code(UCode::DataLoss).unwrap();
 #[cfg(not(target_has_atomic = "32"))]

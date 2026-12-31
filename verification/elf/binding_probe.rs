@@ -5,11 +5,9 @@
 use core::hint::black_box;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
+use up_binding_core::local::{read_header_into, write_header, AlignedSlots, SlotCustody};
 use up_binding_core::platform::*;
-use up_binding_core::{
-    read_header_into, write_header, AlignedSlots, SlotCustody, SlotLayout, Snapshot, StaticOnce,
-    WriterTrust,
-};
+use up_binding_core::{FrameLayout, Snapshot, WriterTrust};
 use up_core::frame::{AdmissionPath, TransportOrigin};
 use up_core::platform::PowerOfTwoAlign;
 use up_core::profiles::{CompactAttributes, CompactFrame};
@@ -86,30 +84,21 @@ struct ProbeRxLoan<'a> {
 
 // SAFETY: Slot zero borrows eight initialized immutable bytes at byte alignment; Drop writes only
 // to the disjoint return counter.
-unsafe impl RxSlotRegion for ProbeRxLoan<'_> {
+unsafe impl RxBacking for ProbeRxLoan<'_> {
     #[inline]
-    fn descriptor(&self) -> &RegionDescriptor {
-        const SLOT: RegionDescriptor = RegionDescriptor::from_spec(RegionSpec {
-            backing: 1,
-            mapping: 1,
-            generation: 1,
-            offset: 0,
-            slots: 1,
-            slot_len: 8,
-            stride: 8,
-            align: PowerOfTwoAlign::new(1).unwrap(),
-        });
-        &SLOT
-    }
-
-    #[inline]
-    fn slot(&self) -> u32 {
-        0
+    fn payload_align(&self) -> PowerOfTwoAlign {
+        PowerOfTwoAlign::ONE
     }
 
     #[inline]
     fn payload(&self) -> Option<&[u8]> {
         Some(self.bytes)
+    }
+
+    #[inline]
+    fn region_slot(&self) -> Option<(&RegionDescriptor, u32)> {
+        const SLOT: RegionDescriptor = RegionDescriptor::new(1, 8, 8, PowerOfTwoAlign::ONE);
+        Some((&SLOT, 0))
     }
 }
 
@@ -128,37 +117,18 @@ struct ProbeTx {
     written: usize,
 }
 
-// SAFETY: Exclusive local 4-byte-aligned 8-byte buffer opened at most once per grant.
-unsafe impl TxSlotRegion for ProbeTx {
-    fn descriptor(&self) -> &RegionDescriptor {
-        const TX_DESC: RegionDescriptor = RegionDescriptor::from_spec(RegionSpec {
-            backing: 1,
-            mapping: 1,
-            generation: 1,
-            offset: 0,
-            slots: 1,
-            slot_len: 8,
-            stride: 8,
-            align: PowerOfTwoAlign::new(4).unwrap(),
-        });
-        &TX_DESC
-    }
-
-    fn slot(&self) -> u32 {
-        0
-    }
-
-    unsafe fn begin_write(&mut self) -> Result<&mut [MaybeUninit<u8>], RefusalCode> {
+impl ProbeTx {
+    fn initialize(
+        &mut self,
+        fill: impl FnOnce(&mut SlotWriter<'_>) -> Result<(), RefusalCode>,
+    ) -> Result<usize, RefusalCode> {
         if self.started {
             return Err(PROBE_INVALID);
         }
         self.started = true;
-        Ok(&mut self.data)
-    }
-
-    unsafe fn mark_initialized(&mut self, written: usize) {
+        self.written = SlotWriter::initialize_slice(&mut self.data, fill)?;
         self.committed = true;
-        self.written = written;
+        Ok(self.written)
     }
 
     fn abort(&mut self) -> Result<(), RefusalCode> {
@@ -186,7 +156,7 @@ fn make_probe_frame(id: UUID, out: &mut Option<CompactFrame>) {
 // Keep the payload and ledger as distinct arguments for the store audit.
 #[inline(never)]
 fn audit_rx(bytes: &[u8; 8], returns: &mut u32) -> u8 {
-    let Ok(pin) = SharedRxPin::try_new(ProbeRxLoan { bytes, returns }) else {
+    let Ok(pin) = RxPin::try_new(ProbeRxLoan { bytes, returns }) else {
         return 0;
     };
     let byte = pin.payload().and_then(|s| s.first()).copied().unwrap_or(0);
@@ -220,7 +190,7 @@ fn probe_custody(seed: u32) -> u32 {
     let mut hdr_slot = [0u8; 32];
     if let Ok(layout) = write_header(&codec, &setup, meta, &mut hdr_slot) {
         acc ^= layout.payload_offset() as u32;
-        if let Some(raw_hdr) = hdr_slot.get(..layout.header_len()) {
+        if let Some(raw_hdr) = hdr_slot.get(..layout.metadata_len()) {
             let mut decoded = CompactAttributes::empty_raw();
             if read_header_into(&codec, raw_hdr, layout.payload_len(), &mut decoded).is_ok() {
                 acc ^= decoded.id().map_or(0, |u| u.lsb() as u32);
@@ -291,21 +261,12 @@ fn probe_regions_and_uninit(seed: u32) -> u32 {
     let mut acc =
         u32::from(audit_rx(black_box(b"readOnly"), black_box(&mut returns))) ^ black_box(returns);
     if let Some(align) = PowerOfTwoAlign::new(black_box(4)) {
-        let region = RegionDescriptor::from_spec(RegionSpec {
-            backing: 1,
-            mapping: 1,
-            generation: 1,
-            offset: 0,
-            slots: 2,
-            slot_len: 32,
-            stride: 32,
-            align,
-        })
-        .with_line(PowerOfTwoAlign::new(black_box(32)));
+        let region =
+            RegionDescriptor::new(2, 32, 32, align).with_line(PowerOfTwoAlign::new(black_box(32)));
         acc ^= u32::from(black_box(region).validate_geometry().is_ok());
         // SAFETY: Probe runs on local coherent memory with no noncoherent DMA engine.
         if let Ok(token) = unsafe { CoherentCacheToken::new_attested(&region) } {
-            acc ^= token.line_bytes().bytes();
+            acc ^= token.line().bytes();
         }
         if let Ok(setup) = RouteSetup::new(
             AdmissionPath::DirectTrustedSealed,
@@ -313,7 +274,7 @@ fn probe_regions_and_uninit(seed: u32) -> u32 {
             align.bytes(),
             32,
         ) {
-            if let Ok(layout) = SlotLayout::new(&setup, seed as usize, Some(4), 32) {
+            if let Ok(layout) = FrameLayout::for_aligned_slot(&setup, seed as usize, Some(4), 32) {
                 acc ^= layout.payload_offset() as u32;
             }
         }
@@ -323,13 +284,11 @@ fn probe_regions_and_uninit(seed: u32) -> u32 {
         if let Ok(ro_desc) = RegionDescriptor::try_local_aligned(1, 8, align1) {
             let base = NonNull::from(ro_backing).cast::<u8>();
             // SAFETY: `ro_backing` is an immutable static byte array with valid read provenance.
-            if let Ok(mapping) = unsafe { OwnedReadMapping::new_attested((), ro_desc, base, 8) } {
+            if let Ok(mapping) = unsafe { MappedArena::new_attested((), ro_desc, base, 8) } {
                 let ptr = base.as_ptr().cast_const();
                 // SAFETY: `ptr` equals `base` inside the attested 8-byte immutable static.
-                if let Ok(span) = unsafe {
-                    VerifiedRawSpan::from_foreign_ro(mapping.grant(), ptr, 4, 0, 0, align1)
-                } {
-                    acc ^= u32::from(span.as_bytes().first().copied().unwrap_or(0));
+                if let Ok(span) = unsafe { mapping.verify_slice(ptr, 4, 0, 0, align1) } {
+                    acc ^= u32::from(span.first().copied().unwrap_or(0));
                 }
             }
         }
@@ -340,22 +299,25 @@ fn probe_regions_and_uninit(seed: u32) -> u32 {
         committed: false,
         written: 0,
     };
-    let written = UninitWriteCursor::initialize(&mut tx_ok, |c| {
-        c.put_slice(&seed.to_le_bytes()).is_ok() && c.put_u8(0x5A).is_ok()
-    })
-    .unwrap_or(0) as u32;
+    let written = tx_ok
+        .initialize(|c| {
+            c.put_slice(&seed.to_le_bytes())?;
+            c.put_u8(0x5A)
+        })
+        .unwrap_or(0) as u32;
     let mut tx_abort = ProbeTx {
         data: [MaybeUninit::uninit(); 8],
         started: false,
         committed: false,
         written: 0,
     };
-    let aborted = UninitWriteCursor::initialize(&mut tx_abort, |c| {
-        let _ = c.put_u8(seed as u8);
-        let _ = c.put_zeros(2);
-        false
-    })
-    .is_err();
+    let aborted = tx_abort
+        .initialize(|c| {
+            let _ = c.put_u8(seed as u8);
+            let _ = c.put_zeros(2);
+            Err(PROBE_INVALID)
+        })
+        .is_err();
     let _ = tx_abort.abort();
     acc ^ written ^ u32::from(aborted && tx_ok.committed) ^ (tx_ok.written as u32)
 }
@@ -385,7 +347,7 @@ fn probe_platform_atomics(seed: u32) -> u32 {
     fence.revoke();
     drop(guard);
     acc ^= u32::from(fence.take_wake_debt() && fence.is_quiescent());
-    let mut owner = core::pin::pin!(PinnedForeignOwner::new_unregistered(Device(seed)));
+    let owner = core::pin::pin!(PinnedForeignOwner::new_unregistered(Device(seed)));
     let active = owner.as_ref().try_enter();
     owner.as_ref().revoke();
     drop(active);
@@ -393,7 +355,7 @@ fn probe_platform_atomics(seed: u32) -> u32 {
     owner.as_ref().mark_callbacks_joined();
     owner.as_ref().mark_samples_returned();
     owner.as_ref().mark_device_completed();
-    acc ^ u32::from(owner.as_mut().try_destroy().is_ok())
+    acc ^ u32::from(owner.as_ref().try_destroy().is_ok())
 }
 
 pub fn uvh_audit_entry() {

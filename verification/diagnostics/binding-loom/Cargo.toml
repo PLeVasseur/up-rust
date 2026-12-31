@@ -9,10 +9,12 @@ edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
-description = "Exhaustive Loom 0.7.3 concurrency models (14 models) for up-binding-core"
+description = "Exhaustive Loom 0.7.3 concurrency models (28 models) linked against real up-binding-core"
 
 [dev-dependencies]
 loom = "=0.7.3"
+up-core = { path = "../../../safety-core/crates/up-core", default-features = false }
+up-binding-core = { path = "../../../safety-bindings/crates/up-binding-core", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

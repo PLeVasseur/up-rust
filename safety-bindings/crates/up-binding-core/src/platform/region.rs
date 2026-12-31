@@ -1,50 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Audited slot-arena geometry descriptors, read-only mapped arenas, and one-shot `.bss` statics.
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-#[cfg(target_has_atomic = "32")]
+use crate::custody::CustodyRefused;
 use crate::platform::REFUSAL_FAILED_PRECONDITION;
 use crate::platform::REFUSAL_INVALID_ARGUMENT as INVALID;
 #[cfg(not(target_has_atomic = "32"))]
 use crate::platform::REFUSAL_UNIMPLEMENTED;
-use core::cell::{Cell, UnsafeCell};
+use crate::sync::SyncCell;
+#[cfg(target_has_atomic = "32")]
+use crate::sync::{AtomicU32, Ordering};
 use core::fmt;
-use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::num::NonZeroU32;
 use core::ptr::NonNull;
-#[cfg(target_has_atomic = "32")]
-use core::sync::atomic::{AtomicU32, Ordering};
+#[cfg(target_has_atomic = "8")]
+use core::sync::atomic::AtomicU8;
 use up_core::platform::PowerOfTwoAlign;
 use up_core::RefusalCode;
 
-/// Named geometry parameters for constructing a [`RegionDescriptor`] without cache-line
-/// metadata (`with_line` attaches the optional physical granule separately).
-#[must_use]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RegionSpec {
-    /// Canonical backing identity (distinct IDs attest disjoint physical cache lines).
-    pub backing: u64,
-    /// Virtual mapping identity.
-    pub mapping: u64,
-    /// Nonzero installation/mapping generation.
-    pub generation: u64,
-    /// Absolute byte offset from a cache-line-aligned backing origin.
-    pub offset: u64,
-    /// Number of slots in this region (must be nonzero).
-    pub slots: u32,
-    /// Logical payload extent per slot in bytes.
-    pub slot_len: usize,
-    /// Byte stride between adjacent slots: `stride >= slot_len`, multiple of `align` and `line`.
-    pub stride: usize,
-    /// Required ABI alignment for every slot base.
-    pub align: PowerOfTwoAlign,
+fn aligned(ptr: *const u8, align: PowerOfTwoAlign) -> bool {
+    ptr.addr() & (align.bytes() as usize).wrapping_sub(1) == 0
 }
 
 /// Immutable physical slot-arena geometry attested at setup (`UPProtocol.Platform.Region`).
 ///
 /// Stores the optional cache-line granule privately as `Option<NonZeroU32>` (`4 B`, zero enum
 /// padding) while exposing [`Self::line`] and [`Self::with_line`] over [`PowerOfTwoAlign`].
+///
+/// ```
+/// use up_binding_core::platform::RegionDescriptor;
+/// use up_core::platform::PowerOfTwoAlign;
+///
+/// let align = PowerOfTwoAlign::new(32).expect("power of two");
+/// let desc = RegionDescriptor::try_local_aligned(2, 40, align)?
+///     .with_line(Some(align));
+/// assert_eq!(desc.stride, 64);
+/// assert!(desc.is_geometry_valid());
+/// # Ok::<(), up_core::RefusalCode>(())
+/// ```
 #[must_use]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RegionDescriptor {
@@ -68,17 +63,19 @@ pub struct RegionDescriptor {
 }
 
 impl RegionDescriptor {
-    /// Build a descriptor from named [`RegionSpec`] geometry with `line = None`.
-    pub const fn from_spec(spec: RegionSpec) -> Self {
+    /// Build a descriptor with local identity defaults (`backing = 1, mapping = 1,
+    /// generation = 1, offset = 0, line = None`). Chain [`Self::with_identity`] and
+    /// [`Self::with_line`] to customize foreign or DMA arena metadata.
+    pub const fn new(slots: u32, slot_len: usize, stride: usize, align: PowerOfTwoAlign) -> Self {
         Self {
-            backing: spec.backing,
-            mapping: spec.mapping,
-            generation: spec.generation,
-            offset: spec.offset,
-            slots: spec.slots,
-            slot_len: spec.slot_len,
-            stride: spec.stride,
-            align: spec.align,
+            backing: 1,
+            mapping: 1,
+            generation: 1,
+            offset: 0,
+            slots,
+            slot_len,
+            stride,
+            align,
             line: None,
         }
     }
@@ -104,20 +101,67 @@ impl RegionDescriptor {
         let Some(stride) = align.round_up_usize(min_stride) else {
             return Err(INVALID);
         };
-        let desc = Self::from_spec(RegionSpec {
-            backing: 1,
-            mapping: 1,
-            generation: 1,
-            offset: 0,
-            slots,
-            slot_len,
-            stride,
-            align,
-        });
+        let desc = Self::new(slots, slot_len, stride, align);
         match desc.validate_geometry() {
             Ok(()) => Ok(desc),
             Err(err) => Err(err),
         }
+    }
+
+    /// Build a local single-backing DMA descriptor with checked stride rounded to
+    /// `max(payload_align, cache_line)` and attached physical cache-line granule `cache_line`.
+    ///
+    /// Prevents the silent geometry failure where [`Self::try_local_aligned`] followed by
+    /// `.with_line(Some(cache_line))` leaves `stride` unaligned to `cache_line` when
+    /// `cache_line > payload_align`.
+    ///
+    /// # Errors
+    /// [`RefusalCode`] (`InvalidArgument`) if `slots == 0`, rounding up `slot_len` overflows
+    /// `usize`, or [`Self::validate_geometry`] refuses.
+    pub const fn try_dma_aligned(
+        slots: u32,
+        slot_len: usize,
+        payload_align: PowerOfTwoAlign,
+        cache_line: PowerOfTwoAlign,
+    ) -> Result<Self, RefusalCode> {
+        if slots == 0 {
+            return Err(INVALID);
+        }
+        let effective = if cache_line.bytes() > payload_align.bytes() {
+            cache_line
+        } else {
+            payload_align
+        };
+        let min_stride = if slot_len == 0 {
+            effective.bytes() as usize
+        } else {
+            slot_len
+        };
+        let Some(stride) = effective.round_up_usize(min_stride) else {
+            return Err(INVALID);
+        };
+        let desc = Self::new(slots, slot_len, stride, payload_align).with_line(Some(cache_line));
+        match desc.validate_geometry() {
+            Ok(()) => Ok(desc),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Return a copy of this descriptor with explicit backing identity, mapping, generation,
+    /// and backing-relative byte offset.
+    #[must_use = "returns descriptor with updated identity"]
+    pub const fn with_identity(
+        mut self,
+        backing: u64,
+        mapping: u64,
+        generation: u64,
+        offset: u64,
+    ) -> Self {
+        self.backing = backing;
+        self.mapping = mapping;
+        self.generation = generation;
+        self.offset = offset;
+        self
     }
 
     /// Return a copy of this descriptor with physical cache-line granule `line`.
@@ -180,302 +224,252 @@ impl RegionDescriptor {
     pub const fn is_geometry_valid(&self) -> bool {
         self.validate_geometry().is_ok()
     }
-}
 
-/// Exclusive writable TX slot grant. NEVER implemented for read-only RX segments.
-///
-/// # Safety
-/// Implementers MUST uphold:
-/// 1. `descriptor().is_geometry_valid()` holds and `slot() < descriptor().slots`.
-/// 2. `begin_write` checks write-once live TX state, guarantees exclusive CPU access (no
-///    peer writer, reader, or DMA engine accesses this slot), and lends exactly `slot_len`
-///    writable bytes aligned to `descriptor().align` at the slot's true backing address.
-/// 3. `mark_initialized(written)` is callable ONLY by `UninitWriteCursor::initialize` after
-///    the full reserved `slot_len` bytes are initialized (`0..written` payload + zeroed tail).
-/// 4. `abort` records cleanup/scrub debt until exclusive erasure and any required cache
-///    clean complete before slot reuse. No method may unwind while changing custody.
-///    A panicking writer leaves the grant unpublished and still requiring abort.
-pub unsafe trait TxSlotRegion {
-    /// Attested arena descriptor.
-    fn descriptor(&self) -> &RegionDescriptor;
-    /// Owned slot index (`< descriptor().slots`).
-    fn slot(&self) -> u32;
-    /// Begin exclusive write into the reserved payload extent.
+    /// Whether `self` and `other` occupy strictly disjoint physical `line`-byte cache lines
+    /// (`UPProtocol.Platform.lineDisjoint`).
     ///
-    /// # Safety
-    /// Caller MUST be `UninitWriteCursor::initialize`; no overlapping mutable alias may exist.
-    ///
-    /// # Errors
-    /// [`RefusalCode`] if the grant is stale, already written, or revoked.
-    unsafe fn begin_write(&mut self) -> Result<&mut [MaybeUninit<u8>], RefusalCode>;
-    /// Transition the slot to initialized after full `[0..slot_len)` initialization completes.
-    ///
-    /// # Safety
-    /// Caller MUST have initialized every byte of the slice returned by `begin_write`, with
-    /// logical payload length `written <= slot_len` and `written..slot_len` zero-filled.
-    unsafe fn mark_initialized(&mut self, written: usize);
-    /// Abort an uncommitted TX grant without publishing.
-    ///
-    /// # Errors
-    /// [`RefusalCode`] if abort cannot be recorded (retains quarantine debt).
-    fn abort(&mut self) -> Result<(), RefusalCode>;
-}
-
-/// Immutable RX loan. Return only updates the separate writable ledger.
-///
-/// ```compile_fail,E0599
-/// fn write<R: up_binding_core::platform::RxSlotRegion>(r: &mut R) {
-///     r.slot_mut();
-/// }
-/// ```
-///
-/// # Safety
-/// Implementers MUST uphold:
-/// 1. `descriptor().is_geometry_valid()` holds and `slot() < descriptor().slots`.
-/// 2. If `payload()` returns `Some(slice)`, the bytes reside in stable, non-moving backing
-///    (valid across moves of `self`), are fully initialized, aligned to `descriptor().align`,
-///    and immutable with all CPU and DMA writers excluded. The pointer derived from the
-///    slice must remain readable on any thread, including after the borrow ends and the
-///    handle moves, until exclusive return or destruction. No handle-relative storage or
-///    retagging that invalidates cached pointers is permitted.
-/// 3. `Drop` / physical return writes ONLY to a separate writable return ledger (never to RX
-///    slot memory) and is safe on the permitted finalization thread.
-pub unsafe trait RxSlotRegion: Send {
-    /// Attested arena descriptor.
-    fn descriptor(&self) -> &RegionDescriptor;
-    /// Loaned slot index.
-    fn slot(&self) -> u32;
-    /// Immutable view of the loaned payload (`None` for absent payload, `Some(&[])` for empty).
-    /// Even an empty view must satisfy the slot alignment. Use a zero-length prefix of the slot.
-    fn payload(&self) -> Option<&[u8]>;
-}
-
-/// Audited `Sync` pin over a `Send + !Sync` immutable RX loan handle (e.g., `iceoryx2::Sample`,
-/// LoLa `SamplePtr`).
-///
-/// Prevalidates the slice once at `try_new` and caches its pointer+provenance+length. Never
-/// invokes methods on `H` after construction. Only `into_loan` returns the handle, by value.
-#[must_use]
-pub struct SharedRxPin<H: RxSlotRegion> {
-    loan: H,
-    descriptor: RegionDescriptor,
-    /// `None` => absent payload; `Some((ptr, len))` => frozen view from `H::payload()`.
-    cached: Option<(NonNull<u8>, usize)>,
-}
-
-// SAFETY: `H` is `Send` and the cached pointer into stable immutable backing remains valid across moves.
-unsafe impl<H: RxSlotRegion> Send for SharedRxPin<H> {}
-// SAFETY: Shared methods read only frozen metadata and immutable external bytes, and extraction consumes the pin.
-unsafe impl<H: RxSlotRegion> Sync for SharedRxPin<H> {}
-
-impl<H: RxSlotRegion> SharedRxPin<H> {
-    /// Validate descriptor geometry and freeze the immutable payload view once.
-    ///
-    /// # Errors
-    /// Returns `(RefusalCode, loan)` if descriptor geometry is invalid, `loan.slot() >= slots`,
-    /// or `payload` exceeds `slot_len` / `isize::MAX` or fails `descriptor.align`.
-    pub fn try_new(loan: H) -> Result<Self, (RefusalCode, H)> {
-        let descriptor = *loan.descriptor();
-        if !descriptor.is_geometry_valid() || loan.slot() >= descriptor.slots {
-            return Err((INVALID, loan));
+    /// Returns `false` if either descriptor fails [`Self::validate_geometry`]. Distinct
+    /// canonical `backing` identities attest disjoint physical lines; same-backing extents must
+    /// not share any rounded `line`-byte granule (checked via bit shifts with zero division).
+    #[must_use]
+    pub const fn is_line_disjoint(&self, other: &Self, line: PowerOfTwoAlign) -> bool {
+        if !self.is_geometry_valid() || !other.is_geometry_valid() {
+            return false;
         }
-        let cached = if let Some(bytes) = loan.payload() {
-            if bytes.len() > descriptor.slot_len
-                || bytes.len() > isize::MAX as usize
-                || !aligned(bytes.as_ptr(), descriptor.align)
-            {
-                return Err((INVALID, loan));
-            }
-            Some((NonNull::from(bytes).cast::<u8>(), bytes.len()))
-        } else {
-            None
+        if self.backing != other.backing {
+            return true;
+        }
+        let Some(a_bytes) = (self.slots as u64).checked_mul(self.stride as u64) else {
+            return false;
         };
-        Ok(Self {
-            loan,
-            descriptor,
-            cached,
-        })
-    }
-
-    /// The frozen immutable payload view (`None` absent, `Some(&[])` empty).
-    #[must_use]
-    pub fn payload(&self) -> Option<&[u8]> {
-        self.cached.map(|(ptr, len)| {
-            // SAFETY: The cached, length-checked slice retains its original provenance and the live loan excludes all writers.
-            unsafe { core::slice::from_raw_parts(ptr.as_ptr(), len) }
-        })
-    }
-
-    /// Consume the unique pin and return the underlying loan handle for physical release.
-    #[must_use]
-    pub fn into_loan(self) -> H {
-        self.loan
+        let Some(b_bytes) = (other.slots as u64).checked_mul(other.stride as u64) else {
+            return false;
+        };
+        if a_bytes == 0 || b_bytes == 0 {
+            return true;
+        }
+        let Some(a_end) = self.offset.checked_add(a_bytes) else {
+            return false;
+        };
+        let Some(b_end) = other.offset.checked_add(b_bytes) else {
+            return false;
+        };
+        let a_last = a_end.saturating_sub(1);
+        let b_last = b_end.saturating_sub(1);
+        let shift = line.bytes().trailing_zeros();
+        a_last.wrapping_shr(shift) < other.offset.wrapping_shr(shift)
+            || b_last.wrapping_shr(shift) < self.offset.wrapping_shr(shift)
     }
 }
 
-impl<H: RxSlotRegion> fmt::Debug for SharedRxPin<H> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SharedRxPin")
-            .field("descriptor", &self.descriptor)
-            .field("length", &self.cached.map(|(_, n)| n))
-            .finish_non_exhaustive()
-    }
-}
-
-fn aligned(ptr: *const u8, align: PowerOfTwoAlign) -> bool {
-    ptr.addr() & (align.bytes() as usize).wrapping_sub(1) == 0
-}
-
-/// Capability issued by a mapping owner. The owner is responsible for keeping the
-/// allocation alive and immutable. A descriptor by itself cannot grant access.
+/// Hardware or OS memory protection granted on a mapped backing (`UPProtocol.Platform.Permission`).
 #[must_use]
-pub struct ForeignReadGrant {
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum MappingAccess {
+    /// Hardware-enforced read-only view (`PROT_READ` / MPU RO).
+    ReadOnly = 1,
+    /// Exclusive writable view (`PROT_READ | PROT_WRITE` / MPU RW).
+    ReadWrite = 2,
+}
+
+/// Setup-attested, non-moving physical or shared-memory backing (`UPProtocol.Platform.Region`).
+///
+/// # Safety
+/// Implementers MUST uphold:
+/// 1. `base_ptr()` carries valid read provenance for `[base, base + mapping_len())` of one live
+///    allocation (`mapping_len() <= isize::MAX`) that never relocates or retags when `self`
+///    moves, remaining valid until `self` drops.
+/// 2. `descriptor().is_geometry_valid()` holds, `slots * stride <= mapping_len()`, and
+///    `base_ptr()` satisfies `descriptor().align` (and `descriptor().line()` if present).
+/// 3. `base_mut_ptr()` returns `Some(ptr)` ONLY when `access() == MappingAccess::ReadWrite`
+///    and exclusive write custody is held.
+/// 4. `is_truncation_immune() == true` ONLY when backing extent cannot shrink under the
+///    mapping (physical SRAM, QNX sealed handle, or Linux `memfd` verified with shrink/grow
+///    seals and backing blocks).
+/// 5. When `access() == MappingAccess::ReadOnly && is_truncation_immune()`, all bytes in
+///    `[0..mapping_len())` are initialized and immutable with writers excluded for the lifetime
+///    of any derived [`MappedArena`].
+pub unsafe trait MappedMemory: Sized {
+    /// Attested slot-arena geometry.
+    fn descriptor(&self) -> &RegionDescriptor;
+
+    /// Hardware or OS access mode granted for this mapping.
+    fn access(&self) -> MappingAccess;
+
+    /// Total mapped byte extent (`>= slots * stride`, `<= isize::MAX`).
+    fn mapping_len(&self) -> usize;
+
+    /// Stable base pointer carrying valid read provenance for `[0..mapping_len())`.
+    fn base_ptr(&self) -> NonNull<u8>;
+
+    /// Optional writable base pointer; MUST return `None` for [`MappingAccess::ReadOnly`].
+    fn base_mut_ptr(&mut self) -> Option<NonNull<u8>> {
+        None
+    }
+
+    /// True iff peer truncation or sparse-hole `SIGBUS` is structurally impossible.
+    fn is_truncation_immune(&self) -> bool;
+}
+
+/// Validated virtual address span derived strictly from an attested [`MappedMemory`] backing.
+#[must_use]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MappedRange {
+    base: NonNull<u8>,
+    len: usize,
+}
+
+impl MappedRange {
+    /// Capture the validated `[base, base + len)` span of `backing`.
+    pub fn from_mapped<M: MappedMemory>(backing: &M) -> Self {
+        Self {
+            base: backing.base_ptr(),
+            len: backing.mapping_len(),
+        }
+    }
+
+    /// Base pointer of the attested span.
+    #[must_use]
+    pub const fn base(self) -> NonNull<u8> {
+        self.base
+    }
+
+    /// Byte length of the attested span.
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.len
+    }
+
+    /// True iff `len == 0`.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+/// Owns a read-only mapped slot arena alongside its attested geometry and base pointer,
+/// verifying bounded, aligned immutable slices or atomic byte-load pointers without `'static` leaks.
+///
+/// * `Send` when `O: Send`, `Sync` when `O: Send + Sync` (usable inside `Arc`).
+/// * [`Self::verify_slice`] validates foreign `(ptr, len)` pairs against `base + slot * stride + within`
+///   and returns `&[u8]` derived strictly from the attested mapping's provenance (use ONLY when
+///   concurrent writes to that specific slot are excluded, e.g., `WriterTrust::TrustedSealed`).
+/// * [`Self::slot_atomic_ptr`] validates `(slot, within, len, required_align)` and returns
+///   `*const AtomicU8` for atomic byte-by-byte snapshots over live untrusted cross-process writers
+///   without materializing `&[u8]`.
+#[must_use]
+pub struct MappedArena<O> {
     descriptor: RegionDescriptor,
     base: NonNull<u8>,
     mapping_len: usize,
-    _not_sync: PhantomData<Cell<()>>,
+    owner: O,
 }
 
-impl ForeignReadGrant {
-    /// Construct an attested read-only mapping grant.
+// SAFETY: The attested read-only mapping `[base, base + mapping_len)` stays stable and immutable
+// for the lifetime of `owner`; moving `MappedArena<O>` across threads requires only `O: Send`.
+unsafe impl<O: Send> Send for MappedArena<O> {}
+// SAFETY: Shared methods perform only read-only bounds checks and derive immutable slices or
+// atomic read pointers from the attested mapping without mutating `owner`.
+unsafe impl<O: Send + Sync> Sync for MappedArena<O> {}
+
+impl<O> MappedArena<O> {
+    /// Pair mapping owner `owner` with an attested read-only arena over `[base, base + mapping_len)`.
     ///
     /// # Safety
-    /// On success the caller must keep a live read-only mapping `[base, base + mapping_len)` of a single
-    /// allocated object (`mapping_len <= isize::MAX`), aligned to `descriptor.align`, whose
-    /// `slots * stride <= mapping_len`, with full initialization and writer/DMA exclusion for
-    /// the lifetime of this grant and all derived views. Keep the allocation alive even if the
-    /// grant is moved or forgotten. The pointer `base` itself must carry valid read provenance
-    /// for the entire mapping through the grant and every derived view, including across moves.
-    /// Equal addresses do not transfer Rust pointer provenance. Never reconstruct `base` from a bus integer.
+    /// Caller MUST keep a live read-only mapping `[base, base + mapping_len)` of one allocated
+    /// object (`mapping_len <= isize::MAX`), aligned to `descriptor.align`, with
+    /// `slots * stride <= mapping_len` and initialized backing pages until `owner` drops.
+    /// * For [`Self::verify_slice`], all CPU/DMA writers to a verified slot MUST be excluded for
+    ///   the duration of each returned `&[u8]` borrow.
+    /// * For [`Self::slot_atomic_ptr`], `base` MUST carry valid atomic-read provenance (such as a
+    ///   POSIX `MAP_SHARED` `PROT_READ` mapping or an `[AtomicU8]` buffer).
+    /// * `owner` MUST NOT relocate or retag `base`'s read provenance when `MappedArena<O>` moves
+    ///   (use an OS/FFI mapping guard or `Arc<T>`, never a `noalias` unique pointer like `Box<T>`).
+    ///   Never reconstruct `base` from a bus integer.
     ///
     /// # Errors
-    /// [`RefusalCode`] if `descriptor` geometry is invalid, `mapping_len` is too small or
-    /// exceeds `isize::MAX`, or `base` fails `descriptor.align`.
-    pub unsafe fn new_attested(
-        descriptor: RegionDescriptor,
-        base: NonNull<u8>,
-        mapping_len: usize,
-    ) -> Result<Self, RefusalCode> {
-        if !descriptor.is_geometry_valid() || mapping_len > isize::MAX as usize {
-            return Err(INVALID);
-        }
-        if base.as_ptr().addr().checked_add(mapping_len).is_none() {
-            return Err(INVALID);
-        }
-        let total = match descriptor.stride.checked_mul(descriptor.slots as usize) {
-            Some(n) => n,
-            None => return Err(INVALID),
-        };
-        if total > mapping_len || !aligned(base.as_ptr(), descriptor.align) {
-            return Err(INVALID);
-        }
-        Ok(Self {
-            descriptor,
-            base,
-            mapping_len,
-            _not_sync: PhantomData,
-        })
-    }
-
-    /// The attested region descriptor.
-    #[must_use = "use the attested mapping geometry"]
-    pub const fn descriptor(&self) -> &RegionDescriptor {
-        &self.descriptor
-    }
-}
-
-/// Retains mapping owner `O` alongside its attested [`ForeignReadGrant`], tying every borrowed
-/// grant and [`VerifiedRawSpan`] lifetime directly to mapping ownership without `'static` leaks.
-///
-/// Field declaration order places `grant` before `_owner`, ensuring the grant drops before `O`.
-#[must_use]
-pub struct OwnedReadMapping<O> {
-    grant: ForeignReadGrant,
-    _owner: O,
-}
-
-impl<O> OwnedReadMapping<O> {
-    /// Pair mapping owner `owner` with an attested read-only grant over `[base, base + mapping_len)`.
-    ///
-    /// # Safety
-    /// In addition to all safety requirements of [`ForeignReadGrant::new_attested`], `owner` MUST
-    /// keep the mapped allocation at a stable address and MUST NOT retag or invalidate `base`'s
-    /// read provenance when `OwnedReadMapping<O>` is moved (use a raw OS/FFI mapping guard or
-    /// `Arc<T>`, not a `noalias` unique pointer like `Box<T>`) until `owner` is dropped.
-    ///
-    /// # Errors
-    /// Returns `(RefusalCode, owner)` if geometry, extent, or alignment validation fails.
+    /// Returns [`CustodyRefused`] carrying `owner` intact on invalid descriptor geometry,
+    /// oversized or wrapping extent, insufficient `mapping_len`, or misaligned `base`.
     pub unsafe fn new_attested(
         owner: O,
         descriptor: RegionDescriptor,
         base: NonNull<u8>,
         mapping_len: usize,
-    ) -> Result<Self, (RefusalCode, O)> {
-        // SAFETY: Caller upholds stable mapping provenance and exclusion for the lifetime of `owner`; `new_attested` validates geometry, length, and alignment.
-        match unsafe { ForeignReadGrant::new_attested(descriptor, base, mapping_len) } {
-            Ok(grant) => Ok(Self {
-                grant,
-                _owner: owner,
-            }),
-            Err(code) => Err((code, owner)),
+    ) -> Result<Self, CustodyRefused<RefusalCode, O>> {
+        if !descriptor.is_geometry_valid() || mapping_len > isize::MAX as usize {
+            return Err(CustodyRefused::new(INVALID, owner));
+        }
+        if base.as_ptr().addr().checked_add(mapping_len).is_none() {
+            return Err(CustodyRefused::new(INVALID, owner));
+        }
+        let Some(total) = descriptor.stride.checked_mul(descriptor.slots as usize) else {
+            return Err(CustodyRefused::new(INVALID, owner));
+        };
+        if total > mapping_len || !aligned(base.as_ptr(), descriptor.align) {
+            return Err(CustodyRefused::new(INVALID, owner));
+        }
+        Ok(Self {
+            descriptor,
+            base,
+            mapping_len,
+            owner,
+        })
+    }
+
+    /// Safe zero-`unsafe` admission constructor enforcing `ReadOnly && is_truncation_immune()`.
+    ///
+    /// Refuses writable (`MappingAccess::ReadWrite`) or non-truncation-immune backings with
+    /// `FailedPrecondition`, returning `backing` intact inside [`CustodyRefused`].
+    ///
+    /// # Errors
+    /// Returns [`CustodyRefused`] carrying `backing` intact (`FailedPrecondition` if not
+    /// `ReadOnly` or not truncation-immune; `InvalidArgument` on geometry/alignment failure).
+    pub fn from_mapped_memory(backing: O) -> Result<Self, CustodyRefused<RefusalCode, O>>
+    where
+        O: MappedMemory,
+    {
+        if backing.access() != MappingAccess::ReadOnly || !backing.is_truncation_immune() {
+            return Err(CustodyRefused::new(REFUSAL_FAILED_PRECONDITION, backing));
+        }
+        let descriptor = *backing.descriptor();
+        let base = backing.base_ptr();
+        let mapping_len = backing.mapping_len();
+        // SAFETY: `O: MappedMemory` attests non-moving read provenance, initialization, and
+        // writer exclusion for `ReadOnly && is_truncation_immune()` mappings; `new_attested`
+        // re-validates descriptor geometry, extent bounds, and base alignment.
+        unsafe { Self::new_attested(backing, descriptor, base, mapping_len) }
+    }
+
+    /// Attested arena geometry descriptor.
+    #[must_use = "use the attested mapping geometry"]
+    pub const fn descriptor(&self) -> &RegionDescriptor {
+        &self.descriptor
+    }
+
+    /// Attested byte length of the read-only mapping.
+    #[must_use]
+    pub const fn mapping_len(&self) -> usize {
+        self.mapping_len
+    }
+
+    /// Validated virtual address span of this arena.
+    pub const fn mapped_range(&self) -> MappedRange {
+        MappedRange {
+            base: self.base,
+            len: self.mapping_len,
         }
     }
 
-    /// Borrow the attested read-only grant tied to this mapping's lifetime.
-    #[must_use = "borrow the mapping grant to verify spans"]
-    pub const fn grant(&self) -> &ForeignReadGrant {
-        &self.grant
-    }
-
-    /// The attested region descriptor.
-    #[must_use = "use the attested mapping geometry"]
-    pub const fn descriptor(&self) -> &RegionDescriptor {
-        self.grant.descriptor()
-    }
-
-    /// Release the grant and return the underlying mapping owner `O` once all borrows have ended.
-    #[must_use]
-    pub fn into_owner(self) -> O {
-        self._owner
-    }
-}
-
-/// Checked immutable slice tied to a live [`ForeignReadGrant`].
-#[must_use]
-#[derive(Copy, Clone)]
-pub struct VerifiedRawSpan<'a> {
-    bytes: &'a [u8],
-    _grant: PhantomData<(&'a ForeignReadGrant, Cell<()>)>,
-}
-
-impl<'a> VerifiedRawSpan<'a> {
-    /// Validate a raw foreign read-only `(ptr, len)` pair against `owner`, `slot`, `within`,
-    /// and explicit `required_align`.
-    ///
-    /// Computes the expected slot address `owner.base + slot * stride + within`, validates bounds
-    /// and `required_align`, and accepts `(null, 0)` (rejecting `null` when `len > 0` or `within`
-    /// is misaligned) by returning an empty slice at `expected` with `owner`'s provenance and
-    /// `required_align` alignment. Rejects `len > isize::MAX`, `slot >= slots`,
-    /// `within + len > slot_len`, address mismatch against `expected`, or alignment failure
-    /// against `required_align`. Pointer equality checks only the address; the returned slice
-    /// always uses `owner`'s original provenance and satisfies `required_align`.
-    ///
-    /// # Safety
-    /// For accepted nonempty spans the caller must attest that `ptr` carries valid read provenance
-    /// for the exact mapped allocation owned by `owner` at `slot * stride + within`, and that all
-    /// `len` bytes are initialized with no concurrent writes for `'a`. Never call over racing bytes!
-    ///
-    /// # Errors
-    /// [`RefusalCode`] on any null-nonzero, bounds, overflow, alignment, or offset mismatch.
-    pub unsafe fn from_foreign_ro(
-        owner: &'a ForeignReadGrant,
-        ptr: *const u8,
-        len: usize,
+    /// Validate `(slot, within, len, required_align)` and compute the attested offset pointer.
+    fn checked_slot_ptr(
+        &self,
         slot: u32,
         within: usize,
+        len: usize,
         required_align: PowerOfTwoAlign,
-    ) -> Result<Self, RefusalCode> {
-        let d = owner.descriptor();
+    ) -> Result<*const u8, RefusalCode> {
+        let d = &self.descriptor;
         if slot >= d.slots || len > isize::MAX as usize {
             return Err(INVALID);
         }
@@ -483,22 +477,48 @@ impl<'a> VerifiedRawSpan<'a> {
             Some(end) if end <= d.slot_len => {}
             _ => return Err(INVALID),
         }
-        let slot_offset = match (slot as usize).checked_mul(d.stride) {
-            Some(n) => n,
-            None => return Err(INVALID),
+        let Some(slot_offset) = (slot as usize).checked_mul(d.stride) else {
+            return Err(INVALID);
         };
-        let start = match slot_offset.checked_add(within) {
-            Some(n) => n,
-            None => return Err(INVALID),
+        let Some(start) = slot_offset.checked_add(within) else {
+            return Err(INVALID);
         };
         match start.checked_add(len) {
-            Some(end) if end <= owner.mapping_len => {}
+            Some(end) if end <= self.mapping_len => {}
             _ => return Err(INVALID),
         }
-        let expected = owner.base.as_ptr().cast_const().wrapping_add(start);
+        let expected = self.base.as_ptr().cast_const().wrapping_add(start);
         if !aligned(expected, required_align) {
             return Err(INVALID);
         }
+        Ok(expected)
+    }
+
+    /// Validate a foreign read-only `(ptr, len)` pair against `(slot, within, required_align)`
+    /// and return a checked immutable slice derived strictly from this arena's provenance.
+    ///
+    /// Accepts `(null, 0)` (returning an empty aligned slice at `expected` with arena provenance)
+    /// while rejecting `null` when `len > 0` or `within` is misaligned, `len > isize::MAX`,
+    /// `slot >= slots`, `within + len > slot_len`, address mismatch against
+    /// `base + slot * stride + within`, or alignment failure against `required_align`.
+    ///
+    /// # Safety
+    /// For accepted nonempty spans the caller must attest that `ptr` refers to the exact
+    /// mapped allocation owned by `self` at `slot * stride + within`, and that all `len` bytes
+    /// are initialized with no concurrent writes for the returned borrow.
+    ///
+    /// # Errors
+    /// [`RefusalCode`] (`InvalidArgument`) on any null-nonzero, bounds, overflow, alignment,
+    /// or address mismatch.
+    pub unsafe fn verify_slice(
+        &self,
+        ptr: *const u8,
+        len: usize,
+        slot: u32,
+        within: usize,
+        required_align: PowerOfTwoAlign,
+    ) -> Result<&[u8], RefusalCode> {
+        let expected = self.checked_slot_ptr(slot, within, len, required_align)?;
         if ptr.is_null() {
             if len != 0 {
                 return Err(INVALID);
@@ -506,23 +526,54 @@ impl<'a> VerifiedRawSpan<'a> {
         } else if ptr != expected {
             return Err(INVALID);
         }
-        // SAFETY: `owner.base` carries valid read provenance preserved by `wrapping_add`, and checked bounds keep the aligned range within one initialized immutable allocation of at most `isize::MAX` bytes.
-        let bytes = unsafe { core::slice::from_raw_parts(expected, len) };
-        Ok(Self {
-            bytes,
-            _grant: PhantomData,
-        })
+        // SAFETY: `self.base` carries valid read provenance preserved by `wrapping_add`, and
+        // checked bounds keep the aligned range within one initialized immutable allocation
+        // of at most `isize::MAX` bytes.
+        Ok(unsafe { core::slice::from_raw_parts(expected, len) })
     }
 
-    /// The verified immutable bytes.
+    /// Validate `(slot, within, len, required_align)` against this arena's attested geometry and
+    /// return an aligned `*const AtomicU8` pointer derived strictly from this arena's provenance.
+    ///
+    /// Designed for live untrusted cross-process shared memory
+    /// (`AdmissionPath::SnapshotUntrustedWriter`): callers read bytes via atomic loads without
+    /// ever materializing an `&[u8]` reference over concurrently mutating memory.
+    ///
+    /// # Errors
+    /// [`RefusalCode`] (`InvalidArgument`) when `slot >= slots`, `len > isize::MAX`,
+    /// `within + len > slot_len`, `slot * stride + within + len > mapping_len`, or the computed
+    /// address is not aligned to `required_align`.
+    #[cfg(target_has_atomic = "8")]
+    pub fn slot_atomic_ptr(
+        &self,
+        slot: u32,
+        within: usize,
+        len: usize,
+        required_align: PowerOfTwoAlign,
+    ) -> Result<*const AtomicU8, RefusalCode> {
+        let expected = self.checked_slot_ptr(slot, within, len, required_align)?;
+        Ok(expected.cast::<AtomicU8>())
+    }
+
+    /// Release the arena grant and recover the underlying mapping owner `O`.
     #[must_use]
-    pub const fn as_bytes(&self) -> &'a [u8] {
-        self.bytes
+    pub fn into_owner(self) -> O {
+        self.owner
+    }
+}
+
+impl<O> fmt::Debug for MappedArena<O> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MappedArena")
+            .field("descriptor", &self.descriptor)
+            .field("mapping_len", &self.mapping_len)
+            .finish_non_exhaustive()
     }
 }
 
 /// Irreversible one-shot static storage for all-zero `const`-initializable backing pools (such as
-/// [`AlignedSlots`](crate::AlignedSlots)), placed cleanly in `.bss` (`0 B .data`).
+/// [`AlignedSlots`](crate::local::AlignedSlots)), placed cleanly in `.bss` (`0 B .data`).
 ///
 /// Fails closed on any second take or on targets lacking 32-bit atomic CAS.
 #[must_use]
@@ -533,20 +584,36 @@ pub struct StaticOnce<T> {
         not(target_has_atomic = "32"),
         allow(dead_code, reason = "32-bit atomics are required for one-shot claim")
     )]
-    value: UnsafeCell<T>,
+    value: SyncCell<T>,
 }
 
-// SAFETY: At most one caller wins the 0 -> 1 atomic CAS and receives `&'static mut T`; transferring ownership across threads requires only `T: Send`.
+// SAFETY: At most one caller wins the 0 -> 1 atomic CAS and receives `&'static mut T`; transferring
+// ownership across threads requires only `T: Send`.
 unsafe impl<T: Send> Sync for StaticOnce<T> {}
 
 impl<T> StaticOnce<T> {
-    /// Construct unclaimed static storage containing `value` (all-zero values reside in `.bss`).
-    pub const fn new(value: T) -> Self {
-        Self {
-            #[cfg(target_has_atomic = "32")]
-            claimed: AtomicU32::new(0),
-            value: UnsafeCell::new(value),
+    maybe_const! {
+        /// Construct unclaimed static storage containing `value` (all-zero values reside in `.bss`).
+        pub fn new(value: T) -> Self {
+            Self {
+                #[cfg(target_has_atomic = "32")]
+                claimed: AtomicU32::new(0),
+                value: SyncCell::new(value),
+            }
         }
+    }
+
+    fn claim_once(&self) -> Result<(), RefusalCode> {
+        atomic32_or!(Err(REFUSAL_UNIMPLEMENTED), {
+            if self
+                .claimed
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return Err(REFUSAL_FAILED_PRECONDITION);
+            }
+            Ok(())
+        })
     }
 
     /// Permanently claim exclusive `&'static mut T` at most once.
@@ -559,52 +626,126 @@ impl<T> StaticOnce<T> {
         reason = "irreversible atomic 0 -> 1 CAS yields exclusive &'static mut T at most once"
     )]
     pub fn try_take(&'static self) -> Result<&'static mut T, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            Err(REFUSAL_UNIMPLEMENTED)
+        self.claim_once()?;
+        self.value.with_mut(|ptr| {
+            // SAFETY: Unique one-shot claim won the 0 -> 1 CAS; no other reference to `self.value`
+            // can ever be created.
+            Ok(unsafe { &mut *ptr })
+        })
+    }
+
+    /// Loom-only scoped one-shot claim exercising the production atomic CAS and
+    /// `loom::cell::UnsafeCell` causal mutation check on non-`'static` `Arc<StaticOnce<T>>`.
+    ///
+    /// # Errors
+    /// As for [`Self::try_take`].
+    #[cfg(loom)]
+    pub fn loom_try_take<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, RefusalCode> {
+        self.claim_once()?;
+        Ok(self.value.with_mut(|ptr| {
+            // SAFETY: Unique one-shot claim won the 0 -> 1 CAS; no other reference to `self.value`
+            // can ever be created.
+            let slot = unsafe { &mut *ptr };
+            f(slot)
+        }))
+    }
+}
+
+impl<T> StaticOnce<MaybeUninit<T>> {
+    maybe_const! {
+        /// Construct unclaimed, uninitialized static storage guaranteed to reside in `.bss`
+        /// (`0 B .data`, `0 B` boot stack) even for non-`const` or non-zero-niche types `T`.
+        ///
+        /// Initialize once via [`Self::try_init`], [`Self::try_init_with`], or claim the raw
+        /// `&'static mut MaybeUninit<T>` directly via [`StaticOnce::try_take`] for field-by-field
+        /// in-place initialization.
+        pub fn uninit() -> Self {
+            Self::new(MaybeUninit::uninit())
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            if self
-                .claimed
-                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                return Err(REFUSAL_FAILED_PRECONDITION);
-            }
-            // SAFETY: Unique one-shot claim won the 0 -> 1 CAS; no other reference to `self.value` can ever be created.
-            Ok(unsafe { &mut *self.value.get() })
+    }
+
+    /// Permanently claim and initialize static storage with `value` at most once.
+    ///
+    /// # Errors
+    /// [`CustodyRefused`] carrying back `value` (`FailedPrecondition` if already claimed;
+    /// `Unimplemented` without 32-bit atomic CAS).
+    #[inline]
+    pub fn try_init(
+        &'static self,
+        value: T,
+    ) -> Result<&'static mut T, CustodyRefused<RefusalCode, T>> {
+        match self.try_take() {
+            Ok(slot) => Ok(slot.write(value)),
+            Err(code) => Err(CustodyRefused::new(code, value)),
         }
     }
-}
 
-impl fmt::Debug for ForeignReadGrant {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ForeignReadGrant")
-            .field("descriptor", &self.descriptor)
-            .field("mapping_len", &self.mapping_len)
-            .finish_non_exhaustive()
+    /// Permanently claim and initialize static storage via `init` at most once.
+    ///
+    /// `init` is invoked only if this caller wins the one-shot atomic claim, placing the result
+    /// directly into the `.bss` slot (`0 B .data`). If `init` unwinds on a hosted target, the
+    /// slot remains permanently claimed so no later caller can observe uninitialized memory.
+    ///
+    /// # Errors
+    /// [`RefusalCode`] (`FailedPrecondition` if already claimed; `Unimplemented` without 32-bit
+    /// atomic CAS).
+    #[inline]
+    pub fn try_init_with<F>(&'static self, init: F) -> Result<&'static mut T, RefusalCode>
+    where
+        F: FnOnce() -> T,
+    {
+        let slot = self.try_take()?;
+        Ok(slot.write(init()))
     }
-}
 
-impl<O> fmt::Debug for OwnedReadMapping<O> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OwnedReadMapping")
-            .field("descriptor", self.grant.descriptor())
-            .field("mapping_len", &self.grant.mapping_len)
-            .finish_non_exhaustive()
+    /// Loom-only scoped one-shot initialization exercising the production CAS and causal cell.
+    ///
+    /// # Errors
+    /// As for [`Self::try_init`].
+    #[cfg(loom)]
+    pub fn loom_try_init<R>(
+        &self,
+        value: T,
+        use_val: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, CustodyRefused<RefusalCode, T>> {
+        match self.claim_once() {
+            Ok(()) => Ok(self.value.with_mut(|ptr| {
+                // SAFETY: Unique one-shot claim won the 0 -> 1 CAS; no other reference to
+                // `self.value` can ever be created.
+                let slot = unsafe { &mut *ptr };
+                use_val(slot.write(value))
+            })),
+            Err(code) => Err(CustodyRefused::new(code, value)),
+        }
     }
-}
 
-impl fmt::Debug for VerifiedRawSpan<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("VerifiedRawSpan")
-            .field("length", &self.bytes.len())
-            .finish_non_exhaustive()
+    /// Loom-only scoped one-shot closure initialization exercising the production CAS and
+    /// causal cell (preserving permanent claim if `init` panics).
+    ///
+    /// # Errors
+    /// As for [`Self::try_init_with`].
+    #[cfg(loom)]
+    pub fn loom_try_init_with<F, R>(
+        &self,
+        init: F,
+        use_val: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, RefusalCode>
+    where
+        F: FnOnce() -> T,
+    {
+        self.claim_once()?;
+        let value = init();
+        Ok(self.value.with_mut(|ptr| {
+            // SAFETY: Unique one-shot claim won the 0 -> 1 CAS; no other reference to
+            // `self.value` can ever be created.
+            let slot = unsafe { &mut *ptr };
+            use_val(slot.write(value))
+        }))
     }
 }
 
 impl<T> fmt::Debug for StaticOnce<T> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StaticOnce").finish_non_exhaustive()
     }
@@ -613,41 +754,32 @@ impl<T> fmt::Debug for StaticOnce<T> {
 #[cfg(any(test, kani))]
 mod checks {
     use super::*;
-    use crate::platform::UninitWriteCursor;
 
     const ALIGN: PowerOfTwoAlign = PowerOfTwoAlign::new(4).unwrap();
-    const REGION: RegionDescriptor = RegionDescriptor::from_spec(RegionSpec {
-        backing: 1,
-        mapping: 3,
-        generation: 2,
-        offset: 0,
-        slots: 2,
-        slot_len: 8,
-        stride: 8,
-        align: ALIGN,
-    })
-    .with_line(Some(ALIGN));
+    const REGION: RegionDescriptor = RegionDescriptor::new(2, 8, 8, ALIGN)
+        .with_identity(1, 3, 2, 0)
+        .with_line(Some(ALIGN));
 
     #[repr(C, align(8))]
     struct ReadOnly([u8; 16]);
     static RO: ReadOnly = ReadOnly(*b"abcdefghABCDEFGH");
 
-    fn grant(
+    fn arena(
         desc: RegionDescriptor,
         offset: usize,
         len: usize,
-    ) -> Result<ForeignReadGrant, RefusalCode> {
+    ) -> Result<MappedArena<()>, RefusalCode> {
         let backing = RO.0.get(offset..).ok_or(INVALID)?;
         let base = NonNull::from(backing).cast::<u8>();
         if len > backing.len() && len <= isize::MAX as usize && aligned(base.as_ptr(), desc.align) {
             return Err(INVALID);
         }
         // SAFETY: Only validated extents inside immutable aligned static `RO` may succeed.
-        unsafe { ForeignReadGrant::new_attested(desc, base, len) }
+        unsafe { MappedArena::new_attested((), desc, base, len) }.map_err(CustodyRefused::abandon)
     }
 
-    fn span(
-        grant: &ForeignReadGrant,
+    fn slice(
+        mapped: &MappedArena<()>,
         offset: Option<usize>,
         len: usize,
         slot: u32,
@@ -655,169 +787,58 @@ mod checks {
         required_align: PowerOfTwoAlign,
     ) -> Result<&[u8], RefusalCode> {
         let ptr = match offset {
-            Some(n) if n <= grant.mapping_len => grant.base.as_ptr().cast_const().wrapping_add(n),
+            Some(n) if n <= mapped.mapping_len() => {
+                mapped.base.as_ptr().cast_const().wrapping_add(n)
+            }
             Some(_) => return Err(INVALID),
             None => core::ptr::null(),
         };
-        // SAFETY: Every non-null candidate derives from the attested base; successful spans lie inside the initialized immutable grant.
-        let view = unsafe {
-            VerifiedRawSpan::from_foreign_ro(grant, ptr, len, slot, within, required_align)
-        }?;
-        Ok(view.as_bytes())
-    }
-
-    #[repr(C, align(4))]
-    struct Tx {
-        data: [MaybeUninit<u8>; 8],
-        started: bool,
-        committed: bool,
-        written: usize,
-    }
-    impl Tx {
-        fn new() -> Self {
-            let mut data = [MaybeUninit::uninit(); 8];
-            for cell in &mut data {
-                cell.write(0xee);
-            }
-            Self {
-                data,
-                started: false,
-                committed: false,
-                written: 0,
-            }
-        }
-        #[cfg(kani)]
-        fn new_uninit() -> Self {
-            Self {
-                data: [MaybeUninit::uninit(); 8],
-                started: false,
-                committed: false,
-                written: 0,
-            }
-        }
-        fn committed_len(&self) -> Option<usize> {
-            if self.committed {
-                Some(self.written)
-            } else {
-                None
-            }
-        }
-        fn inspect(&self) -> [u8; 8] {
-            let mut out = [0u8; 8];
-            for (dst, cell) in out.iter_mut().zip(&self.data) {
-                // SAFETY: Every byte starts initialized with sentinel `0xee` and the cursor writes only initialized bytes.
-                *dst = unsafe { cell.assume_init() };
-            }
-            out
-        }
-    }
-    // SAFETY: Exclusive aligned 8-byte local array opened at most once per grant.
-    unsafe impl TxSlotRegion for Tx {
-        fn descriptor(&self) -> &RegionDescriptor {
-            &REGION
-        }
-        fn slot(&self) -> u32 {
-            1
-        }
-        unsafe fn begin_write(&mut self) -> Result<&mut [MaybeUninit<u8>], RefusalCode> {
-            if self.started {
-                return Err(INVALID);
-            }
-            self.started = true;
-            Ok(&mut self.data)
-        }
-        unsafe fn mark_initialized(&mut self, n: usize) {
-            self.committed = true;
-            self.written = n;
-        }
-        fn abort(&mut self) -> Result<(), RefusalCode> {
-            if self.committed {
-                return Err(INVALID);
-            }
-            self.started = true;
-            self.data.fill(MaybeUninit::new(0));
-            Ok(())
-        }
+        // SAFETY: Every non-null candidate derives from the attested base; successful spans lie
+        // inside the initialized immutable mapping.
+        unsafe { mapped.verify_slice(ptr, len, slot, within, required_align) }
     }
 
     #[test]
-    fn mapping_rejects_bad_geometry_and_wrong_addresses() -> Result<(), RefusalCode> {
+    fn mapped_arena_rejects_bad_geometry_and_verifies_slices_across_threads(
+    ) -> Result<(), RefusalCode> {
         let other = [1u8; 16];
         let align1 = PowerOfTwoAlign::new(1).ok_or(INVALID)?;
         let align8 = PowerOfTwoAlign::new(8).ok_or(INVALID)?;
+        let mutate = |f: fn(&mut RegionDescriptor)| {
+            let mut d = REGION;
+            f(&mut d);
+            d
+        };
         for d in [
-            RegionDescriptor {
-                generation: 0,
-                ..REGION
-            },
-            RegionDescriptor { slots: 0, ..REGION },
-            RegionDescriptor {
-                stride: 4,
-                ..REGION
-            },
-            RegionDescriptor {
-                stride: 10,
-                ..REGION
-            },
-            RegionDescriptor {
-                offset: 1,
-                ..REGION
-            },
-            RegionDescriptor {
-                offset: u64::MAX - 3,
-                ..REGION
-            },
-            RegionDescriptor {
-                stride: usize::MAX - 3,
-                ..REGION
-            },
-            RegionDescriptor {
-                stride: (isize::MAX as usize).wrapping_add(1),
-                slots: 1,
-                ..REGION
-            },
-            RegionDescriptor {
-                stride: 12,
-                ..REGION
-            }
-            .with_line(Some(align8)),
+            mutate(|d| d.generation = 0),
+            mutate(|d| d.slots = 0),
+            mutate(|d| d.stride = 4),
+            mutate(|d| d.stride = 10),
+            mutate(|d| d.offset = 1),
+            mutate(|d| d.offset = u64::MAX - 3),
+            mutate(|d| d.stride = usize::MAX - 3),
+            mutate(|d| {
+                d.stride = (isize::MAX as usize).wrapping_add(1);
+                d.slots = 1;
+            }),
+            mutate(|d| d.stride = 12).with_line(Some(align8)),
         ] {
             assert!(!d.is_geometry_valid());
-            assert!(grant(d, 0, 16).is_err());
+            assert!(arena(d, 0, 16).is_err());
         }
-        assert!(grant(REGION, 0, 15).is_err());
-        assert!(grant(REGION, 0, usize::MAX).is_err());
-        assert!(grant(REGION, 1, 16).is_err());
-        let g = grant(REGION, 0, 16)?;
-        assert_eq!(g.descriptor(), &REGION);
-        assert_eq!(g.descriptor().line(), Some(ALIGN));
-        let null_empty = span(&g, None, 0, 1, 8, ALIGN)?;
+        assert!(arena(REGION, 0, 15).is_err());
+        assert!(arena(REGION, 0, usize::MAX).is_err());
+        assert!(arena(REGION, 1, 16).is_err());
+
+        let m = arena(REGION, 0, 16)?;
+        assert_eq!(m.descriptor(), &REGION);
+        assert_eq!(m.descriptor().line(), Some(ALIGN));
+        let null_empty = slice(&m, None, 0, 1, 8, ALIGN)?;
         assert_eq!(null_empty, b"");
         assert_eq!(null_empty.as_ptr().addr() % 4, 0);
-        assert_eq!(
-            null_empty.as_ptr(),
-            g.base.as_ptr().cast_const().wrapping_add(16)
-        );
-        let null_empty_slot0 = span(&g, None, 0, 0, 4, ALIGN)?;
-        assert_eq!(null_empty_slot0, b"");
-        assert_eq!(null_empty_slot0.as_ptr().addr() % 4, 0);
-        assert_eq!(
-            null_empty_slot0.as_ptr(),
-            g.base.as_ptr().cast_const().wrapping_add(4)
-        );
-        let null_empty_align1 = span(&g, None, 0, 0, 1, align1)?;
-        assert_eq!(null_empty_align1, b"");
-        assert_eq!(
-            null_empty_align1.as_ptr(),
-            g.base.as_ptr().cast_const().wrapping_add(1)
-        );
-        assert_eq!(span(&g, Some(12), 4, 1, 4, ALIGN)?, b"EFGH");
-        let end_empty = span(&g, Some(16), 0, 1, 8, ALIGN)?;
-        assert_eq!(end_empty, b"");
-        assert_eq!(end_empty.as_ptr().addr() % 4, 0);
-        // Sub-aligned header view at offset 1 succeeds with required_align=1 and fails with required_align=4.
-        assert_eq!(span(&g, Some(1), 3, 0, 1, align1)?, b"bcd");
-        assert_eq!(span(&g, Some(1), 3, 0, 1, ALIGN), Err(INVALID));
+        assert_eq!(slice(&m, Some(12), 4, 1, 4, ALIGN)?, b"EFGH");
+        assert_eq!(slice(&m, Some(1), 3, 0, 1, align1)?, b"bcd");
+        assert_eq!(slice(&m, Some(1), 3, 0, 1, ALIGN), Err(INVALID));
         for (offset, n, slot, within) in [
             (None, 1, 0, 0),
             (None, 0, 0, 1),
@@ -831,233 +852,348 @@ mod checks {
             (Some(0), usize::MAX, 0, 0),
             (Some(17), 0, 1, 8),
         ] {
-            assert_eq!(span(&g, offset, n, slot, within, ALIGN), Err(INVALID));
+            assert_eq!(slice(&m, offset, n, slot, within, ALIGN), Err(INVALID));
         }
-        // SAFETY: `other` and `RO` are disjoint live allocations, so address verification rejects before slicing.
-        let mismatch =
-            unsafe { VerifiedRawSpan::from_foreign_ro(&g, other.as_ptr(), 4, 0, 0, ALIGN) };
-        assert_eq!(mismatch.err(), Some(INVALID));
-        Ok(())
-    }
+        // SAFETY: `other` and `RO` are disjoint live allocations; verification rejects before slicing.
+        let mismatch = unsafe { m.verify_slice(other.as_ptr(), 4, 0, 0, ALIGN) };
+        assert_eq!(mismatch, Err(INVALID));
 
-    #[test]
-    fn owned_read_mapping_ties_grant_to_owner_lifetime() -> Result<(), RefusalCode> {
         let backing = std::sync::Arc::new(ReadOnly(*b"0123456789ABCDEF"));
         let base = NonNull::from(&backing.0).cast::<u8>();
-        // SAFETY: `Arc` keeps the immutable 16-byte `ReadOnly` allocation at a stable address with shared read provenance across moves.
-        let mapping = unsafe { OwnedReadMapping::new_attested(backing, REGION, base, 16) }
-            .map_err(|(e, _)| e)?;
-        // Move the mapping to confirm Stacked Borrows and Tree Borrows preserve read provenance.
-        let moved = mapping;
-        assert_eq!(moved.descriptor(), &REGION);
-        let view = span(moved.grant(), Some(8), 4, 1, 0, ALIGN)?;
-        assert_eq!(view, b"89AB");
+        // SAFETY: `Arc` keeps immutable 16-byte `ReadOnly` at a stable address with shared read provenance.
+        let owned = unsafe { MappedArena::new_attested(backing, REGION, base, 16) }
+            .map_err(CustodyRefused::abandon)?;
+        let moved = owned;
+        std::thread::scope(|s| {
+            let arena_ref = &moved;
+            s.spawn(move || {
+                let p = arena_ref.base.as_ptr().cast_const().wrapping_add(8);
+                // SAFETY: `p` derives from `arena_ref.base` inside the live `Arc`-owned mapping.
+                let view = unsafe { arena_ref.verify_slice(p, 4, 1, 0, ALIGN) };
+                assert_eq!(view, Ok(&b"89AB"[..]));
+            });
+        });
         let owner = moved.into_owner();
         assert_eq!(&owner.0, b"0123456789ABCDEF");
         Ok(())
     }
 
-    #[cfg(target_has_atomic = "32")]
+    #[cfg(test)]
     #[test]
-    fn static_once_fails_closed() -> Result<(), RefusalCode> {
-        static POOL: StaticOnce<[u8; 8]> = StaticOnce::new([0u8; 8]);
-        let first = POOL.try_take()?;
-        assert_eq!(first, &[0u8; 8]);
-        first[0] = 0x42;
-        assert_eq!(POOL.try_take(), Err(REFUSAL_FAILED_PRECONDITION));
-        Ok(())
+    fn mapped_arena_from_mapped_memory_enforces_ro_and_truncation_immunity() {
+        struct MockBacking {
+            desc: RegionDescriptor,
+            access: MappingAccess,
+            truncation_immune: bool,
+        }
+        // SAFETY: `RO` is a static immutable aligned 16-byte array valid for the entire program.
+        unsafe impl MappedMemory for MockBacking {
+            fn descriptor(&self) -> &RegionDescriptor {
+                &self.desc
+            }
+            fn access(&self) -> MappingAccess {
+                self.access
+            }
+            fn mapping_len(&self) -> usize {
+                RO.0.len()
+            }
+            fn base_ptr(&self) -> NonNull<u8> {
+                NonNull::from(&RO.0).cast::<u8>()
+            }
+            fn is_truncation_immune(&self) -> bool {
+                self.truncation_immune
+            }
+        }
+
+        let ro_backing = MockBacking {
+            desc: REGION,
+            access: MappingAccess::ReadOnly,
+            truncation_immune: true,
+        };
+        let pre_range = MappedRange::from_mapped(&ro_backing);
+        assert_eq!(pre_range.len(), 16);
+        assert!(!pre_range.is_empty());
+
+        let arena = MappedArena::from_mapped_memory(ro_backing).expect("RO + sealed admitted");
+        let range = arena.mapped_range();
+        assert_eq!(range, pre_range);
+        let ptr = range.base().as_ptr().cast_const().wrapping_add(8);
+        // SAFETY: `ptr` derives from static immutable `RO` at slot 1 offset 0.
+        let view = unsafe { arena.verify_slice(ptr, 8, 1, 0, ALIGN) };
+        assert_eq!(view, Ok(&b"ABCDEFGH"[..]));
+        let _recovered = arena.into_owner();
+
+        let rw_err = MappedArena::from_mapped_memory(MockBacking {
+            desc: REGION,
+            access: MappingAccess::ReadWrite,
+            truncation_immune: true,
+        });
+        assert_eq!(
+            rw_err.err().map(CustodyRefused::abandon),
+            Some(REFUSAL_FAILED_PRECONDITION)
+        );
+
+        let trunc_err = MappedArena::from_mapped_memory(MockBacking {
+            desc: REGION,
+            access: MappingAccess::ReadOnly,
+            truncation_immune: false,
+        });
+        assert_eq!(
+            trunc_err.err().map(CustodyRefused::abandon),
+            Some(REFUSAL_FAILED_PRECONDITION)
+        );
     }
 
+    #[cfg(all(test, target_has_atomic = "8"))]
     #[test]
-    fn fill_commit_zeroes_tail_and_refuses_reuse() -> Result<(), RefusalCode> {
-        let mut tx = Tx::new();
-        let n = UninitWriteCursor::initialize(&mut tx, |c| {
-            assert_eq!(c.remaining(), 8);
-            assert_eq!(c.put_slice(&[2, 3]), Ok(()));
-            assert_eq!(c.put_zeros(2), Ok(()));
-            assert_eq!(c.put_u8(9), Ok(()));
-            assert_eq!((c.filled_len(), c.remaining(), c.overrun()), (5, 3, None));
-            true
-        })?;
-        assert_eq!((n, tx.committed_len()), (5, Some(5)));
-        assert_eq!(tx.inspect(), [2, 3, 0, 0, 9, 0, 0, 0]);
+    fn mapped_arena_slot_atomic_ptr_bounds_and_racing_atomic_reads() -> Result<(), RefusalCode> {
+        use core::sync::atomic::Ordering;
+
+        #[repr(C, align(64))]
+        struct AtomicArena([AtomicU8; 128]);
+
+        let shared = std::sync::Arc::new(AtomicArena(core::array::from_fn(|i| {
+            AtomicU8::new((i & 0xFF) as u8)
+        })));
+        let align64 = PowerOfTwoAlign::new(64).ok_or(INVALID)?;
+        let align8 = PowerOfTwoAlign::new(8).ok_or(INVALID)?;
+        let desc = RegionDescriptor::try_local_aligned(2, 64, align64)?;
+        let base_ptr = shared.0.as_ptr().cast::<u8>().cast_mut();
+        let base = NonNull::new(base_ptr).ok_or(INVALID)?;
+        // SAFETY: `Arc<AtomicArena>` keeps 128 aligned atomic bytes at a stable address with
+        // interior-mutable atomic provenance for the lifetime of `arena`.
+        let arena =
+            unsafe { MappedArena::new_attested(std::sync::Arc::clone(&shared), desc, base, 128) }
+                .map_err(CustodyRefused::abandon)?;
+
+        assert_eq!(arena.slot_atomic_ptr(2, 0, 8, align8), Err(INVALID));
+        assert_eq!(arena.slot_atomic_ptr(0, 60, 8, align8), Err(INVALID));
+        assert_eq!(arena.slot_atomic_ptr(0, 4, 8, align8), Err(INVALID));
         assert_eq!(
-            UninitWriteCursor::initialize(&mut tx, |_| true),
+            arena.slot_atomic_ptr(0, usize::MAX, 1, align8),
             Err(INVALID)
         );
-        assert_eq!(tx.abort(), Err(INVALID));
-        let mut empty = Tx::new();
-        assert_eq!(UninitWriteCursor::initialize(&mut empty, |_| true)?, 0);
-        assert_eq!(empty.inspect(), [0; 8]);
+        assert_eq!(
+            arena.slot_atomic_ptr(0, 0, (isize::MAX as usize).wrapping_add(1), align8),
+            Err(INVALID)
+        );
+        assert!(arena.slot_atomic_ptr(1, 64, 0, align64).is_ok());
+
+        let mut slot0_copy = [0xEEu8; 64];
+        let mut slot1_copy = [0xEEu8; 24];
+        std::thread::scope(|s| {
+            let writer = std::sync::Arc::clone(&shared);
+            s.spawn(move || {
+                for cell in &writer.0[..16] {
+                    cell.store(0xA5, Ordering::Relaxed);
+                }
+            });
+            let p0 = arena
+                .slot_atomic_ptr(0, 0, 64, align64)
+                .expect("slot 0 valid");
+            for (i, dst) in slot0_copy.iter_mut().enumerate() {
+                // SAFETY: `p0` points to 64 live atomic bytes owned by `arena`.
+                let cell = unsafe { p0.add(i) };
+                // SAFETY: `cell` points to one live initialized `AtomicU8`.
+                *dst = unsafe { &*cell }.load(Ordering::Relaxed);
+            }
+            let p1 = arena
+                .slot_atomic_ptr(1, 8, 24, align8)
+                .expect("slot 1 subspan valid");
+            for (i, dst) in slot1_copy.iter_mut().enumerate() {
+                // SAFETY: `p1` points to 24 live atomic bytes owned by `arena`.
+                let cell = unsafe { p1.add(i) };
+                // SAFETY: `cell` points to one live initialized `AtomicU8`.
+                *dst = unsafe { &*cell }.load(Ordering::Relaxed);
+            }
+        });
+
+        for (i, &b) in slot0_copy[16..].iter().enumerate() {
+            assert_eq!(b, (16usize.wrapping_add(i) & 0xFF) as u8);
+        }
+        for (i, &b) in slot1_copy.iter().enumerate() {
+            assert_eq!(b, (72usize.wrapping_add(i) & 0xFF) as u8);
+        }
         Ok(())
     }
 
+    #[cfg(all(test, target_has_atomic = "32"))]
     #[test]
-    fn abort_wipes_only_written_prefix_even_when_overrun_is_ignored() {
-        for n in [0, 7, usize::MAX] {
-            let mut tx = Tx::new();
-            let result = UninitWriteCursor::initialize(&mut tx, |c| {
-                assert_eq!(c.put_slice(&[1, 2]), Ok(()));
-                if n == 0 {
-                    return false;
-                }
-                assert_eq!(c.put_zeros(n), Err(INVALID));
-                assert_eq!(c.put_u8(5), Err(INVALID));
-                assert_eq!(c.put_slice(&[]), Err(INVALID));
-                assert_eq!(c.overrun(), Some(n.saturating_add(2)));
-                assert_eq!(c.filled_len(), 2);
-                true
-            });
-            assert_eq!(result, Err(INVALID));
-            assert_eq!(tx.committed_len(), None);
-            assert_eq!(tx.inspect(), [0, 0, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee]);
-            assert_eq!(tx.abort(), Ok(()));
-            assert_eq!(tx.inspect(), [0; 8]);
+    fn static_once_uninit_init_with_and_contention() -> Result<(), RefusalCode> {
+        #[derive(Debug, PartialEq, Eq)]
+        #[repr(u8)]
+        enum NonZeroMode {
+            Active = 1,
+            Standby = 2,
         }
-    }
 
-    #[cfg(test)]
-    #[test]
-    fn panicking_writer_scrubs_before_return() {
-        let mut tx = Tx::new();
-        let r = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-            UninitWriteCursor::initialize(&mut tx, |c| {
-                assert_eq!(c.put_u8(17), Ok(()));
-                std::panic::resume_unwind(std::boxed::Box::new(()))
+        struct State {
+            mode: NonZeroMode,
+            tag: u32,
+        }
+
+        static UNINIT_WITH: StaticOnce<MaybeUninit<State>> = StaticOnce::uninit();
+        let calls = AtomicU32::new(0);
+        let state = UNINIT_WITH.try_init_with(|| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            State {
+                mode: NonZeroMode::Active,
+                tag: 0xABCD,
+            }
+        })?;
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(state.mode, NonZeroMode::Active);
+        assert_eq!(state.tag, 0xABCD);
+        state.mode = NonZeroMode::Standby;
+
+        assert_eq!(
+            UNINIT_WITH
+                .try_init_with(|| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    State {
+                        mode: NonZeroMode::Active,
+                        tag: 0,
+                    }
+                })
+                .err(),
+            Some(REFUSAL_FAILED_PRECONDITION)
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        struct Counted {
+            id: u32,
+            drops: &'static AtomicU32,
+        }
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.drops.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        static INIT_DROPS: AtomicU32 = AtomicU32::new(0);
+        static UNINIT_VAL: StaticOnce<MaybeUninit<Counted>> = StaticOnce::uninit();
+        let slot = UNINIT_VAL
+            .try_init(Counted {
+                id: 17,
+                drops: &INIT_DROPS,
             })
+            .map_err(CustodyRefused::abandon)?;
+        assert_eq!(slot.id, 17);
+        let refused = UNINIT_VAL
+            .try_init(Counted {
+                id: 99,
+                drops: &INIT_DROPS,
+            })
+            .err()
+            .ok_or(INVALID)?;
+        assert_eq!(refused.error(), REFUSAL_FAILED_PRECONDITION);
+        assert_eq!(refused.inner().id, 99);
+        assert_eq!(INIT_DROPS.load(Ordering::Acquire), 0);
+        drop(refused.into_inner());
+        assert_eq!(INIT_DROPS.load(Ordering::Acquire), 1);
+
+        static RACE_SLOT: StaticOnce<MaybeUninit<u32>> = StaticOnce::uninit();
+        static RACE_CALLS: AtomicU32 = AtomicU32::new(0);
+        let wins = AtomicU32::new(0);
+        std::thread::scope(|s| {
+            for tid in 1..=4u32 {
+                let wins_ref = &wins;
+                s.spawn(move || {
+                    if let Ok(slot) = RACE_SLOT.try_init_with(|| {
+                        RACE_CALLS.fetch_add(1, Ordering::AcqRel);
+                        tid
+                    }) {
+                        assert_eq!(*slot, tid);
+                        wins_ref.fetch_add(1, Ordering::AcqRel);
+                    }
+                });
+            }
+        });
+        assert_eq!(wins.load(Ordering::Acquire), 1);
+        assert_eq!(RACE_CALLS.load(Ordering::Acquire), 1);
+
+        static PANIC_SLOT: StaticOnce<MaybeUninit<u32>> = StaticOnce::uninit();
+        let unwound = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            let _ = PANIC_SLOT.try_init_with(|| {
+                std::panic::resume_unwind(std::boxed::Box::new(()));
+            });
         }));
-        assert!(r.is_err());
-        assert_eq!(tx.committed_len(), None);
-        assert_eq!(tx.inspect(), [0, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee]);
-        assert_eq!(tx.abort(), Ok(()));
+        assert!(unwound.is_err());
+        assert_eq!(
+            PANIC_SLOT.try_init_with(|| 5).err(),
+            Some(REFUSAL_FAILED_PRECONDITION)
+        );
+        Ok(())
     }
 
-    #[cfg(test)]
-    mod rx {
-        use super::*;
-        use core::cell::Cell;
-        use core::sync::atomic::{AtomicU32, Ordering};
+    #[cfg(all(test, target_has_atomic = "32"))]
+    #[test]
+    fn static_once_concurrent_try_take_and_panic_poisoning() -> Result<(), RefusalCode> {
+        use std::sync::Barrier;
 
-        struct AuditRxLoan<'a> {
-            bytes: &'a [u8; 8],
-            returns: &'a mut u32,
-        }
-
-        // SAFETY: The shared array borrow keeps its backing stable, readable, and immutable across threads; Drop writes only the disjoint counter.
-        unsafe impl RxSlotRegion for AuditRxLoan<'_> {
-            fn descriptor(&self) -> &RegionDescriptor {
-                const SLOT: RegionDescriptor = RegionDescriptor::from_spec(RegionSpec {
-                    backing: 1,
-                    mapping: 1,
-                    generation: 1,
-                    offset: 0,
-                    slots: 1,
-                    slot_len: 8,
-                    stride: 8,
-                    align: PowerOfTwoAlign::new(1).unwrap(),
+        static TAKE_SLOT: StaticOnce<u64> = StaticOnce::new(0x1111_2222_3333_4444);
+        let start = Barrier::new(4);
+        let wins = AtomicU32::new(0);
+        let refusals = AtomicU32::new(0);
+        std::thread::scope(|s| {
+            for tid in 1..=4u64 {
+                let b = &start;
+                let w = &wins;
+                let r = &refusals;
+                s.spawn(move || {
+                    b.wait();
+                    match TAKE_SLOT.try_take() {
+                        Ok(slot) => {
+                            assert_eq!(*slot, 0x1111_2222_3333_4444);
+                            *slot = tid;
+                            assert_eq!(*slot, tid);
+                            w.fetch_add(1, Ordering::AcqRel);
+                        }
+                        Err(code) => {
+                            assert_eq!(code, REFUSAL_FAILED_PRECONDITION);
+                            r.fetch_add(1, Ordering::AcqRel);
+                        }
+                    }
                 });
-                &SLOT
             }
+        });
+        assert_eq!(wins.load(Ordering::Acquire), 1);
+        assert_eq!(refusals.load(Ordering::Acquire), 3);
 
-            fn slot(&self) -> u32 {
-                0
-            }
-
-            fn payload(&self) -> Option<&[u8]> {
-                Some(self.bytes)
-            }
-        }
-
-        impl Drop for AuditRxLoan<'_> {
-            fn drop(&mut self) {
-                *self.returns = self.returns.wrapping_add(1);
-            }
-        }
-
-        fn check_return(bytes: &[u8; 8]) -> Result<(), RefusalCode> {
-            let mut returns = 0;
-            let loan = AuditRxLoan {
-                bytes,
-                returns: &mut returns,
-            };
-            let pin = SharedRxPin::try_new(loan).map_err(|(e, _)| e)?;
-            assert_eq!(pin.payload(), Some(&b"readOnly"[..]));
-            drop(pin);
-            assert_eq!(returns, 1);
-            Ok(())
-        }
-
-        #[test]
-        fn audit_loan_returns_once() -> Result<(), RefusalCode> {
-            check_return(b"readOnly")
-        }
-
-        struct Rx<'a> {
-            bytes: Option<&'static [u8]>,
-            reads: Cell<usize>,
-            returns: &'a AtomicU32,
-        }
-        // SAFETY: Moving the handle preserves the immutable static backing, and its separate return counter is the only drop target.
-        unsafe impl RxSlotRegion for Rx<'_> {
-            fn descriptor(&self) -> &RegionDescriptor {
-                &REGION
-            }
-            fn slot(&self) -> u32 {
-                0
-            }
-            fn payload(&self) -> Option<&[u8]> {
-                self.reads.set(self.reads.get().wrapping_add(1));
-                self.bytes
-            }
-        }
-        impl Drop for Rx<'_> {
-            fn drop(&mut self) {
-                self.returns.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-
-        #[test]
-        fn read_only_loan_moves_without_reborrowing_handle() -> Result<(), RefusalCode> {
-            let returns = AtomicU32::new(0);
-            let rx = |bytes| Rx {
-                bytes,
-                reads: Cell::new(0),
-                returns: &returns,
-            };
-            for bytes in [None, RO.0.get(..0), RO.0.get(..8)] {
-                let pin = SharedRxPin::try_new(rx(bytes)).map_err(|(e, _)| e)?;
-                std::thread::scope(|s| {
-                    s.spawn(|| assert_eq!(pin.payload(), bytes));
-                    s.spawn(|| assert_eq!(pin.payload(), bytes));
-                    let mut tx = Tx::new();
-                    assert_eq!(
-                        UninitWriteCursor::initialize(&mut tx, |c| c
-                            .put_slice(b"12345678")
-                            .is_ok()),
-                        Ok(8)
-                    );
-                    assert_eq!(tx.inspect(), *b"12345678");
-                    assert!(!std::format!("{pin:?}").contains("97, 98"));
+        static POISON_RACE: StaticOnce<MaybeUninit<u32>> = StaticOnce::uninit();
+        let start_p = Barrier::new(4);
+        let panics = AtomicU32::new(0);
+        let refused_p = AtomicU32::new(0);
+        std::thread::scope(|s| {
+            for tid in 1..=4u32 {
+                let b = &start_p;
+                let p = &panics;
+                let r = &refused_p;
+                s.spawn(move || {
+                    b.wait();
+                    let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                        POISON_RACE.try_init_with(|| {
+                            std::panic::resume_unwind(std::boxed::Box::new(tid));
+                        })
+                    }));
+                    match res {
+                        Err(_) => {
+                            p.fetch_add(1, Ordering::AcqRel);
+                        }
+                        Ok(Err(code)) => {
+                            assert_eq!(code, REFUSAL_FAILED_PRECONDITION);
+                            r.fetch_add(1, Ordering::AcqRel);
+                        }
+                        Ok(Ok(_)) => panic!("panicking initializer must not succeed"),
+                    }
                 });
-                let loan = pin.into_loan();
-                assert_eq!(loan.reads.get(), 1);
-                drop(loan);
             }
-            assert_eq!(returns.load(Ordering::Relaxed), 3);
-            let pin = SharedRxPin::try_new(rx(RO.0.get(..8))).map_err(|(e, _)| e)?;
-            std::thread::scope(|s| {
-                s.spawn(move || drop(pin));
-            });
-            assert_eq!(returns.load(Ordering::Relaxed), 4);
-            // The returned handle is still owned by the caller on refusal.
-            let result = SharedRxPin::try_new(rx(Some(&RO.0)));
-            assert_eq!(result.as_ref().err().map(|(e, _)| *e), Some(INVALID));
-            assert_eq!(returns.load(Ordering::Relaxed), 4);
-            drop(result);
-            assert_eq!(returns.load(Ordering::Relaxed), 5);
-            assert_eq!(&RO.0, b"abcdefghABCDEFGH");
-            Ok(())
-        }
+        });
+        assert_eq!(panics.load(Ordering::Acquire), 1);
+        assert_eq!(refused_p.load(Ordering::Acquire), 3);
+        let kept = POISON_RACE.try_init(0xBEEF).err().ok_or(INVALID)?;
+        assert_eq!(kept.error(), REFUSAL_FAILED_PRECONDITION);
+        assert_eq!(kept.into_inner(), 0xBEEF);
+        Ok(())
     }
 
     #[cfg(kani)]
@@ -1066,20 +1202,12 @@ mod checks {
         let Some(align) = PowerOfTwoAlign::new(kani::any()) else {
             return;
         };
-        let d = RegionDescriptor {
-            slots: kani::any(),
-            stride: kani::any(),
-            align,
-            offset: kani::any(),
-            slot_len: kani::any(),
-            ..REGION
-        }
-        .with_line(PowerOfTwoAlign::new(kani::any()));
+        let d = RegionDescriptor::new(kani::any(), kani::any(), kani::any(), align)
+            .with_identity(1, 3, kani::any(), kani::any())
+            .with_line(PowerOfTwoAlign::new(kani::any()));
         let valid = d.is_geometry_valid();
         assert_eq!(d.validate_geometry().is_ok(), valid);
         if valid {
-            // Match the operand order of checked_mul, but compute the exact product
-            // in a wider type. A power of two divides x iff its low bits are clear.
             let total = (d.stride as u128) * (d.slots as u128);
             assert!(total > 0);
             assert!(total <= isize::MAX as u128);
@@ -1100,160 +1228,201 @@ mod checks {
     #[cfg(kani)]
     #[kani::proof]
     #[kani::unwind(12)]
-    fn kani_uninit_cursor_bounds_and_wipe() {
-        let mut tx = Tx::new();
-        let n: usize = kani::any();
-        let accept: bool = kani::any();
-        let r = UninitWriteCursor::initialize(&mut tx, |c| {
-            assert!(c.put_u8(9).is_ok());
-            assert_eq!(c.put_zeros(n).is_ok(), n <= 7);
-            assert!(c.filled_len() <= 8);
-            if n > 7 {
-                assert!(c.put_u8(1).is_err());
-            }
-            accept
-        });
-        let ok = match r {
-            Ok(len) => {
-                assert!(tx.committed);
-                assert_eq!(tx.written, len);
-                true
-            }
-            Err(_) => {
-                assert!(!tx.committed);
-                false
-            }
-        };
-        assert_eq!(ok, accept && n <= 7);
-        let bytes = tx.inspect();
-        for (i, b) in bytes.iter().enumerate() {
-            let expected = if ok {
-                if i == 0 {
-                    9
-                } else {
-                    0
-                }
-            } else if i == 0 || (n <= 7 && i <= n) {
-                0
-            } else {
-                0xee
-            };
-            assert_eq!(*b, expected);
-        }
-    }
-
-    #[cfg(kani)]
-    #[kani::proof]
-    #[kani::unwind(12)]
-    fn kani_verified_raw_span_bounds() {
+    fn kani_mapped_arena_verify_slice_bounds() {
         let Some(align8) = PowerOfTwoAlign::new(8) else {
             return;
         };
-        let Some(align1) = PowerOfTwoAlign::new(1) else {
+        let Ok(m) = arena(REGION, 0, 16) else {
+            assert!(false);
             return;
         };
-        match kani::any::<u8>() {
-            0 => {
-                // 2-slot aligned grant: bounds, null-empty, and required_align (4 or 8 + typed u64 read).
-                let Ok(g) = grant(REGION, 0, 16) else {
-                    assert!(false);
-                    return;
-                };
-                let slot: u32 = kani::any();
-                let within: usize = kani::any();
-                let len: usize = kani::any();
-                let null: bool = kani::any();
-                let off: usize = kani::any();
-                let req8: bool = kani::any();
-                kani::assume(off <= 16);
-                let req = if req8 { align8 } else { ALIGN };
-                let align_bytes = req.bytes() as usize;
-                let offset = if null { None } else { Some(off) };
-                let valid = slot < 2
-                    && within <= 8
-                    && len <= 8 - within
-                    && within % align_bytes == 0
-                    && (if null {
-                        len == 0
-                    } else {
-                        off == (slot as usize) * 8 + within
-                    });
-                let accepted = match span(&g, offset, len, slot, within, req) {
-                    Ok(bytes) => {
-                        assert_eq!(bytes.as_ptr().addr() % align_bytes, 0);
-                        if req8 && len == 8 {
-                            // SAFETY: `span` proved 8 initialized readable bytes aligned to 8 bytes.
-                            let _word = unsafe { core::ptr::read(bytes.as_ptr().cast::<u64>()) };
-                        }
-                        true
-                    }
-                    Err(_) => false,
-                };
-                assert_eq!(accepted, valid);
+        let slot: u32 = kani::any();
+        let within: usize = kani::any();
+        let len: usize = kani::any();
+        let null: bool = kani::any();
+        let off: usize = kani::any();
+        let req8: bool = kani::any();
+        kani::assume(off <= 16);
+        let req = if req8 { align8 } else { ALIGN };
+        let align_bytes = req.bytes() as usize;
+        let offset = if null { None } else { Some(off) };
+        let valid_geometry =
+            slot < 2 && within <= 8 && len <= 8 - within && within % align_bytes == 0;
+        let valid_slice = valid_geometry
+            && (if null {
+                len == 0
+            } else {
+                off == (slot as usize) * 8 + within
+            });
+        let accepted = match slice(&m, offset, len, slot, within, req) {
+            Ok(bytes) => {
+                assert_eq!(bytes.as_ptr().addr() % align_bytes, 0);
+                if req8 && len == 8 {
+                    // SAFETY: `slice` proved 8 initialized readable bytes aligned to 8 bytes.
+                    let _word = unsafe { core::ptr::read(bytes.as_ptr().cast::<u64>()) };
+                }
+                true
             }
-            _ => {
-                // Odd 71-byte single-slot extent: all offsets/lengths up to 80.
-                let backing = [0u8; 71];
-                let Ok(desc) = RegionDescriptor::try_local_aligned(1, 71, align1) else {
-                    assert!(false);
-                    return;
-                };
-                let base = NonNull::from(&backing).cast::<u8>();
-                // SAFETY: `backing` is a live initialized 71-byte array matching `desc`.
-                let Ok(g) = (unsafe { ForeignReadGrant::new_attested(desc, base, 71) }) else {
-                    assert!(false);
-                    return;
-                };
-                let within: usize = kani::any();
-                let len: usize = kani::any();
-                kani::assume(within <= 80);
-                kani::assume(len <= 80);
-                let ptr = if within <= 71 {
-                    base.as_ptr().cast_const().wrapping_add(within)
-                } else {
-                    base.as_ptr().cast_const()
-                };
-                // SAFETY: Candidate pointer derives from `base`; `from_foreign_ro` rejects out-of-bounds spans.
-                let res =
-                    unsafe { VerifiedRawSpan::from_foreign_ro(&g, ptr, len, 0, within, align1) };
-                let valid = within <= 71 && len <= 71 - within;
-                let ok = match res {
-                    Ok(view) => {
-                        assert_eq!(view.as_bytes().len(), len);
-                        true
-                    }
-                    Err(_) => false,
-                };
-                assert_eq!(ok, valid);
+            Err(_) => false,
+        };
+        assert_eq!(accepted, valid_slice);
+        #[cfg(target_has_atomic = "8")]
+        {
+            let atomic_res = m.slot_atomic_ptr(slot, within, len, req);
+            assert_eq!(atomic_res.is_ok(), valid_geometry);
+            if let Ok(ptr) = atomic_res {
+                assert_eq!(ptr.addr() % align_bytes, 0);
             }
         }
     }
 
     #[cfg(kani)]
     #[kani::proof]
-    #[kani::unwind(12)]
-    fn guard_ub3_uninit_cursor_initializes_full_slot() {
-        let mut tx = Tx::new_uninit();
-        let n: usize = kani::any();
-        kani::assume(n <= 8);
-        let res = UninitWriteCursor::initialize(&mut tx, |c| {
-            let ok = c.put_zeros(n).is_ok();
-            assert!(ok);
-            true
-        });
-        match res {
-            Ok(len) => {
-                assert_eq!(len, n);
-                assert!(tx.committed);
-                assert_eq!(tx.written, n);
+    #[kani::unwind(6)]
+    fn kani_mapped_arena_padded_stride_and_offset() {
+        #[repr(C, align(16))]
+        struct PaddedBacking([u8; 48]);
+        static PADDED: PaddedBacking = PaddedBacking([0x3Cu8; 48]);
+        static OTHER: PaddedBacking = PaddedBacking([0x7Au8; 48]);
+
+        let Some(align1) = PowerOfTwoAlign::new(1) else {
+            return;
+        };
+        let Some(align8) = PowerOfTwoAlign::new(8) else {
+            return;
+        };
+
+        let wide_slot: bool = kani::any();
+        let slot_len: usize = if wide_slot { 8 } else { 4 };
+        let stride_sel: u8 = kani::any();
+        kani::assume(stride_sel < 3);
+        let stride: usize = match stride_sel {
+            0 => 8,
+            1 => 12,
+            _ => 16,
+        };
+        let desc_align = if stride == 12 { ALIGN } else { align8 };
+        let region_off_sel: u8 = kani::any();
+        kani::assume(region_off_sel < 3);
+        let region_offset: u64 = match region_off_sel {
+            0 => 4,
+            1 => 8,
+            _ => 16,
+        };
+        let base_off: usize = if kani::any() { 8 } else { 0 };
+        let slots: u32 = if kani::any() { 2 } else { 1 };
+        let desc = RegionDescriptor::new(slots, slot_len, stride, desc_align)
+            .with_identity(1, 3, 2, region_offset)
+            .with_line(Some(ALIGN));
+        let required_len = (slots as usize).wrapping_mul(stride);
+        let mapping_len = required_len.wrapping_add(if kani::any() { 4 } else { 0 });
+        let Some(slice_buf) = PADDED.0.get(base_off..base_off.wrapping_add(mapping_len)) else {
+            return;
+        };
+        let base = NonNull::from(slice_buf).cast::<u8>();
+        // SAFETY: `slice_buf` is an aligned immutable subslice of static `PADDED` of exact `mapping_len`.
+        let Ok(m) = (unsafe { MappedArena::new_attested((), desc, base, mapping_len) }) else {
+            assert!(false);
+            return;
+        };
+
+        let slot: u32 = kani::any();
+        let within: usize = kani::any();
+        let len: usize = kani::any();
+        let cross_alloc: bool = kani::any();
+        let use_exact_ptr: bool = kani::any();
+        let req_sel: u8 = kani::any();
+        kani::assume(req_sel < 3);
+        let req = match req_sel {
+            0 => align1,
+            1 => ALIGN,
+            _ => align8,
+        };
+        let req_bytes = req.bytes() as usize;
+        kani::assume(slot <= 2 && within <= 16 && len <= 16);
+
+        let expected_off = (slot as usize).wrapping_mul(stride).wrapping_add(within);
+        let cand_ptr = if cross_alloc {
+            OTHER.0.as_ptr()
+        } else if use_exact_ptr && expected_off <= mapping_len {
+            base.as_ptr().cast_const().wrapping_add(expected_off)
+        } else {
+            base.as_ptr().cast_const()
+        };
+
+        let geom_ok = slot < slots
+            && within <= slot_len
+            && len <= slot_len.wrapping_sub(within)
+            && expected_off.wrapping_add(len) <= mapping_len
+            && base.as_ptr().addr().wrapping_add(expected_off) & req_bytes.wrapping_sub(1) == 0;
+        let ptr_matches = !cross_alloc && (use_exact_ptr || expected_off == 0);
+
+        // SAFETY: `cand_ptr` is either derived from `base` or disjoint static `OTHER`; `verify_slice`
+        // rejects any mismatch or out-of-bounds span before slicing.
+        let res = unsafe { m.verify_slice(cand_ptr, len, slot, within, req) };
+        assert_eq!(res.is_ok(), geom_ok && ptr_matches);
+        if let Ok(view) = res {
+            assert_eq!(view.len(), len);
+            assert_eq!(view.as_ptr().addr() & req_bytes.wrapping_sub(1), 0);
+            if let Some(&first) = view.first() {
+                assert_eq!(first, 0x3C);
             }
-            Err(_) => assert!(false),
         }
-        // Under `-Z uninit-checks`, reading every byte proves all 8 bytes were initialized.
-        for cell in &tx.data {
-            // SAFETY: `UninitWriteCursor::initialize` initialized `0..n` and zero-filled `n..8`.
-            let byte = unsafe { cell.assume_init() };
-            assert_eq!(byte, 0);
-        }
+        #[cfg(target_has_atomic = "8")]
+        assert_eq!(m.slot_atomic_ptr(slot, within, len, req).is_ok(), geom_ok);
+    }
+
+    #[cfg(all(kani, target_has_atomic = "32"))]
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn kani_static_once_one_shot_and_init() {
+        use core::num::NonZeroU32;
+
+        static ONCE_VAL: StaticOnce<u32> = StaticOnce::new(0);
+        static ONCE_UNINIT: StaticOnce<MaybeUninit<u32>> = StaticOnce::uninit();
+        static ONCE_WITH: StaticOnce<MaybeUninit<NonZeroU32>> = StaticOnce::uninit();
+
+        let v1: u32 = kani::any();
+        let v2: u32 = kani::any();
+        let nz_raw: u32 = kani::any();
+        kani::assume(nz_raw != 0);
+
+        let Ok(slot) = ONCE_VAL.try_take() else {
+            assert!(false);
+            return;
+        };
+        assert_eq!(*slot, 0);
+        *slot = v1;
+        assert_eq!(*slot, v1);
+        assert_eq!(ONCE_VAL.try_take().err(), Some(REFUSAL_FAILED_PRECONDITION));
+
+        let Ok(init_slot) = ONCE_UNINIT.try_init(v1) else {
+            assert!(false);
+            return;
+        };
+        assert_eq!(*init_slot, v1);
+        let Err(refused) = ONCE_UNINIT.try_init(v2) else {
+            assert!(false);
+            return;
+        };
+        assert_eq!(refused.error(), REFUSAL_FAILED_PRECONDITION);
+        assert_eq!(refused.into_inner(), v2);
+
+        let mut called = 0u32;
+        let Ok(nz_slot) = ONCE_WITH.try_init_with(|| {
+            called = called.wrapping_add(1);
+            NonZeroU32::new(nz_raw).unwrap_or(NonZeroU32::MIN)
+        }) else {
+            assert!(false);
+            return;
+        };
+        assert_eq!(called, 1);
+        assert_eq!(nz_slot.get(), nz_raw);
+        let second = ONCE_WITH.try_init_with(|| {
+            called = called.wrapping_add(1);
+            NonZeroU32::MIN
+        });
+        assert_eq!(second.err(), Some(REFUSAL_FAILED_PRECONDITION));
+        assert_eq!(called, 1);
     }
 }

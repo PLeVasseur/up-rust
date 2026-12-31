@@ -2,7 +2,12 @@
 //! Fallible observations from platform-specific sources.
 #![forbid(unsafe_code)]
 
+use crate::platform::{
+    REFUSAL_FAILED_PRECONDITION, REFUSAL_INVALID_ARGUMENT, REFUSAL_OUT_OF_RANGE,
+    REFUSAL_UNAVAILABLE,
+};
 use core::fmt;
+use up_core::{RefusalCode, UStatusCode};
 
 /// Clock domain bound to one installation, source ID, generation, and scale (`UPProtocol.Platform.ClockDomain`).
 #[must_use]
@@ -135,6 +140,25 @@ impl fmt::Display for ReadFault {
 }
 impl core::error::Error for ReadFault {}
 
+impl From<ReadFault> for RefusalCode {
+    fn from(fault: ReadFault) -> Self {
+        match fault {
+            ReadFault::Unavailable => REFUSAL_UNAVAILABLE,
+            ReadFault::Range => REFUSAL_OUT_OF_RANGE,
+            ReadFault::WrongSource
+            | ReadFault::BeforeEpoch
+            | ReadFault::Rollback
+            | ReadFault::AmbiguousWrap => REFUSAL_FAILED_PRECONDITION,
+        }
+    }
+}
+
+impl From<ReadFault> for UStatusCode {
+    fn from(fault: ReadFault) -> Self {
+        UStatusCode::from_code(RefusalCode::from(fault).code())
+    }
+}
+
 impl fmt::Display for DrawFault {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -147,6 +171,22 @@ impl fmt::Display for DrawFault {
     }
 }
 impl core::error::Error for DrawFault {}
+
+impl From<DrawFault> for RefusalCode {
+    fn from(fault: DrawFault) -> Self {
+        match fault {
+            DrawFault::Unavailable => REFUSAL_UNAVAILABLE,
+            DrawFault::ShortRead => REFUSAL_INVALID_ARGUMENT,
+            DrawFault::WrongSource | DrawFault::Unhealthy => REFUSAL_FAILED_PRECONDITION,
+        }
+    }
+}
+
+impl From<DrawFault> for UStatusCode {
+    fn from(fault: DrawFault) -> Self {
+        UStatusCode::from_code(RefusalCode::from(fault).code())
+    }
+}
 
 #[cfg(test)]
 #[test]

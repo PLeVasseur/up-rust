@@ -22,8 +22,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
+use up_binding_core::WriterTrust;
+use up_binding_core::local::{AlignedSlots, SlotCustody};
 use up_binding_core::platform::atomic::SeqLockCopy;
-use up_binding_core::{AlignedSlots, SlotCustody, WriterTrust};
 use up_rust::rt::block_on;
 use up_rust::transport::spi::{self, FillRefused, LoanPort, LoanToken, TokenRefused, WaiterSlab};
 use up_rust::up_core::frame::{AdmissionPath, DrainMark, TransportOrigin};
@@ -232,7 +233,7 @@ impl<const SLOTS: usize> UZeroCopyTransportCore<TOKEN, TRACE> for Engine<SLOTS> 
             Ok(_) => self.slots.publish(tx, written),
             Err(closed) => {
                 self.slots.abort(tx)?;
-                Err(up_binding_core::slot::not_exposed(closed))
+                Err(CommitRefused::not_exposed(closed))
             }
         }
     }
@@ -954,7 +955,8 @@ fn unwinding_codec_and_cancellation_leave_zero_residue() -> TestResult {
 
 #[test]
 fn seqlock_split_explicit_profiles_and_auth_token_interoperate() -> TestResult {
-    let mut seqlock = SeqLockCopy::<8>::try_new().map_err(|c| UStatus::from(c.code()))?;
+    let mut seqlock: SeqLockCopy<8> =
+        SeqLockCopy::try_new().map_err(|c| UStatus::from(c.code()))?;
     let (mut writer, reader) = seqlock.split();
     writer
         .try_publish(b"seqlock-frame-ok")

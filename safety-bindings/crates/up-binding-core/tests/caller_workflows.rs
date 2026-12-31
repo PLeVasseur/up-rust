@@ -6,126 +6,44 @@
 //! shared-memory caller lives in `verification/diagnostics/shm-caller/`.
 
 #![forbid(unsafe_code)]
-// A wrong index should stop the test.
 #![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 extern crate std;
 
+mod common;
+
+use common::{
+    publish_frame as frame, topic, trusted_setup, BorrowedSlots, CompactFrame as Frame,
+    CompactHeader as Header, FixedTopicWire, TestResult, WireFaultMode,
+};
 use core::error::Error;
 use core::panic::AssertUnwindSafe;
-use std::panic::{catch_unwind, resume_unwind};
-use up_binding_core::{
-    read_header, read_header_into, AdmissionError, AlignedSlots, SlotCustody, SlotStorage,
-    Snapshot, WriterTrust,
+use std::panic::catch_unwind;
+use up_binding_core::local::{
+    read_header, read_header_into, write_header, AdmissionError, AlignedSlots, SlotCustody,
+    SlotStorage,
 };
+use up_binding_core::platform::Align64;
+use up_binding_core::{Snapshot, WriterTrust};
 use up_core::frame::{AdmissionPath, DrainMark, PayloadSizing, TransportOrigin};
 use up_core::lease::{RxLease, TxReservation};
 use up_core::transport::{
     deliver_copy, deliver_loan, publish_copy, write_at, CommitRefused, DeliveryError, Exposure,
     ReturnRefused, RxCopy, RxPoll, ServiceReport,
 };
-use up_core::wire::{USerializedWireCore, USerializedWireOwned};
 use up_core::{
-    EncodingId, FrameMeta, RouteDirection, RouteHandle, RouteSetup, TopicAddress, UAttributes,
-    UAttributesRef, UCode, UStatusCode, UUri, UZeroCopyTransportCore, WireFormatId, UUID,
+    RouteHandle, RouteSetup, UCode, UStatusCode, UUri, UZeroCopyTransportCore, WireFormatId, UUID,
 };
-
-type TestResult = Result<(), Box<dyn Error>>;
-type Header = UAttributes<0, 0>;
-type Frame = FrameMeta<0, 0>;
 
 const SLOTS: usize = 2;
 const SLOT_LEN: usize = 192;
 
-/// A Publish header as its ID and encoding. The topic is fixed at setup, as on a DMA route.
-struct FixedTopic {
-    topic: UUri,
-}
-
-impl USerializedWireCore for FixedTopic {
-    type Message = Header;
-
-    fn wire_format(&self) -> WireFormatId {
-        WireFormatId(0x7002)
-    }
-
-    fn encode(&self, header: &Header, out: &mut [u8]) -> Result<usize, UStatusCode> {
-        if header.source() != Some(&self.topic) {
-            return Err(UCode::InvalidArgument.into());
-        }
-        let encoding = header.encoding().map_or(0, |id| id.to_u32() + 1);
-        let id = header.id().ok_or(UCode::InvalidArgument)?;
-        let room = out.get_mut(..20).ok_or(UCode::ResourceExhausted)?;
-        room[..16].copy_from_slice(&id.to_be_bytes());
-        room[16..].copy_from_slice(&encoding.to_be_bytes());
-        Ok(20)
-    }
-
-    fn decode_into(&self, bytes: &[u8], out: &mut Header) -> Result<(), UStatusCode> {
-        let bytes: &[u8; 20] = bytes.try_into().map_err(|_| UCode::InvalidArgument)?;
-        let (id, encoding) = bytes.split_at(16);
-        let id: [u8; 16] = id.try_into().map_err(|_| UCode::InvalidArgument)?;
-        let encoding = encoding.try_into().map_err(|_| UCode::InvalidArgument)?;
-        let topic = TopicAddress::new(&self.topic).map_err(|_| UCode::InvalidArgument)?;
-        let mut header = UAttributesRef::publish(UUID::from_be_bytes(id), topic)
-            .map_err(|_| UCode::InvalidArgument)?;
-        header.encoding = match u32::from_be_bytes(encoding).checked_sub(1) {
-            Some(number) => Some(EncodingId::from_u32(number).map_err(|_| UCode::OutOfRange)?),
-            None => None,
-        };
-        out.copy_from_raw_ref(&header)
-            .map_err(|_| UCode::ResourceExhausted.into())
-    }
-}
-
-impl USerializedWireOwned for FixedTopic {
-    fn decode(&self, bytes: &[u8]) -> Result<Header, UStatusCode> {
-        let mut out = Header::empty_raw();
-        self.decode_into(bytes, &mut out)?;
-        Ok(out)
-    }
-}
-
-/// Memory that the transport was given, for example a linker section. It counts nothing and owns
-/// nothing.
-struct Borrowed<'m> {
-    bytes: &'m mut [u8],
-    advertised_align: usize,
-}
-
-impl<'m> Borrowed<'m> {
-    fn new(bytes: &'m mut [u8], advertised_align: usize) -> Self {
-        Borrowed {
-            bytes,
-            advertised_align,
-        }
-    }
-}
-
-impl SlotStorage for Borrowed<'_> {
-    fn slot_len(&self) -> usize {
-        SLOT_LEN
-    }
-
-    fn align(&self) -> usize {
-        self.advertised_align
-    }
-
-    fn slot(&self, index: u32) -> Option<&[u8]> {
-        let start = (index as usize).checked_mul(SLOT_LEN)?;
-        self.bytes.get(start..start + SLOT_LEN)
-    }
-
-    fn slot_mut(&mut self, index: u32) -> Option<&mut [u8]> {
-        let start = (index as usize).checked_mul(SLOT_LEN)?;
-        self.bytes.get_mut(start..start + SLOT_LEN)
-    }
-}
+type Borrowed<'m> = BorrowedSlots<'m, SLOT_LEN>;
 
 /// A synchronous transport with one route and no heap, over any memory.
 struct Dma<S: SlotStorage> {
     origin: TransportOrigin,
-    codec: FixedTopic,
+    codec: FixedTopicWire,
     slots: SlotCustody<S, SLOTS>,
     setup: Option<RouteSetup>,
     /// The decoded header of each loaned slot.
@@ -138,7 +56,7 @@ impl<S: SlotStorage> Dma<S> {
     fn new(origin: u32, topic: UUri, storage: S) -> Self {
         Dma {
             origin: TransportOrigin(origin),
-            codec: FixedTopic { topic },
+            codec: FixedTopicWire::new(topic),
             slots: SlotCustody::new(TransportOrigin(origin), storage),
             setup: None,
             loaned: [None, None],
@@ -206,7 +124,7 @@ impl<S: SlotStorage> UZeroCopyTransportCore<0, 0> for Dma<S> {
             Ok(_) => self.slots.publish(tx, written),
             Err(closed) => {
                 self.slots.abort(tx)?;
-                Err(up_binding_core::slot::not_exposed(closed))
+                Err(CommitRefused::not_exposed(closed))
             }
         }
     }
@@ -285,55 +203,24 @@ impl<S: SlotStorage> UZeroCopyTransportCore<0, 0> for Dma<S> {
     }
 }
 
-fn topic() -> Result<UUri, Box<dyn Error>> {
-    Ok("//vehicle-1/10AB/1/1/8001".parse()?)
-}
-
-fn frame(len: Option<usize>) -> Result<Frame, Box<dyn Error>> {
-    let topic = topic()?;
-    let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
-    let mut header = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?;
-    header.encoding = len.map(|_| EncodingId(1));
-    Ok(FrameMeta::for_len(&header, len, WireFormatId(0x7002))?)
-}
-
 fn setup(align: u32) -> Result<RouteSetup, UStatusCode> {
-    let path = WriterTrust::TrustedSealed.admission_path()?;
-    RouteSetup::new(path, RouteDirection::Bidirectional, align, 64)
+    trusted_setup(align, 64)
+}
+
+fn aligned_custody<const N: usize, const L: usize>(
+    origin: TransportOrigin,
+) -> SlotCustody<AlignedSlots<N, L, Align64>, N> {
+    SlotCustody::new(origin, AlignedSlots::new())
 }
 
 #[test]
 fn receive_checks_the_granted_format_before_decoding_and_keeps_the_lease() -> TestResult {
-    struct OtherFormat<'a>(&'a FixedTopic, core::cell::Cell<usize>);
-    impl USerializedWireCore for OtherFormat<'_> {
-        type Message = Header;
-
-        fn wire_format(&self) -> WireFormatId {
-            WireFormatId(0x7003)
-        }
-
-        fn encode(&self, header: &Header, out: &mut [u8]) -> Result<usize, UStatusCode> {
-            self.0.encode(header, out)
-        }
-
-        fn decode_into(&self, bytes: &[u8], out: &mut Header) -> Result<(), UStatusCode> {
-            self.1.set(self.1.get() + 1);
-            self.0.decode_into(bytes, out)
-        }
-    }
-    impl USerializedWireOwned for OtherFormat<'_> {
-        fn decode(&self, bytes: &[u8]) -> Result<Header, UStatusCode> {
-            self.1.set(self.1.get() + 1);
-            self.0.decode(bytes)
-        }
-    }
-
     let origin = TransportOrigin(1);
-    let mut slots = SlotCustody::<_, 1>::new(origin, AlignedSlots::<1, SLOT_LEN>::new());
+    let mut slots = aligned_custody::<1, SLOT_LEN>(origin);
     let route = RouteHandle::new(origin, 0, 0);
     let sent = frame(Some(4))?;
-    let codec = FixedTopic { topic: topic()? };
-    let other = OtherFormat(&codec, core::cell::Cell::new(0));
+    let codec = FixedTopicWire::new(topic()?);
+    let other = FixedTopicWire::new(topic()?).with_format(WireFormatId(0x7003));
     let tx = slots.grant(route, &setup(64)?, &codec, &sent, &mut [0; 32])?;
     slots.payload_mut(&tx)?.copy_from_slice(b"data");
     slots.publish(tx, Some(4)).map_err(|e| e.status())?;
@@ -344,7 +231,7 @@ fn receive_checks_the_granted_format_before_decoding_and_keeps_the_lease() -> Te
         slots.header(&rx, &other).err(),
         Some(UCode::InvalidArgument.into())
     );
-    assert_eq!(other.1.get(), 0);
+    assert_eq!(other.decode_calls.get(), 0);
     assert_eq!(slots.free_slots(), 0);
     assert_eq!(slots.header(&rx, &codec)?, sent);
     let mut in_place = Header::empty_raw();
@@ -361,14 +248,12 @@ fn receive_checks_the_granted_format_before_decoding_and_keeps_the_lease() -> Te
 /// The same caller over two kinds of memory.
 fn exchange<S: SlotStorage>(dma: &mut Dma<S>, align: u32) -> TestResult {
     let route = dma.prepare_loan_route(&frame(Some(0))?, setup(align)?)?;
-    // Absent, empty and one zero byte are three frames, more often than there are slots.
     for payload in [None, Some(&[][..]), Some(&[0][..]), Some(&[7; 64][..])] {
         for _ in 0..SLOTS {
             let sent = frame(payload.map(<[u8]>::len))?;
             publish_copy(dma, route, &sent, payload).map_err(|e| e.status())?;
             let (mut meta, mut out) = (frame(None)?, [0xEE; 64]);
             let mark = dma.loan_drain_mark();
-            // Retry the very same loan on short output before polling again.
             let copied = match deliver_copy(dma, route, mark, &mut meta, &mut []) {
                 Err(DeliveryError::Retained(status, loan)) => {
                     assert_eq!(status, UCode::ResourceExhausted.into());
@@ -382,11 +267,8 @@ fn exchange<S: SlotStorage>(dma: &mut Dma<S>, align: u32) -> TestResult {
             assert_eq!(meta, sent);
             let bytes = payload.unwrap_or_default();
             assert_eq!(&out[..bytes.len()], bytes);
-            // Empty/absent payloads succeeded on `&mut []` without touching `out`; non-empty retries
-            // through `deliver_loan` zero residual tail bytes via `up_core::copy_frame`.
             let expected_tail = if bytes.is_empty() { 0xEE } else { 0 };
             assert!(out[bytes.len()..].iter().all(|byte| *byte == expected_tail));
-            // `Ok` meant that the return was accepted. `service` makes the slot free.
             assert_eq!(dma.slots.free_slots(), SLOTS - 1);
             assert_eq!(dma.service(8)?.completed, 1);
             assert_eq!(dma.slots.free_slots(), SLOTS);
@@ -399,20 +281,19 @@ fn exchange<S: SlotStorage>(dma: &mut Dma<S>, align: u32) -> TestResult {
 #[test]
 fn a_dma_transport_without_heap_or_qm() -> TestResult {
     exchange(
-        &mut Dma::new(1, topic()?, AlignedSlots::<SLOTS, SLOT_LEN>::new()),
+        &mut Dma::new(1, topic()?, AlignedSlots::<SLOTS, SLOT_LEN, Align64>::new()),
         64,
     )?;
     let mut memory = [0xEE; SLOTS * SLOT_LEN];
     let borrowed = Borrowed::new(&mut memory, 1);
     exchange(&mut Dma::new(2, topic()?, borrowed), 1)?;
-    // Nothing of the frames is left in the memory that goes back to its owner.
     assert_eq!(memory, [0; SLOTS * SLOT_LEN]);
     Ok(())
 }
 
 #[test]
 fn nothing_that_was_not_sent_is_left_in_a_slot() -> TestResult {
-    let mut dma = Dma::new(1, topic()?, AlignedSlots::<SLOTS, SLOT_LEN>::new());
+    let mut dma = Dma::new(1, topic()?, AlignedSlots::<SLOTS, SLOT_LEN, Align64>::new());
     let fixed = setup(64)?.with_sizing(PayloadSizing::Fixed);
     let route = dma.prepare_loan_route(&frame(None)?, fixed)?;
     let eight = frame(Some(8))?;
@@ -425,7 +306,6 @@ fn nothing_that_was_not_sent_is_left_in_a_slot() -> TestResult {
         assert_eq!(dma.slots.free_slots(), SLOTS);
         assert!(dma.slots.verify_free_slots_wiped());
     }
-    // Absent <-> empty mutations refuse and wipe.
     let absent = frame(None)?;
     let tx = dma.reserve_loan(route, &absent)?;
     let refused = dma.commit_loan(tx, Some(0)).err().ok_or("absent->empty")?;
@@ -438,14 +318,13 @@ fn nothing_that_was_not_sent_is_left_in_a_slot() -> TestResult {
     assert_eq!(refused.status(), UCode::InvalidArgument.into());
     assert!(dma.slots.verify_free_slots_wiped());
 
-    // The next writer sees zeros, at the route's alignment.
     let tx = dma.reserve_loan(route, &eight)?;
     let slot = dma.slot_mut(&tx)?;
-    assert_eq!((slot.as_ptr().align_offset(64), &*slot), (0, &[0; 8][..]));
+    assert_eq!(slot.as_ptr().align_offset(64), 0);
+    assert_eq!(&*slot, &[0; 8][..]);
     write_at(&mut dma, &tx, 0, b"complete")?;
     dma.commit_loan(tx, Some(8)).map_err(|e| e.status())?;
 
-    // Closing the route drops what is queued, and an open reservation can no longer commit.
     let late = dma.reserve_loan(route, &eight)?;
     dma.close_route(route)?;
     let refused = dma.commit_loan(late, Some(8)).err().ok_or("closed")?;
@@ -459,9 +338,8 @@ fn nothing_that_was_not_sent_is_left_in_a_slot() -> TestResult {
 fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
     let origin = TransportOrigin(11);
     let route = RouteHandle::new(origin, 0, 0);
-    let codec = FixedTopic { topic: topic()? };
+    let codec = FixedTopicWire::new(topic()?);
 
-    // 1. Misaligned subslice with BOTH honest align 1 AND dishonest align 8 refused before reserve.
     let mut backing = [0u8; SLOTS * SLOT_LEN + 16];
     let offset = match backing.as_ptr().align_offset(8) {
         0 => 1,
@@ -493,28 +371,14 @@ fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
     assert_eq!(dishonest.free_slots(), SLOTS);
     assert_eq!(scratch, [0u8; 64]);
 
-    // 2. Unwinding codec during grant leaves credit unchanged, storage wiped, and scratch wiped.
-    struct PanickingCodec;
-    impl USerializedWireCore for PanickingCodec {
-        type Message = Header;
-        fn wire_format(&self) -> WireFormatId {
-            WireFormatId(0x7002)
-        }
-        fn encode(&self, _: &Header, out: &mut [u8]) -> Result<usize, UStatusCode> {
-            out.fill(0xCC);
-            resume_unwind(Box::new("host codec panic"));
-        }
-        fn decode_into(&self, _: &[u8], _: &mut Header) -> Result<(), UStatusCode> {
-            Err(UCode::Unimplemented.into())
-        }
-    }
-    let mut slots = SlotCustody::<_, SLOTS>::new(origin, AlignedSlots::<SLOTS, SLOT_LEN>::new());
+    let panicking = FixedTopicWire::new(topic()?).with_mode(WireFaultMode::UnwindOnEncode);
+    let mut slots = aligned_custody::<SLOTS, SLOT_LEN>(origin);
     let mut scratch = [0xBBu8; 64];
     let unwound = catch_unwind(AssertUnwindSafe(|| {
         let _ = slots.grant(
             route,
             &setup(64)?,
-            &PanickingCodec,
+            &panicking,
             &frame(Some(8))?,
             &mut scratch,
         );
@@ -525,53 +389,30 @@ fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
     assert!(slots.verify_free_slots_wiped());
     assert_eq!(scratch, [0u8; 64]);
 
-    // 3. Faulty codec writing 0xEE across all scratch bytes and returning Ok(1) leaves bytes
-    //    1..slot_len completely zero in the shared slot!
-    struct ScribblingCodec;
-    impl USerializedWireCore for ScribblingCodec {
-        type Message = Header;
-        fn wire_format(&self) -> WireFormatId {
-            WireFormatId(0x7002)
-        }
-        fn encode(&self, _: &Header, out: &mut [u8]) -> Result<usize, UStatusCode> {
-            out.fill(0xEE);
-            out[0] = 0x42;
-            Ok(1)
-        }
-        fn decode_into(&self, _: &[u8], _: &mut Header) -> Result<(), UStatusCode> {
-            Err(UCode::Unimplemented.into())
-        }
-    }
-    // Check padding & payload zeroing via AlignedSlots + FixedTopic/ScribblingCodec.
-    // First, verify standalone write_header zeroes bytes 1..slot_len.
+    let scribbling =
+        FixedTopicWire::new(topic()?).with_mode(WireFaultMode::ScribbleOneByte(0xEE, 0x42));
     let mut raw_slot = [0xAAu8; 128];
-    let layout = up_binding_core::write_header(
-        &ScribblingCodec,
-        &setup(64)?,
-        &frame(Some(8))?,
-        &mut raw_slot,
-    )?;
-    assert_eq!(layout.header_len(), 1);
+    let layout = write_header(&scribbling, &setup(64)?, &frame(Some(8))?, &mut raw_slot)?;
+    assert_eq!(layout.metadata_len(), 1);
     assert_eq!(raw_slot[0], 0x42);
     assert!(raw_slot[1..].iter().all(|b| *b == 0));
 
-    let mut custody = SlotCustody::<_, 1>::new(origin, AlignedSlots::<1, SLOT_LEN>::new());
+    let mut custody = aligned_custody::<1, SLOT_LEN>(origin);
     let mut scratch = [0x77u8; 64];
     let tx = custody.grant(
         route,
         &setup(64)?,
-        &ScribblingCodec,
+        &scribbling,
         &frame(Some(8))?,
         &mut scratch,
     )?;
     assert_eq!(scratch, [0u8; 64]);
     assert_eq!(custody.payload_mut(&tx)?, &[0u8; 8]);
-    // Verify into_storage fails while reserved.
     let mut custody = match custody.into_storage() {
         Ok(_) => return Err("active custody should not release storage".into()),
-        Err((code, custody)) => {
-            assert_eq!(code, UCode::FailedPrecondition.into());
-            custody
+        Err(refused) => {
+            assert_eq!(refused.status(), UCode::FailedPrecondition.into());
+            refused.into_inner()
         }
     };
     custody.abort(tx).map_err(|e| e.status())?;
@@ -581,7 +422,6 @@ fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
 
 #[test]
 fn bounded_publish_clears_unsent_tail_and_fixed_cannot_be_downgraded() -> TestResult {
-    // Capture the exact shared-slot payload bytes visible when give_back begins wiping the slot.
     let observed = std::sync::Arc::new(std::sync::Mutex::new([0xFFu8; 8]));
     struct TailSpy {
         slots: AlignedSlots<1, SLOT_LEN>,
@@ -611,7 +451,7 @@ fn bounded_publish_clears_unsent_tail_and_fixed_cannot_be_downgraded() -> TestRe
     let armed = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
     let origin = TransportOrigin(12);
     let route = RouteHandle::new(origin, 0, 0);
-    let codec = FixedTopic { topic: topic()? };
+    let codec = FixedTopicWire::new(topic()?);
     let mut custody = SlotCustody::<_, 1>::new(
         origin,
         TailSpy {
@@ -627,7 +467,6 @@ fn bounded_publish_clears_unsent_tail_and_fixed_cannot_be_downgraded() -> TestRe
     let mark = custody.drain_mark();
     let rx = custody.take(route, mark).ok_or("queued")?;
     assert_eq!(custody.payload(&rx)?, Some(&b"sent"[..]));
-    // Arm spy right before give_back wipes slot 0 so we observe exact post-publish shared bytes.
     armed.store(true, core::sync::atomic::Ordering::SeqCst);
     custody.give_back(rx).map_err(|e| e.status())?;
     assert_eq!(
@@ -637,7 +476,6 @@ fn bounded_publish_clears_unsent_tail_and_fixed_cannot_be_downgraded() -> TestRe
     );
     assert!(custody.verify_free_slots_wiped());
 
-    // Fixed sizing is pinned at grant; publish(tx, Some(4)) refuses even without passing setup!
     let fixed = setup(64)?.with_sizing(PayloadSizing::Fixed);
     let tx = custody.grant(route, &fixed, &codec, &frame(Some(8))?, &mut scratch)?;
     custody.payload_mut(&tx)?.copy_from_slice(b"sentrest");
@@ -652,11 +490,10 @@ fn bounded_publish_clears_unsent_tail_and_fixed_cannot_be_downgraded() -> TestRe
 fn the_integrator_picks_the_memory() -> TestResult {
     let origin = TransportOrigin(1);
     let route = RouteHandle::new(origin, 0, 0);
-    let codec = FixedTopic { topic: topic()? };
+    let codec = FixedTopicWire::new(topic()?);
     let mut scratch = [0u8; 64];
 
-    // No slot at all.
-    let mut none = SlotCustody::<_, 0>::new(origin, AlignedSlots::<0, 64>::new());
+    let mut none = aligned_custody::<0, 64>(origin);
     assert_eq!(
         none.check_admits(&setup(1)?),
         Err(AdmissionError::ZeroSlots)
@@ -664,8 +501,7 @@ fn the_integrator_picks_the_memory() -> TestResult {
     let full = none.grant(route, &setup(1)?, &codec, &frame(None)?, &mut scratch);
     assert_eq!(full.err(), Some(UCode::ResourceExhausted.into()));
 
-    // Slots that are too small, or not aligned enough, are refused at setup.
-    let small = SlotCustody::<_, 1>::new(origin, AlignedSlots::<1, 63>::new());
+    let small = aligned_custody::<1, 63>(origin);
     assert_eq!(
         small.check_admits(&setup(1)?),
         Err(AdmissionError::PayloadTooLarge {
@@ -676,11 +512,10 @@ fn the_integrator_picks_the_memory() -> TestResult {
     assert!(!small.admits(&setup(1)?));
     let mut memory = [0; SLOTS * SLOT_LEN];
     let borrowed = SlotCustody::<_, 2>::new(origin, Borrowed::new(&mut memory, 1));
-    assert!(borrowed.admits(&setup(1)?) && !borrowed.admits(&setup(8)?));
+    assert!(borrowed.admits(&setup(1)?));
+    assert!(!borrowed.admits(&setup(8)?));
 
-    // The largest payload fits a slot, but not beside this header. The frame is refused and nothing
-    // is reserved.
-    let mut tight = SlotCustody::<_, 1>::new(origin, AlignedSlots::<1, 64>::new());
+    let mut tight = aligned_custody::<1, 64>(origin);
     assert!(tight.admits(&setup(1)?));
     let refused = tight.grant(route, &setup(1)?, &codec, &frame(Some(45))?, &mut scratch);
     assert_eq!(refused.err(), Some(UCode::InvalidArgument.into()));
@@ -689,8 +524,7 @@ fn the_integrator_picks_the_memory() -> TestResult {
     tight.abort(live).map_err(|e| e.status())?;
     assert!(tight.verify_free_slots_wiped());
 
-    // So is a header beyond the route's own limit.
-    let mut slots = SlotCustody::<_, 1>::new(origin, AlignedSlots::<1, SLOT_LEN>::new());
+    let mut slots = aligned_custody::<1, SLOT_LEN>(origin);
     let limited = setup(1)?.with_max_metadata_len(19);
     let refused = slots.grant(route, &limited, &codec, &frame(None)?, &mut scratch);
     assert_eq!(refused.err(), Some(UCode::InvalidArgument.into()));
@@ -715,11 +549,10 @@ fn a_reader_that_does_not_trust_the_writer_copies_once() -> TestResult {
     );
     assert_eq!(copy.payload(), Some(&b"kept"[..]));
 
-    // DirectTrustedSealed reads in place. Snapshot copies once.
     let origin = TransportOrigin(4);
     let route = RouteHandle::new(origin, 0, 0);
-    let codec = FixedTopic { topic: topic()? };
-    let mut custody = SlotCustody::<_, 1>::new(origin, AlignedSlots::<1, SLOT_LEN>::new());
+    let codec = FixedTopicWire::new(topic()?);
+    let mut custody = aligned_custody::<1, SLOT_LEN>(origin);
     let mut scratch = [0u8; 64];
     let tx = custody.grant(route, &setup(64)?, &codec, &frame(Some(5))?, &mut scratch)?;
     let write_ptr = custody.payload_mut(&tx)?.as_ptr();
@@ -749,8 +582,8 @@ fn a_reader_that_does_not_trust_the_writer_copies_once() -> TestResult {
 
 #[test]
 fn tokens_of_another_instance_stale_and_forged_capacity_are_refused() -> TestResult {
-    let mut one = Dma::new(1, topic()?, AlignedSlots::<SLOTS, SLOT_LEN>::new());
-    let mut two = Dma::new(2, topic()?, AlignedSlots::<SLOTS, SLOT_LEN>::new());
+    let mut one = Dma::new(1, topic()?, AlignedSlots::<SLOTS, SLOT_LEN, Align64>::new());
+    let mut two = Dma::new(2, topic()?, AlignedSlots::<SLOTS, SLOT_LEN, Align64>::new());
     let stale = UStatusCode::from(UCode::FailedPrecondition);
     let eight = frame(Some(8))?;
     let a = one.prepare_loan_route(&eight, setup(64)?)?;
@@ -760,7 +593,6 @@ fn tokens_of_another_instance_stale_and_forged_capacity_are_refused() -> TestRes
         Some(UCode::NotFound.into())
     );
 
-    // Both name slot 0 at generation 0.
     let (mine, theirs) = (one.reserve_loan(a, &eight)?, two.reserve_loan(b, &eight)?);
     assert_eq!(one.slot_mut(&theirs).err(), Some(stale));
     let fail = one
@@ -772,8 +604,6 @@ fn tokens_of_another_instance_stale_and_forged_capacity_are_refused() -> TestRes
     let fail = two.abort_loan(mine).err().ok_or("accepted foreign")?;
     assert_eq!(fail.status(), stale);
     let mine = fail.into_reservation().ok_or("lost writer")?;
-    // Forged smaller and larger capacities with matching origin/slot/generation must refuse
-    // without mutating the live 8-byte reservation.
     for forged_cap in [4_u32, 16_u32] {
         let forged = TxReservation::issue(TransportOrigin(1), 0, 0, forged_cap);
         assert_eq!(one.slots.route(&forged), Err(stale));
@@ -788,7 +618,6 @@ fn tokens_of_another_instance_stale_and_forged_capacity_are_refused() -> TestRes
             Err(CommitRefused::not_exposed(stale))
         );
     }
-    // Live reservation on origin 1 still publishes cleanly, and origin 2 releases cleanly too.
     one.slot_mut(&mine)?.copy_from_slice(b"12345678");
     one.commit_loan(mine, Some(8)).map_err(|e| e.status())?;
     two.abort_loan(theirs).map_err(|e| e.status())?;
@@ -800,14 +629,12 @@ fn tokens_of_another_instance_stale_and_forged_capacity_are_refused() -> TestRes
     assert_eq!(one.view(&rx)?, Some(&b"12345678"[..]));
     one.return_loan(rx).map_err(|e| e.status())?;
     assert_eq!(one.service(1)?.completed, 1);
-    // The generation has moved on, so the same name does not work again.
     let again = TxReservation::issue(TransportOrigin(1), 0, 0, 8);
     assert_eq!(one.abort_loan(again).err().map(|e| e.status()), Some(stale));
     let loan = RxLease::issue(TransportOrigin(1), 0, 1);
     assert_eq!(one.view(&loan).err(), Some(stale));
     assert_eq!(one.return_loan(loan).err().map(|e| e.status()), Some(stale));
 
-    // Both pools are completely free and re-reservable to full capacity.
     assert_eq!(one.slots.free_slots(), SLOTS);
     assert_eq!(two.slots.free_slots(), SLOTS);
     assert!(one.slots.verify_free_slots_wiped());
@@ -831,49 +658,12 @@ fn tokens_of_another_instance_stale_and_forged_capacity_are_refused() -> TestRes
 
 #[test]
 fn ingress_decode_rejects_semantically_invalid_peer_headers() -> TestResult {
-    // Faulty peer codec returning a non-v7 UUID (version 4) and a zero-TTL Request.
-    struct FaultyDecoder {
-        topic: UUri,
-        bad_id: UUID,
-    }
-    impl USerializedWireCore for FaultyDecoder {
-        type Message = Header;
-        fn wire_format(&self) -> WireFormatId {
-            WireFormatId(0x7002)
-        }
-        fn encode(&self, _: &Header, _: &mut [u8]) -> Result<usize, UStatusCode> {
-            Err(UCode::Unimplemented.into())
-        }
-        fn decode_into(&self, _: &[u8], out: &mut Header) -> Result<(), UStatusCode> {
-            let topic = TopicAddress::new(&self.topic).map_err(|_| UCode::InvalidArgument)?;
-            let mut raw = UAttributesRef::publish(
-                UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001),
-                topic,
-            )
-            .map_err(|_| UCode::InvalidArgument)?;
-            raw.id = Some(self.bad_id);
-            raw.encoding = Some(EncodingId(1));
-            out.copy_from_raw_ref(&raw)
-                .map_err(|_| UCode::ResourceExhausted.into())
-        }
-    }
-    impl USerializedWireOwned for FaultyDecoder {
-        fn decode(&self, bytes: &[u8]) -> Result<Header, UStatusCode> {
-            let mut out = Header::empty_raw();
-            self.decode_into(bytes, &mut out)?;
-            Ok(out)
-        }
-    }
-
-    // Version-4 UUID (non-uProtocol) and wrong-variant v7 UUID are rejected at `ingress_decode`.
     for bad_id in [
         UUID::from_words(0x0190_e4c3_1a2b_4c3d, 0x8e4f_5a6b_7c8d_9e0f),
         UUID::from_words(0x0190_e4c3_1a2b_7c3d, 0xce4f_5a6b_7c8d_9e0f),
     ] {
-        let faulty = FaultyDecoder {
-            topic: topic()?,
-            bad_id,
-        };
+        let faulty =
+            FixedTopicWire::new(topic()?).with_mode(WireFaultMode::DecodeInvalidId(bad_id));
         assert_eq!(
             read_header(&faulty, b"peer", Some(4)).err(),
             Some(UCode::InvalidArgument.into())
@@ -886,11 +676,10 @@ fn ingress_decode_rejects_semantically_invalid_peer_headers() -> TestResult {
         assert_eq!(out, Header::empty_raw());
     }
 
-    // Through SlotCustody: faulty decode fails at ingress_decode and give_back returns physical credit.
     let origin = TransportOrigin(22);
     let route = RouteHandle::new(origin, 0, 0);
-    let good_codec = FixedTopic { topic: topic()? };
-    let mut custody = SlotCustody::<_, 1>::new(origin, AlignedSlots::<1, SLOT_LEN>::new());
+    let good_codec = FixedTopicWire::new(topic()?);
+    let mut custody = aligned_custody::<1, SLOT_LEN>(origin);
     let mut scratch = [0u8; 64];
     let tx = custody.grant(
         route,
@@ -903,10 +692,9 @@ fn ingress_decode_rejects_semantically_invalid_peer_headers() -> TestResult {
     custody.publish(tx, Some(4)).map_err(|e| e.status())?;
     let mark = custody.drain_mark();
     let rx = custody.take(route, mark).ok_or("queued")?;
-    let faulty = FaultyDecoder {
-        topic: topic()?,
-        bad_id: UUID::from_words(0x0190_e4c3_1a2b_4c3d, 0x8e4f_5a6b_7c8d_9e0f),
-    };
+    let faulty = FixedTopicWire::new(topic()?).with_mode(WireFaultMode::DecodeInvalidId(
+        UUID::from_words(0x0190_e4c3_1a2b_4c3d, 0x8e4f_5a6b_7c8d_9e0f),
+    ));
     assert_eq!(
         custody.header(&rx, &faulty).err(),
         Some(UCode::InvalidArgument.into())

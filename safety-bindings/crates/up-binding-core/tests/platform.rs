@@ -104,7 +104,8 @@ fn region_descriptor_granule_and_local_aligned() {
     let align64 = PowerOfTwoAlign::new(64).expect("64 is power of two");
 
     let desc = RegionDescriptor::try_local_aligned(2, 40, align32).expect("valid local descriptor");
-    assert_eq!((desc.stride, desc.line()), (64, None));
+    assert_eq!(desc.stride, 64);
+    assert_eq!(desc.line(), None);
     let with_line = desc.with_line(Some(align64));
     assert_eq!(with_line.line(), Some(align64));
     assert_eq!(with_line.validate_geometry(), Ok(()));
@@ -127,63 +128,33 @@ fn region_descriptor_granule_and_local_aligned() {
         );
     }
 
-    let base_spec = RegionSpec {
-        backing: 1,
-        mapping: 2,
-        generation: 3,
-        offset: 0,
-        slots: 2,
-        slot_len: 8,
-        stride: 8,
-        align: align4,
+    let base = RegionDescriptor::new(2, 8, 8, align4)
+        .with_identity(1, 2, 3, 0)
+        .with_line(Some(align8));
+    assert_eq!(base.validate_geometry(), Ok(()));
+    let mutate = |f: fn(&mut RegionDescriptor)| {
+        let mut d = base;
+        f(&mut d);
+        d
     };
-    let make = |spec| RegionDescriptor::from_spec(spec).with_line(Some(align8));
-    assert_eq!(make(base_spec).validate_geometry(), Ok(()));
-    for spec in [
-        RegionSpec {
-            generation: 0,
-            ..base_spec
-        },
-        RegionSpec {
-            slots: 0,
-            ..base_spec
-        },
-        RegionSpec {
-            slot_len: 0,
-            stride: 0,
-            ..base_spec
-        },
-        RegionSpec {
-            stride: 4,
-            ..base_spec
-        },
-        RegionSpec {
-            stride: 10,
-            ..base_spec
-        },
-        RegionSpec {
-            offset: 4,
-            ..base_spec
-        },
-        RegionSpec {
-            stride: 12,
-            ..base_spec
-        },
-        RegionSpec {
-            stride: usize::MAX - 7,
-            ..base_spec
-        },
-        RegionSpec {
-            slots: 1,
-            stride: (isize::MAX as usize).wrapping_add(1),
-            ..base_spec
-        },
-        RegionSpec {
-            offset: u64::MAX - 7,
-            ..base_spec
-        },
+    for bad in [
+        mutate(|d| d.generation = 0),
+        mutate(|d| d.slots = 0),
+        mutate(|d| {
+            d.slot_len = 0;
+            d.stride = 0;
+        }),
+        mutate(|d| d.stride = 4),
+        mutate(|d| d.stride = 10),
+        mutate(|d| d.offset = 4),
+        mutate(|d| d.stride = 12),
+        mutate(|d| d.stride = usize::MAX - 7),
+        mutate(|d| {
+            d.slots = 1;
+            d.stride = (isize::MAX as usize).wrapping_add(1);
+        }),
+        mutate(|d| d.offset = u64::MAX - 7),
     ] {
-        let bad = make(spec);
         assert_eq!(
             bad.validate_geometry().err().map(RefusalCode::code),
             Some(UCode::InvalidArgument)
@@ -195,11 +166,18 @@ fn region_descriptor_granule_and_local_aligned() {
 #[test]
 fn split_endpoints_publish_across_threads() -> Result<(), RefusalCode> {
     assert_eq!(
-        SpscRing::<0>::try_new().err().map(RefusalCode::code),
+        SpscRing::<0, Align64>::try_new()
+            .err()
+            .map(RefusalCode::code),
         Some(UCode::InvalidArgument)
     );
-    assert!(SpscRing::<3>::try_new().is_err());
-    let mut ring = SpscRing::<2>::try_new()?;
+    assert_eq!(
+        SpscRing::<3, Align64>::try_new()
+            .err()
+            .map(RefusalCode::code),
+        Some(UCode::InvalidArgument)
+    );
+    let mut ring: SpscRing<2> = SpscRing::try_new()?;
     let (mut producer, mut consumer) = ring.split();
     thread::scope(|s| {
         s.spawn(move || {
@@ -224,8 +202,13 @@ fn split_endpoints_publish_across_threads() -> Result<(), RefusalCode> {
 
 #[test]
 fn snapshot_is_complete_or_wiped() -> Result<(), RefusalCode> {
-    assert!(SeqLockCopy::<0>::try_new().is_err());
-    let mut empty = SeqLockCopy::<1>::try_new()?;
+    assert_eq!(
+        SeqLockCopy::<0, Align4>::try_new()
+            .err()
+            .map(RefusalCode::code),
+        Some(UCode::InvalidArgument)
+    );
+    let mut empty: SeqLockCopy<1> = SeqLockCopy::try_new()?;
     let mut scratch = [0xee; 9];
     assert_eq!(
         empty
@@ -236,14 +219,20 @@ fn snapshot_is_complete_or_wiped() -> Result<(), RefusalCode> {
     assert_eq!(scratch, [0; 9]);
     {
         let (mut writer, reader) = empty.split();
-        assert!(writer.try_publish(b"x").is_err());
+        assert_eq!(
+            writer.try_publish(b"x").map_err(RefusalCode::code),
+            Err(UCode::InvalidArgument)
+        );
         writer.try_publish(b"")?;
         assert_eq!(reader.try_snapshot(&mut [], 1), Ok(0));
     }
-    let mut seq = SeqLockCopy::<3>::try_new()?;
+    let mut seq: SeqLockCopy<3> = SeqLockCopy::try_new()?;
     let (mut writer, reader) = seq.split();
     writer.try_publish(b"abcdefg")?;
-    assert!(writer.try_publish(b"123456789").is_err());
+    assert_eq!(
+        writer.try_publish(b"123456789").map_err(RefusalCode::code),
+        Err(UCode::InvalidArgument)
+    );
     scratch.fill(7);
     assert_eq!(
         reader
@@ -353,17 +342,28 @@ fn confirm<T>(owner: core::pin::Pin<&PinnedForeignOwner<T>>) {
 fn pinned_owner_destroys_once_and_preserves_unconfirmed_handles() -> Result<(), RefusalCode> {
     let drops = Cell::new(0);
     {
-        let mut owner = core::pin::pin!(PinnedForeignOwner::new_unregistered(Box::new(Count(
+        let owner = core::pin::pin!(PinnedForeignOwner::new_unregistered(Box::new(Count(
             &drops
         ))));
-        let active = owner.as_ref().try_enter()?;
+        let active = owner.as_ref().enter()?;
+        assert_eq!(active.get().0.get(), 0);
         owner.as_ref().revoke();
+        assert!(!owner.as_ref().is_quiescent());
+        assert_eq!(
+            owner.as_ref().enter().err().map(RefusalCode::code),
+            Some(UCode::FailedPrecondition)
+        );
         drop(active);
-        owner.as_ref().revoke();
-        confirm(owner.as_ref());
-        owner.as_mut().try_destroy()?;
+        assert!(owner.as_ref().is_quiescent());
+        assert!(owner.as_ref().take_wake_debt());
+        assert!(!owner.as_ref().take_wake_debt());
+        owner.as_ref().confirm_and_destroy(TeardownBarriers::ALL)?;
+        assert!(owner.as_ref().is_destroyed());
         assert_eq!(drops.get(), 1);
-        assert!(owner.as_mut().try_destroy().is_err());
+        assert_eq!(
+            owner.as_ref().try_destroy().map_err(RefusalCode::code),
+            Err(UCode::FailedPrecondition)
+        );
         assert!(!format!("{owner:?}").contains("Count"));
     }
     drop(PinnedForeignOwner::new_unregistered(Count(&drops)));
@@ -381,13 +381,161 @@ fn panicking_destructor_cannot_be_reentered() {
         }
     }
     let calls = Cell::new(0);
-    let mut owner = core::pin::pin!(PinnedForeignOwner::new_unregistered(Fails(&calls)));
+    let owner = core::pin::pin!(PinnedForeignOwner::new_unregistered(Fails(&calls)));
     owner.as_ref().revoke();
     confirm(owner.as_ref());
     let result = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-        owner.as_mut().try_destroy()
+        owner.as_ref().try_destroy()
     }));
     assert!(result.is_err());
-    assert!(owner.as_mut().try_destroy().is_err());
+    assert!(owner.as_ref().is_destroyed());
+    assert_eq!(
+        owner.as_ref().try_destroy().map_err(RefusalCode::code),
+        Err(UCode::FailedPrecondition)
+    );
     assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn static_spsc_doorbells_static_once_uninit_and_zero_arc_owner() -> Result<(), RefusalCode> {
+    use core::mem::MaybeUninit;
+    use core::pin::Pin;
+
+    static STATIC_RING: StaticOnce<SpscRing<4, Align64>> = StaticOnce::new(SpscRing::new());
+    let ring = STATIC_RING.try_take()?;
+    let (mut tx, mut rx) = ring.split();
+    assert!(tx.try_push_notify(101).map_err(CustodyRefused::abandon)?);
+    assert!(!tx.try_push_notify(102).map_err(CustodyRefused::abandon)?);
+    assert!(!tx.try_push_notify(103).map_err(CustodyRefused::abandon)?);
+    assert!(!tx.try_push_notify(104).map_err(CustodyRefused::abandon)?);
+    let refused = tx
+        .try_push_notify(105)
+        .err()
+        .ok_or(RefusalCode::from_code(UCode::Internal).expect("nonzero"))?;
+    assert_eq!(refused.error().code(), UCode::ResourceExhausted);
+    assert_eq!(refused.into_inner(), 105);
+    assert_eq!(rx.try_pop_notify(), Some((101, true)));
+    assert_eq!(rx.try_pop_notify(), Some((102, false)));
+    assert_eq!(rx.try_pop_notify(), Some((103, false)));
+    assert_eq!(rx.try_pop_notify(), Some((104, false)));
+    assert_eq!(rx.try_pop_notify(), None);
+
+    static UNINIT_SLOT: StaticOnce<MaybeUninit<u32>> = StaticOnce::uninit();
+    let val = UNINIT_SLOT.try_init_with(|| 0x1234_5678)?;
+    assert_eq!(*val, 0x1234_5678);
+    assert_eq!(
+        UNINIT_SLOT.try_init_with(|| 0).err().map(RefusalCode::code),
+        Some(UCode::FailedPrecondition)
+    );
+
+    static OWNER: PinnedForeignOwner<u32> = PinnedForeignOwner::new_uninitialized();
+    let pinned = Pin::static_ref(&OWNER);
+    assert_eq!(
+        pinned.enter().err().map(RefusalCode::code),
+        Some(UCode::FailedPrecondition)
+    );
+    pinned.try_install(77).map_err(CustodyRefused::abandon)?;
+    {
+        let guard = pinned.enter()?;
+        assert_eq!(*guard, 77);
+        assert_eq!(*guard.get(), 77);
+    }
+    pinned.revoke();
+    let mut b = TeardownBarriers::EMPTY;
+    assert!(b.is_empty());
+    b |= TeardownBarriers::FOREIGN_DISABLED | TeardownBarriers::CALLBACKS_JOINED;
+    b |= TeardownBarriers::SAMPLES_RETURNED | TeardownBarriers::DEVICE_COMPLETED;
+    assert!(b.is_all());
+    pinned.confirm_and_destroy(b)?;
+    assert!(pinned.is_destroyed());
+    assert_eq!(
+        pinned.enter().err().map(RefusalCode::code),
+        Some(UCode::FailedPrecondition)
+    );
+    Ok(())
+}
+
+#[test]
+fn seqlock_nocas_snapshot_word_zero_lockfree_counter_and_slot_pool() -> Result<(), RefusalCode> {
+    static MAILBOX: StaticOnce<SeqLockCopy<65, Align64>> = StaticOnce::new(SeqLockCopy::new());
+    let channel = MAILBOX.try_take()?;
+    let (mut writer, reader) = channel.split();
+    let mut snap = CacheAligned::<_, Align64>::new([0u8; 256]);
+    assert_eq!(snap.as_ptr().align_offset(64), 0);
+    assert_eq!(
+        reader
+            .try_snapshot(&mut snap[..], 4)
+            .map_err(RefusalCode::code),
+        Err(UCode::FailedPrecondition)
+    );
+    writer.try_publish_single_writer_nocas(b"r52-to-a55-nocas")?;
+    let mut stamp = None;
+    assert_eq!(
+        reader.try_snapshot_if_newer(&mut stamp, &mut snap[..], 2)?,
+        Some(16)
+    );
+    assert_eq!(&snap[..16], b"r52-to-a55-nocas");
+    assert_eq!(
+        reader.try_snapshot_if_newer(&mut stamp, &mut snap[..], 2)?,
+        None
+    );
+    writer.try_publish(b"updated-cas")?;
+    assert_eq!(
+        reader.try_snapshot_if_newer(&mut stamp, &mut snap[..], 2)?,
+        Some(11)
+    );
+    assert_eq!(&snap[..11], b"updated-cas");
+
+    let mut guard_buf = [0xCCu8; 80];
+    volatile_zero(&mut guard_buf[3..67]);
+    assert!(guard_buf[..3].iter().all(|b| *b == 0xCC));
+    assert!(guard_buf[3..67].iter().all(|b| *b == 0));
+    assert!(guard_buf[67..].iter().all(|b| *b == 0xCC));
+
+    let counter = PortableCounter64::new(u64::from(u32::MAX));
+    thread::scope(|s| {
+        let t_reader = s.spawn(|| counter.try_load());
+        let t_issuer = s.spawn(|| counter.try_issue_nonzero());
+        let load_a = counter.try_load();
+        let load_b = t_reader.join().expect("reader thread");
+        let issued = t_issuer.join().expect("issuer thread");
+        assert_eq!(issued, Ok(u64::from(u32::MAX)));
+        for r in [load_a, load_b] {
+            match r {
+                Ok(v) => assert!(v == u64::from(u32::MAX) || v == (1u64 << 32)),
+                Err(e) => assert_eq!(e.code(), UCode::Aborted),
+            }
+        }
+    });
+    assert_eq!(counter.try_load()?, 1u64 << 32);
+
+    static POOL: StaticOnce<SpscSlotPool<4, 64, Align64>> = StaticOnce::new(SpscSlotPool::new());
+    let pool = POOL.try_take()?;
+    let (mut tx, mut rx) = pool.split();
+    thread::scope(|s| {
+        s.spawn(move || {
+            for seq in 0..16u32 {
+                let mut slot = loop {
+                    if let Ok(w) = tx.try_claim() {
+                        break w;
+                    }
+                    thread::yield_now();
+                };
+                let written = slot.write_bytes(&seq.to_le_bytes()).expect("write");
+                let _ = slot.commit_notify(written).expect("commit");
+            }
+        });
+        for expected in 0..16u32 {
+            let slot = loop {
+                if let Some(r) = rx.try_receive() {
+                    break r;
+                }
+                thread::yield_now();
+            };
+            assert_eq!(slot.as_bytes(), &expected.to_le_bytes());
+            slot.release();
+        }
+    });
+    assert_eq!(pool.ready_len(), 0);
+    Ok(())
 }

@@ -3,8 +3,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::mem::MaybeUninit;
+use up_binding_core::local::{AlignedSlots, SlotCustody, SlotStorage};
 use up_binding_core::platform::*;
-use up_binding_core::{AlignedSlots, DisjointSlotStorage, SlotCustody, StaticOnce};
 use up_core::frame::{AdmissionPath, TransportOrigin};
 use up_core::platform::PowerOfTwoAlign;
 use up_core::profiles::{CompactAttributes, CompactFrame};
@@ -95,37 +95,18 @@ impl SmokeTx {
     }
 }
 
-// SAFETY: Exclusive local 4-byte-aligned 8-byte buffer opened at most once per grant.
-unsafe impl TxSlotRegion for SmokeTx {
-    fn descriptor(&self) -> &RegionDescriptor {
-        const TX_DESC: RegionDescriptor = RegionDescriptor::from_spec(RegionSpec {
-            backing: 1,
-            mapping: 1,
-            generation: 1,
-            offset: 0,
-            slots: 1,
-            slot_len: 8,
-            stride: 8,
-            align: PowerOfTwoAlign::new(4).unwrap(),
-        });
-        &TX_DESC
-    }
-
-    fn slot(&self) -> u32 {
-        0
-    }
-
-    unsafe fn begin_write(&mut self) -> Result<&mut [MaybeUninit<u8>], RefusalCode> {
+impl SmokeTx {
+    fn initialize(
+        &mut self,
+        fill: impl FnOnce(&mut SlotWriter<'_>) -> Result<(), RefusalCode>,
+    ) -> Result<usize, RefusalCode> {
         if self.started {
             return Err(SMOKE_INVALID);
         }
         self.started = true;
-        Ok(&mut self.data)
-    }
-
-    unsafe fn mark_initialized(&mut self, written: usize) {
+        self.written = SlotWriter::initialize_slice(&mut self.data, fill)?;
         self.committed = true;
-        self.written = written;
+        Ok(self.written)
     }
 
     fn abort(&mut self) -> Result<(), RefusalCode> {
@@ -220,8 +201,10 @@ fn smoke_custody(
 #[inline(never)]
 fn smoke_uninit(check: &mut dyn FnMut(&'static str, bool)) {
     let mut tx_ok = SmokeTx::new_sentinel();
-    let res = UninitWriteCursor::initialize(&mut tx_ok, |c| {
-        c.put_slice(b"hi").is_ok() && c.put_zeros(2).is_ok() && c.put_u8(9).is_ok()
+    let res = tx_ok.initialize(|c| {
+        c.put_slice(b"hi")?;
+        c.put_zeros(2)?;
+        c.put_u8(9)
     });
     check(
         "uninit commit",
@@ -229,13 +212,13 @@ fn smoke_uninit(check: &mut dyn FnMut(&'static str, bool)) {
             && tx_ok.committed
             && tx_ok.written == 5
             && tx_ok.inspect() == [b'h', b'i', 0, 0, 9, 0, 0, 0]
-            && UninitWriteCursor::initialize(&mut tx_ok, |_| true).is_err(),
+            && tx_ok.initialize(|_| Ok(())).is_err(),
     );
 
     let mut tx_abort = SmokeTx::new_sentinel();
-    let aborted = UninitWriteCursor::initialize(&mut tx_abort, |c| {
+    let aborted = tx_abort.initialize(|c| {
         let _ = c.put_slice(b"AB");
-        false
+        Err(SMOKE_INVALID)
     });
     check(
         "uninit abort wipe",
@@ -276,7 +259,7 @@ pub fn uvh_smoke(check: &mut dyn FnMut(&'static str, bool)) {
             "fifo",
             tx.try_push(7).is_ok()
                 && tx.try_push(8).is_ok()
-                && tx.try_push(9) == Err(9)
+                && tx.try_push(9).err().map(|refused| refused.into_inner()) == Some(9)
                 && rx.try_pop() == Some(7)
                 && rx.try_pop() == Some(8)
                 && rx.try_pop().is_none(),
@@ -319,15 +302,15 @@ pub fn uvh_smoke(check: &mut dyn FnMut(&'static str, bool)) {
         "quiescent",
         fence.is_quiescent() && fence.take_wake_debt() && !fence.take_wake_debt(),
     );
-    let mut owner = core::pin::pin!(PinnedForeignOwner::new_unregistered(7u32));
+    let owner = core::pin::pin!(PinnedForeignOwner::new_unregistered(7u32));
     owner.as_ref().revoke();
     owner.as_ref().mark_foreign_disabled();
     owner.as_ref().mark_callbacks_joined();
     owner.as_ref().mark_samples_returned();
-    check("pending", owner.as_mut().try_destroy().is_err());
+    check("pending", owner.as_ref().try_destroy().is_err());
     owner.as_ref().mark_device_completed();
     check(
         "exact once",
-        owner.as_mut().try_destroy().is_ok() && owner.as_mut().try_destroy().is_err(),
+        owner.as_ref().try_destroy().is_ok() && owner.as_ref().try_destroy().is_err(),
     );
 }

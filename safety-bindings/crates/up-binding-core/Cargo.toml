@@ -14,7 +14,7 @@ classification = "audited-binding"
 [dependencies]
 up-core = { path = "../../../safety-core/crates/up-core", default-features = false }
 
-# Only the four audited platform implementation files opt in.
+# Only the eight audited implementation files opt in.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
@@ -23,7 +23,7 @@ missing_debug_implementations = "deny"
 unused_must_use = "deny"
 unreachable_pub = "deny"
 elided_lifetimes_in_paths = "deny"
-unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)"] }
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(charon)", "cfg(loom)"] }
 
 [lints.rustdoc]
 broken_intra_doc_links = "deny"
