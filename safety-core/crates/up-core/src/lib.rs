@@ -6,13 +6,23 @@
 //! other codecs live in separate wire crates.
 //!
 //! * [`status`]: the canonical [`UCode`] values, the open signed
-//!   [`UStatusCode`], the never-success [`RefusalCode`] and the borrowed
+//!   [`UStatusCode`], the open non-success [`NonZeroStatusCode`], the
+//!   never-success [`RefusalCode`], actionable [`FaultClass`], and the borrowed
 //!   [`UStatus`] carrier.
+//! * [`diag`]: zero-`core::fmt` `4 B` [`FaultCode`] DTCs, `48 B`
+//!   [`FaultCounters`], all-zero `.bss` generic [`FaultRing`] /
+//!   [`CompactFaultRing`] / [`FaultTelemetry`], and [`FaultObserver`] /
+//!   [`NoopObserver`].
+//! * [`time`]: Aeneas-erasing clock domains ([`EpochMs`], [`MonoMs`],
+//!   [`BootMs`]), durations and TTLs ([`DurationMs`], [`TtlMs`]), deadlines
+//!   ([`MonoDeadline`], [`EpochDeadline`], [`BootDeadline`]), 62-bit entropy
+//!   ([`Entropy62`]) and fail-closed [`ExpiryStatus`].
 //! * [`hex`]: checked hexadecimal digits, bytes and fields over ASCII bytes,
 //!   with the [`HexError`] refusal type.
 //! * [`uuid`]: RFC 9562 [`UUID`] values with hyphenated text, the
-//!   [`UuidError`] refusal type, UUIDv7 fields ([`UuidV7State`]) and the
-//!   move-only monotonic [`UuidIssuer`].
+//!   [`UuidError`] refusal type, UUIDv7 fields ([`UuidV7State`]), the
+//!   move-only monotonic [`UuidIssuer`] and the boot-once rollback-safe
+//!   [`SafetyIdIssuer`].
 //! * [`uri`]: uProtocol addresses ([`UUri`]) with a validated
 //!   [`AuthorityName`] and [`EntityId`], the borrowed [`UUriRef`], URI text
 //!   parsing and canonical rendering into a [`UriTextBuf`], the
@@ -93,15 +103,18 @@
 #![cfg_attr(not(charon), deny(missing_debug_implementations))]
 
 pub mod attributes;
+pub mod diag;
 pub mod frame;
 pub mod hex;
 pub mod lease;
 pub mod loan;
 pub mod loopback;
+mod macros;
 pub mod platform;
 pub mod prelude;
 pub mod profiles;
 pub mod status;
+pub mod time;
 pub mod transport;
 pub mod uri;
 pub mod uuid;
@@ -116,6 +129,10 @@ pub use attributes::{
     TraceParentError, TraceRules, UAttributes, UAttributesError, UAttributesRef,
     UAttributesValidationError, UMessage, UMessageType, UPriority,
 };
+pub use diag::{
+    CompactFaultEntry, CompactFaultRing, CompactFaultTelemetry, FaultCode, FaultCounters,
+    FaultEntry, FaultObserver, FaultRing, FaultRingEntry, FaultTelemetry, NoopObserver,
+};
 pub use frame::{
     AdmissionPath, BidiRoute, DrainMark, FrameMeta, FrameMetaRef, PayloadSizing, RouteDirection,
     RouteHandle, RouteSetup, RxRoute, TransportOrigin, TxRoute, WireFormatId,
@@ -128,7 +145,7 @@ pub use loan::{
     ReceiveFault, ReceiveOutcome, RoutePort, SliceWriter, SlotCursor, TransformFailure,
     UZeroCopyTransformCore, WriteFault,
 };
-pub use loopback::Loopback;
+pub use loopback::{Loopback, LoopbackSnapshot};
 pub use profiles::{
     capacity_profile, widen_attributes_into, widen_frame_into, Compact, CompactAttributes,
     CompactBus, CompactFrame, Custom, Ecu, EcuAttributes, EcuBus, EcuEthernetBus, EcuFrame,
@@ -138,7 +155,11 @@ pub use profiles::{
     StandardEthernetBus, StandardFrame, StandardToken, StandardTraceParent, Traced,
     TracedAttributes, TracedBus, TracedFrame, TracedTraceParent, WidensTo,
 };
-pub use status::{RefusalCode, UCode, UStatus, UStatusCode};
+pub use status::{FaultClass, NonZeroStatusCode, RefusalCode, UCode, UStatus, UStatusCode};
+pub use time::{
+    BootDeadline, BootMs, DurationMs, Entropy62, EpochDeadline, EpochMs, ExpiryStatus,
+    MonoDeadline, MonoMs, TtlMs,
+};
 pub use transport::{
     deliver_copy, deliver_loan, prepare_bidi_route, prepare_rx_route, prepare_tx_route,
     publish_copy, write_at, write_tx_at, CommitRefused, DeliveryError, Exposure, HandoffRefused,
@@ -146,7 +167,9 @@ pub use transport::{
     UTransportCore, UZeroCopyRefSubmit, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx,
 };
 pub use uri::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
-pub use uuid::{UuidError, UuidIssuer, UuidV7State, UUID};
+pub use uuid::{
+    SafetyIdIssuer, SafetyIdRefusal, SafetySeed74, UuidError, UuidIssuer, UuidV7State, UUID,
+};
 pub use wire::{
     encode_checked, inspect_checked, layout_admits, write_checked, UNativeWire, USerializedWire,
     USerializedWireInPlace, UpNativeLayout,

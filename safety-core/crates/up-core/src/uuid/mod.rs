@@ -25,10 +25,16 @@
 //! ```
 
 mod issuer;
+mod safety;
 
+pub use crate::time::Entropy62;
 pub use issuer::{UuidIssuer, UuidV7State};
+pub use safety::{SafetyIdIssuer, SafetyIdRefusal, SafetySeed74};
 
-use crate::hex::{decode_u16, decode_u32, encode_byte_lower};
+use crate::diag::{FaultCode, DOMAIN_UUID};
+use crate::hex::{decode_byte, decode_u16, decode_u32, encode_byte_lower, HexError};
+use crate::status::{RefusalCode, UStatusCode};
+use crate::time::{evaluate_expiry, DurationMs, EpochMs, ExpiryStatus, TtlMs};
 use core::cmp::Ordering;
 
 /// Exclusive bound of the Unix-millisecond field (48 bits).
@@ -45,7 +51,6 @@ const TEXT_LEN: usize = 36;
 /// Equality and ordering follow the unsigned big-endian 128-bit value
 /// ([`UUID::as_u128`]), so UUIDv7 values order by creation time.
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
 #[must_use]
 #[expect(
     clippy::upper_case_acronyms,
@@ -80,6 +85,44 @@ pub enum UuidError {
     CounterExhausted,
 }
 
+impl UuidError {
+    /// Canonical [`RefusalCode`] corresponding to this UUID refusal.
+    pub const fn refusal_code(self) -> RefusalCode {
+        match self {
+            UuidError::InvalidLength
+            | UuidError::MisplacedHyphen
+            | UuidError::InvalidDigit
+            | UuidError::WrongVersion
+            | UuidError::WrongVariant => RefusalCode::INVALID_ARGUMENT,
+            UuidError::OutOfRange => RefusalCode::OUT_OF_RANGE,
+            UuidError::StaleRevision => RefusalCode::ABORTED,
+            UuidError::ClockRollback => RefusalCode::FAILED_PRECONDITION,
+            UuidError::CounterExhausted => RefusalCode::RESOURCE_EXHAUSTED,
+        }
+    }
+
+    /// Canonical non-success status code for this refusal.
+    pub const fn to_status_code(self) -> UStatusCode {
+        self.refusal_code().to_status_code()
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_UUID`].
+    pub const fn fault_code(self) -> FaultCode {
+        let detail = match self {
+            UuidError::InvalidLength => 1,
+            UuidError::MisplacedHyphen => 2,
+            UuidError::InvalidDigit => 3,
+            UuidError::WrongVersion => 4,
+            UuidError::WrongVariant => 5,
+            UuidError::OutOfRange => 6,
+            UuidError::StaleRevision => 7,
+            UuidError::ClockRollback => 8,
+            UuidError::CounterExhausted => 9,
+        };
+        FaultCode::for_domain_refusal(DOMAIN_UUID, detail, self.refusal_code())
+    }
+}
+
 impl PartialEq for UuidError {
     fn eq(&self, other: &Self) -> bool {
         matches!(
@@ -100,36 +143,146 @@ impl PartialEq for UuidError {
 impl Eq for UuidError {}
 
 #[cfg(not(charon))]
-impl core::fmt::Display for UuidError {
-    #[inline]
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            UuidError::InvalidLength => "invalid UUID length",
-            UuidError::MisplacedHyphen => "misplaced UUID hyphen",
-            UuidError::InvalidDigit => "invalid UUID digit",
-            UuidError::WrongVersion => "wrong UUID version",
-            UuidError::WrongVariant => "wrong UUID variant",
-            UuidError::OutOfRange => "UUID input out of range",
-            UuidError::StaleRevision => "stale issuer revision",
-            UuidError::ClockRollback => "clock moved backwards",
-            UuidError::CounterExhausted => "UUID counter exhausted",
-        })
-    }
-}
+mod cold {
+    use super::{UuidError, UUID};
 
-#[cfg(not(charon))]
-impl core::error::Error for UuidError {}
+    impl From<[u8; 16]> for UUID {
+        #[inline]
+        fn from(bytes: [u8; 16]) -> Self {
+            UUID::from_be_bytes(bytes)
+        }
+    }
+
+    impl From<UUID> for [u8; 16] {
+        #[inline]
+        fn from(id: UUID) -> Self {
+            id.bytes
+        }
+    }
+
+    impl From<u128> for UUID {
+        #[inline]
+        fn from(value: u128) -> Self {
+            UUID::from_u128(value)
+        }
+    }
+
+    impl From<UUID> for u128 {
+        #[inline]
+        fn from(id: UUID) -> Self {
+            id.as_u128()
+        }
+    }
+
+    impl TryFrom<&[u8]> for UUID {
+        type Error = UuidError;
+
+        /// Build a UUID from 16 network-order bytes. For 36-byte ASCII hyphenated
+        /// text use [`UUID::parse_hyphenated`].
+        fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+            let Ok(raw) = <[u8; 16]>::try_from(bytes) else {
+                return Err(UuidError::InvalidLength);
+            };
+            Ok(UUID::from_be_bytes(raw))
+        }
+    }
+
+    impl TryFrom<&str> for UUID {
+        type Error = UuidError;
+
+        #[inline]
+        fn try_from(text: &str) -> Result<Self, Self::Error> {
+            UUID::parse_hyphenated(text.as_bytes())
+        }
+    }
+
+    impl AsRef<[u8; 16]> for UUID {
+        #[inline]
+        fn as_ref(&self) -> &[u8; 16] {
+            self.as_bytes()
+        }
+    }
+
+    impl AsRef<[u8]> for UUID {
+        #[inline]
+        fn as_ref(&self) -> &[u8] {
+            self.bytes.as_slice()
+        }
+    }
+
+    impl UuidError {
+        /// Static ASCII diagnostic description without `core::fmt`.
+        #[must_use]
+        pub const fn as_static_str(self) -> &'static str {
+            match self {
+                UuidError::InvalidLength => "invalid UUID length",
+                UuidError::MisplacedHyphen => "misplaced UUID hyphen",
+                UuidError::InvalidDigit => "invalid UUID digit",
+                UuidError::WrongVersion => "wrong UUID version",
+                UuidError::WrongVariant => "wrong UUID variant",
+                UuidError::OutOfRange => "UUID input out of range",
+                UuidError::StaleRevision => "stale issuer revision",
+                UuidError::ClockRollback => "clock moved backwards",
+                UuidError::CounterExhausted => "UUID counter exhausted",
+            }
+        }
+    }
+
+    impl core::fmt::Display for UuidError {
+        #[inline]
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str(self.as_static_str())
+        }
+    }
+
+    impl core::error::Error for UuidError {}
+}
 
 /// True iff `text[i]` is a hyphen.
 fn hyphen_at(text: &[u8], i: usize) -> bool {
     matches!(text.get(i), Some(&b'-'))
 }
 
+/// Decode eight ASCII hexadecimal digits into four bytes without loops.
+const fn decode_hex_quad(digits: [u8; 8]) -> Result<[u8; 4], UuidError> {
+    let [d0, d1, d2, d3, d4, d5, d6, d7] = digits;
+    let Ok(b0) = decode_byte([d0, d1]) else {
+        return Err(UuidError::InvalidDigit);
+    };
+    let Ok(b1) = decode_byte([d2, d3]) else {
+        return Err(UuidError::InvalidDigit);
+    };
+    let Ok(b2) = decode_byte([d4, d5]) else {
+        return Err(UuidError::InvalidDigit);
+    };
+    let Ok(b3) = decode_byte([d6, d7]) else {
+        return Err(UuidError::InvalidDigit);
+    };
+    Ok([b0, b1, b2, b3])
+}
+
 impl UUID {
+    /// The all-zero nil UUID (`00000000-0000-0000-0000-000000000000`).
+    pub const NIL: UUID = UUID { bytes: [0u8; 16] };
+
     /// The UUID with these 16 bytes in network (big-endian) order.
     #[must_use = "a UUID built from bytes"]
     pub const fn from_be_bytes(bytes: [u8; 16]) -> UUID {
         UUID { bytes }
+    }
+
+    /// The UUID with this unsigned big-endian 128-bit value.
+    #[must_use = "a UUID built from a 128-bit integer"]
+    pub const fn from_u128(value: u128) -> UUID {
+        UUID {
+            bytes: value.to_be_bytes(),
+        }
+    }
+
+    /// Borrow the 16 bytes in network (big-endian) order without copying.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.bytes
     }
 
     /// The 16 bytes in network (big-endian) order.
@@ -206,6 +359,39 @@ impl UUID {
     #[must_use]
     pub const fn is_uprotocol(&self) -> bool {
         self.version() == 7 && self.variant() == 0b10
+    }
+
+    /// Creation timestamp in Unix milliseconds if this is a valid uProtocol
+    /// UUIDv7, or `None` for non-v7 UUIDs (preventing timestamp fabrication).
+    #[must_use]
+    pub const fn created_at(&self) -> Option<EpochMs> {
+        if self.is_uprotocol() {
+            Some(EpochMs::from_millis(self.timestamp_ms()))
+        } else {
+            None
+        }
+    }
+
+    /// Fail-closed 3-state TTL evaluation at `now` (`UUID.expired`).
+    pub const fn expiry_status_at(&self, ttl: Option<TtlMs>, now: EpochMs) -> ExpiryStatus {
+        let raw_ttl = match ttl {
+            Some(bound) => bound.as_millis(),
+            None => 0,
+        };
+        evaluate_expiry(Some(*self), raw_ttl, now)
+    }
+
+    /// Typed fail-closed expiry predicate at `now` (`UUID.expired`).
+    #[must_use]
+    pub const fn is_expired_at(&self, ttl: Option<TtlMs>, now: EpochMs) -> bool {
+        self.expiry_status_at(ttl, now).is_expired()
+    }
+
+    /// Remaining duration until the inclusive deadline at `now`, or `None` if
+    /// unbounded or already expired.
+    #[must_use]
+    pub const fn remaining_ttl_at(&self, ttl: Option<TtlMs>, now: EpochMs) -> Option<DurationMs> {
+        self.expiry_status_at(ttl, now).remaining()
     }
 
     /// Ineligibility for delivery under a positive TTL at `now_ms`
@@ -321,6 +507,95 @@ impl UUID {
         }
     }
 
+    /// Read a fixed 36-byte hyphenated RFC 9562 UUID literal without loops,
+    /// usable in `const` evaluation (`UUID.parse?`).
+    ///
+    /// # Errors
+    ///
+    /// [`UuidError::MisplacedHyphen`] without hyphens at offsets 8, 13, 18 and
+    /// 23, and [`UuidError::InvalidDigit`] for any other non-hexadecimal byte.
+    ///
+    /// ```
+    /// use up_core::{UuidError, UUID};
+    ///
+    /// const ID: Result<UUID, UuidError> =
+    ///     UUID::parse_hyphenated_array(b"A1A2A3A4-B1B2-C1C2-D1D2-D3D4D5D6D7D8");
+    /// assert!(ID.is_ok());
+    /// ```
+    #[must_use = "the parsed UUID, or why the literal is invalid"]
+    pub const fn parse_hyphenated_array(text: &[u8; 36]) -> Result<UUID, UuidError> {
+        let &[a0, a1, a2, a3, a4, a5, a6, a7, h0, b0, b1, b2, b3, h1, c0, c1, c2, c3, h2, d0, d1, d2, d3, h3, e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11] =
+            text;
+        if h0 != b'-' || h1 != b'-' || h2 != b'-' || h3 != b'-' {
+            return Err(UuidError::MisplacedHyphen);
+        }
+        let Ok([u0, u1, u2, u3]) = decode_hex_quad([a0, a1, a2, a3, a4, a5, a6, a7]) else {
+            return Err(UuidError::InvalidDigit);
+        };
+        let Ok([u4, u5, u6, u7]) = decode_hex_quad([b0, b1, b2, b3, c0, c1, c2, c3]) else {
+            return Err(UuidError::InvalidDigit);
+        };
+        let Ok([u8, u9, u10, u11]) = decode_hex_quad([d0, d1, d2, d3, e0, e1, e2, e3]) else {
+            return Err(UuidError::InvalidDigit);
+        };
+        let Ok([u12, u13, u14, u15]) = decode_hex_quad([e4, e5, e6, e7, e8, e9, e10, e11]) else {
+            return Err(UuidError::InvalidDigit);
+        };
+        Ok(UUID::from_be_bytes([
+            u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15,
+        ]))
+    }
+
+    /// Read a fixed 36-byte hyphenated uProtocol UUIDv7 literal without loops,
+    /// usable in `const` evaluation (`UUID.parse?` filtered by `UUID.isV7`).
+    ///
+    /// # Errors
+    ///
+    /// Every error of [`UUID::parse_hyphenated_array`], then
+    /// [`UuidError::WrongVersion`] unless the version is 7 and
+    /// [`UuidError::WrongVariant`] unless the variant is `0b10`.
+    ///
+    /// ```
+    /// use up_core::{UuidError, UUID};
+    ///
+    /// const ID: Result<UUID, UuidError> =
+    ///     UUID::parse_uprotocol_array(b"0190e4c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f");
+    /// assert!(ID.is_ok());
+    /// ```
+    #[must_use = "the parsed UUID, or why the literal is invalid"]
+    pub const fn parse_uprotocol_array(text: &[u8; 36]) -> Result<UUID, UuidError> {
+        let id = match UUID::parse_hyphenated_array(text) {
+            Ok(id) => id,
+            Err(e) => return Err(e),
+        };
+        if id.version() != 7 {
+            Err(UuidError::WrongVersion)
+        } else if id.variant() != 0b10 {
+            Err(UuidError::WrongVariant)
+        } else {
+            Ok(id)
+        }
+    }
+
+    /// Write hyphenated lowercase text into the front of `out` and return `36`.
+    /// Leaves `out` unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// [`HexError::OutputTooSmall`] when `out` has fewer than 36 bytes.
+    #[must_use = "handle an output buffer shorter than 36 bytes"]
+    pub fn encode_hyphenated_into(&self, out: &mut [u8]) -> Result<usize, HexError> {
+        if out.len() < TEXT_LEN {
+            return Err(HexError::OutputTooSmall);
+        }
+        let text = self.to_hyphenated();
+        if crate::transport::copy_into(out, 0, &text) {
+            Ok(TEXT_LEN)
+        } else {
+            Err(HexError::OutputTooSmall)
+        }
+    }
+
     /// Write hyphenated RFC 9562 text with lowercase digits (`UUID.text`).
     ///
     /// The result is ASCII, so `core::str::from_utf8` always accepts it.
@@ -395,6 +670,24 @@ impl core::str::FromStr for UUID {
     /// [`UUID::parse_hyphenated`] on the text's bytes.
     fn from_str(text: &str) -> Result<UUID, UuidError> {
         UUID::parse_hyphenated(text.as_bytes())
+    }
+}
+
+/// Concise hyphenated hexadecimal debug format (`UUID(xxxxxxxx-...)`).
+#[cfg(not(charon))]
+impl core::fmt::Debug for UUID {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let text = self.to_hyphenated();
+        match core::str::from_utf8(&text) {
+            Ok(text) => {
+                f.write_str("UUID(")?;
+                f.write_str(text)?;
+                f.write_str(")")
+            }
+            // Unreachable: `to_hyphenated` writes only ASCII.
+            Err(_) => Err(core::fmt::Error),
+        }
     }
 }
 

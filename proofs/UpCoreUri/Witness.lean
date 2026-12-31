@@ -336,6 +336,9 @@ theorem UUriRef_from_refines_w : type_of% (UUriRef.from_refines addr) :=
 theorem UUri_from_refines_w : type_of% (UUri.from_refines addrRef) :=
   UUri.from_refines addrRef
 
+theorem UUriRef_matches_refines_w : type_of% (UUriRef.matches_refines addrRef addrRef) :=
+  UUriRef.matches_refines addrRef addrRef
+
 theorem UUri_matches_refines_w : type_of% (UUri.matches_refines addr addrAny) :=
   UUri.matches_refines addr addrAny
 
@@ -375,14 +378,21 @@ theorem UriTextBuf_as_bytes_refines_w : type_of% (UriTextBuf.as_bytes_refines te
 theorem UriTextBuf_as_str_refines_w : type_of% (UriTextBuf.as_str_refines textBuf) :=
   UriTextBuf.as_str_refines textBuf
 
-theorem write_short_hex_u16_refines_w : type_of% (write_short_hex_u16_refines buf160 0#usize 41467#u16 (by decide)) :=
-  write_short_hex_u16_refines buf160 0#usize 41467#u16 (by decide)
+theorem write_slash_hex_u16_refines_w :
+    type_of% (write_slash_hex_u16_refines bsUri 0#usize 41467#u16 (by decide)) :=
+  write_slash_hex_u16_refines bsUri 0#usize 41467#u16 (by decide)
 
-theorem copy_authority_to_text_refines_w : type_of% (copy_authority_to_text_refines buf128 0#usize buf160 0#usize (by decide) (by decide)) :=
-  copy_authority_to_text_refines buf128 0#usize buf160 0#usize (by decide) (by decide)
+theorem render_parts_into_refines_w :
+    type_of% (render_parts_into_refines bsHost entity 1#u8 32769#u16 (Array.to_slice buf160)) :=
+  render_parts_into_refines bsHost entity 1#u8 32769#u16 (Array.to_slice buf160)
 
-theorem render_to_buf_refines_w : type_of% (render_to_buf_refines addr) :=
-  render_to_buf_refines addr
+theorem UUri_render_into_refines_w :
+    type_of% (UUri.render_into_refines addr (Array.to_slice buf160)) :=
+  UUri.render_into_refines addr (Array.to_slice buf160)
+
+theorem UUriRef_render_into_refines_w :
+    type_of% (UUriRef.render_into_refines addrRef (Array.to_slice buf160)) :=
+  UUriRef.render_into_refines addrRef (Array.to_slice buf160)
 
 theorem UUri_to_uri_text_refines_w : type_of% (UUri.to_uri_text_refines addr) :=
   UUri.to_uri_text_refines addr

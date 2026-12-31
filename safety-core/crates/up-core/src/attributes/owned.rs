@@ -7,10 +7,12 @@ use super::header::{
 use super::text::{TokenSlot, MAX_TEXT_LEN};
 use super::{
     EncodingId, TraceParent, TraceRules, UAttributesError, UAttributesRef,
-    UAttributesValidationError, UMessageType,
+    UAttributesValidationError, UMessageType, UPriority,
 };
-use crate::status::{UCode, UStatusCode};
-use crate::uri::UUri;
+use crate::diag::{FaultCode, DOMAIN_ATTRIBUTES};
+use crate::status::{RefusalCode, UStatusCode};
+use crate::time::{evaluate_expiry, DurationMs, EpochMs, ExpiryStatus, TtlMs};
+use crate::uri::{AuthorityName, EntityId, UUri};
 use crate::uuid::UUID;
 
 /// Which bounded header text field exceeded its destination profile capacity.
@@ -40,9 +42,14 @@ pub struct BudgetExceeded {
 }
 
 impl BudgetExceeded {
-    /// Map this budget refusal to [`UCode::ResourceExhausted`].
+    /// Canonical [`RefusalCode`] corresponding to this profile-capacity refusal.
+    pub const fn refusal_code(self) -> RefusalCode {
+        RefusalCode::RESOURCE_EXHAUSTED
+    }
+
+    /// Map this budget refusal to [`UStatusCode::RESOURCE_EXHAUSTED`].
     pub const fn to_status_code(self) -> UStatusCode {
-        UStatusCode::from_code(UCode::ResourceExhausted)
+        self.refusal_code().to_status_code()
     }
 
     /// Map this budget refusal to the matching [`UAttributesError`] variant.
@@ -51,6 +58,17 @@ impl BudgetExceeded {
             HeaderTextField::Token => UAttributesError::TokenTooLong,
             HeaderTextField::TraceParent => UAttributesError::TraceParentTooLong,
         }
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_ATTRIBUTES`] (`detail 6..=7`).
+    ///
+    /// Records the overflowing field kind only — never token bytes or token length.
+    pub const fn fault_code(self) -> FaultCode {
+        let detail = match self.field {
+            HeaderTextField::Token => 6,
+            HeaderTextField::TraceParent => 7,
+        };
+        FaultCode::for_domain_refusal(DOMAIN_ATTRIBUTES, detail, self.refusal_code())
     }
 }
 
@@ -80,16 +98,18 @@ const fn cap_u32(cap: usize) -> u32 {
 /// assert_eq!(EcuAttributes::from_ref(&larger).err(), Some(UAttributesError::TokenTooLong));
 ///
 /// let full = UAttributesRef::empty().with_token(&jwt);
-/// let standard = StandardAttributes::from_ref(&full)?;
+/// let mut standard = StandardAttributes::EMPTY;
+/// standard.copy_from_raw_ref(&full)?;
 /// assert_eq!(standard.as_attributes_ref(), full);
 /// # Ok(())
 /// # }
 /// ```
 ///
 /// [`Self::from_ref`] returns the owned header by value; for constrained
-/// stacks, initialize storage once with [`Self::empty_raw`] and populate it in
-/// place with [`Self::copy_from_raw_ref`]. The header is move-only and can be
-/// read through a borrow:
+/// stacks (especially `Standard` and `LargeToken`), initialize destination
+/// storage once with [`Self::EMPTY`] and populate it in place with
+/// [`Self::init_validated`] or [`Self::copy_from_raw_ref`]. The header is
+/// move-only and can be read through a borrow:
 ///
 /// ```compile_fail,E0382
 /// fn duplicate(header: up_core::EcuAttributes) -> [up_core::EcuAttributes; 2] {
@@ -119,6 +139,29 @@ pub(crate) fn copy_uuri(address: Option<&UUri>) -> Option<UUri> {
     }
 }
 
+/// Overwrite an optional owned [`UUri`] in place without constructing a
+/// 136-byte by-value copy on the caller's stack.
+pub(crate) fn copy_uuri_into(dst: &mut Option<UUri>, address: Option<&UUri>) {
+    match address {
+        None => {
+            *dst = None;
+        }
+        Some(src) => {
+            if dst.is_none() {
+                *dst = Some(UUri::from_packed_fields(
+                    AuthorityName::empty(),
+                    EntityId::from_packed(0),
+                    0,
+                    0,
+                ));
+            }
+            if let Some(target) = dst {
+                target.copy_from(src);
+            }
+        }
+    }
+}
+
 pub(crate) fn text_too_long(bytes: Option<&[u8]>, limit: usize) -> bool {
     match bytes {
         Some(text) => text.len() > limit || text.len() > MAX_TEXT_LEN,
@@ -140,8 +183,8 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
 
     /// An empty raw header matching [`UAttributesRef::empty`].
     ///
-    /// Use this to initialize destination storage before calling
-    /// [`Self::copy_from_raw_ref`] or
+    /// Use this (or [`Self::EMPTY`]) to initialize destination storage before
+    /// calling [`Self::init_validated`], [`Self::copy_from_raw_ref`], or
     /// [`USerializedWireInPlace::decode_into`](crate::USerializedWireInPlace::decode_into).
     #[must_use = "an empty header destination"]
     pub const fn empty_raw() -> Self {
@@ -161,13 +204,25 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
         }
     }
 
+    /// Preflight whether `view`'s token and traceparent fit this profile's
+    /// capacities without mutating any storage.
+    pub(crate) fn fits_ref(view: &UAttributesRef<'_>) -> Result<(), UAttributesError> {
+        if text_too_long(view.token, TOKEN_CAP) {
+            return Err(UAttributesError::TokenTooLong);
+        }
+        if text_too_long(view.traceparent, TRACE_CAP) {
+            return Err(UAttributesError::TraceParentTooLong);
+        }
+        Ok(())
+    }
+
     fn copy_fields_from_ref(&mut self, view: &UAttributesRef<'_>) {
         self.token.put_into(view.token);
         TraceParent::put_into(&mut self.traceparent, view.traceparent);
         self.kind = view.kind;
         self.id = view.id;
-        self.source = copy_uuri(view.source);
-        self.sink = copy_uuri(view.sink);
+        copy_uuri_into(&mut self.source, view.source);
+        copy_uuri_into(&mut self.sink, view.sink);
         self.priority = view.priority;
         self.ttl = view.ttl;
         self.permission_level = view.permission_level;
@@ -198,6 +253,35 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
         self.encoding = None;
     }
 
+    /// Validate `view` under `rules` and `has_payload`, check both text
+    /// capacities, and only then overwrite `self` in place.
+    ///
+    /// On any refusal `self` is left completely untouched and zero rejected
+    /// credential bytes are copied into destination storage.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::InvalidArgument`](crate::status::UCode::InvalidArgument) if
+    /// [`UAttributesRef::validate_with`] rejects `view`, otherwise
+    /// [`UCode::ResourceExhausted`](crate::status::UCode::ResourceExhausted)
+    /// if the token or traceparent exceeds this profile's capacity.
+    #[must_use = "handle an invalid or over-capacity header"]
+    pub fn init_validated(
+        &mut self,
+        view: &UAttributesRef<'_>,
+        rules: TraceRules,
+        has_payload: bool,
+    ) -> Result<(), UStatusCode> {
+        match view.validate_with(rules, has_payload) {
+            Ok(()) => {}
+            Err(error) => return Err(error.to_status_code()),
+        }
+        match self.copy_from_raw_ref(view) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(error.to_status_code()),
+        }
+    }
+
     /// Overwrite this header in place from a borrowed view after checking both
     /// capacities. Any unused buffer tail or cleared credential is zeroed.
     ///
@@ -208,11 +292,9 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
     /// traceparent exceeds `TRACE_CAP`. On refusal `self` is unchanged.
     #[must_use = "handle text that does not fit"]
     pub fn copy_from_raw_ref(&mut self, view: &UAttributesRef<'_>) -> Result<(), UAttributesError> {
-        if text_too_long(view.token, TOKEN_CAP) {
-            return Err(UAttributesError::TokenTooLong);
-        }
-        if text_too_long(view.traceparent, TRACE_CAP) {
-            return Err(UAttributesError::TraceParentTooLong);
+        match Self::fits_ref(view) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
         }
         self.copy_fields_from_ref(view);
         Ok(())
@@ -277,6 +359,14 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
 
     /// Copy a borrowed header after preflighting both text capacities.
     ///
+    /// # Stack usage
+    ///
+    /// Returns `Result<Self, _>` by value, which materializes `2x–3x` the
+    /// header size on stack (`> 4 KiB` for `Standard` and `LargeToken`). On
+    /// constrained bare-metal stacks, initialize storage once with
+    /// [`Self::EMPTY`] and populate it in place via [`Self::init_validated`] or
+    /// [`Self::copy_from_raw_ref`].
+    ///
     /// # Errors
     ///
     /// [`UAttributesError::TokenTooLong`] if the token exceeds `TOKEN_CAP`
@@ -322,11 +412,22 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
         })
     }
 
-    /// Same-capacity field-wise snapshot directly into destination storage.
+    /// Same-capacity field-wise snapshot directly into destination storage
+    /// without materializing a borrowed [`UAttributesRef`] stack temporary.
     #[inline(never)]
     pub(crate) fn snapshot_into(&self, dst: &mut Self) {
-        let view = self.as_attributes_ref();
-        dst.copy_fields_from_ref(&view);
+        dst.token.put_into(self.token.as_bytes());
+        TraceParent::put_into(&mut dst.traceparent, self.traceparent());
+        dst.kind = self.kind;
+        dst.id = self.id;
+        copy_uuri_into(&mut dst.source, self.source());
+        copy_uuri_into(&mut dst.sink, self.sink());
+        dst.priority = self.priority;
+        dst.ttl = self.ttl;
+        dst.permission_level = self.permission_level;
+        dst.request_id = self.request_id;
+        dst.commstatus = self.commstatus;
+        dst.encoding = self.encoding;
     }
 
     /// Borrow as the header that was copied.
@@ -388,6 +489,48 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
     #[must_use]
     pub const fn ttl(&self) -> u32 {
         self.ttl
+    }
+
+    /// The positive time to live, or `None` when `self.ttl() == 0`.
+    #[must_use]
+    pub const fn ttl_ms(&self) -> Option<TtlMs> {
+        TtlMs::new(self.ttl)
+    }
+
+    /// Fail-closed 3-state TTL evaluation at `now`.
+    ///
+    /// Returns [`ExpiryStatus::Unbounded`] when `ttl == 0`, and fails closed
+    /// with [`ExpiryStatus::Expired`] whenever `ttl > 0` and `id` is missing
+    /// (`None`) or not a valid uProtocol UUIDv7.
+    pub const fn expiry_status_at(&self, now: EpochMs) -> ExpiryStatus {
+        evaluate_expiry(self.id, self.ttl, now)
+    }
+
+    /// Fail-closed expiry predicate at `now`.
+    ///
+    /// Returns `true` when `ttl > 0` and `id` is missing, non-UUIDv7, or
+    /// `created + ttl < now`.
+    #[must_use]
+    pub const fn is_expired_at(&self, now: EpochMs) -> bool {
+        self.expiry_status_at(now).is_expired()
+    }
+
+    /// Remaining duration until the inclusive deadline at `now`, or `None` if
+    /// unbounded or expired (including missing/non-v7 ID with `ttl > 0`).
+    #[must_use]
+    pub const fn remaining_ttl_at(&self, now: EpochMs) -> Option<DurationMs> {
+        self.expiry_status_at(now).remaining()
+    }
+
+    /// Decode [`Self::priority`] into a canonical [`UPriority`] (`Ok(None)`
+    /// for unset `0`).
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesError::UnknownPriority`] for a priority outside `0..=7`.
+    #[must_use = "handle an unknown priority"]
+    pub const fn priority_class(&self) -> Result<Option<UPriority>, UAttributesError> {
+        UPriority::from_i32(self.priority)
     }
 
     /// The permission level.

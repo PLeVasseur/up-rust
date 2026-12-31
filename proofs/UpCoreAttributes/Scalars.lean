@@ -81,7 +81,14 @@ theorem message_type_to_i32_spec (k : attributes.kind.UMessageType) :
 theorem as_cloud_event_str_spec (k : attributes.kind.UMessageType) :
     ∃ r, attributes.kind.UMessageType.impl.as_cloud_event_str k = ok r ∧
       some (absString r) = (descriptor (absKind (some k))).2 := by
-  cases k <;> refine ⟨_, rfl, ?_⟩ <;> decide +kernel
+  have hstr : ∀ (s : String) (h : s.toByteArray.size ≤ U32.max),
+      s.toList.all (fun c => decide (c.toNat < 128)) = true →
+      absString (toStr s h) = s := by
+    intro s h hasc
+    change String.ofList (absChars (toStr s h).val) = s
+    rw [absChars_toStr_ascii s h hasc, String.ofList_toList]
+  cases k <;> refine ⟨_, rfl, ?_⟩ <;>
+    (simp only [absKind, descriptor]; rw [hstr _ _ (by decide)])
 
 /-- `from_i32` reads `kind?`, and its only error is `UnknownMessageType`. -/
 theorem message_type_from_i32_spec (n : I32) :
@@ -174,7 +181,7 @@ theorem priority_to_i32_spec (p : attributes.kind.UPriority) :
   unfold attributes.kind.UPriority.impl.to_i32
   rw [rank_eq]
   simp only [bind_ok]
-  cases p <;> exact ⟨_, rfl, by decide +kernel⟩
+  cases p <;> exact ⟨_, rfl, by decide⟩
 
 /-- `Ord` is the order of the specification's ranks. -/
 theorem priority_cmp_spec (a b : attributes.kind.UPriority) :
@@ -202,7 +209,7 @@ theorem is_rpc_eligible_eq (p : attributes.kind.UPriority) :
   unfold attributes.kind.UPriority.impl.is_rpc_eligible
   rw [rank_eq]
   simp only [bind_ok, Result.ok.injEq]
-  cases p <;> decide +kernel
+  cases p <;> decide
 
 /-- A chosen class is never the unset class, so the specification's `some .unspecified` has no
 Rust counterpart. -/

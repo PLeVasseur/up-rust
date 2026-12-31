@@ -46,12 +46,13 @@
 //! # }
 //! ```
 
+use crate::diag::{FaultCode, DOMAIN_TRANSPORT};
 use crate::frame::{
     AdmissionPath, BidiRoute, DrainMark, FrameMeta, FrameMetaRef, RouteHandle, RouteSetup, RxRoute,
     TxRoute,
 };
 use crate::lease::{RxLease, TxReservation};
-use crate::status::{UCode, UStatusCode};
+use crate::status::{FaultClass, NonZeroStatusCode, UCode, UStatusCode};
 
 /// Whether receivers may have seen a frame whose send failed.
 #[must_use]
@@ -73,7 +74,7 @@ pub enum Exposure {
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
 pub struct SettledCommitError {
-    status: UStatusCode,
+    status: NonZeroStatusCode,
     exposure: Exposure,
 }
 
@@ -81,37 +82,76 @@ impl SettledCommitError {
     /// Reject success. Preserve every nonzero signed status and exposure.
     #[must_use]
     pub const fn new(code: UStatusCode, exposure: Exposure) -> Option<Self> {
-        if code.is_ok() {
-            None
-        } else {
-            Some(Self {
-                status: code,
-                exposure,
-            })
+        match code.to_nonzero() {
+            Some(status) => Some(Self { status, exposure }),
+            None => None,
         }
+    }
+
+    /// Construct directly from a proven-nonzero status and exposure.
+    #[must_use = "handle the settled commit refusal"]
+    pub const fn from_nonzero(status: NonZeroStatusCode, exposure: Exposure) -> Self {
+        Self { status, exposure }
     }
 
     /// Build a settled pre-exposure refusal, failing closed to [`UCode::Internal`]
     /// when `code` is [`UCode::Ok`].
     #[must_use = "handle the settled pre-exposure refusal"]
     pub const fn not_exposed(code: UStatusCode) -> Self {
-        match Self::new(code, Exposure::NotExposed) {
-            Some(error) => error,
-            None => Self {
-                status: UStatusCode::from_code(UCode::Internal),
-                exposure: Exposure::NotExposed,
-            },
+        Self {
+            status: NonZeroStatusCode::from_status_or_internal(code),
+            exposure: Exposure::NotExposed,
         }
     }
 
     /// The nonzero status reported by the transport.
     pub const fn status(self) -> UStatusCode {
+        self.status.as_status_code()
+    }
+
+    /// The open non-success status reported by the transport.
+    pub const fn nonzero_status(self) -> NonZeroStatusCode {
         self.status
     }
 
     /// Whether a receiver may have seen the frame.
     pub const fn exposure(self) -> Exposure {
         self.exposure
+    }
+
+    /// True ONLY when the status is retryable AND no receiver could have seen the frame.
+    ///
+    /// Prevents accidental duplicate actuation after [`Exposure::Uncertain`].
+    #[must_use]
+    pub const fn is_safe_to_retry(self) -> bool {
+        matches!(self.exposure, Exposure::NotExposed) && self.status.is_retryable()
+    }
+
+    /// Actionable [`FaultClass`], escalating [`Exposure::Uncertain`] to
+    /// [`FaultClass::Integrity`] regardless of the underlying status code.
+    pub const fn fault_class(self) -> FaultClass {
+        match self.exposure {
+            Exposure::Uncertain => FaultClass::Integrity,
+            Exposure::NotExposed => self.status.fault_class(),
+        }
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_TRANSPORT`] (`detail 0x01` not exposed,
+    /// `0x02` uncertain). Latches [`FaultCode::FLAG_EXPOSURE_UNCERTAIN`] and escalates
+    /// to [`FaultCode::FLAG_INTEGRITY`] (clearing retryable) when exposure is uncertain.
+    pub const fn fault_code(self) -> FaultCode {
+        let (detail, flags) = match self.exposure {
+            Exposure::NotExposed => (0x01, self.status.fault_class().flags()),
+            Exposure::Uncertain => (
+                0x02,
+                FaultCode::FLAG_INTEGRITY | FaultCode::FLAG_EXPOSURE_UNCERTAIN,
+            ),
+        };
+        let ucode = match self.status.canonical_code() {
+            Some(code) => code.to_i32() as u8,
+            None => FaultCode::NON_CANONICAL_UCODE,
+        };
+        FaultCode::pack(DOMAIN_TRANSPORT, detail, ucode, flags)
     }
 }
 
@@ -166,7 +206,7 @@ impl CommitRefused {
     pub fn into_settled(self) -> Result<SettledCommitError, Self> {
         match self.reservation {
             None => Ok(SettledCommitError {
-                status: self.status,
+                status: NonZeroStatusCode::from_status_or_internal(self.status),
                 exposure: self.exposure,
             }),
             Some(_) => Err(self),
@@ -386,7 +426,7 @@ impl HandoffRefused {
     pub fn into_settled(self) -> Result<SettledCommitError, Self> {
         match self.reservation {
             None => Ok(SettledCommitError {
-                status: self.status,
+                status: NonZeroStatusCode::from_status_or_internal(self.status),
                 exposure: self.exposure,
             }),
             Some(_) => Err(self),
@@ -1277,7 +1317,7 @@ mod cold {
     impl fmt::Display for SettledCommitError {
         #[inline]
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            let (reason, exposure) = (self.status, self.exposure);
+            let (reason, exposure) = (self.status(), self.exposure);
             write!(f, "commit refused with {reason}: {exposure}")
         }
     }

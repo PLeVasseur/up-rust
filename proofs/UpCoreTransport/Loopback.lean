@@ -283,7 +283,8 @@ theorem loopback_new_spec (S B N M : Usize) (o : frame.TransportOrigin) :
       intro i hi
       simp [loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry.call_mut,
         route_entry_empty_eq]))
-  refine ⟨⟨t, s, a, Array.repeat S false, Array.repeat S false, d⟩, ?_, ht, ?_, ?_, by simp [Array.repeat], ?_⟩
+  refine ⟨⟨t, s, a, Array.repeat S false, Array.repeat S false, d, 0#u16, 0#u16, 0#u32, 0#u32⟩,
+    ?_, ht, ?_, ?_, by simp [Array.repeat], ?_⟩
   · simp only [ht, bind_ok, hs, ha, hd]
   · apply List.ext_getElem (by simp)
     intro k h1 h2
@@ -609,6 +610,72 @@ theorem valid_endpoints_spec (source sink : Option uri.UUri) :
       cases (UpCoreUri.absUUri u).wellFormed <;>
       cases (decide (UpCoreUri.absUUri u).concrete) <;> rfl
 
+theorem route_is_open_spec (lb : LB S B N M) (i : Usize) :
+    loopback.Loopback.impl.route_is_open lb i =
+      ok (match lb.routes.val[i.val]? with | some e => e.active | none => false) := by
+  unfold loopback.Loopback.impl.route_is_open
+  simp only [lift, bind_ok, array_get_eq]
+  cases lb.routes.val[i.val]? <;> rfl
+
+theorem open_route_count_loop_unfold (lb : LB S B N M) (count : U16) (i : Usize) :
+    loopback.Loopback.impl.open_route_count_loop lb count i =
+      (do let r ← loopback.Loopback.impl.open_route_count_loop.body lb count i
+          match r with
+          | ControlFlow.cont (c1, j) => loopback.Loopback.impl.open_route_count_loop lb c1 j
+          | ControlFlow.done x => ok x) := by
+  rw [loopback.Loopback.impl.open_route_count_loop, loop.eq_1]
+  congr 1; funext r; rcases r with ⟨c1, j⟩ | x <;> rfl
+
+theorem open_route_count_loop_spec (lb : LB S B N M) :
+    ∀ (n : Nat) (i : Usize) (count : U16), S.val - i.val = n → i.val ≤ S.val →
+      ∃ c, loopback.Loopback.impl.open_route_count_loop lb count i = ok c ∧
+        c.val = min 65535 (count.val + (lb.routes.val.drop i.val).countP (·.active)) := by
+  intro n
+  induction n with
+  | zero =>
+    intro i count hn hle
+    rw [open_route_count_loop_unfold]; unfold loopback.Loopback.impl.open_route_count_loop.body
+    have hge : ¬ i < S := by scalar_tac
+    have hdrop : lb.routes.val.drop i.val = [] := by
+      rw [List.drop_eq_nil_iff, array_len]; omega
+    refine ⟨count, by simp [hge], ?_⟩
+    have hb := count.hBounds
+    simp only [UScalarTy.U16_numBits_eq] at hb
+    rw [hdrop]; simp; omega
+  | succ n ih =>
+    intro i count hn hle
+    rw [open_route_count_loop_unfold]; unfold loopback.Loopback.impl.open_route_count_loop.body
+    have hlt : i < S := by scalar_tac
+    have hi : i.val < lb.routes.val.length := by rw [array_len]; omega
+    have hw : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
+      rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; scalar_tac)]; rfl
+    have hdrop : lb.routes.val.drop i.val = (lb.routes.val[i.val]'hi) :: lb.routes.val.drop (i.val + 1) :=
+      List.drop_eq_getElem_cons hi
+    rw [route_is_open_spec, List.getElem?_eq_getElem hi]
+    cases ha : (lb.routes.val[i.val]'hi).active with
+    | false =>
+      obtain ⟨c, hc, hval⟩ := ih (core.num.Usize.wrapping_add i 1#usize) count (by rw [hw]; omega) (by rw [hw]; omega)
+      refine ⟨c, by simp [hlt, ha, lift, hc], ?_⟩
+      rw [hval, hw, hdrop, List.countP_cons, ha]; simp
+    | true =>
+      let c1 := core.num.U16.saturating_add count 1#u16
+      have hc1 : c1.val = min 65535 (count.val + 1) := by
+        change (BitVec.ofNat 16 (min (UScalar.max .U16) (count.val + (1#u16).val))).toNat =
+          min 65535 (count.val + 1)
+        rw [BitVec.toNat_ofNat]
+        have h1 : UScalar.max .U16 = 65535 := by scalar_tac
+        rw [h1, show (1#u16).val = 1 from rfl]; omega
+      obtain ⟨c, hc, hval⟩ := ih (core.num.Usize.wrapping_add i 1#usize) c1 (by rw [hw]; omega) (by rw [hw]; omega)
+      refine ⟨c, by simp [hlt, ha, c1, lift, hc], ?_⟩
+      rw [hval, hc1, hw, hdrop, List.countP_cons, ha]; simp; omega
+
+theorem open_route_count_spec (lb : LB S B N M) :
+    ∃ c, loopback.Loopback.impl.open_route_count lb = ok c ∧
+      c.val = min 65535 (lb.routes.val.countP (·.active)) := by
+  unfold loopback.Loopback.impl.open_route_count
+  obtain ⟨c, hc, hv⟩ := open_route_count_loop_spec lb S.val 0#usize 0#u16 (by simp) (by simp)
+  exact ⟨c, hc, by simpa using hv⟩
+
 theorem admit_route_parts_spec (lb : LB S B N M) (source sink : Option uri.UUri)
     (format : frame.WireFormatId) (st : frame.RouteSetup) :
     ∃ r lb', loopback.Loopback.impl.admit_route_parts lb source sink format st = ok (r, lb') ∧
@@ -625,7 +692,8 @@ theorem admit_route_parts_spec (lb : LB S B N M) (source sink : Option uri.UUri)
           h.origin = lb.lanes.origin ∧ openRoute lb' h = some (openEntry h.generation st format source sink) ∧
           ∃ i : Usize, i.val = h.index.val ∧
             (∃ e, lb.routes.val[i.val]? = some e ∧ Closed e ∧ h.generation = e.generation) ∧
-            lb' = { lb with routes := lb.routes.set i (openEntry h.generation st format source sink) } := by
+            ∃ pr, lb' = { lb with routes := lb.routes.set i (openEntry h.generation st format source sink),
+                                  peak_routes := pr } := by
   unfold loopback.Loopback.impl.admit_route_parts
   simp only [valid_endpoints_spec, bind_ok]
   by_cases hend : validEndpoints source sink = true
@@ -658,19 +726,27 @@ theorem admit_route_parts_spec (lb : LB S B N M) (source sink : Option uri.UUri)
       rw [array_len] at hjb; scalar_tac
     have hj' : j.val ≤ 4294967295 := by scalar_tac
     have hcast := cast_usize_u32 j hj'
+    let lb1 : LB S B N M := { lb with routes := lb.routes.set j (openEntry e.generation st format source sink) }
+    obtain ⟨oc, hoc, -⟩ := open_route_count_spec lb1
+    let pr := if oc > lb.peak_routes then oc else lb.peak_routes
     refine ⟨.Ok ⟨lb.lanes.origin, UScalar.cast .U32 j, e.generation⟩,
-      { lb with routes := lb.routes.set j (openEntry e.generation st format source sink) }, ?_, trivial, ha', hm', rfl,
-      ?_, j, hcast.symm, ⟨e, he, hcl, rfl⟩, rfl⟩
-    · simp [hbig, he, setup_path_spec, setup_direction_spec, setup_sizing_spec,
-        set_route_spec, table_origin_spec,
-        handle_new_spec, copy_uuri_eq, openEntry]
+      { lb with routes := lb.routes.set j (openEntry e.generation st format source sink),
+                peak_routes := pr }, ?_, trivial, ha', hm', rfl,
+      ?_, j, hcast.symm, ⟨e, he, hcl, rfl⟩, pr, rfl⟩
+    · simp only [hbig, ↓reduceIte, array_get_eq, he, setup_path_spec, setup_direction_spec,
+        setup_sizing_spec, set_route_spec, copy_uuri_eq, bind_ok]
+      have hlb1 : ({ lb with routes := lb.routes.set j { e with active := true, path := st.path, direction := st.direction, max_payload_len := st.max_payload_len, sizing := st.sizing, format := format, source := source, sink := sink } } : LB S B N M) = lb1 := rfl
+      rw [hlb1, hoc]
+      simp only [table_origin_spec, handle_new_spec, bind_ok]
+      by_cases hpr : oc > lb.peak_routes <;> simp [hpr, pr, openEntry]
     · simp [openRoute, openEntry, hcast, List.getElem?_set_self hjb]
 
 /-- `admit_route` (`prepare_route` of all three cores). An invalid address is refused
 with `InvalidArgument` before checking capacity. An alignment above 64 bytes is refused with
 `FailedPrecondition`, and a payload above `MTU` bytes or a full route table with
 `ResourceExhausted`; nothing changes. Otherwise the first closed index is opened at its current
-generation, with the setup and the frame's wire format, and only the route table changes. -/
+generation, with the setup and the frame's wire format, and only the route table and peak route
+counter change. -/
 theorem admit_route_spec (lb : LB S B N M) (m : frame.FrameMeta N M) (st : frame.RouteSetup) :
     ∃ r lb', loopback.Loopback.impl.admit_route lb m st = ok (r, lb') ∧
       match r with
@@ -686,7 +762,8 @@ theorem admit_route_spec (lb : LB S B N M) (m : frame.FrameMeta N M) (st : frame
           h.origin = lb.lanes.origin ∧ openRoute lb' h = some (openEntry h.generation st m.format m.attributes.source m.attributes.sink) ∧
           ∃ i : Usize, i.val = h.index.val ∧
             (∃ e, lb.routes.val[i.val]? = some e ∧ Closed e ∧ h.generation = e.generation) ∧
-            lb' = { lb with routes := lb.routes.set i (openEntry h.generation st m.format m.attributes.source m.attributes.sink) } := by
+            ∃ pr, lb' = { lb with routes := lb.routes.set i (openEntry h.generation st m.format m.attributes.source m.attributes.sink),
+                                  peak_routes := pr } := by
   unfold loopback.Loopback.impl.admit_route
   simp only [frame_attributes_spec, source_eq, sink_eq, frame_wire_format_spec, bind_ok]
   exact admit_route_parts_spec lb m.attributes.source m.attributes.sink m.format st
@@ -710,24 +787,24 @@ theorem matches_spec (e : loopback.RouteEntry) (m : frame.FrameMeta N M) :
 theorem loopback_clear_all_loop_unfold
     (lt : lease.LeaseTable S) (a : Std.Array (loopback.Slot B) S)
     (a1 : Std.Array (frame.FrameMeta N M) S) (a2 a3 : Std.Array Bool S)
-    (a4 : Std.Array loopback.RouteEntry S) (i : Usize) :
-    loopback.Loopback.impl.clear_all_loop lt a a1 a2 a3 a4 i =
-      (do let r ← loopback.Loopback.impl.clear_all_loop.body lt a a1 a2 a3 a4 i
+    (a4 : Std.Array loopback.RouteEntry S) (p1 p2 : U16) (p3 p4 : U32) (i : Usize) :
+    loopback.Loopback.impl.clear_all_loop lt a a1 a2 a3 a4 p1 p2 p3 p4 i =
+      (do let r ← loopback.Loopback.impl.clear_all_loop.body lt a a1 a2 a3 a4 p1 p2 p3 p4 i
           match r with
-          | ControlFlow.cont (lt1, b, b1, b2, b3, b4, j) =>
-              loopback.Loopback.impl.clear_all_loop lt1 b b1 b2 b3 b4 j
+          | ControlFlow.cont (lt1, b, b1, b2, b3, b4, q1, q2, q3, q4, j) =>
+              loopback.Loopback.impl.clear_all_loop lt1 b b1 b2 b3 b4 q1 q2 q3 q4 j
           | ControlFlow.done x => ok x) := by
   rw [loopback.Loopback.impl.clear_all_loop, loop.eq_1]
-  congr 1; funext r; rcases r with ⟨lt1, b, b1, b2, b3, b4, j⟩ | x <;> rfl
+  congr 1; funext r; rcases r with ⟨lt1, b, b1, b2, b3, b4, q1, q2, q3, q4, j⟩ | x <;> rfl
 
 theorem loopback_clear_all_loop_spec :
     ∀ (n : Nat) (i : Usize)
       (lt : lease.LeaseTable S) (a : Std.Array (loopback.Slot B) S)
       (a1 : Std.Array (frame.FrameMeta N M) S) (a2 a3 : Std.Array Bool S)
-      (a4 : Std.Array loopback.RouteEntry S),
+      (a4 : Std.Array loopback.RouteEntry S) (p1 p2 : U16) (p3 p4 : U32),
       S.val - i.val = n → i.val ≤ S.val →
       ∃ lt' a' a1' a2' a3' a4',
-        loopback.Loopback.impl.clear_all_loop lt a a1 a2 a3 a4 i =
+        loopback.Loopback.impl.clear_all_loop lt a a1 a2 a3 a4 p1 p2 p3 p4 i =
           ok (lt', a', a1', a2', a3', a4') ∧
         lt' = lt ∧
         (∀ (k : Nat), k < i.val →
@@ -740,13 +817,13 @@ theorem loopback_clear_all_loop_spec :
   intro n
   induction n with
   | zero =>
-    intro i lt a a1 a2 a3 a4 hn hle
+    intro i lt a a1 a2 a3 a4 p1 p2 p3 p4 hn hle
     rw [loopback_clear_all_loop_unfold]; unfold loopback.Loopback.impl.clear_all_loop.body
     have h : ¬ i < S := by scalar_tac
     exact ⟨lt, a, a1, a2, a3, a4, by simp [h], rfl,
       fun _ _ => ⟨rfl, rfl, rfl, rfl⟩, fun k hk1 hk2 => by omega⟩
   | succ n ih =>
-    intro i lt a a1 a2 a3 a4 hn hle
+    intro i lt a a1 a2 a3 a4 p1 p2 p3 p4 hn hle
     rw [loopback_clear_all_loop_unfold]
     have h : i < S := by scalar_tac
     have hi : i.val < S.val := by scalar_tac
@@ -760,7 +837,7 @@ theorem loopback_clear_all_loop_spec :
       simp [Array.to_slice, List.getElem?_eq_getElem hr_lt]
     have hw : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
       rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; scalar_tac)]; rfl
-    let lb0 : LB S B N M := ⟨lt, a, a1, a2, a3, a4⟩
+    let lb0 : LB S B N M := ⟨lt, a, a1, a2, a3, a4, p1, p2, p3, p4⟩
     let entry := a4.val[i.val]'hr_lt
     let nextEntry : loopback.RouteEntry :=
       if entry.active then
@@ -773,9 +850,9 @@ theorem loopback_clear_all_loop_spec :
       | true => simp [closedEntry, freshEntry]
       | false => simp [ha]
     let a4_1 := a4.set i nextEntry
-    have hbody : loopback.Loopback.impl.clear_all_loop.body lt a a1 a2 a3 a4 i =
+    have hbody : loopback.Loopback.impl.clear_all_loop.body lt a a1 a2 a3 a4 p1 p2 p3 p4 i =
         ok (ControlFlow.cont (lt, a.set i (zeroSlot B), clearedMetas lb0 i, a2.set i false,
-          a3.set i false, a4_1, core.num.Usize.wrapping_add i 1#usize)) := by
+          a3.set i false, a4_1, p1, p2, p3, p4, core.num.Usize.wrapping_add i 1#usize)) := by
       unfold loopback.Loopback.impl.clear_all_loop.body
       simp only [h, ↓reduceIte, wipe_spec, wiped, lb0, bind_ok, lift, Array.to_slice_mut,
         core.slice.Slice.get_mut, core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq,
@@ -795,7 +872,7 @@ theorem loopback_clear_all_loop_spec :
             a4_1, nextEntry, entry]
     obtain ⟨lt', a', a1', a2', a3', a4', hrec, hlt', hprev, hge⟩ :=
       ih (core.num.Usize.wrapping_add i 1#usize) lt (a.set i (zeroSlot B))
-        (clearedMetas lb0 i) (a2.set i false) (a3.set i false) a4_1
+        (clearedMetas lb0 i) (a2.set i false) (a3.set i false) a4_1 p1 p2 p3 p4
         (by rw [hw]; omega) (by rw [hw]; omega)
     refine ⟨lt', a', a1', a2', a3', a4', by rw [hbody, bind_ok]; exact hrec, hlt', ?_, ?_⟩
     · intro k hk
@@ -813,7 +890,7 @@ theorem loopback_clear_all_loop_spec :
       · exact hge k (by rw [hw]; omega) hk2
 
 /-- `Loopback::clear_all` recycles all leases, zeroes every slot and metadata buffer, clears
-all metadata/owned flags, and closes every active route. -/
+all metadata/owned flags, closes every active route, and zeroes all diagnostic counters. -/
 theorem loopback_clear_all_spec (lb : LB S B N M) :
     ∃ lb', loopback.Loopback.impl.clear_all lb = ok lb' ∧
       lb'.lanes.origin = lb.lanes.origin ∧ lb'.lanes.next_sequence = lb.lanes.next_sequence ∧
@@ -822,15 +899,19 @@ theorem loopback_clear_all_spec (lb : LB S B N M) :
       (∀ (k : Nat), k < S.val → lb'.slots.val[k]? = some (zeroSlot B)) ∧
       (∀ (k : Nat), slotMeta lb' k = none) ∧
       (∀ (k : Nat), k < S.val → lb'.owned_present.val[k]? = some false) ∧
-      (∀ (k : Nat) e, lb'.routes.val[k]? = some e → e.active = false) := by
+      (∀ (k : Nat) e, lb'.routes.val[k]? = some e → e.active = false) ∧
+      lb'.peak_in_use = 0#u16 ∧ lb'.peak_routes = 0#u16 ∧
+      lb'.reserve_exhausted = 0#u32 ∧ lb'.frames_discarded = 0#u32 := by
   unfold loopback.Loopback.impl.clear_all
   obtain ⟨lt, hlt, horig, hseq, hcells⟩ := lease_clear_all_spec lb.lanes
   obtain ⟨lt', a', a1', a2', a3', a4', hloop, rfl, -, hge⟩ :=
     loopback_clear_all_loop_spec S.val 0#usize lt lb.slots lb.metas lb.meta_present
-      lb.owned_present lb.routes (by simp) (by simp)
-  refine ⟨⟨lt', a', a1', a2', a3', a4'⟩, by simp [hlt, hloop], horig, hseq, hcells,
+      lb.owned_present lb.routes lb.peak_in_use lb.peak_routes lb.reserve_exhausted
+      lb.frames_discarded (by simp) (by simp)
+  refine ⟨⟨lt', a', a1', a2', a3', a4', 0#u16, 0#u16, 0#u32, 0#u32⟩, by simp [hlt, hloop],
+    horig, hseq, hcells,
     fun k hk => (hge k (Nat.zero_le _) hk).1, ?_,
-    fun k hk => (hge k (Nat.zero_le _) hk).2.2.1, ?_⟩
+    fun k hk => (hge k (Nat.zero_le _) hk).2.2.1, ?_, rfl, rfl, rfl, rfl⟩
   · intro k
     unfold slotMeta
     by_cases hk : k < S.val

@@ -360,8 +360,9 @@ theorem AuthorityName.is_wildcard_spec (a : UpCoreStatusHex.uri.AuthorityName) :
   unfold UpCoreStatusHex.uri.authority.AuthorityName.impl.is_wildcard
   by_cases h1 : a.byte_len = 1#u8
   · simp only [h1, ↓reduceIte]
-    step with array_byte_or_spec a.octets 0#usize 0#u8 (by scalar_tac) as ⟨b, hb⟩
-    subst hb
+    have hidx : a.octets.index_usize 0#usize = ok (a.octets.val[0]'(by have := a.octets.property; scalar_tac)) := by
+      simp [Array.index_usize]
+    rw [hidx, bind_ok, WP.spec_ok]
     have h1val : (1#u8).val = 1 := rfl
     have hb_list : absAuthorityBytes a = [toUInt8 (a.octets.val[0]'(by have := a.octets.property; scalar_tac))] := by
       apply List.ext_getElem

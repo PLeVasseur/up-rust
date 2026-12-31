@@ -57,7 +57,8 @@ theorem admit_route_ref_spec (lb : LB S B N M) (m : frame.FrameMetaRef) (st : fr
           openRoute lb' h = some (openEntry h.generation st m.format m.attributes.source m.attributes.sink) ∧
           ∃ i : Usize, i.val = h.index.val ∧
             (∃ e, lb.routes.val[i.val]? = some e ∧ Closed e ∧ h.generation = e.generation) ∧
-            lb' = { lb with routes := lb.routes.set i (openEntry h.generation st m.format m.attributes.source m.attributes.sink) } := by
+            ∃ pr, lb' = { lb with routes := lb.routes.set i (openEntry h.generation st m.format m.attributes.source m.attributes.sink),
+                                  peak_routes := pr } := by
   unfold loopback.Loopback.impl.admit_route_ref
   simp only [frame_ref_attributes_spec, frame_ref_wire_format_spec, bind_ok]
   exact admit_route_parts_spec lb m.attributes.source m.attributes.sink m.format st

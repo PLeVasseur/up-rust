@@ -18,6 +18,9 @@
 //! assert_eq!(bytes, [0xab, 0x01]);
 //! ```
 
+use crate::diag::{FaultCode, DOMAIN_HEX};
+use crate::status::{RefusalCode, UStatusCode};
+
 /// Why a hexadecimal conversion was refused.
 ///
 /// ```
@@ -40,6 +43,34 @@ pub enum HexError {
     OutputTooSmall,
 }
 
+impl HexError {
+    /// Canonical [`RefusalCode`] corresponding to this hexadecimal refusal.
+    pub const fn refusal_code(self) -> RefusalCode {
+        match self {
+            HexError::InvalidDigit | HexError::InvalidLength | HexError::NibbleOutOfRange => {
+                RefusalCode::INVALID_ARGUMENT
+            }
+            HexError::OutputTooSmall => RefusalCode::OUT_OF_RANGE,
+        }
+    }
+
+    /// Canonical non-success status code for this refusal.
+    pub const fn to_status_code(self) -> UStatusCode {
+        self.refusal_code().to_status_code()
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_HEX`].
+    pub const fn fault_code(self) -> FaultCode {
+        let detail = match self {
+            HexError::InvalidDigit => 1,
+            HexError::InvalidLength => 2,
+            HexError::NibbleOutOfRange => 3,
+            HexError::OutputTooSmall => 4,
+        };
+        FaultCode::for_domain_refusal(DOMAIN_HEX, detail, self.refusal_code())
+    }
+}
+
 impl PartialEq for HexError {
     fn eq(&self, other: &Self) -> bool {
         matches!(
@@ -55,20 +86,31 @@ impl PartialEq for HexError {
 impl Eq for HexError {}
 
 #[cfg(not(charon))]
-impl core::fmt::Display for HexError {
-    #[inline]
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            HexError::InvalidDigit => "invalid hexadecimal digit",
-            HexError::InvalidLength => "invalid hexadecimal length",
-            HexError::NibbleOutOfRange => "nibble out of range",
-            HexError::OutputTooSmall => "output buffer too small",
-        })
-    }
-}
+mod cold {
+    use super::HexError;
 
-#[cfg(not(charon))]
-impl core::error::Error for HexError {}
+    impl HexError {
+        /// Static ASCII diagnostic description without `core::fmt`.
+        #[must_use]
+        pub const fn as_static_str(self) -> &'static str {
+            match self {
+                HexError::InvalidDigit => "invalid hexadecimal digit",
+                HexError::InvalidLength => "invalid hexadecimal length",
+                HexError::NibbleOutOfRange => "nibble out of range",
+                HexError::OutputTooSmall => "output buffer too small",
+            }
+        }
+    }
+
+    impl core::fmt::Display for HexError {
+        #[inline]
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str(self.as_static_str())
+        }
+    }
+
+    impl core::error::Error for HexError {}
+}
 
 /// The ASCII digit of `nibble`, which must be at most `15` (`Hex.digit`).
 const fn digit(lower: bool, nibble: u8) -> u8 {

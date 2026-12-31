@@ -2,17 +2,35 @@
 //! Checked submission (`Decision`, `sendWith`, `send`).
 
 use super::{TraceRules, UAttributesValidationError, UMessage};
-use crate::status::{RefusalCode, UCode};
+use crate::diag::{FaultCode, DETAIL_SEND_REFUSAL, DOMAIN_VALIDATION};
+use crate::status::{RefusalCode, UCode, UStatusCode};
 
 /// A refusal from outside this crate, with the identifier of its cause.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
 pub struct SendRefusal {
     /// Why the message was refused.
     pub code: RefusalCode,
     /// The caller's identifier for the cause.
     pub cause: u64,
+}
+
+impl SendRefusal {
+    /// The canonical [`RefusalCode`] carried by this refusal.
+    pub const fn refusal_code(self) -> RefusalCode {
+        self.code
+    }
+
+    /// Canonical non-success status code for this refusal.
+    pub const fn to_status_code(self) -> UStatusCode {
+        self.code.to_status_code()
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_VALIDATION`] / [`DETAIL_SEND_REFUSAL`].
+    pub const fn fault_code(self) -> FaultCode {
+        FaultCode::for_domain_refusal(DOMAIN_VALIDATION, DETAIL_SEND_REFUSAL, self.code)
+    }
 }
 
 /// What the caller's own stages decided about a message. Named fields keep the
@@ -66,6 +84,15 @@ pub enum SendDecision<'a> {
 }
 
 impl<'a> SendDecision<'a> {
+    /// Borrow the handed message when this decision is [`SendDecision::Handed`].
+    #[must_use]
+    pub const fn handed(self) -> Option<&'a UMessage<'a>> {
+        match self {
+            SendDecision::Handed(message) => Some(message),
+            _ => None,
+        }
+    }
+
     /// The operation status (`Decision.code`).
     #[must_use = "report the operation status"]
     pub const fn code(self) -> UCode {

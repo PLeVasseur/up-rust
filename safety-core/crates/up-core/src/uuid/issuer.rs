@@ -3,6 +3,7 @@
 //! `issue?` and `commit` of `Spec/Basics/UUID.lean`).
 
 use super::{UuidError, COUNTER_MAX, ENTROPY_LIMIT, UNIX_MS_LIMIT, UUID};
+use crate::time::{Entropy62, EpochMs};
 
 /// UUIDv7 fields (`V7`): 48 bits of Unix milliseconds, a 12-bit counter
 /// (`rand_a`) and 62 bits of entropy (`rand_b`). Private, so always in width.
@@ -222,6 +223,64 @@ impl UuidIssuer {
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.issued_count
+    }
+
+    /// Creation timestamp of the newest issued UUID, if any.
+    #[must_use]
+    pub const fn last_issued_at(&self) -> Option<EpochMs> {
+        match &self.last_issued {
+            Some(state) => Some(EpochMs::from_millis(state.unix_time_ms)),
+            None => None,
+        }
+    }
+
+    /// Issue the next UUIDv7 using typed [`EpochMs`] and [`Entropy62`] without
+    /// manual revision tracking.
+    ///
+    /// Swapping `now` and `entropy`, or passing [`MonoMs`](crate::time::MonoMs),
+    /// does not compile:
+    ///
+    /// ```compile_fail,E0308
+    /// use up_core::time::{Entropy62, EpochMs};
+    /// use up_core::UuidIssuer;
+    ///
+    /// let mut issuer = UuidIssuer::empty();
+    /// let _ = issuer.issue_next(Entropy62::from_u64_masked(7), EpochMs::from_millis(1000));
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use up_core::time::{Entropy62, MonoMs};
+    /// use up_core::UuidIssuer;
+    ///
+    /// let mut issuer = UuidIssuer::empty();
+    /// let _ = issuer.issue_next(MonoMs::from_millis(1000), Entropy62::from_u64_masked(7));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`UuidError::OutOfRange`] when `now >= 2^48` or the revision counter
+    /// cannot advance, [`UuidError::ClockRollback`] when `now` precedes
+    /// [`Self::last_issued_at`], and [`UuidError::CounterExhausted`] after
+    /// 4,096 IDs in the same millisecond.
+    #[must_use = "the issued UUID, or why none was issued"]
+    pub fn issue_next(&mut self, now: EpochMs, entropy: Entropy62) -> Result<UUID, UuidError> {
+        let revision = self.issued_count;
+        self.issue(revision, now.as_millis(), entropy.as_u64())
+    }
+
+    /// Issue the next UUIDv7 from an 8-byte big-endian hardware TRNG draw
+    /// (`Entropy.fromBytes .basicsV7`, masking the top 2 bits to 62 bits).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issue_next`].
+    #[must_use = "the issued UUID, or why none was issued"]
+    pub fn issue_from_bytes(
+        &mut self,
+        now: EpochMs,
+        entropy_bytes: [u8; 8],
+    ) -> Result<UUID, UuidError> {
+        self.issue_next(now, Entropy62::from_be_bytes(entropy_bytes))
     }
 
     /// Issue the next UUIDv7 and retain it (`issue?`, then `commit`). Any

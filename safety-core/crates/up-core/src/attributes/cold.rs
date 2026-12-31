@@ -7,12 +7,103 @@
 //! `up-core` object code itself references no `core::fmt` routine.
 
 use super::{
-    BudgetExceeded, EncodingId, EndpointError, HeaderTextField, TokenBuf, TraceParent,
-    TraceParentError, UAttributes, UAttributesError, UAttributesRef, UAttributesValidationError,
-    UMessage, UMessageType, UPriority,
+    BudgetExceeded, EncodingId, EndpointError, HeaderTextField, MethodAddress, ReplyAddress,
+    SendRefusal, TokenBuf, TopicAddress, TraceParent, TraceParentError, UAttributes,
+    UAttributesError, UAttributesRef, UAttributesValidationError, UMessage, UMessageType,
+    UPriority,
 };
+use crate::uri::UUri;
 use core::fmt;
 use core::hash::{Hash, Hasher};
+
+impl EndpointError {
+    /// Static ASCII diagnostic description without `core::fmt`.
+    #[must_use]
+    pub const fn as_static_str(self) -> &'static str {
+        match self {
+            EndpointError::Malformed(_) => "address is not well formed",
+            EndpointError::Wildcard => "address has a wildcard field",
+            EndpointError::NotTopic => "resource is not a topic",
+            EndpointError::NotMethod => "resource is not an RPC method",
+            EndpointError::NotReply => "resource is not the reply endpoint",
+        }
+    }
+}
+
+impl UAttributesValidationError {
+    /// Static ASCII diagnostic description without `core::fmt`.
+    #[must_use]
+    pub const fn as_static_str(self) -> &'static str {
+        use UAttributesValidationError as E;
+        match self {
+            E::MissingAttributes => "message has no attributes",
+            E::MissingMessageType => "message type is unset",
+            E::NotRequest => "header is not a request",
+            E::PriorityOutOfRange => "priority number is not in 0..=7",
+            E::MissingSource => "source address is missing",
+            E::InvalidSource(_) => "source address does not fit the message type",
+            E::MissingSink => "sink address is missing",
+            E::InvalidSink(_) => "sink address does not fit the message type",
+            E::SinkNotAuthorityOnly => "publish sink does not only name an authority",
+            E::UnexpectedRequestId => "message type does not allow a request identifier",
+            E::UnexpectedCommstatus => "message type does not allow a communication status",
+            E::UnexpectedPermissionLevel => "message type does not allow a permission level",
+            E::UnexpectedToken => "message type does not allow a token",
+            E::PriorityBelowRpc => "request priority is below CS4",
+            E::MissingTtl => "request has no time to live",
+            E::MissingRequestId => "response has no request identifier",
+            E::InvalidRequestId => "request identifier is not a uProtocol UUID",
+            E::MissingId => "message identifier is missing",
+            E::InvalidId => "message identifier is not a uProtocol UUID",
+            E::InvalidTraceparent(_) => "traceparent is malformed",
+            E::MissingEncoding => "payload has no encoding",
+            E::UnexpectedEncoding => "encoding is set but there is no payload",
+        }
+    }
+}
+
+impl TraceParentError {
+    /// Static ASCII diagnostic description without `core::fmt`.
+    #[must_use]
+    pub const fn as_static_str(self) -> &'static str {
+        match self {
+            Self::BadLength => "traceparent needs at least 55 bytes",
+            Self::MalformedSyntax => "traceparent contains a byte outside visible ASCII",
+            Self::BadSeparator => "traceparent fields must be separated by hyphens",
+            Self::NonHex => "traceparent fields require lowercase hexadecimal digits",
+            Self::ForbiddenVersion => "traceparent version ff is forbidden",
+            Self::ZeroTraceId => "trace ID is all zero",
+            Self::ZeroParentId => "parent ID is all zero",
+            Self::InvalidExtension => "traceparent extension requires a later version and a hyphen",
+            Self::EmptyExtension => "traceparent extension must be nonempty under this policy",
+        }
+    }
+}
+
+impl BudgetExceeded {
+    /// Static ASCII diagnostic description without `core::fmt`.
+    #[must_use]
+    pub const fn as_static_str(self) -> &'static str {
+        match self.field {
+            HeaderTextField::Token => "token exceeds profile capacity",
+            HeaderTextField::TraceParent => "traceparent exceeds profile capacity",
+        }
+    }
+}
+
+impl UAttributesError {
+    /// Static ASCII diagnostic description without `core::fmt`.
+    #[must_use]
+    pub const fn as_static_str(self) -> &'static str {
+        match self {
+            UAttributesError::UnknownMessageType => "message type number is not in 0..=4",
+            UAttributesError::UnknownPriority => "priority number is not in 0..=7",
+            UAttributesError::EncodingTooWide => "encoding number exceeds 16 bits",
+            UAttributesError::TokenTooLong => "token is longer than its capacity",
+            UAttributesError::TraceParentTooLong => "traceparent is longer than its capacity",
+        }
+    }
+}
 
 /// Stands in for a present token. It carries nothing about the token.
 struct Redacted;
@@ -152,17 +243,7 @@ impl Default for UAttributesRef<'_> {
 impl fmt::Display for TraceParentError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::BadLength => "traceparent needs at least 55 bytes",
-            Self::MalformedSyntax => "traceparent contains a byte outside visible ASCII",
-            Self::BadSeparator => "traceparent fields must be separated by hyphens",
-            Self::NonHex => "traceparent fields require lowercase hexadecimal digits",
-            Self::ForbiddenVersion => "traceparent version ff is forbidden",
-            Self::ZeroTraceId => "trace ID is all zero",
-            Self::ZeroParentId => "parent ID is all zero",
-            Self::InvalidExtension => "traceparent extension requires a later version and a hyphen",
-            Self::EmptyExtension => "traceparent extension must be nonempty under this policy",
-        })
+        f.write_str(self.as_static_str())
     }
 }
 
@@ -171,13 +252,7 @@ impl core::error::Error for TraceParentError {}
 impl fmt::Display for UAttributesError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            UAttributesError::UnknownMessageType => "message type number is not in 0..=4",
-            UAttributesError::UnknownPriority => "priority number is not in 0..=7",
-            UAttributesError::EncodingTooWide => "encoding number exceeds 16 bits",
-            UAttributesError::TokenTooLong => "token is longer than its capacity",
-            UAttributesError::TraceParentTooLong => "traceparent is longer than its capacity",
-        })
+        f.write_str(self.as_static_str())
     }
 }
 
@@ -223,13 +298,7 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> PartialEq<UAttributesRef<'_
 impl fmt::Display for EndpointError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            EndpointError::Malformed(_) => "address is not well formed",
-            EndpointError::Wildcard => "address has a wildcard field",
-            EndpointError::NotTopic => "resource is not a topic",
-            EndpointError::NotMethod => "resource is not an RPC method",
-            EndpointError::NotReply => "resource is not the reply endpoint",
-        })
+        f.write_str(self.as_static_str())
     }
 }
 
@@ -248,31 +317,7 @@ impl core::error::Error for EndpointError {
 impl fmt::Display for UAttributesValidationError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use UAttributesValidationError as E;
-        f.write_str(match self {
-            E::MissingAttributes => "message has no attributes",
-            E::MissingMessageType => "message type is unset",
-            E::NotRequest => "header is not a request",
-            E::PriorityOutOfRange => "priority number is not in 0..=7",
-            E::MissingSource => "source address is missing",
-            E::InvalidSource(_) => "source address does not fit the message type",
-            E::MissingSink => "sink address is missing",
-            E::InvalidSink(_) => "sink address does not fit the message type",
-            E::SinkNotAuthorityOnly => "publish sink does not only name an authority",
-            E::UnexpectedRequestId => "message type does not allow a request identifier",
-            E::UnexpectedCommstatus => "message type does not allow a communication status",
-            E::UnexpectedPermissionLevel => "message type does not allow a permission level",
-            E::UnexpectedToken => "message type does not allow a token",
-            E::PriorityBelowRpc => "request priority is below CS4",
-            E::MissingTtl => "request has no time to live",
-            E::MissingRequestId => "response has no request identifier",
-            E::InvalidRequestId => "request identifier is not a uProtocol UUID",
-            E::MissingId => "message identifier is missing",
-            E::InvalidId => "message identifier is not a uProtocol UUID",
-            E::InvalidTraceparent(_) => "traceparent is malformed",
-            E::MissingEncoding => "payload has no encoding",
-            E::UnexpectedEncoding => "encoding is set but there is no payload",
-        })
+        f.write_str(self.as_static_str())
     }
 }
 
@@ -287,6 +332,15 @@ impl core::error::Error for UAttributesValidationError {
         }
     }
 }
+
+impl fmt::Display for SendRefusal {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "send refused with {} (cause {})", self.code, self.cause)
+    }
+}
+
+impl core::error::Error for SendRefusal {}
 
 impl core::fmt::Display for UPriority {
     #[inline]
@@ -314,5 +368,134 @@ impl core::fmt::Display for EncodingId {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl From<UMessageType> for i32 {
+    #[inline]
+    fn from(kind: UMessageType) -> Self {
+        kind.to_i32()
+    }
+}
+
+impl TryFrom<i32> for UMessageType {
+    type Error = UAttributesError;
+
+    /// Convert `1..=4` into a [`UMessageType`]. Rejects unset `0` and unknown
+    /// numbers with [`UAttributesError::UnknownMessageType`].
+    #[inline]
+    fn try_from(raw: i32) -> Result<Self, Self::Error> {
+        match UMessageType::from_i32(raw) {
+            Ok(Some(kind)) => Ok(kind),
+            _ => Err(UAttributesError::UnknownMessageType),
+        }
+    }
+}
+
+impl From<UPriority> for i32 {
+    #[inline]
+    fn from(priority: UPriority) -> Self {
+        priority.to_i32()
+    }
+}
+
+impl TryFrom<i32> for UPriority {
+    type Error = UAttributesError;
+
+    /// Convert `1..=7` into a [`UPriority`]. Rejects unset `0` and unknown
+    /// numbers with [`UAttributesError::UnknownPriority`].
+    #[inline]
+    fn try_from(raw: i32) -> Result<Self, Self::Error> {
+        match UPriority::from_i32(raw) {
+            Ok(Some(priority)) => Ok(priority),
+            _ => Err(UAttributesError::UnknownPriority),
+        }
+    }
+}
+
+impl From<EncodingId> for u16 {
+    #[inline]
+    fn from(id: EncodingId) -> Self {
+        id.0
+    }
+}
+
+impl From<EncodingId> for u32 {
+    #[inline]
+    fn from(id: EncodingId) -> Self {
+        id.to_u32()
+    }
+}
+
+impl TryFrom<u32> for EncodingId {
+    type Error = UAttributesError;
+
+    #[inline]
+    fn try_from(number: u32) -> Result<Self, Self::Error> {
+        EncodingId::from_u32(number)
+    }
+}
+
+impl<const N: usize> AsRef<[u8]> for TraceParent<N> {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl AsRef<UUri> for TopicAddress<'_> {
+    #[inline]
+    fn as_ref(&self) -> &UUri {
+        self.uri()
+    }
+}
+
+impl<'a> TryFrom<&'a UUri> for TopicAddress<'a> {
+    type Error = EndpointError;
+
+    #[inline]
+    fn try_from(address: &'a UUri) -> Result<Self, Self::Error> {
+        TopicAddress::new(address)
+    }
+}
+
+impl AsRef<UUri> for MethodAddress<'_> {
+    #[inline]
+    fn as_ref(&self) -> &UUri {
+        self.uri()
+    }
+}
+
+impl<'a> TryFrom<&'a UUri> for MethodAddress<'a> {
+    type Error = EndpointError;
+
+    #[inline]
+    fn try_from(address: &'a UUri) -> Result<Self, Self::Error> {
+        MethodAddress::new(address)
+    }
+}
+
+impl AsRef<UUri> for ReplyAddress<'_> {
+    #[inline]
+    fn as_ref(&self) -> &UUri {
+        self.uri()
+    }
+}
+
+impl<'a> TryFrom<&'a UUri> for ReplyAddress<'a> {
+    type Error = EndpointError;
+
+    #[inline]
+    fn try_from(address: &'a UUri) -> Result<Self, Self::Error> {
+        ReplyAddress::new(address)
+    }
+}
+
+impl<'a, const TOKEN_CAP: usize, const TRACE_CAP: usize> From<&'a UAttributes<TOKEN_CAP, TRACE_CAP>>
+    for UAttributesRef<'a>
+{
+    #[inline]
+    fn from(header: &'a UAttributes<TOKEN_CAP, TRACE_CAP>) -> Self {
+        header.as_attributes_ref()
     }
 }

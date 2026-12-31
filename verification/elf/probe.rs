@@ -10,13 +10,22 @@ use up_core::attributes::ct_eq_bytes;
 use up_core::hex;
 use up_core::loan::wipe_slice;
 use up_core::platform::{CapacityProfile, Endian};
-use up_core::{CompactBus, EcuAttributes, EcuBus, NarrowAttributes, StandardAttributes, TracedBus, TracedFrame};
+use up_core::diag::{
+    CompactFaultTelemetry, FaultCode, FaultEntry, FaultObserver, FaultTelemetry, NoopObserver,
+};
+use up_core::loopback::LoopbackSnapshot;
+use up_core::status::{FaultClass, NonZeroStatusCode};
+use up_core::time::{
+    BootDeadline, BootMs, DurationMs, Entropy62, EpochDeadline, EpochMs, ExpiryStatus,
+    MonoDeadline, MonoMs, TtlMs,
+};
+use up_core::{CompactBus, EcuAttributes, EcuBus, LargeTokenAttributes, NarrowAttributes, StandardAttributes, TracedBus, TracedFrame};
 use up_core::{EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, TopicAddress};
 use up_core::{SendDecision, SendOutcomes, SendRefusal, TokenBuf, TraceParent, TraceRules};
 use up_core::{UAttributes, UAttributesError, UAttributesRef, UMessage, UMessageType, UPriority};
 use up_core::{RefusalCode, UCode, UStatus, UStatusCode};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
-use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
+use up_core::{SafetyIdIssuer, SafetyIdRefusal, SafetySeed74, UuidError, UuidIssuer, UuidV7State, UUID};
 use up_core::{deliver_copy, prepare_bidi_route, publish_copy, write_at, write_tx_at, CommitRefused, DeliveryError, Exposure, HandoffRefused, SettledCommitError};
 use up_core::{encode_checked, inspect_checked, layout_admits, write_checked};
 use up_core::{AdmissionPath, BidiRoute, DrainMark, FrameMeta, FrameMetaRef, PayloadSizing, RouteDirection, RouteHandle, RxRoute, TxRoute};
@@ -140,6 +149,98 @@ pub fn audit_issuer(now: u64, counter: u16, entropy: u64, revision: u64) -> u64 
         Err(e) => acc ^= u64::from(e == UuidError::OutOfRange),
     }
     acc
+}
+
+/// Dedicated uninlined leaf symbol so `up elf audit` directly measures
+/// `SafetyIdIssuer::next_id` stack frame size on every target ISA.
+#[no_mangle]
+#[inline(never)]
+pub fn audit_safety_id_next(issuer: &mut SafetyIdIssuer, wall: Option<EpochMs>) -> u64 {
+    match issuer.next_id(black_box(wall)) {
+        Ok(id) => id.msb() ^ id.lsb(),
+        Err(SafetyIdRefusal::PeriodExhausted) => issuer.refusals(),
+    }
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_time_and_safety_id(
+    now_raw: u64,
+    mono_raw: u64,
+    ttl_raw: u32,
+    seed_bytes: &[u8; 10],
+) -> u64 {
+    static ZERO_TIME: (
+        EpochMs,
+        MonoMs,
+        BootMs,
+        DurationMs,
+        Option<TtlMs>,
+        ExpiryStatus,
+    ) = (
+        EpochMs::ZERO,
+        MonoMs::ZERO,
+        BootMs::ZERO,
+        DurationMs::ZERO,
+        None,
+        ExpiryStatus::Unbounded,
+    );
+    let now = EpochMs::from_millis(black_box(now_raw));
+    let mono = MonoMs::from_millis(black_box(mono_raw));
+    let boot = BootMs::from_millis(black_box(mono_raw));
+    let dur = DurationMs::from_secs(black_box(ttl_raw));
+    let z = black_box(&ZERO_TIME);
+    let mut acc = now.saturating_add(dur).as_millis()
+        ^ now.saturating_sub(dur).as_millis()
+        ^ now.saturating_duration_since(z.0).as_millis()
+        ^ mono.saturating_add(dur).as_millis()
+        ^ mono.saturating_duration_since(z.1).as_millis()
+        ^ boot.saturating_add(dur).as_millis()
+        ^ boot.saturating_duration_since(z.2).as_millis()
+        ^ z.3.as_millis()
+        ^ u64::from(z.4.is_some())
+        ^ u64::from(z.5.is_expired())
+        ^ DurationMs::from_mins(black_box(ttl_raw)).as_millis();
+    if let Some(ttl) = TtlMs::new(black_box(ttl_raw)) {
+        let edl = EpochDeadline::after_ttl(now, ttl).unwrap_or(EpochDeadline::at_instant(now));
+        let mdl = MonoDeadline::after_saturating(mono, ttl.to_duration());
+        let bdl = BootDeadline::after_saturating(boot, ttl.to_duration());
+        acc ^= u64::from(edl.is_expired_at(now))
+            ^ u64::from(edl.is_reached_at(now))
+            ^ edl.remaining_until_wake(now).as_millis()
+            ^ u64::from(mdl.is_expired_at(mono))
+            ^ mdl.remaining_at(mono).as_millis()
+            ^ u64::from(bdl.is_expired_at(boot))
+            ^ bdl.remaining_at(boot).as_millis();
+        if let Some(anchored) = BootDeadline::anchor_wire_ttl(now, ttl, now, boot, DurationMs::ZERO)
+        {
+            acc ^= anchored.cutoff().as_millis();
+        }
+        let hdr = UAttributesRef::empty().with_ttl_ms(ttl);
+        acc ^= u64::from(hdr.is_expired_at(now));
+        acc ^= match hdr.expiry_status_at(now) {
+            ExpiryStatus::Unbounded => 1,
+            ExpiryStatus::Live { remaining, .. } => remaining.as_millis(),
+            ExpiryStatus::Expired => 2,
+        };
+    }
+    let seed = SafetySeed74::from_be_bytes(black_box(*seed_bytes));
+    if let Ok(mut safety_issuer) =
+        SafetyIdIssuer::seed(black_box(7), seed, EpochMs::from_millis(black_box(100)))
+    {
+        acc ^= audit_safety_id_next(&mut safety_issuer, Some(now));
+        acc ^= audit_safety_id_next(&mut safety_issuer, None);
+        acc ^= safety_issuer.last_good_time().as_millis()
+            ^ safety_issuer.sequence()
+            ^ u64::from(safety_issuer.is_exhausted());
+    }
+    let mut basic = UuidIssuer::empty();
+    let entropy = Entropy62::from_u64_masked(black_box(now_raw));
+    acc ^= basic.issue_next(now, entropy).map_or(3, |u| u.lsb());
+    acc ^= basic
+        .issue_from_bytes(now, black_box([0xFF; 8]))
+        .map_or(4, |u| u.msb());
+    acc ^ basic.last_issued_at().map_or(0, EpochMs::as_millis)
 }
 
 fn uri_flags(u: &UUri) -> u32 {
@@ -467,8 +568,78 @@ fn audit_attributes(id: UUID, trace: &[u8], token: &[u8]) {
     if let Some(header) = black_box(None::<&LargeHeader>) {
         black_box(audit_getters(header, black_box(true)) ^ audit_same(header, &view) ^ u32::from(header == black_box(header)));
     }
+    if let Some(header) = black_box(None::<&mut StandardAttributes>) {
+        black_box(audit_init_validated_standard(header, &view, black_box(true)));
+    }
+    if let Some(header) = black_box(None::<&mut LargeTokenAttributes>) {
+        black_box(audit_init_validated_large(header, &view, black_box(true)));
+    }
     let message = UMessage { attributes: Some(view), payload: Some(token) };
     black_box(audit_send(black_box(&message), black_box(14), black_box(3), black_box(true)));
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_init_validated_standard(
+    out: &mut StandardAttributes,
+    view: &UAttributesRef<'_>,
+    has_payload: bool,
+) -> u32 {
+    match out.init_validated(
+        black_box(view),
+        TraceRules::KnownPrefix,
+        black_box(has_payload),
+    ) {
+        Ok(()) => 1,
+        Err(code) => code.raw_code() as u32,
+    }
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_init_validated_large(
+    out: &mut LargeTokenAttributes,
+    view: &UAttributesRef<'_>,
+    has_payload: bool,
+) -> u32 {
+    match out.init_validated(
+        black_box(view),
+        TraceRules::KnownPrefix,
+        black_box(has_payload),
+    ) {
+        Ok(()) => 1,
+        Err(code) => code.raw_code() as u32,
+    }
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_value_types(now: u64, out_uri: &mut [u8], out_uuid: &mut [u8]) -> u32 {
+    let mut acc = UStatusCode::INVALID_ARGUMENT.raw_code() as u32
+        ^ RefusalCode::RESOURCE_EXHAUSTED.code().to_i32() as u32;
+    if let Ok(local) = UUri::local(
+        black_box(0x10AB),
+        black_box(1),
+        black_box(1),
+        black_box(0x8001),
+    ) {
+        let view = local.to_uri_ref();
+        acc ^= u32::from(view.is_concrete())
+            ^ (u32::from(view.is_event()) << 1)
+            ^ (u32::from(UUri::any().to_uri_ref().matches(&view)) << 2);
+        acc ^= local.render_into(black_box(out_uri)).unwrap_or(0) as u32;
+        acc ^= view.render_into(black_box(out_uri)).unwrap_or(0) as u32;
+    }
+    let mut issuer = UuidIssuer::empty();
+    let id = issuer
+        .issue_next(
+            EpochMs::from_millis(black_box(now)),
+            Entropy62::from_u64_masked(black_box(7)),
+        )
+        .unwrap_or(UUID::NIL);
+    acc ^= id.encode_hyphenated_into(black_box(out_uuid)).unwrap_or(0) as u32;
+    acc ^= id.as_bytes()[0] as u32;
+    acc
 }
 
 /// Frames of the transport probe: no token, a full traceparent.
@@ -897,6 +1068,15 @@ fn route_frame(id: UUID, len: usize, out: &mut Option<Meta>) {
 }
 
 #[inline(never)]
+fn audit_bus_snapshot(bus: &mut Bus) -> u32 {
+    let snap: LoopbackSnapshot = black_box(bus.snapshot());
+    let mut acc = u32::from(snap.peak_in_use) ^ snap.reserve_exhausted ^ snap.frames_discarded;
+    acc ^= u32::from(snap.compact_8b()[0]) ^ u32::from(snap.to_le_bytes()[0]);
+    bus.reset_peaks();
+    acc
+}
+
+#[inline(never)]
 fn exercise_bus(high: u64, low: u64, payload: &[u8]) -> u32 {
     let mut input = None;
     route_frame(UUID::from_words(high, low), payload.len(), &mut input);
@@ -906,6 +1086,7 @@ fn exercise_bus(high: u64, low: u64, payload: &[u8]) -> u32 {
     let Ok(setup) = RouteSetup::new(AdmissionPath::DirectTrustedSealed, RouteDirection::Bidirectional, 8, 32)
         else { return 10 };
     let mut acc = black_box(zero_copy_steps(&mut bus, meta, payload, &mut out, black_box(setup)));
+    acc ^= black_box(audit_bus_snapshot(&mut bus));
     acc ^= black_box(bus.free_slots() as u32) ^ black_box(bus.loan_drain_mark().0 as u32);
     acc = acc.rotate_left(5) ^ black_box(audit_copy_cores(&mut bus, meta, payload, &mut out, black_box(setup)));
     acc = acc.rotate_left(5) ^ black_box(audit_owned_core(&mut bus, meta, payload, &mut out, black_box(setup)));
@@ -1246,6 +1427,110 @@ pub fn audit_split_tx_rx(seed: u32) -> u32 {
     split_tx_rx_steps(&mut bus, &meta, setup, payload)
 }
 
+struct BssCell<T>(core::cell::UnsafeCell<T>);
+// Single-threaded bare-metal audit harness only.
+unsafe impl<T> Sync for BssCell<T> {}
+
+static ECU_TELEMETRY: BssCell<FaultTelemetry<FaultEntry, 8>> =
+    BssCell(core::cell::UnsafeCell::new(FaultTelemetry::EMPTY));
+static COMPACT_TELEMETRY: BssCell<CompactFaultTelemetry<16>> =
+    BssCell(core::cell::UnsafeCell::new(CompactFaultTelemetry::EMPTY));
+
+#[inline]
+fn batch_step_plain(count: u32, raw: i32) -> u32 {
+    let mut acc = 0u32;
+    let mut idx = 0u32;
+    while idx < count {
+        let nz = NonZeroStatusCode::from_status_or_internal(UStatusCode::from_raw(
+            raw.wrapping_add(idx as i32),
+        ));
+        let fc = nz.fault_code();
+        acc = acc.wrapping_add(fc.to_u32());
+        idx = idx.wrapping_add(1);
+    }
+    acc
+}
+
+#[inline]
+fn batch_step_with<O: FaultObserver>(count: u32, raw: i32, obs: &mut O) -> u32 {
+    let mut acc = 0u32;
+    let mut idx = 0u32;
+    while idx < count {
+        let nz = NonZeroStatusCode::from_status_or_internal(UStatusCode::from_raw(
+            raw.wrapping_add(idx as i32),
+        ));
+        let fc = nz.fault_code();
+        obs.on_fault(MonoMs::from_millis(u64::from(idx)), fc, idx);
+        acc = acc.wrapping_add(fc.to_u32());
+        idx = idx.wrapping_add(1);
+    }
+    acc
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_batch_plain(count: u32, raw: i32) -> u32 {
+    batch_step_plain(count, raw)
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_batch_noop(count: u32, raw: i32) -> u32 {
+    let mut obs = NoopObserver;
+    batch_step_with(count, raw, &mut obs)
+}
+
+fn probe_question_mark(raw: u8) -> Result<(), NonZeroStatusCode> {
+    if raw == 1 {
+        let _ = hex::decode_nibble(b'z')?;
+    } else if raw == 2 {
+        let _ = UUID::parse_hyphenated(b"short")?;
+    } else if raw == 3 {
+        let _ = UUri::parse(b"bad")?;
+    } else if raw == 4 {
+        let _ = TokenBuf::<2>::from_bytes(b"too-long")?;
+    } else if raw == 5 {
+        UAttributesRef::empty().validate(false)?;
+    } else if raw == 6 {
+        Err(RefusalCode::UNAVAILABLE)?;
+    }
+    Ok(())
+}
+
+#[no_mangle]
+#[inline(never)]
+pub fn audit_diag(raw: i32, step: u8) -> u32 {
+    let nz = NonZeroStatusCode::from_status_or_internal(UStatusCode::from_raw(black_box(raw)));
+    let settled = SettledCommitError::from_nonzero(nz, Exposure::Uncertain);
+    let mut acc = u32::from(settled.is_safe_to_retry())
+        ^ u32::from(settled.fault_class() == FaultClass::Integrity);
+    let fc = settled.fault_code();
+    let (dtc, flags) = fc.to_uds_dtc();
+    acc ^= fc.to_u32() ^ u32::from(dtc[0]) ^ u32::from(flags) ^ u32::from(fc.to_le_bytes()[0]);
+    if let Err(err) = probe_question_mark(black_box(step)) {
+        acc ^= err.fault_code().to_u32();
+    }
+    acc ^= audit_batch_plain(black_box(4), black_box(raw));
+    acc ^= audit_batch_noop(black_box(4), black_box(raw));
+    // Exercise static .bss FaultTelemetry<FaultEntry, 8> and CompactFaultTelemetry<16>
+    // without core::fmt or as_static_str.
+    unsafe {
+        let tel = &mut *ECU_TELEMETRY.0.get();
+        tel.record(MonoMs::from_millis(u64::from(step)), fc, u32::from(step));
+        acc ^= batch_step_with(black_box(2), black_box(raw), tel);
+        if let Some(entry) = tel.ring.entry_from_oldest(0) {
+            acc ^= entry.to_le_bytes()[0] as u32 ^ entry.code.to_u32();
+        }
+        acc ^= u32::from(tel.counters.to_le_bytes()[0]);
+        let compact = &mut *COMPACT_TELEMETRY.0.get();
+        compact.record_compact(MonoMs::from_millis(u64::from(step)), FaultCode::ttl_expired());
+        if let Some(entry) = compact.ring.entry_from_newest(0) {
+            acc ^= entry.to_le_bytes()[0] as u32;
+        }
+    }
+    acc
+}
+
 /// Entry driven by the harness runtime; black_box keeps every probe live.
 pub fn uvh_audit_entry() {
     black_box(audit_owned(black_box(1)));
@@ -1271,6 +1556,7 @@ fn audit_primitives() {
     let d: &[&[u8]] = &[b"a", b"", b"end"];
     let changed: &[&[u8]] = &[b"a", b"", b"enX"];
     black_box(audit_code(black_box(7)));
+    black_box(audit_diag(black_box(14), black_box(4)));
     black_box(audit_status(black_box(5), black_box("m"), black_box(d), black_box(d)));
     black_box(audit_status(black_box(5), black_box("m"), black_box(d), black_box(changed)));
     black_box(audit_hex_scalar(black_box(0x3c), black_box(&[b'4', b'f'])));
@@ -1281,6 +1567,13 @@ fn audit_primitives() {
     black_box(audit_uuid(black_box(text), black_box(&words), black_box(Some(100)), black_box(1101)));
     black_box(audit_uuid_str(black_box("0189c7a6-8a3c-7123-b456-789abcdef012")));
     black_box(audit_issuer(black_box(1000), black_box(5), black_box(42), black_box(1)));
+    let seed_bytes = [0x02, 0xA5, 0xF0, 0x0D, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF1];
+    black_box(audit_time_and_safety_id(
+        black_box(1000),
+        black_box(500),
+        black_box(100),
+        black_box(&seed_bytes),
+    ));
     black_box(audit_uri(black_box(b"up://vcu.my_vin/AA/1/1/8001"), black_box(b"//*/FFFF/FFFF/FF/8001")));
     black_box(audit_uri(black_box(b"//VCU/AA/1/1/8001"), black_box(b"")));
     black_box(audit_authority(black_box(&[0xff]), black_box(1), black_box(0), black_box(1), black_box(0)));
@@ -1288,6 +1581,13 @@ fn audit_primitives() {
     black_box(audit_authority(black_box(b"[2001:db8::7]"), black_box(0xAA), black_box(1), black_box(2), black_box(0x8001)));
     black_box(audit_kinds(black_box(5), black_box(0xF000)));
     black_box(audit_text(black_box(b"bearer")));
+    let mut uri_buf = [0u8; 32];
+    let mut uuid_buf = [0u8; 36];
+    black_box(audit_value_types(
+        black_box(1_700_000_000_000),
+        black_box(&mut uri_buf),
+        black_box(&mut uuid_buf),
+    ));
     black_box(audit_standard_ref_tx(black_box(b"bearer-jwt"), black_box(b"dma!")));
     black_box(audit_profiles_and_widening(black_box(1)));
     black_box(audit_split_tx_rx(black_box(1)));

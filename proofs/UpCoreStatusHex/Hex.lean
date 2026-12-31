@@ -22,11 +22,60 @@ set_option linter.style.multiGoal false
 /-! ## Character facts, checked over the whole byte range -/
 
 theorem isHexDigit_ofNat : ∀ n < 256, (Char.ofNat n).isHexDigit =
-    decide (48 ≤ n ∧ n ≤ 57 ∨ 97 ≤ n ∧ n ≤ 102 ∨ 65 ≤ n ∧ n ≤ 70) := by decide +kernel
+    decide (48 ≤ n ∧ n ≤ 57 ∨ 97 ≤ n ∧ n ≤ 102 ∨ 65 ≤ n ∧ n ≤ 70) := by
+  intro n hn
+  have hval : (Char.ofNat n).val.toNat = n := by
+    simp [Char.ofNat, Nat.isValidChar, show n < 0xd800 by omega]
+  simp only [Char.isHexDigit, Char.isDigit, UInt32.le_iff_toNat_le, hval]
+  have h48 : ('0' : Char).val.toNat = 48 := rfl
+  have h57 : ('9' : Char).val.toNat = 57 := rfl
+  have h97 : ('a' : Char).val.toNat = 97 := rfl
+  have h102 : ('f' : Char).val.toNat = 102 := rfl
+  have h65 : ('A' : Char).val.toNat = 65 := rfl
+  have h70 : ('F' : Char).val.toNat = 70 := rfl
+  simp only [h48, h57, h97, h102, h65, h70]
+  rw [Bool.eq_iff_iff]
+  simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+  omega
 
 theorem value_ofNat : ∀ n < 256, (Char.ofNat n).isHexDigit = true →
     Hex.value (Char.ofNat n) = (if n ≤ 57 then n - 48 else if n ≤ 70 then n - 55 else n - 87) := by
-  decide +kernel
+  intro n hn hhex
+  have hval : (Char.ofNat n).val.toNat = n := by
+    simp [Char.ofNat, Nat.isValidChar, show n < 0xd800 by omega]
+  have htoNat : (Char.ofNat n).toNat = n := hval
+  rw [isHexDigit_ofNat n hn, decide_eq_true_eq] at hhex
+  unfold Hex.value
+  have hdig : (Char.ofNat n).isDigit = decide (48 ≤ n ∧ n ≤ 57) := by
+    simp only [Char.isDigit, UInt32.le_iff_toNat_le, hval]
+    have h48 : ('0' : Char).val.toNat = 48 := rfl
+    have h57 : ('9' : Char).val.toNat = 57 := rfl
+    simp only [h48, h57]
+    rw [Bool.eq_iff_iff]
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+  rw [hdig]
+  by_cases h1 : n ≤ 57
+  · have hge : 48 ≤ n := by omega
+    simp [h1, hge, htoNat]
+  · have hfalse : ¬ (48 ≤ n ∧ n ≤ 57) := by omega
+    rw [decide_eq_false hfalse]
+    simp only [Bool.false_eq_true, ↓reduceIte, h1]
+    unfold Char.toUpper
+    simp only [UInt32.le_iff_toNat_le, hval]
+    have h97 : ('a' : Char).val.toNat = 97 := rfl
+    have h122 : ('z' : Char).val.toNat = 122 := rfl
+    simp only [h97, h122]
+    by_cases h2 : n ≤ 70
+    · have hnot : ¬ (97 ≤ n ∧ n ≤ 122) := by omega
+      simp [hnot, h2, htoNat]
+    · have hlow : 97 ≤ n ∧ n ≤ 122 := by omega
+      simp only [hlow, and_self, ↓reduceDIte, h2]
+      change ((Char.ofNat n).val + ('A'.val - 'a'.val)).toNat - 55 = n - 87
+      have hdiff : ('A'.val - 'a'.val).toNat = 4294967264 := by decide
+      rw [UInt32.toNat_add, hval, hdiff]
+      have hmod : (n + 4294967264) % 2 ^ 32 = n - 32 := by omega
+      rw [hmod]
+      omega
 
 theorem digit_toNat : ∀ (lower : Bool) (d : Fin 16),
     (Hex.digit lower d).toNat =

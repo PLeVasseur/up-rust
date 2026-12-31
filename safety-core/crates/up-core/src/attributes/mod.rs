@@ -69,6 +69,9 @@ pub use text::{ct_eq_bytes, TokenBuf};
 pub use trace::{TraceParent, TraceParentError, TraceRules};
 pub use validate::UAttributesValidationError;
 
+use crate::diag::{FaultCode, DOMAIN_ATTRIBUTES};
+use crate::status::{RefusalCode, UStatusCode};
+
 /// Why a value cannot be represented.
 #[must_use]
 #[derive(Copy, Clone)]
@@ -84,4 +87,37 @@ pub enum UAttributesError {
     TokenTooLong,
     /// A traceparent longer than its capacity.
     TraceParentTooLong,
+}
+
+impl UAttributesError {
+    /// Canonical [`RefusalCode`] corresponding to this attributes refusal.
+    pub const fn refusal_code(self) -> RefusalCode {
+        match self {
+            UAttributesError::UnknownMessageType
+            | UAttributesError::UnknownPriority
+            | UAttributesError::EncodingTooWide => RefusalCode::INVALID_ARGUMENT,
+            UAttributesError::TokenTooLong | UAttributesError::TraceParentTooLong => {
+                RefusalCode::RESOURCE_EXHAUSTED
+            }
+        }
+    }
+
+    /// Canonical non-success status code for this refusal.
+    pub const fn to_status_code(self) -> UStatusCode {
+        self.refusal_code().to_status_code()
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_ATTRIBUTES`].
+    ///
+    /// [`UAttributesError::TokenTooLong`] records the variant ID only — never token bytes or length.
+    pub const fn fault_code(self) -> FaultCode {
+        let detail = match self {
+            UAttributesError::UnknownMessageType => 1,
+            UAttributesError::UnknownPriority => 2,
+            UAttributesError::EncodingTooWide => 3,
+            UAttributesError::TokenTooLong => 4,
+            UAttributesError::TraceParentTooLong => 5,
+        };
+        FaultCode::for_domain_refusal(DOMAIN_ATTRIBUTES, detail, self.refusal_code())
+    }
 }

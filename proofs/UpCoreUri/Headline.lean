@@ -779,15 +779,27 @@ theorem UUri.from_refines (v : UpCoreStatusHex.uri.UUriRef) :
   refine ⟨u, hu, hp, fun hwf => ?_⟩
   rw [(hp.2.2.2.2 hwf).2]
 
+/-- `uri::filter::UUriRef::matches` -/
+theorem UUriRef.matches_refines (p c : UpCoreStatusHex.uri.UUriRef) :
+    ∃ r, UpCoreStatusHex.uri.filter.UUriRef.impl.matches p c = ok r ∧ (r = (((absUUriRef p).authorityName == UPProtocol.Basics.UUri.anyAuthority ||
+             (absBytes p.authority_slice == absBytes c.authority_slice)) &&
+           decide (((absUUriRef p).typeId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).typeId = (absUUriRef c).typeId) ∧
+                   ((absUUriRef p).instanceId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).instanceId = (absUUriRef c).instanceId) ∧
+                   ((absUUriRef p).major = UPProtocol.Basics.UUri.anyVersion ∨ (absUUriRef p).major = (absUUriRef c).major) ∧
+                   ((absUUriRef p).resourceId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).resourceId = (absUUriRef c).resourceId))) ∧
+      (ViewWf p → ViewWf c → r = (absUUriRef p).rawAccepts (absUUriRef c))) :=
+  ok_of_spec (UUriRef.matches_spec p c)
+
 /-- `uri::filter::UUri::matches` -/
 theorem UUri.matches_refines (p c : UpCoreStatusHex.uri.UUri) :
-    ∃ r, UpCoreStatusHex.uri.filter.UUri.impl.matches p c = ok r ∧ (r = (((absUUri p).authorityName == UPProtocol.Basics.UUri.anyAuthority ||
-             (p.authority_field.byte_len == c.authority_field.byte_len &&
-              absAuthorityBytes p.authority_field == absAuthorityBytes c.authority_field)) &&
-           decide (((absUUri p).typeId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).typeId = (absUUri c).typeId) ∧
-                   ((absUUri p).instanceId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).instanceId = (absUUri c).instanceId) ∧
-                   ((absUUri p).major = UPProtocol.Basics.UUri.anyVersion ∨ (absUUri p).major = (absUUri c).major) ∧
-                   ((absUUri p).resourceId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).resourceId = (absUUri c).resourceId))) ∧
+    ∃ r, UpCoreStatusHex.uri.filter.UUri.impl.matches p c = ok r ∧ ((p.authority_field.byte_len.val ≤ 128 → c.authority_field.byte_len.val ≤ 128 →
+        r = (((absUUri p).authorityName == UPProtocol.Basics.UUri.anyAuthority ||
+               (p.authority_field.byte_len == c.authority_field.byte_len &&
+                absAuthorityBytes p.authority_field == absAuthorityBytes c.authority_field)) &&
+             decide (((absUUri p).typeId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).typeId = (absUUri c).typeId) ∧
+                     ((absUUri p).instanceId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).instanceId = (absUUri c).instanceId) ∧
+                     ((absUUri p).major = UPProtocol.Basics.UUri.anyVersion ∨ (absUUri p).major = (absUUri c).major) ∧
+                     ((absUUri p).resourceId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).resourceId = (absUUri c).resourceId)))) ∧
       (AuthorityWf p.authority_field → AuthorityWf c.authority_field →
         r = (absUUri p).rawAccepts (absUUri c))) :=
   ok_of_spec (UUri.matches_spec p c)
@@ -937,27 +949,61 @@ theorem UriTextBuf.as_str_refines (r : UpCoreStatusHex.uri.render.UriTextBuf) :
   obtain ⟨_, hwf, hc⟩ := h3 r hx.symm
   rw [(hp.1 hwf).1, hc]
 
-/-- `uri::render::write_short_hex_u16` -/
-theorem write_short_hex_u16_refines (buf : Array U8 160#usize) (pos : Usize) (n : U16) (hpos : pos.val + 4 ≤ 160) :
-    ∃ res, UpCoreStatusHex.uri.render.write_short_hex_u16 buf pos n = ok res ∧ (∃ p, res.1 = .Ok p ∧
-        p.val = pos.val + (UPProtocol.Basics.Hex.short n.val).length ∧
-        absArrayBytes res.2 p.val =
-          absArrayBytes buf pos.val ++ asciiToBytes (UPProtocol.Basics.Hex.short n.val)) :=
-  ok_of_spec (write_short_hex_u16_spec buf pos n hpos)
+/-- `uri::render::write_slash_hex_u16` -/
+theorem write_slash_hex_u16_refines (out : Slice U8) (pos : Usize) (n : U16)
+    (hfit : pos.val + 1 + (UPProtocol.Basics.Hex.short n.val).length ≤ out.length) :
+    ∃ res, UpCoreStatusHex.uri.render.write_slash_hex_u16 out pos n = ok res ∧ (∃ p, res.1 = .Ok p ∧ res.2.length = out.length ∧
+        p.val = pos.val + 1 + (UPProtocol.Basics.Hex.short n.val).length ∧
+        (absBytes res.2).take p.val =
+          (absBytes out).take pos.val ++ [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short n.val)) :=
+  ok_of_spec (write_slash_hex_u16_spec out pos n hfit)
 
-/-- `uri::render::copy_authority_to_text` -/
-theorem copy_authority_to_text_refines (src : Array U8 128#usize) (span_len : Usize) (dst : Array U8 160#usize) (pos : Usize) (hlen : span_len.val ≤ 128) (hpos : pos.val + span_len.val ≤ 160) :
-    ∃ res, UpCoreStatusHex.uri.render.copy_authority_to_text src span_len dst pos = ok res ∧ (∃ p, res.1 = .Ok p ∧ p.val = pos.val + span_len.val ∧
-        absArrayBytes res.2 p.val = absArrayBytes dst pos.val ++ absArrayBytes src span_len.val) :=
-  ok_of_spec (copy_authority_to_text_spec src span_len dst pos hlen hpos)
+/-- `uri::render::render_parts_into` -/
+theorem render_parts_into_refines (auth : Slice U8) (entity : UpCoreStatusHex.uri.EntityId)
+    (major : U8) (res : U16) (out : Slice U8) :
+    ∃ r, UpCoreStatusHex.uri.render.render_parts_into auth entity major res out = ok r ∧
+      (let v : UpCoreStatusHex.uri.UUriRef := ⟨auth, entity, major, res⟩
+      r.2.length = out.length ∧
+      (auth.length > 128 → r.1 = .Err .AuthorityTooLong) ∧
+      (match (absUUriRef v).canonical? with
+       | some s =>
+         s.toUTF8.toList.length ≤ 151 ∧
+         if s.toUTF8.toList.length ≤ out.length then
+           ∃ p, r.1 = .Ok p ∧ p.val = s.toUTF8.toList.length ∧
+             (absBytes r.2).take p.val = s.toUTF8.toList
+         else r.1 = .Err .TextTooLong
+       | none => ∃ err, r.1 = .Err err)) :=
+  ok_of_spec (render_parts_into_spec auth entity major res out)
 
-/-- `uri::render::render_to_buf` -/
-theorem render_to_buf_refines (u : UpCoreStatusHex.uri.UUri) :
-    ∃ r, UpCoreStatusHex.uri.render.render_to_buf u = ok r ∧ ((resultToOption r).map absUriText = (absUUri u).canonical?.map (fun s => s.toUTF8.toList) ∧
-      (u.authority_field.byte_len.val > 128 → r = .Err .AuthorityTooLong) ∧
-      (∀ ru, r = .Ok ru → ru.byte_len.val ≤ 151 ∧ UriTextWf ru ∧
-        String.fromUTF8? (toByteArray (absUriText ru)) = (absUUri u).canonical?)) :=
-  ok_of_spec (render_to_buf_spec u)
+/-- `uri::render::UUri::render_into` -/
+theorem UUri.render_into_refines (u : UpCoreStatusHex.uri.UUri) (out : Slice U8) :
+    ∃ r, UpCoreStatusHex.uri.render.UUri.impl.render_into u out = ok r ∧
+      (r.2.length = out.length ∧
+      (u.authority_field.byte_len.val > 128 → r.1 = .Err .AuthorityTooLong) ∧
+      (match (absUUri u).canonical? with
+       | some s =>
+         s.toUTF8.toList.length ≤ 151 ∧
+         if s.toUTF8.toList.length ≤ out.length then
+           ∃ p, r.1 = .Ok p ∧ p.val = s.toUTF8.toList.length ∧
+             (absBytes r.2).take p.val = s.toUTF8.toList
+         else r.1 = .Err .TextTooLong
+       | none => ∃ err, r.1 = .Err err)) :=
+  ok_of_spec (UUri.render_into_spec u out)
+
+/-- `uri::render::UUriRef::render_into` -/
+theorem UUriRef.render_into_refines (v : UpCoreStatusHex.uri.UUriRef) (out : Slice U8) :
+    ∃ r, UpCoreStatusHex.uri.render.UUriRef.impl.render_into v out = ok r ∧
+      (r.2.length = out.length ∧
+      (v.authority_slice.length > 128 → r.1 = .Err .AuthorityTooLong) ∧
+      (match (absUUriRef v).canonical? with
+       | some s =>
+         s.toUTF8.toList.length ≤ 151 ∧
+         if s.toUTF8.toList.length ≤ out.length then
+           ∃ p, r.1 = .Ok p ∧ p.val = s.toUTF8.toList.length ∧
+             (absBytes r.2).take p.val = s.toUTF8.toList
+         else r.1 = .Err .TextTooLong
+       | none => ∃ err, r.1 = .Err err)) :=
+  ok_of_spec (UUriRef.render_into_spec v out)
 
 /-- `uri::render::UUri::to_uri_text` -/
 theorem UUri.to_uri_text_refines (u : UpCoreStatusHex.uri.UUri) :

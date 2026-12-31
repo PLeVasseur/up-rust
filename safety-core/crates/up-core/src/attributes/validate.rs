@@ -4,6 +4,8 @@
 use super::endpoint::{check_endpoint, EndpointRole};
 use super::kind::{is_known_priority, is_rpc_priority};
 use super::{EndpointError, TraceParentError, TraceRules, UAttributesRef, UMessage, UMessageType};
+use crate::diag::{FaultCode, DOMAIN_VALIDATION};
+use crate::status::{RefusalCode, UStatusCode};
 use crate::uri::UUri;
 
 /// The first rule that a header or message breaks.
@@ -56,6 +58,48 @@ pub enum UAttributesValidationError {
     MissingEncoding,
     /// There is an encoding but no payload.
     UnexpectedEncoding,
+}
+
+impl UAttributesValidationError {
+    /// Canonical [`RefusalCode`] corresponding to this validation refusal.
+    pub const fn refusal_code(self) -> RefusalCode {
+        RefusalCode::INVALID_ARGUMENT
+    }
+
+    /// Canonical non-success status code for this refusal.
+    pub const fn to_status_code(self) -> UStatusCode {
+        self.refusal_code().to_status_code()
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_VALIDATION`].
+    pub const fn fault_code(self) -> FaultCode {
+        use UAttributesValidationError as E;
+        let detail = match self {
+            E::MissingAttributes => 1,
+            E::MissingMessageType => 2,
+            E::NotRequest => 3,
+            E::PriorityOutOfRange => 4,
+            E::MissingSource => 5,
+            E::InvalidSource(_) => 6,
+            E::MissingSink => 7,
+            E::InvalidSink(_) => 8,
+            E::SinkNotAuthorityOnly => 9,
+            E::UnexpectedRequestId => 10,
+            E::UnexpectedCommstatus => 11,
+            E::UnexpectedPermissionLevel => 12,
+            E::UnexpectedToken => 13,
+            E::PriorityBelowRpc => 14,
+            E::MissingTtl => 15,
+            E::MissingRequestId => 16,
+            E::InvalidRequestId => 17,
+            E::MissingId => 18,
+            E::InvalidId => 19,
+            E::InvalidTraceparent(_) => 20,
+            E::MissingEncoding => 21,
+            E::UnexpectedEncoding => 22,
+        };
+        FaultCode::for_domain_refusal(DOMAIN_VALIDATION, detail, self.refusal_code())
+    }
 }
 
 /// Events come from a topic, requests from a reply address and responses from a method.

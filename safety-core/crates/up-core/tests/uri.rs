@@ -705,16 +705,12 @@ fn debug_and_display() {
             "{text:?}"
         );
     }
-    assert_eq!(
-        format!("{a:?}"),
-        "UUri { authority_field: AuthorityName(\"vehicle-1\"), entity_field: EntityId \
-         { packed: 131338 }, major_field: 1, resource_field: 32769 }"
-    );
+    assert_eq!(format!("{a:?}"), "UUri(\"up://vehicle-1/10A/2/1/8001\")");
     assert_eq!(
         format!("{:?}", a.to_uri_ref()),
-        "UUriRef { authority: \"vehicle-1\", entity_id: EntityId { packed: 131338 }, \
-         major_version: 1, resource_id: 32769 }"
+        "UUriRef(\"up://vehicle-1/10A/2/1/8001\")"
     );
+    assert_eq!(format!("{:?}", a.entity_id()), "EntityId(0x10A, 0x2)");
     assert_eq!(
         format!("{:?}", a.to_uri_text()),
         "Ok(UriTextBuf(\"up://vehicle-1/10A/2/1/8001\"))"

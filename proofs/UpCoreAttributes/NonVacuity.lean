@@ -19,7 +19,7 @@ import UpCoreUri.Witness
 * An owned header keeps a text of exactly its capacity and refuses one byte more, for the default
   capacities, for zero and for every other choice.
 
-Specification values are computed with `decide +kernel` only.
+Specification values are computed with `decide`.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -39,9 +39,9 @@ def methodUri : uri.UUri := { topicUri with resource_field := 7#u16 }
 /-- `up:/A/1/1/0` -/
 def replyUri : uri.UUri := { topicUri with resource_field := 0#u16 }
 
-theorem topicUri_role : HoldsRole .Topic topicUri := by unfold HoldsRole; decide +kernel
-theorem methodUri_role : HoldsRole .Method methodUri := by unfold HoldsRole; decide +kernel
-theorem replyUri_role : HoldsRole .Reply replyUri := by unfold HoldsRole; decide +kernel
+theorem topicUri_role : HoldsRole .Topic topicUri := by unfold HoldsRole; decide
+theorem methodUri_role : HoldsRole .Method methodUri := by unfold HoldsRole; decide
+theorem replyUri_role : HoldsRole .Reply replyUri := by unfold HoldsRole; decide
 
 theorem internal_refusal :
     ∃ c, status.RefusalCode.impl.from_code status.UCode.Internal = ok (some c) ∧ RefusalWf c := by
@@ -55,7 +55,7 @@ example : ∃ (s : attributes.send.SendRefusal) (c : RefusalCode) (n : Nat),
   obtain ⟨c, _, h⟩ := internal_refusal
   exact ⟨⟨c, 7#u64⟩, _, _, causeRel_of_wf ⟨c, 7#u64⟩ h⟩
 
-theorem idA_isV7 : (absUuid idA).isV7 = true := by decide +kernel
+theorem idA_isV7 : (absUuid idA).isV7 = true := by decide
 theorem idB_isV7 : (absUuid idB).isV7 = true := by decide
 
 /-! ## Constructors -/
@@ -91,7 +91,7 @@ keep Rust callers from writing it. -/
 theorem swapped_request_invalid :
     valid (absView (requestRef idA replyUri methodUri 1000#u32)) false = true ∧
       valid (absView (requestRef idA methodUri replyUri 1000#u32)) false = false := by
-  decide +kernel
+  decide
 
 /-- The response to a built request with a distinct UUIDv7 is valid and goes back to the caller. -/
 theorem response_accepts :
@@ -141,10 +141,10 @@ def gherkinRows : List uuid.UUID :=
    row 0xd0#u8 0x80#u8, row 0xe0#u8 0x80#u8, row 0xf0#u8 0x80#u8,
    row 0x70#u8 0x00#u8, row 0x70#u8 0x40#u8, row 0x70#u8 0xc0#u8]
 
-theorem gherkinRows_not_v7 : ∀ u ∈ gherkinRows, (absUuid u).isV7 = false := by decide +kernel
+theorem gherkinRows_not_v7 : ∀ u ∈ gherkinRows, (absUuid u).isV7 = false := by decide
 
 /-- The accepted control row `00000000-0001-7000-8000-0000000000ab`. -/
-theorem gherkin_control_v7 : (absUuid (row 0x70#u8 0x80#u8)).isV7 = true := by decide +kernel
+theorem gherkin_control_v7 : (absUuid (row 0x70#u8 0x80#u8)).isV7 = true := by decide
 
 /-- `SendOutcomes::accepted()`. -/
 def accepted : attributes.send.SendOutcomes := ⟨none, true, none⟩
@@ -191,7 +191,10 @@ theorem publish_r040 :
         ok (.Handed ⟨some (publishRef idA u), none⟩) := by
   obtain ⟨u, hp, habs, hwf⟩ := UpCoreUri.NonVacuity.r040_accepted
   have hrole : HoldsRole .Topic u := by
-    unfold HoldsRole; rw [habs]; decide +kernel
+    unfold HoldsRole; rw [habs]
+    simp only [endpointOf, endpoint, UPProtocol.Basics.UUri.topic, UPProtocol.Basics.UUri.wellFormed,
+      UpCoreUri.hostOnly_eq_hostOnlyChars]
+    decide
   obtain ⟨r, hr, hr', _⟩ := publish_spec idA ⟨u⟩ hrole
   have hv : verdict .KnownPrefix (publishRef idA u) false = .Ok () := by
     have h : valid (absView (publishRef idA u)) false = true := by

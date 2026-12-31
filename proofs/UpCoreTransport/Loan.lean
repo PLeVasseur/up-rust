@@ -342,10 +342,10 @@ theorem publish_failure_into_settled_spec (f : loan.PublishFailure) :
       | .Reserve c => r = .Ok (settledNotExposed c)
       | .Write wf none => ∃ c, loan.WriteFault.impl.status wf = ok c ∧ r = .Ok (settledNotExposed c)
       | .Write _ (some d) =>
-          (d.reservation = none → r = .Ok ⟨d.status, d.exposure⟩) ∧
+          (d.reservation = none → r = .Ok ⟨refusalNonZero d.status, d.exposure⟩) ∧
           (d.reservation.isSome → r = .Err f)
       | .Commit d =>
-          (d.reservation = none → r = .Ok ⟨d.status, d.exposure⟩) ∧
+          (d.reservation = none → r = .Ok ⟨refusalNonZero d.status, d.exposure⟩) ∧
           (d.reservation.isSome → r = .Err f) := by
   unfold loan.PublishFailure.impl.into_settled
   cases f with

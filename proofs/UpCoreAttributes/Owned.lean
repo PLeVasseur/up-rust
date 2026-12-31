@@ -58,6 +58,44 @@ theorem copy_uuri_eq (o : Option uri.UUri) : attributes.owned.copy_uuri o = ok o
   obtain ⟨r, hr, rfl, _⟩ := copy_uuri_spec o
   exact hr
 
+theorem authority_copy_from_eq (self src : uri.AuthorityName) :
+    uri.authority.AuthorityName.impl.copy_from self src = ok src := by
+  unfold uri.authority.AuthorityName.impl.copy_from
+  obtain ⟨⟨rb, rs⟩, hr, hspec⟩ := copy_into_spec (Array.to_slice self.octets) 0#usize (Array.to_slice src.octets)
+  have hfit : (0#usize).val + (Array.to_slice src.octets).val.length ≤ (Array.to_slice self.octets).val.length := by
+    simp [Array.to_slice]
+  simp only [hfit, ↓reduceIte] at hspec
+  simp only [lift, bind_ok, Array.to_slice_mut, uncurry_apply_pair, hr]
+  have hlen : rs.val.length = (128#usize).val := by
+    rw [hspec.2, overwrite_length _ _ _ hfit]; simp [Array.to_slice]
+  have hoct : Array.from_slice self.octets rs = src.octets := by
+    apply Std.Array.ext
+    rw [Array.from_slice_val _ _ hlen, hspec.2]
+    unfold overwrite
+    simp [Array.to_slice]
+  cases src
+  simp only [hoct]
+
+theorem uuri_copy_from_eq (self src : uri.UUri) :
+    uri.UUri.impl.copy_from self src = ok src := by
+  unfold uri.UUri.impl.copy_from
+  rw [authority_copy_from_eq, bind_ok]
+
+theorem copy_uuri_into_eq (dst address : Option uri.UUri) :
+    attributes.owned.copy_uuri_into dst address = ok address := by
+  unfold attributes.owned.copy_uuri_into
+  cases address with
+  | none => rfl
+  | some src =>
+    cases dst with
+    | none =>
+      simp only [core.option.Option.is_none, Option.isNone_none, ↓reduceIte,
+        uri.authority.AuthorityName.impl.empty, uri.EntityId.impl.from_packed,
+        uri.UUri.impl.from_packed_fields, bind_ok, uuri_copy_from_eq]
+    | some target =>
+      simp only [core.option.Option.is_none, Option.isNone_some, Bool.false_eq_true, ↓reduceIte,
+        bind_ok, uuri_copy_from_eq]
+
 theorem text_too_long_spec (bytes : Option (Slice U8)) (limit : Usize) :
     attributes.owned.text_too_long bytes limit =
       ok (decide (∃ s ∈ bytes, ¬ TextFits limit s)) := by
@@ -195,10 +233,10 @@ theorem copy_fields_from_ref_spec {N M : Usize} (self : attributes.owned.UAttrib
   cases tp with
   | none =>
     simp [token_slot_put_into_spec self.token token ht,
-      (trace_put_into_spec self.traceparent none).1 rfl, copy_uuri_eq, canonFromView]
+      (trace_put_into_spec self.traceparent none).1 rfl, copy_uuri_into_eq, canonFromView]
   | some pb =>
     simp [token_slot_put_into_spec self.token token ht,
-      (trace_put_into_spec self.traceparent (some pb)).2 pb (hp pb rfl) rfl, copy_uuri_eq,
+      (trace_put_into_spec self.traceparent (some pb)).2 pb (hp pb rfl) rfl, copy_uuri_into_eq,
       canonFromView]
 
 /-- Result of clearing `self` in place. -/
@@ -236,7 +274,7 @@ theorem copy_from_raw_ref_spec {N M : Usize} (self : attributes.owned.UAttribute
       (¬ TokenFits N v → r = .Err attributes.UAttributesError.TokenTooLong ∧ out = self) ∧
       (TokenFits N v → ¬ TraceFits M v →
         r = .Err attributes.UAttributesError.TraceParentTooLong ∧ out = self) := by
-  unfold attributes.owned.UAttributes.impl.copy_from_raw_ref
+  unfold attributes.owned.UAttributes.impl.copy_from_raw_ref attributes.owned.UAttributes.impl.fits_ref
   rw [text_too_long_spec, text_too_long_spec]
   by_cases ht : TokenFits N v
   · have hnt : ¬ ∃ s ∈ v.token, ¬ TextFits N s := by
@@ -290,23 +328,43 @@ theorem snapshot_into_spec {N M : Usize} (a dst : attributes.owned.UAttributes N
     attributes.owned.UAttributes.impl.snapshot_into a dst = ok (canonAttrs dst a) ∧
       ownedView (canonAttrs dst a) = ownedView a := by
   refine ⟨?_, ownedView_canonAttrs dst a⟩
-  unfold attributes.owned.UAttributes.impl.snapshot_into
-  have ha : attributes.owned.UAttributes.impl.as_attributes_ref a = ok (ownedView a) := by
-    unfold attributes.owned.UAttributes.impl.as_attributes_ref
-    have hs : attributes.owned.UAttributes.impl.source a = ok a.source := by
-      unfold attributes.owned.UAttributes.impl.source; cases a.source <;> rfl
-    have hk : attributes.owned.UAttributes.impl.sink a = ok a.sink := by
-      unfold attributes.owned.UAttributes.impl.sink; cases a.sink <;> rfl
-    have htok : attributes.owned.UAttributes.impl.token a = ok (tokenSlotBytes a.token) := by
-      unfold attributes.owned.UAttributes.impl.token attributes.owned.UAttributes.impl.expose_token
-      exact token_slot_as_bytes_eq a.token
-    have htr : attributes.owned.UAttributes.impl.traceparent a = ok (a.traceparent.map traceBytes) := by
+  rcases a with ⟨kind, id, source, sink, priority, ttl, pl, token, rid, cs, tp, enc⟩
+  unfold attributes.owned.UAttributes.impl.snapshot_into canonAttrs canonFromView ownedView
+  have htok_fits : ∀ s ∈ tokenSlotBytes token, TextFits N s := by
+    intro s hs'
+    change tokenSlotBytes token = some s at hs'
+    unfold tokenSlotBytes at hs'
+    cases hp : token.present with
+    | false => simp [hp] at hs'
+    | true =>
+      simp only [hp, ↓reduceIte, Option.some.injEq] at hs'
+      subst hs'
+      exact stored_fits token.text
+  have hs : attributes.owned.UAttributes.impl.source
+      (attributes.owned.UAttributes.mk (TOKEN_CAP := N) (TRACE_CAP := M)
+        kind id source sink priority ttl pl token rid cs tp enc) = ok source := by
+    unfold attributes.owned.UAttributes.impl.source; cases source <;> rfl
+  have hk : attributes.owned.UAttributes.impl.sink
+      (attributes.owned.UAttributes.mk (TOKEN_CAP := N) (TRACE_CAP := M)
+        kind id source sink priority ttl pl token rid cs tp enc) = ok sink := by
+    unfold attributes.owned.UAttributes.impl.sink; cases sink <;> rfl
+  cases tp with
+  | none =>
+    have htr : attributes.owned.UAttributes.impl.traceparent
+        (attributes.owned.UAttributes.mk (TOKEN_CAP := N) (TRACE_CAP := M)
+          kind id source sink priority ttl pl token rid cs none enc) = ok none := rfl
+    simp [token_slot_as_bytes_eq, token_slot_put_into_spec dst.token (tokenSlotBytes token) htok_fits,
+      htr, (trace_put_into_spec dst.traceparent none).1 rfl, hs, hk, copy_uuri_into_eq]
+  | some t =>
+    have htr : attributes.owned.UAttributes.impl.traceparent
+        (attributes.owned.UAttributes.mk (TOKEN_CAP := N) (TRACE_CAP := M)
+          kind id source sink priority ttl pl token rid cs (some t) enc) =
+        ok (some (traceBytes t)) := by
       unfold attributes.owned.UAttributes.impl.traceparent
-      cases a.traceparent with | none => rfl | some t => simp [trace_as_bytes_eq]
-    simp only [hs, hk, htok, htr, bind_ok]
-    rfl
-  rw [ha, bind_ok]
-  exact copy_fields_from_ref_spec dst (ownedView a) _ _
+      simp [trace_as_bytes_eq]
+    simp [token_slot_as_bytes_eq, token_slot_put_into_spec dst.token (tokenSlotBytes token) htok_fits,
+      htr, (trace_put_into_spec dst.traceparent (some (traceBytes t))).2 (traceBytes t) (stored_fits t.text) rfl,
+      hs, hk, copy_uuri_into_eq]
 
 /-! ## Borrowing back -/
 
@@ -535,10 +593,16 @@ theorem cap_u32_spec (cap : Usize) :
     have hle : cap.val ≤ 4294967295 := by scalar_tac
     rw [cast_usize_u32 cap hle]; omega
 
+theorem budget_exceeded_refusal_code_spec (b : attributes.owned.BudgetExceeded) :
+    attributes.owned.BudgetExceeded.impl.refusal_code b =
+      ok status.RefusalCode.impl.RESOURCE_EXHAUSTED := rfl
+
 theorem budget_exceeded_to_status_code_spec (b : attributes.owned.BudgetExceeded) :
     attributes.owned.BudgetExceeded.impl.to_status_code b = ok { raw := 8#i32 } := by
-  simp [attributes.owned.BudgetExceeded.impl.to_status_code, status.UStatusCode.impl.from_code,
-    status.UCode.impl.to_i32]
+  simp [attributes.owned.BudgetExceeded.impl.to_status_code,
+    attributes.owned.BudgetExceeded.impl.refusal_code,
+    status.RefusalCode.impl.to_status_code, status.RefusalCode.impl.RESOURCE_EXHAUSTED,
+    status.UStatusCode.impl.from_code, status.UCode.impl.to_i32]
 
 theorem budget_exceeded_to_attributes_error_spec (b : attributes.owned.BudgetExceeded) :
     attributes.owned.BudgetExceeded.impl.to_attributes_error b =

@@ -74,17 +74,17 @@ def badCorrelation : frame.FrameMeta 4#usize 4#usize :=
 set_option maxRecDepth 8000
 set_option maxHeartbeats 4000000
 
-theorem meta4_admitted : SendOK meta4 := by decide +kernel
-theorem meta4_agrees : MessageAgrees meta4 attrs := by unfold MessageAgrees; decide +kernel
-theorem projected_publish_valid : attrs.valid = true := by decide +kernel
+theorem meta4_admitted : SendOK meta4 := by decide
+theorem meta4_agrees : MessageAgrees meta4 attrs := by unfold MessageAgrees; decide
+theorem projected_publish_valid : attrs.valid = true := by decide
 theorem projected_bad_ids_invalid : ∀ u ∈ gherkinRows,
     ({ attrs with id := transportId (UpCoreUuid.absUuid u) } :
-        Transport.Message).valid = false := by decide +kernel
+        Transport.Message).valid = false := by decide
 theorem meta4_shape : Describes meta4 (some body4) := rfl
 theorem badId_shape : FrameWf badId ∧ Describes badId (some body4) := ⟨rfl,rfl⟩
-theorem badId_refused : ¬ SendOK badId := by decide +kernel
-theorem badTrace_refused : ¬ SendOK badTrace := by decide +kernel
-theorem badCorrelation_refused : ¬ SendOK badCorrelation := by decide +kernel
+theorem badId_refused : ¬ SendOK badId := by decide
+theorem badTrace_refused : ¬ SendOK badTrace := by decide
+theorem badCorrelation_refused : ¬ SendOK badCorrelation := by decide
 theorem badId_is_only_difference :
     {badId.attributes with id := meta4.attributes.id} = meta4.attributes ∧
       badId.payload_len = meta4.payload_len ∧ badId.format = meta4.format := ⟨rfl,rfl,rfl⟩
@@ -104,7 +104,8 @@ def zeros : loopback.Slot 8#usize := zeroSlot 8#usize
 /-- A loopback whose slot 0 is in state `st`, with route 0 as given. -/
 def busIn (st : lease.LeaseState) (entry : loopback.RouteEntry) : LB 2#usize 8#usize 4#usize 4#usize :=
   ⟨tableIn st, Array.make 2#usize [zeros, zeros], Array.make 2#usize [meta4, emptyFrame 4#usize 4#usize],
-    Array.make 2#usize [true, false], Array.make 2#usize [true, false], Array.make 2#usize [entry, freshEntry]⟩
+    Array.make 2#usize [true, false], Array.make 2#usize [true, false], Array.make 2#usize [entry, freshEntry],
+    0#u16, 0#u16, 0#u32, 0#u32⟩
 def opened : loopback.RouteEntry := openedRoute
 def closed : loopback.RouteEntry := closedEntry 1#u32
 
@@ -260,7 +261,7 @@ theorem meta4_wellformed : EndpointsWf meta4.attributes.source meta4.attributes.
   · intro u hu
     change u ∈ some topicUri at hu
     cases hu
-    constructor <;> decide +kernel
+    constructor <;> decide
   · intro u hu
     cases hu
 
@@ -282,7 +283,7 @@ theorem actual_commit_and_submit :
   obtain ⟨b,hb,-,-,-,-,hs⟩ := zc_commit_and_submit (lb := busIn .Reserved opened)
     (p := p) (h := specHandle) tx (some 4#u32) .normal (cellIn .Reserved) openedRoute meta4
     written tx_live rfl rfl rfl meta4_admitted ⟨meta4_matches, by simp [SealOK, Admits, meta4, publish4]⟩
-    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) (bound _ _) rfl ⟨by decide +kernel,rfl,rfl⟩ meta4_agrees rfl
+    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) (bound _ _) rfl ⟨by decide,rfl,rfl⟩ meta4_agrees rfl
     prepared meta4_wellformed projected_publish_valid rfl rfl rfl
   exact ⟨b,hb,congrArg Prod.fst hs⟩
 
@@ -295,7 +296,7 @@ theorem actual_grant :
   cases r with
   | Ok t => exact ⟨t,b,hr⟩
   | Err e =>
-    obtain ⟨_,c,_,hc⟩ := hp
+    obtain ⟨_, _, _, _, _, _, c, _, hc⟩ := hp
     have g : ZeroCopy.grant specHandle (poolOf {}) (metaLen meta4) attrs =
         .ok (keyOf specHandle 0#u32 0#u64, poolOf ⟨1,.writer specSlot⟩) := rfl
     rw [g] at hc; cases hc
@@ -482,7 +483,7 @@ theorem mismatch_preserves_writer (n : U32) (bad : n ≠ 8#u32) :
   have raw : ZeroCopy.lookup specHandle pool8 (poolKey specHandle pool8 res.slot res.generation) =
       some (.writer writer8) := by
     change ZeroCopy.lookup specHandle pool8 (poolKey specHandle pool8 tx.slot tx.generation) = _
-    decide +kernel
+    decide
   have refused : ∀ w, ¬ CheckedWriter specHandle pool8 res w := by
     intro w h
     obtain ⟨hw,hreq,-⟩ := h
@@ -565,12 +566,14 @@ def tableTxRx : lease.LeaseTable 2#usize :=
 /-- A `Wf` 2-slot loopback with slot 0 loaned (`rx`) and slot 1 reserved (`tx`). -/
 def busRxTx : LB 2#usize 8#usize 4#usize 4#usize :=
   ⟨tableRxTx, Array.make 2#usize [zeros, zeros], Array.make 2#usize [meta4, meta4],
-    Array.make 2#usize [true, true], Array.make 2#usize [true, true], Array.make 2#usize [opened, freshEntry]⟩
+    Array.make 2#usize [true, true], Array.make 2#usize [true, true], Array.make 2#usize [opened, freshEntry],
+    0#u16, 0#u16, 0#u32, 0#u32⟩
 
 /-- A `Wf` 2-slot loopback with slot 0 reserved (`tx`) and slot 1 loaned (`rx`). -/
 def busTxRx : LB 2#usize 8#usize 4#usize 4#usize :=
   ⟨tableTxRx, Array.make 2#usize [zeros, zeros], Array.make 2#usize [meta4, meta4],
-    Array.make 2#usize [true, true], Array.make 2#usize [true, true], Array.make 2#usize [opened, freshEntry]⟩
+    Array.make 2#usize [true, true], Array.make 2#usize [true, true], Array.make 2#usize [opened, freshEntry],
+    0#u16, 0#u16, 0#u32, 0#u32⟩
 
 theorem busRxTx_wf : Wf busRxTx := by
   constructor

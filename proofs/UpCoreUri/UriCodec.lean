@@ -288,100 +288,7 @@ theorem asciiToBytes_isAscii (cs : List Char) (h : ∀ c ∈ cs, c.toNat < 128) 
   have := h c hc
   rw [UInt8.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; exact this
 
-/-! ## 2. `copy_authority_to_text`, `write_short_hex_u16`, `render_to_buf`, `UUri::to_uri_text` -/
-
-private theorem copy_authority_to_text_loop_unfold
-    (src : Array U8 128#usize) (span_len : Usize) (dst : Array U8 160#usize)
-    (idx cursor : Usize) (copied : Bool) :
-    UpCoreStatusHex.uri.render.copy_authority_to_text_loop src span_len dst idx cursor copied =
-      (do let r ← UpCoreStatusHex.uri.render.copy_authority_to_text_loop.body src span_len dst idx cursor copied
-          match r with
-          | ControlFlow.cont (dst', idx', cursor', copied') =>
-            UpCoreStatusHex.uri.render.copy_authority_to_text_loop src span_len dst' idx' cursor' copied'
-          | ControlFlow.done res => ok res) := by
-  rw [UpCoreStatusHex.uri.render.copy_authority_to_text_loop, loop.eq_1]
-  congr 1; funext r; rcases r with ⟨dst', idx', cursor', copied'⟩ | res <;> rfl
-
-private theorem copy_authority_to_text_loop_spec
-    (src : Array U8 128#usize) (span_len : Usize) (hlen : span_len.val ≤ 128) :
-    ∀ (t : Nat) (dst : Array U8 160#usize) (idx cursor : Usize),
-      span_len.val - idx.val = t → idx.val ≤ span_len.val → cursor.val + (span_len.val - idx.val) ≤ 160 →
-      UpCoreStatusHex.uri.render.copy_authority_to_text_loop src span_len dst idx cursor true ⦃ res =>
-        res.2.2 = true ∧
-        res.2.1.val = cursor.val + (span_len.val - idx.val) ∧
-        absArrayBytes res.1 res.2.1.val =
-          absArrayBytes dst cursor.val ++ (absArrayBytes src span_len.val).drop idx.val ⦄ := by
-  intro t
-  induction t using Nat.strong_induction_on with
-  | _ t ih =>
-  intro dst idx cursor ht hil hp
-  have hu1 : (1#usize).val = 1 := by scalar_tac
-  have hmax : 160 ≤ Usize.max := by scalar_tac
-  rw [copy_authority_to_text_loop_unfold]
-  unfold UpCoreStatusHex.uri.render.copy_authority_to_text_loop.body
-  by_cases hilt : idx.val < span_len.val
-  · have hilt' : idx < span_len := by scalar_tac
-    simp only [hilt', ↓reduceIte]
-    step with array_byte_or_spec src idx 0#u8 (by scalar_tac) as ⟨b, hb⟩
-    step with write_byte_spec dst cursor b (by scalar_tac) as ⟨wb, hwrote, hdst1⟩
-    rcases wb with ⟨wrote, dst1⟩; dsimp only at hwrote hdst1; subst hwrote
-    change (do
-      let r : ControlFlow (Array U8 160#usize × Usize × Usize × Bool) (Array U8 160#usize × Usize × Bool) ← (do
-        if true = true then
-          let cursor1 ← lift (core.num.Usize.wrapping_add cursor 1#usize)
-          let idx1 ← lift (core.num.Usize.wrapping_add idx 1#usize)
-          ok (ControlFlow.cont (dst1, idx1, cursor1, true))
-        else ok (ControlFlow.cont (dst1, idx, cursor, false)))
-      match r with
-      | ControlFlow.cont (dst', idx', cursor', copied') =>
-        UpCoreStatusHex.uri.render.copy_authority_to_text_loop src span_len dst' idx' cursor' copied'
-      | ControlFlow.done res => ok res) ⦃ _ ⦄
-    simp only [↓reduceIte, lift, bind_ok]
-    set cursor1 := core.num.Usize.wrapping_add cursor 1#usize
-    set idx1 := core.num.Usize.wrapping_add idx 1#usize
-    have hp1 : cursor1.val = cursor.val + 1 := by
-      simpa [cursor1, hu1] using wrapping_add_usize_val cursor 1#usize (by omega)
-    have hi1 : idx1.val = idx.val + 1 := by
-      simpa [idx1, hu1] using wrapping_add_usize_val idx 1#usize (by omega)
-    have hrec := ih (span_len.val - idx1.val) (by omega) dst1 idx1 cursor1 rfl (by omega) (by omega)
-    exact WP.spec_mono hrec fun res ⟨hcop, hpos, habs⟩ => by
-      refine ⟨hcop, by omega, ?_⟩
-      have happ := absArrayBytes_set_append dst dst1 cursor.val b (by scalar_tac) hdst1
-      have hdrop : (absArrayBytes src span_len.val).drop idx.val =
-          toUInt8 b :: (absArrayBytes src span_len.val).drop idx1.val := by
-        have hil' : idx.val < (absArrayBytes src span_len.val).length := by
-          rw [absArrayBytes_length src span_len.val (by scalar_tac)]; exact hilt
-        rw [List.drop_eq_getElem_cons hil', absArrayBytes_getElem src span_len.val idx.val hilt (by scalar_tac),
-          hi1, hb]
-      rw [habs, hp1, happ, hdrop, List.append_assoc, List.singleton_append]
-  · have hilt' : ¬ idx < span_len := by scalar_tac
-    have hieq : idx.val = span_len.val := by omega
-    simp only [hilt', ↓reduceIte, bind_ok, WP.spec_ok]
-    refine ⟨trivial, by omega, ?_⟩
-    have hdrop : (absArrayBytes src span_len.val).drop idx.val = [] := by
-      apply List.drop_eq_nil_of_le
-      rw [absArrayBytes_length src span_len.val (by scalar_tac)]; omega
-    rw [hdrop, List.append_nil]
-
-@[step]
-theorem copy_authority_to_text_spec
-    (src : Array U8 128#usize) (span_len : Usize) (dst : Array U8 160#usize) (pos : Usize)
-    (hlen : span_len.val ≤ 128) (hpos : pos.val + span_len.val ≤ 160) :
-    UpCoreStatusHex.uri.render.copy_authority_to_text src span_len dst pos ⦃ res =>
-      ∃ p, res.1 = .Ok p ∧ p.val = pos.val + span_len.val ∧
-        absArrayBytes res.2 p.val = absArrayBytes dst pos.val ++ absArrayBytes src span_len.val ⦄ := by
-  unfold UpCoreStatusHex.uri.render.copy_authority_to_text
-  have h128 : UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val = 128 := max_authority_len_val
-  have hngt : ¬ span_len > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN := by
-    change ¬ span_len.val > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val; omega
-  simp only [hngt, ↓reduceIte]
-  have hloop := copy_authority_to_text_loop_spec src span_len hlen span_len.val dst 0#usize pos
-    (by scalar_tac) (by scalar_tac) (by scalar_tac)
-  step with hloop as ⟨dst1, cursor, copied, hcop, hp, ha⟩
-  subst hcop
-  simp only [Nat.sub_zero, List.drop_zero] at hp ha
-  simp only [↓reduceIte, WP.spec_ok]
-  exact ⟨cursor, rfl, hp, ha⟩
+/-! ## 2. `write_slice_byte`, `short_hex_len`, `write_slash_hex_u16`, `render_parts_into`, `UUri::to_uri_text` -/
 
 private theorem hex_digit_ascii (d : Fin 16) :
     (UPProtocol.Basics.Hex.digit false d).toNat < 128 := by
@@ -407,33 +314,121 @@ theorem hex_short_ascii (n : Nat) :
       · exact hex_digit_ascii _
   exact hgo _ _
 
-theorem hex_short_length_le_4 (n : Nat) : (UPProtocol.Basics.Hex.short n).length ≤ 4 := by
-  unfold UPProtocol.Basics.Hex.short UPProtocol.Basics.Hex.width
+theorem hex_short_length_eq_width (n : Nat) :
+    (UPProtocol.Basics.Hex.short n).length = UPProtocol.Basics.Hex.width n := by
+  unfold UPProtocol.Basics.Hex.short
   have hlen : ∀ w m, (UPProtocol.Basics.Hex.digits false w m).length = w := by
     intro w; induction w with
     | zero => intro _; rfl
     | succ w ih => intro m; simp [UPProtocol.Basics.Hex.digits, ih]
-  rw [hlen]; split <;> (try split) <;> (try split) <;> omega
+  exact hlen _ _
+
+theorem hex_short_length_le_4 (n : Nat) : (UPProtocol.Basics.Hex.short n).length ≤ 4 := by
+  rw [hex_short_length_eq_width]
+  unfold UPProtocol.Basics.Hex.width
+  split <;> (try split) <;> (try split) <;> omega
 
 @[step]
-theorem write_short_hex_u16_spec (buf : Array U8 160#usize) (pos : Usize) (n : U16)
-    (hpos : pos.val + 4 ≤ 160) :
-    UpCoreStatusHex.uri.render.write_short_hex_u16 buf pos n ⦃ res =>
-      ∃ p, res.1 = .Ok p ∧
-        p.val = pos.val + (UPProtocol.Basics.Hex.short n.val).length ∧
-        absArrayBytes res.2 p.val =
-          absArrayBytes buf pos.val ++ asciiToBytes (UPProtocol.Basics.Hex.short n.val) ⦄ := by
-  have hmax : 160 ≤ Usize.max := by scalar_tac
-  unfold UpCoreStatusHex.uri.render.write_short_hex_u16
+theorem short_hex_len_spec (n : U16) :
+    UpCoreStatusHex.uri.render.short_hex_len n ⦃ len =>
+      len.val = (UPProtocol.Basics.Hex.short n.val).length ⦄ := by
+  unfold UpCoreStatusHex.uri.render.short_hex_len
+  rw [hex_short_length_eq_width]
+  unfold UPProtocol.Basics.Hex.width
+  by_cases h1 : n.val < 16
+  · have h1' : n < 16#u16 := h1
+    simp [h1, h1']
+  · have h1' : ¬ n < 16#u16 := h1
+    simp only [h1, h1', ↓reduceIte]
+    by_cases h2 : n.val < 256
+    · have h2' : n < 256#u16 := h2
+      simp [h2, h2']
+    · have h2' : ¬ n < 256#u16 := h2
+      simp only [h2, h2', ↓reduceIte]
+      by_cases h3 : n.val < 4096
+      · have h3' : n < 4096#u16 := h3
+        simp [h3, h3']
+      · have h3' : ¬ n < 4096#u16 := h3
+        simp [h3, h3']
+
+private theorem slice_take_set_append (s s' : Slice U8) (pos : Nat) (v : U8)
+    (hpos : pos < s.length) (hs' : s'.val = s.val.set pos v) :
+    (absBytes s').take (pos + 1) = (absBytes s).take pos ++ [toUInt8 v] := by
+  have hlen : s'.val.length = s.length := by rw [hs', List.length_set]
+  apply List.ext_getElem
+  · simp only [absBytes, List.length_take, List.length_map, List.length_append, List.length_singleton, hlen]
+    change min (pos + 1) s.length = min pos s.val.length + 1
+    have : s.val.length = s.length := rfl
+    omega
+  · intro k hk1 hk2
+    have hkl : k < pos + 1 := by
+      simp only [List.length_take] at hk1; omega
+    simp only [absBytes, List.getElem_take, List.getElem_map, hs']
+    by_cases hk : k < pos
+    · rw [List.getElem_set_ne (by omega)]
+      have hk' : k < ((s.val.map toUInt8).take pos).length := by
+        simp only [List.length_take, List.length_map]
+        have : s.val.length = s.length := rfl; omega
+      rw [List.getElem_append_left hk']
+      simp
+    · have hkeq : k = pos := by omega
+      subst hkeq
+      rw [List.getElem_set_self]
+      have hk' : ((s.val.map toUInt8).take k).length = k := by
+        simp only [List.length_take, List.length_map]
+        have : s.val.length = s.length := rfl; omega
+      rw [List.getElem_append_right (by omega)]
+      simp [hk']
+
+private theorem slice_take_overwrite_append (s s' : Slice U8) (pos : Nat) (src : List U8)
+    (hfit : pos + src.length ≤ s.length)
+    (hs' : s'.val = UpCoreStatusHex.overwrite s.val src pos) :
+    (absBytes s').take (pos + src.length) = (absBytes s).take pos ++ src.map toUInt8 := by
+  have htake : (UpCoreStatusHex.overwrite s.val src pos).take (pos + src.length) =
+      s.val.take pos ++ src := by
+    unfold UpCoreStatusHex.overwrite
+    have hpt : (s.val.take pos ++ src).length = pos + src.length := by
+      simp only [List.length_append, List.length_take]
+      have : s.val.length = s.length := rfl; omega
+    rw [List.take_append_of_le_length (by omega), List.take_of_length_le (by omega)]
+  unfold absBytes
+  rw [hs', ← List.map_take, htake, List.map_append, List.map_take]
+
+@[step]
+theorem write_slice_byte_spec (out : Slice U8) (pos : Usize) (v : U8)
+    (hpos : pos.val < out.length) :
+    UpCoreStatusHex.uri.render.write_slice_byte out pos v ⦃ res =>
+      res.1 = true ∧ res.2.length = out.length ∧
+      res.2.val = out.val.set pos.val v ∧
+      (absBytes res.2).take (pos.val + 1) = (absBytes out).take pos.val ++ [toUInt8 v] ⦄ := by
+  unfold UpCoreStatusHex.uri.render.write_slice_byte
+  have hlt : pos.val < out.val.length := hpos
+  simp only [core.slice.Slice.get_mut, core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq,
+    List.getElem?_eq_getElem hlt, bind_ok, uncurry_apply_pair, UpCoreStatusHex.slice_set_some,
+    WP.spec_ok]
+  have hval : (out.set_opt pos (some v)).val = out.val.set pos.val v :=
+    UpCoreStatusHex.slice_set_some out pos v
+  have hlen : (out.set_opt pos (some v)).length = out.length := by
+    change (out.set_opt pos (some v)).val.length = out.val.length; rw [hval, List.length_set]
+  exact ⟨trivial, hlen, trivial, slice_take_set_append out (out.set_opt pos (some v)) pos.val v hpos hval⟩
+
+@[step]
+theorem write_slash_hex_u16_spec (out : Slice U8) (pos : Usize) (n : U16)
+    (hfit : pos.val + 1 + (UPProtocol.Basics.Hex.short n.val).length ≤ out.length) :
+    UpCoreStatusHex.uri.render.write_slash_hex_u16 out pos n ⦃ res =>
+      ∃ p, res.1 = .Ok p ∧ res.2.length = out.length ∧
+        p.val = pos.val + 1 + (UPProtocol.Basics.Hex.short n.val).length ∧
+        (absBytes res.2).take p.val =
+          (absBytes out).take pos.val ++ [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short n.val) ⦄ := by
+  have hmax : out.length ≤ Usize.max := by scalar_tac
+  unfold UpCoreStatusHex.uri.render.write_slash_hex_u16
+  step with write_slice_byte_spec out pos 47#u8 (by omega) as ⟨b0, out1, hb0, hout1_len, _, hout1_take⟩
+  subst hb0
+  simp only [↓reduceIte]
   obtain ⟨⟨digits, len⟩, henc, hchars, hlen, _⟩ :=
     UpCoreStatusHex.ok_of_spec (UpCoreStatusHex.encode_u16_short_upper_spec n)
   have hshort_len : (UPProtocol.Basics.Hex.short n.val).length = len.val := by
-    have h1 := congrArg List.length hchars
-    simp only [UpCoreStatusHex.absChars, List.length_map, List.length_take] at h1
-    have hle4 : len.val ≤ 4 := by
-      rw [hlen]; unfold UPProtocol.Basics.Hex.width; split_ifs <;> omega
-    have hd4 : digits.val.length = 4 := by simp
-    omega
+    rw [hex_short_length_eq_width, hlen]
   have hlen4 : len.val ≤ 4 := by rw [← hshort_len]; exact hex_short_length_le_4 n.val
   have hd_len : (Array.to_slice digits).length = 4 := by simp [Array.to_slice, Slice.length]
   let slice : Slice U8 :=
@@ -443,356 +438,507 @@ theorem write_short_hex_u16_spec (buf : Array U8 160#usize) (pos : Usize) (n : U
     simp [slice, Array.to_slice, List.slice]
   have hslice_len : slice.val.length = len.val := by
     rw [hslice_val, List.length_take]; simp; omega
-  obtain ⟨⟨b, s2⟩, hc, hcp⟩ := UpCoreStatusHex.copy_into_spec (Array.to_slice buf) pos slice
-  have hfit : pos.val + slice.val.length ≤ (Array.to_slice buf).val.length := by
-    simp [Array.to_slice, hslice_len]; omega
-  simp only [hfit, ↓reduceIte] at hcp
-  obtain ⟨hb, hs2_val⟩ := hcp
-  subst hb
-  have hs2_len : s2.val.length = 160 := by
-    rw [hs2_val, UpCoreStatusHex.overwrite_length _ _ _ hfit]; simp [Array.to_slice]
-  have hp : (core.num.Usize.wrapping_add pos len).val = pos.val + len.val :=
-    wrapping_add_usize_val pos len (by omega)
+  have hu1 : (1#usize).val = 1 := by scalar_tac
+  set start := core.num.Usize.wrapping_add pos 1#usize
+  have hstart : start.val = pos.val + 1 := by
+    simpa [start, hu1] using wrapping_add_usize_val pos 1#usize (by omega)
+  obtain ⟨⟨b1, out2⟩, hc, hcp⟩ := UpCoreStatusHex.copy_into_spec out1 start slice
+  have hfit2 : start.val + slice.val.length ≤ out1.val.length := by
+    change start.val + slice.val.length ≤ out1.length; rw [hout1_len, hstart, hslice_len]; omega
+  simp only [hfit2, ↓reduceIte] at hcp
+  obtain ⟨hb1, hout2_val⟩ := hcp
+  subst hb1
+  have hout2_len : out2.length = out.length := by
+    change out2.val.length = out.length
+    rw [hout2_val, UpCoreStatusHex.overwrite_length _ _ _ hfit2]; exact hout1_len
+  have hp : (core.num.Usize.wrapping_add start len).val = pos.val + 1 + len.val := by
+    have := wrapping_add_usize_val start len (by omega)
+    omega
   simp only [henc, lift, bind_ok, core.slice.Slice.get,
     core.slice.index.SliceIndexRangeToUsizeSlice.get, hd_len, hlen4, ↓reduceIte,
-    Array.to_slice_mut, uncurry_apply_pair]
-  have hc' : UpCoreStatusHex.transport.copy_into (Array.to_slice buf) pos
+    uncurry_apply_pair]
+  have hc' : UpCoreStatusHex.transport.copy_into out1 start
       (Slice.from ((Array.to_slice digits).val.slice 0 len.val) (by
         have := digits.property; simp [Array.to_slice, List.slice]; scalar_tac)) =
-      ok (true, s2) := hc
+      ok (true, out2) := hc
   simp only [hc', bind_ok, uncurry_apply_pair, ↓reduceIte, WP.spec_ok]
-  refine ⟨core.num.Usize.wrapping_add pos len, rfl, by rw [hp, hshort_len], ?_⟩
-  have hbuf1 : (Array.from_slice buf s2).val = UpCoreStatusHex.overwrite buf.val (digits.val.take len.val) pos.val := by
-    rw [Array.from_slice_val _ _ hs2_len, hs2_val, hslice_val]; simp [Array.to_slice]
-  have htake : (UpCoreStatusHex.overwrite buf.val (digits.val.take len.val) pos.val).take (pos.val + len.val) =
-      buf.val.take pos.val ++ digits.val.take len.val := by
-    unfold UpCoreStatusHex.overwrite
-    have hpt : (buf.val.take pos.val ++ digits.val.take len.val).length = pos.val + len.val := by
-      simp only [List.length_append, List.length_take]; simp; omega
-    rw [List.take_append_of_le_length (by omega), List.take_of_length_le (by omega)]
-  have hascii : (digits.val.take len.val).map toUInt8 = asciiToBytes (UPProtocol.Basics.Hex.short n.val) := by
-    rw [← hchars]
+  refine ⟨core.num.Usize.wrapping_add start len, rfl, hout2_len, by rw [hp, hshort_len], ?_⟩
+  have hover := slice_take_overwrite_append out1 out2 start.val slice.val
+    (by rw [hout1_len, hstart, hslice_len]; omega) hout2_val
+  have hascii : slice.val.map toUInt8 = asciiToBytes (UPProtocol.Basics.Hex.short n.val) := by
+    rw [hslice_val, ← hchars]
     simp only [UpCoreStatusHex.absChars, asciiToBytes, List.map_map]
     apply List.map_congr_left
     intro x _
     have hx : x.val < 256 := by have := x.hBounds; simp at this; omega
     simp only [Function.comp_apply, toUInt8, char_ofNat_toNat_of_lt x.val (by omega)]
-  unfold absArrayBytes
-  rw [hp, hbuf1, htake, List.map_append, hascii]
-
-/-- Shared tail lemma for writing `/<type>/<inst>/<major>/<res>` into `buf` at `pos ≤ 133`. -/
-private theorem render_tail_spec (u : UpCoreStatusHex.uri.UUri) (buf : Array U8 160#usize) (pos : Usize)
-    (hpos : pos.val ≤ 133) :
-    (do
-      let (b7, buf7) ← UpCoreStatusHex.uri.write_byte buf pos 47#u8
-      if b7 then
-        let i3 ← UpCoreStatusHex.uri.UUri.impl.uentity_type_id u
-        let (r1, buf8) ← UpCoreStatusHex.uri.render.write_short_hex_u16 buf7 (core.num.Usize.wrapping_add pos 1#usize) i3
-        match r1 with
-        | core.result.Result.Ok p1 =>
-          let (b8, buf9) ← UpCoreStatusHex.uri.write_byte buf8 p1 47#u8
-          if b8 then
-            let i5 ← UpCoreStatusHex.uri.UUri.impl.uentity_instance_id u
-            let (r2, buf10) ← UpCoreStatusHex.uri.render.write_short_hex_u16 buf9 (core.num.Usize.wrapping_add p1 1#usize) i5
-            match r2 with
-            | core.result.Result.Ok p2 =>
-              let (b9, buf11) ← UpCoreStatusHex.uri.write_byte buf10 p2 47#u8
-              if b9 then
-                let (r3, buf12) ← UpCoreStatusHex.uri.render.write_short_hex_u16 buf11 (core.num.Usize.wrapping_add p2 1#usize) (UScalar.cast .U16 u.major_field)
-                match r3 with
-                | core.result.Result.Ok p3 =>
-                  let (b10, buf13) ← UpCoreStatusHex.uri.write_byte buf12 p3 47#u8
-                  if b10 then
-                    let (r4, buf14) ← UpCoreStatusHex.uri.render.write_short_hex_u16 buf13 (core.num.Usize.wrapping_add p3 1#usize) u.resource_field
-                    match r4 with
-                    | core.result.Result.Ok p4 =>
-                      ok (core.result.Result.Ok ({ octets := buf14, byte_len := UScalar.cast .U8 p4 } : UpCoreStatusHex.uri.render.UriTextBuf))
-                    | core.result.Result.Err err => ok (core.result.Result.Err err)
-                  else ok (core.result.Result.Err UpCoreStatusHex.uri.UUriError.TextTooLong)
-                | core.result.Result.Err err => ok (core.result.Result.Err err)
-              else ok (core.result.Result.Err UpCoreStatusHex.uri.UUriError.TextTooLong)
-            | core.result.Result.Err err => ok (core.result.Result.Err err)
-          else ok (core.result.Result.Err UpCoreStatusHex.uri.UUriError.TextTooLong)
-        | core.result.Result.Err err => ok (core.result.Result.Err err)
-      else ok (core.result.Result.Err UpCoreStatusHex.uri.UUriError.TextTooLong)) ⦃ r =>
-      ∃ ru, r = .Ok ru ∧ ru.byte_len.val ≤ 151 ∧
-        absUriText ru =
-          absArrayBytes buf pos.val ++
-          [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUri u).typeId.val) ++
-          [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUri u).instanceId.val) ++
-          [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUri u).major.val) ++
-          [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUri u).resourceId.val) ⦄ := by
-  have hmax : 160 ≤ Usize.max := by scalar_tac
-  have hu1 : (1#usize).val = 1 := by scalar_tac
-  step with write_byte_spec buf pos 47#u8 (by scalar_tac) as ⟨b7, buf7, hb7, hbuf7⟩
-  subst hb7
-  simp only [↓reduceIte]
-  set i2 := core.num.Usize.wrapping_add pos 1#usize
-  have hi2 : i2.val = pos.val + 1 := by simpa [i2, hu1] using wrapping_add_usize_val pos 1#usize (by omega)
-  step with UUri.uentity_type_id_spec u as ⟨tid, htid⟩
-  step with write_short_hex_u16_spec buf7 i2 tid (by omega) as ⟨r1, buf8, p1, hr1, hp1, hbuf8⟩
-  subst hr1
-  have hlen_t := hex_short_length_le_4 tid.val
-  have hp1_le : p1.val ≤ 138 := by rw [hp1, hi2]; omega
-  step with write_byte_spec buf8 p1 47#u8 (by scalar_tac) as ⟨b8, buf9, hb8, hbuf9⟩
-  subst hb8
-  simp only [↓reduceIte]
-  set i4 := core.num.Usize.wrapping_add p1 1#usize
-  have hi4 : i4.val = p1.val + 1 := by simpa [i4, hu1] using wrapping_add_usize_val p1 1#usize (by omega)
-  step with UUri.uentity_instance_id_spec u as ⟨iid, hiid⟩
-  step with write_short_hex_u16_spec buf9 i4 iid (by omega) as ⟨r2, buf10, p2, hr2, hp2, hbuf10⟩
-  subst hr2
-  have hlen_i := hex_short_length_le_4 iid.val
-  have hp2_le : p2.val ≤ 143 := by rw [hp2, hi4]; omega
-  step with write_byte_spec buf10 p2 47#u8 (by scalar_tac) as ⟨b9, buf11, hb9, hbuf11⟩
-  subst hb9
-  simp only [↓reduceIte]
-  set i6 := core.num.Usize.wrapping_add p2 1#usize
-  have hi6 : i6.val = p2.val + 1 := by simpa [i6, hu1] using wrapping_add_usize_val p2 1#usize (by omega)
-  have hcast_ver : (UScalar.cast .U16 u.major_field).val = u.major_field.val := by
-    rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by have := u.major_field.hBounds; scalar_tac)
-  step with write_short_hex_u16_spec buf11 i6 (UScalar.cast .U16 u.major_field) (by omega)
-    as ⟨r3, buf12, p3, hr3, hp3, hbuf12⟩
-  subst hr3
-  have hlen_v : (UPProtocol.Basics.Hex.short (UScalar.cast .U16 u.major_field).val).length ≤ 2 := by
-    rw [hcast_ver]; unfold UPProtocol.Basics.Hex.short UPProtocol.Basics.Hex.width
-    have hlt256 : u.major_field.val < 256 := by have := u.major_field.hBounds; simp at this; omega
-    split
-    · simp [UPProtocol.Basics.Hex.digits]
-    · simp [UPProtocol.Basics.Hex.digits]
-  have hp3_le : p3.val ≤ 146 := by rw [hp3, hi6]; omega
-  step with write_byte_spec buf12 p3 47#u8 (by scalar_tac) as ⟨b10, buf13, hb10, hbuf13⟩
-  subst hb10
-  simp only [↓reduceIte]
-  set i8 := core.num.Usize.wrapping_add p3 1#usize
-  have hi8 : i8.val = p3.val + 1 := by simpa [i8, hu1] using wrapping_add_usize_val p3 1#usize (by omega)
-  step with write_short_hex_u16_spec buf13 i8 u.resource_field (by omega) as ⟨r4, buf14, p4, hr4, hp4, hbuf14⟩
-  subst hr4
-  have hlen_r := hex_short_length_le_4 u.resource_field.val
-  have hp4_le : p4.val ≤ 151 := by rw [hp4, hi8]; omega
-  have hcast_len : (UScalar.cast .U8 p4).val = p4.val := by
-    rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
-  simp only [WP.spec_ok]
-  refine ⟨_, rfl, by change (UScalar.cast .U8 p4).val ≤ 151; omega, ?_⟩
-  unfold absUriText
-  rw [hcast_len]
-  have ha1 := absArrayBytes_set_append buf buf7 pos.val 47#u8 (by scalar_tac) hbuf7
-  have ha2 := absArrayBytes_set_append buf8 buf9 p1.val 47#u8 (by scalar_tac) hbuf9
-  have ha3 := absArrayBytes_set_append buf10 buf11 p2.val 47#u8 (by scalar_tac) hbuf11
-  have ha4 := absArrayBytes_set_append buf12 buf13 p3.val 47#u8 (by scalar_tac) hbuf13
-  rw [hbuf14, hi8, ha4, hbuf12, hi6, ha3, hbuf10, hi4, ha2, hbuf8, hi2, ha1, htid, hiid, hcast_ver]
-  have hmaj : u.major_field.val = (absUUri u).major.val := rfl
-  have hres : u.resource_field.val = (absUUri u).resourceId.val := rfl
-  rw [hmaj, hres]
+  rw [hp, show pos.val + 1 + len.val = start.val + slice.val.length by omega, hover,
+    hstart, hout1_take, hascii]
   simp only [toUInt8, List.append_assoc]; rfl
 
 @[step]
-theorem render_to_buf_spec (u : UpCoreStatusHex.uri.UUri) :
-    UpCoreStatusHex.uri.render.render_to_buf u ⦃ r =>
-      (resultToOption r).map absUriText = (absUUri u).canonical?.map (fun s => s.toUTF8.toList) ∧
-      (u.authority_field.byte_len.val > 128 → r = .Err .AuthorityTooLong) ∧
-      (∀ ru, r = .Ok ru → ru.byte_len.val ≤ 151 ∧ UriTextWf ru ∧
-        String.fromUTF8? (toByteArray (absUriText ru)) = (absUUri u).canonical?) ⦄ := by
-  unfold UpCoreStatusHex.uri.render.render_to_buf UPProtocol.Basics.UUri.canonical?
+theorem validate_authority_bytes_spec (bs : Slice U8) :
+    UpCoreStatusHex.uri.render.validate_authority_bytes bs ⦃ r =>
+      r = validity (decide (128 < bs.length)) (absUUriRef ⟨bs, ⟨65536#u32⟩, 0#u8, 0#u16⟩) ∧
+      (r = .Ok () ↔ authorityOk (absAuthoritySlice bs) = true) ∧
+      (r = .Ok () → ViewWf ⟨bs, ⟨65536#u32⟩, 0#u8, 0#u16⟩) ⦄ := by
+  let probe : UpCoreStatusHex.uri.UUriRef := ⟨bs, ⟨65536#u32⟩, 0#u8, 0#u16⟩
+  have hone : UpCoreStatusHex.uri.EntityId.impl.is_valid ⟨65536#u32⟩ = ok true := by
+    obtain ⟨e, he, hev⟩ := ok_of_spec (EntityId.is_valid_spec ⟨65536#u32⟩)
+    rw [he, hev]; congr 1
+  have hprobe_wf : (absUUriRef probe).wellFormed = authorityOk (absAuthoritySlice bs) := by
+    rw [wellFormed_eq]
+    have hi : (absUUriRef probe).instanceId = 1 := by
+      apply Fin.ext
+      show (65536#u32 : U32).val / 65536 = 1
+      have : (65536#u32 : U32).val = 65536 := by scalar_tac
+      rw [this]
+    rw [hi]; show (authorityOk (absAuthoritySlice bs) && _) = _; simp
+  obtain ⟨rv, hrv, hrv_val, hrv_iff⟩ := ok_of_spec (UUriRef.validate_spec probe)
+  have hsame : UpCoreStatusHex.uri.render.validate_authority_bytes bs =
+      UpCoreStatusHex.uri.UUriRef.impl.validate probe := by
+    unfold UpCoreStatusHex.uri.render.validate_authority_bytes UpCoreStatusHex.uri.UUriRef.impl.validate
+    dsimp only [probe]
+    by_cases hgt : Slice.len bs > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN
+    · simp [hgt]
+    · simp only [hgt, ↓reduceIte]
+      by_cases hz : Slice.len bs != 0#usize
+      · simp only [hz, ↓reduceIte]
+        obtain ⟨bh, hbh, _⟩ := ok_of_spec (is_valid_host_range_spec bs 0#usize (Slice.len bs))
+        rw [hbh]; cases bh <;> simp [hone]
+      · simp [hz, hone]
+  rw [hsame, hrv, WP.spec_ok]
+  have hok_iff : rv = .Ok () ↔ authorityOk (absAuthoritySlice bs) = true := by
+    rw [hrv_iff, hprobe_wf]
+  refine ⟨hrv_val, hok_iff, ?_⟩
+  intro hok
+  have haok : authorityOk (absAuthoritySlice bs) = true := hok_iff.mp hok
+  by_cases hle : bs.length ≤ 128
+  · refine ⟨hle, ?_⟩
+    by_cases hv : (toByteArray (absBytes bs)).IsValidUTF8
+    · exact hv
+    · have : absAuthoritySlice bs = "/" := by
+        unfold absAuthoritySlice; simp [hle, String.fromUTF8?, hv]
+      rw [this] at haok; unfold authorityOk at haok; simp at haok
+  · have : absAuthoritySlice bs = "/" := by unfold absAuthoritySlice; simp [hle]
+    rw [this] at haok; unfold authorityOk at haok; simp at haok
+
+@[step]
+theorem write_uri_prefix_spec (out : Slice U8) (auth : Slice U8)
+    (hfit : (if auth.length = 0 then 3 else auth.length + 5) ≤ out.length) :
+    UpCoreStatusHex.uri.render.write_uri_prefix out auth ⦃ res =>
+      ∃ p, res.1 = .Ok p ∧ res.2.length = out.length ∧
+        p.val = (if auth.length = 0 then 3 else auth.length + 5) ∧
+        (absBytes res.2).take p.val =
+          (if auth.length = 0 then [117, 112, 58] else [117, 112, 58, 47, 47] ++ absBytes auth) ⦄ := by
+  have hmax : out.length ≤ Usize.max := by scalar_tac
+  unfold UpCoreStatusHex.uri.render.write_uri_prefix
+  let upSlice : Slice U8 := Array.to_slice (Array.make 3#usize [117#u8, 112#u8, 58#u8])
+  have hup_val : upSlice.val = [117#u8, 112#u8, 58#u8] := rfl
+  have hup_len : upSlice.val.length = 3 := rfl
+  have hge3 : 3 ≤ out.length := by split_ifs at hfit <;> omega
+  obtain ⟨⟨b0, out1⟩, hc0, hcp0⟩ := UpCoreStatusHex.copy_into_spec out 0#usize upSlice
+  have hfit0 : (0#usize).val + upSlice.val.length ≤ out.val.length := by
+    rw [usize_zero_val, hup_len]; exact hge3
+  simp only [hfit0, ↓reduceIte] at hcp0
+  obtain ⟨hb0, hout1_val⟩ := hcp0
+  subst hb0
+  have hout1_len : out1.length = out.length := by
+    change out1.val.length = out.val.length
+    rw [hout1_val, UpCoreStatusHex.overwrite_length _ _ _ hfit0]
+  have hout1_take : (absBytes out1).take 3 = [117, 112, 58] := by
+    have := slice_take_overwrite_append out out1 0 upSlice.val (by rw [hup_len]; omega)
+      (by simpa [usize_zero_val] using hout1_val)
+    simpa [hup_val, toUInt8] using this
   simp only [lift, bind_ok]
+  have hc0' : UpCoreStatusHex.transport.copy_into out 0#usize upSlice = ok (true, out1) := hc0
+  rw [hc0']; simp only [bind_ok, uncurry_apply_pair, ↓reduceIte]
+  by_cases hz : auth.length = 0
+  · have hz' : Slice.len auth = 0#usize := UScalar.eq_of_val_eq (by rw [slice_len_val, usize_zero_val]; exact hz)
+    simp only [hz, hz', ↓reduceIte, WP.spec_ok]
+    exact ⟨3#usize, rfl, hout1_len, by scalar_tac, hout1_take⟩
+  · have hz' : Slice.len auth ≠ 0#usize := fun h => hz (by
+      have := congrArg UScalar.val h; rw [slice_len_val, usize_zero_val] at this; exact this)
+    simp only [hz, ↓reduceIte] at hfit
+    simp only [hz, hz', ↓reduceIte]
+    have hu3 : (3#usize).val = 3 := by scalar_tac
+    have hu4 : (4#usize).val = 4 := by scalar_tac
+    step with write_slice_byte_spec out1 3#usize 47#u8 (by omega) as ⟨b1, out2, hb1, hout2_len, _, hout2_take⟩
+    subst hb1; simp only [↓reduceIte]
+    step with write_slice_byte_spec out2 4#usize 47#u8 (by omega) as ⟨b2, out3, hb2, hout3_len, _, hout3_take⟩
+    subst hb2; simp only [↓reduceIte]
+    obtain ⟨⟨b3, out4⟩, hc3, hcp3⟩ := UpCoreStatusHex.copy_into_spec out3 5#usize auth
+    have hu5 : (5#usize).val = 5 := by scalar_tac
+    have hfit3 : (5#usize).val + auth.val.length ≤ out3.val.length := by
+      change (5#usize).val + auth.length ≤ out3.length; rw [hu5, hout3_len]; omega
+    simp only [hfit3, ↓reduceIte] at hcp3
+    obtain ⟨hb3, hout4_val⟩ := hcp3
+    subst hb3
+    have hout4_len : out4.length = out.length := by
+      change out4.val.length = out.length
+      rw [hout4_val, UpCoreStatusHex.overwrite_length _ _ _ hfit3]
+      exact hout3_len.trans (hout2_len.trans hout1_len)
+    have hp : (core.num.Usize.wrapping_add (Slice.len auth) 5#usize).val = auth.length + 5 := by
+      have := wrapping_add_usize_val (Slice.len auth) 5#usize (by rw [slice_len_val, hu5]; omega)
+      rw [slice_len_val, hu5] at this; exact this
+    rw [hc3]; simp only [bind_ok, uncurry_apply_pair, ↓reduceIte, WP.spec_ok]
+    refine ⟨core.num.Usize.wrapping_add (Slice.len auth) 5#usize, rfl, hout4_len, hp, ?_⟩
+    have hover := slice_take_overwrite_append out3 out4 5 auth.val
+      (by change 5 + auth.length ≤ out3.length; rw [hout3_len, hout2_len, hout1_len]; omega)
+      (by simpa [hu5] using hout4_val)
+    have h5 : (absBytes out3).take 5 = [117, 112, 58, 47, 47] := by
+      simpa [toUInt8, hu3, hu4, hout2_take, hout1_take] using hout3_take
+    rw [hp, show auth.length + 5 = 5 + auth.val.length by change auth.length + 5 = 5 + auth.length; omega,
+      hover, h5]
+    rfl
+
+private theorem canonical_utf8_bytes_eq (v : UpCoreStatusHex.uri.UUriRef)
+    (hwf : (absUUriRef v).wellFormed = true) (hvwf : ViewWf v) :
+    ∃ s, (absUUriRef v).canonical? = some s ∧
+      s.toUTF8.toList =
+        (if v.authority_slice.length = 0 then [117, 112, 58] else [117, 112, 58, 47, 47] ++ absBytes v.authority_slice) ++
+        [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUriRef v).typeId.val) ++
+        [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUriRef v).instanceId.val) ++
+        [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUriRef v).major.val) ++
+        [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUriRef v).resourceId.val) ∧
+      s.toUTF8.toList.length ≤ 151 := by
+  have hauth_utf8 : (absAuthoritySlice v.authority_slice).toUTF8.toList = absBytes v.authority_slice := by
+    obtain ⟨sa, hsa⟩ : ∃ s, String.fromUTF8? (toByteArray (absBytes v.authority_slice)) = some s := by
+      simp [String.fromUTF8?, hvwf.2]
+    have habs : absAuthoritySlice v.authority_slice = sa := by
+      unfold absAuthoritySlice; simp [hvwf.1, hsa]
+    rw [habs]; exact toUTF8_toList_eq_bytes sa _ hsa
+  have hauth_ascii : ∀ c ∈ (absAuthoritySlice v.authority_slice).toList, c.toNat < 128 := by
+    have hwf' := hwf
+    unfold UPProtocol.Basics.UUri.wellFormed at hwf'
+    simp only [Bool.and_eq_true, Bool.or_eq_true] at hwf'
+    rcases hwf'.1.1.2 with hemp | hho
+    · intro c hc
+      have hsz : (absAuthoritySlice v.authority_slice).utf8ByteSize = 0 := by
+        simp only [String.isEmpty, beq_iff_eq] at hemp; exact hemp
+      have hlen := utf8Len_eq_utf8ByteSize (absAuthoritySlice v.authority_slice)
+      cases hl : (absAuthoritySlice v.authority_slice).toList with
+      | nil => rw [hl] at hc; cases hc
+      | cons x xs =>
+        rw [hl] at hlen; have := char_utf8Size_pos x; simp only [utf8Len_cons] at hlen; omega
+    · exact hostOnly_ascii _ hho
+  have hauth_bytes_eq : absBytes v.authority_slice = asciiToBytes (absAuthoritySlice v.authority_slice).toList := by
+    rw [← hauth_utf8, ← String.ofList_toList (s := absAuthoritySlice v.authority_slice)]
+    simpa [String.ofList_toList] using string_toUTF8_toList_ascii (absAuthoritySlice v.authority_slice).toList hauth_ascii
+  have hauth_empty_iff : v.authority_slice.length = 0 ↔ absAuthoritySlice v.authority_slice = "" := by
+    constructor
+    · intro h0
+      have : (absAuthoritySlice v.authority_slice).toList = [] := by
+        have hlen := congrArg List.length hauth_bytes_eq
+        rw [absBytes_length, asciiToBytes_length, h0] at hlen
+        exact List.eq_nil_of_length_eq_zero hlen.symm
+      apply String.toList_injective; simpa using this
+    · intro heq
+      have hlen := congrArg List.length hauth_bytes_eq
+      rw [heq, absBytes_length] at hlen
+      exact hlen
+  have hcs_ascii : ∀ c ∈ List.intercalate ['/'] (absUUriRef v).parts, c.toNat < 128 := by
+    intro c hc
+    have hmem_inter : ∀ (sep : List Char) (ls : List (List Char)),
+        c ∈ List.intercalate sep ls → (∃ p ∈ ls, c ∈ p) ∨ c ∈ sep := by
+      intro sep ls
+      induction ls with
+      | nil => intro h; cases h
+      | cons x xs ih =>
+        cases xs with
+        | nil => intro h; left; exact ⟨x, List.mem_cons_self, by simpa [List.intercalate] using h⟩
+        | cons y ys =>
+          intro h
+          have h1 : List.intercalate sep (x :: y :: ys) = x ++ sep ++ List.intercalate sep (y :: ys) := by
+            simp [List.intercalate, List.intersperse_cons_cons]
+          rw [h1] at h
+          simp only [List.mem_append] at h
+          rcases h with (hx | hs) | hrest
+          · left; exact ⟨x, List.mem_cons_self, hx⟩
+          · right; exact hs
+          · rcases ih hrest with ⟨p, hp, hcp⟩ | hs
+            · left; exact ⟨p, List.mem_cons_of_mem x hp, hcp⟩
+            · right; exact hs
+    rcases hmem_inter ['/'] (absUUriRef v).parts hc with ⟨p, hp, hcp⟩ | hslash
+    · unfold UPProtocol.Basics.UUri.parts at hp; dsimp only at hp
+      by_cases hae : (absUUriRef v).authorityName = ""
+      · simp only [hae, ↓reduceIte, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hp
+        rcases hp with rfl | rfl | rfl | rfl | rfl
+        · simp only [List.mem_cons, List.not_mem_nil, or_false] at hcp
+          rcases hcp with rfl | rfl | rfl <;> decide
+        · exact hex_short_ascii _ _ hcp
+        · exact hex_short_ascii _ _ hcp
+        · exact hex_short_ascii _ _ hcp
+        · exact hex_short_ascii _ _ hcp
+      · simp only [hae, ↓reduceIte, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hp
+        rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+        · simp only [List.mem_cons, List.not_mem_nil, or_false] at hcp
+          rcases hcp with rfl | rfl | rfl <;> decide
+        · cases hcp
+        · exact hauth_ascii _ hcp
+        · exact hex_short_ascii _ _ hcp
+        · exact hex_short_ascii _ _ hcp
+        · exact hex_short_ascii _ _ hcp
+        · exact hex_short_ascii _ _ hcp
+    · simp only [List.mem_singleton] at hslash; subst hslash; decide
+  have hbytes_eq : (String.ofList (List.intercalate ['/'] (absUUriRef v).parts)).toUTF8.toList =
+      (if v.authority_slice.length = 0 then [117, 112, 58] else [117, 112, 58, 47, 47] ++ absBytes v.authority_slice) ++
+      [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUriRef v).typeId.val) ++
+      [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUriRef v).instanceId.val) ++
+      [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUriRef v).major.val) ++
+      [47] ++ asciiToBytes (UPProtocol.Basics.Hex.short (absUUriRef v).resourceId.val) := by
+    rw [string_toUTF8_toList_ascii _ hcs_ascii]
+    unfold UPProtocol.Basics.UUri.parts; dsimp only
+    by_cases hz : v.authority_slice.length = 0
+    · have heq := hauth_empty_iff.mp hz
+      simp [hz, absUUriRef, heq, List.intercalate, List.append_assoc]
+    · have hne : absAuthoritySlice v.authority_slice ≠ "" := fun h => hz (hauth_empty_iff.mpr h)
+      rw [hauth_bytes_eq]
+      simp [hz, absUUriRef, hne, List.intercalate, List.append_assoc]
+  refine ⟨String.ofList (List.intercalate ['/'] (absUUriRef v).parts), by
+    unfold UPProtocol.Basics.UUri.canonical?; simp [hwf], hbytes_eq, ?_⟩
+  rw [hbytes_eq]
+  have h1 := hex_short_length_le_4 (absUUriRef v).typeId.val
+  have h2 := hex_short_length_le_4 (absUUriRef v).instanceId.val
+  have h3 : (UPProtocol.Basics.Hex.short (absUUriRef v).major.val).length ≤ 2 := by
+    rw [hex_short_length_eq_width]; unfold UPProtocol.Basics.Hex.width
+    have hlt256 : (absUUriRef v).major.val < 256 := (absUUriRef v).major.isLt
+    split_ifs <;> omega
+  have h4 := hex_short_length_le_4 (absUUriRef v).resourceId.val
+  have h5 := hvwf.1
+  by_cases hz : v.authority_slice.length = 0
+  · simp only [hz, ↓reduceIte, List.length_append, asciiToBytes_length, List.length_cons, List.length_nil]
+    omega
+  · simp only [hz, ↓reduceIte, List.length_append, absBytes_length, asciiToBytes_length,
+      List.length_cons, List.length_nil]
+    omega
+
+@[step]
+theorem render_parts_into_spec
+    (auth : Slice U8) (entity : UpCoreStatusHex.uri.EntityId) (major : U8) (res : U16)
+    (out : Slice U8) :
+    UpCoreStatusHex.uri.render.render_parts_into auth entity major res out ⦃ r =>
+      let v : UpCoreStatusHex.uri.UUriRef := ⟨auth, entity, major, res⟩
+      r.2.length = out.length ∧
+      (auth.length > 128 → r.1 = .Err .AuthorityTooLong) ∧
+      (match (absUUriRef v).canonical? with
+       | some s =>
+         s.toUTF8.toList.length ≤ 151 ∧
+         if s.toUTF8.toList.length ≤ out.length then
+           ∃ p, r.1 = .Ok p ∧ p.val = s.toUTF8.toList.length ∧
+             (absBytes r.2).take p.val = s.toUTF8.toList
+         else r.1 = .Err .TextTooLong
+       | none => ∃ err, r.1 = .Err err) ⦄ := by
+  dsimp only
+  set v : UpCoreStatusHex.uri.UUriRef := ⟨auth, entity, major, res⟩
+  unfold UpCoreStatusHex.uri.render.render_parts_into
+  step with validate_authority_bytes_spec auth as ⟨rv, hrv_val, hrv_iff, hrv_wf⟩
+  cases rv with
+  | Err err =>
+    have haok_f : authorityOk (absAuthoritySlice auth) = false := by
+      rw [Bool.eq_false_iff]; intro h; cases hrv_iff.mpr h
+    have hcan : (absUUriRef v).canonical? = none := by
+      unfold UPProtocol.Basics.UUri.canonical?
+      rw [wellFormed_eq]
+      have : (absUUriRef v).authorityName = absAuthoritySlice auth := rfl
+      rw [this, haok_f]; simp
+    simp only [WP.spec_ok, hcan]
+    refine ⟨trivial, ?_, err, rfl⟩
+    intro hgt
+    have hgt' : decide (128 < auth.length) = true := decide_eq_true_eq.mpr hgt
+    rw [hgt'] at hrv_val; unfold validity at hrv_val; simp at hrv_val
+    exact congrArg core.result.Result.Err hrv_val
+  | Ok _ =>
+    have haok : authorityOk (absAuthoritySlice auth) = true := hrv_iff.mp rfl
+    have hvwf : ViewWf v := hrv_wf rfl
+    have hle128 : auth.length ≤ 128 := hvwf.1
+    step with EntityId.is_valid_spec entity as ⟨be, hbe⟩
+    cases be with
+    | false =>
+      have hcan : (absUUriRef v).canonical? = none := by
+        unfold UPProtocol.Basics.UUri.canonical?
+        rw [wellFormed_eq]
+        have : ((absUUriRef v).instanceId != 0) = false := hbe.symm
+        simp [this]
+      simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok, hcan]
+      exact ⟨trivial, fun h => absurd h (by omega), _, rfl⟩
+    | true =>
+      have hwf : (absUUriRef v).wellFormed = true := by
+        rw [wellFormed_eq]
+        have h1 : (absUUriRef v).authorityName = absAuthoritySlice auth := rfl
+        have h2 : ((absUUriRef v).instanceId != 0) = true := hbe.symm
+        rw [h1, haok, h2]; rfl
+      obtain ⟨s, hs_can, hs_bytes, hs_le⟩ := canonical_utf8_bytes_eq v hwf hvwf
+      have hmax : 160 ≤ Usize.max := by scalar_tac
+      have hu4 : (4#usize).val = 4 := by scalar_tac
+      have hu5 : (5#usize).val = 5 := by scalar_tac
+      have hu3 : (3#usize).val = 3 := by scalar_tac
+      simp only [↓reduceIte]
+      have hpref_val : (if Slice.len auth > 0#usize then core.num.Usize.wrapping_add (Slice.len auth) 5#usize else 3#usize).val =
+          (if auth.length = 0 then 3 else auth.length + 5) := by
+        by_cases hz : auth.length = 0
+        · have hngt : ¬ Slice.len auth > 0#usize := by
+            change ¬ (Slice.len auth).val > (0#usize).val; rw [slice_len_val, usize_zero_val]; omega
+          simp [hz, hngt, hu3]
+        · have hgt0 : Slice.len auth > 0#usize := by
+            change (Slice.len auth).val > (0#usize).val; rw [slice_len_val, usize_zero_val]; omega
+          simp only [hz, hgt0, ↓reduceIte]
+          have := wrapping_add_usize_val (Slice.len auth) 5#usize (by rw [slice_len_val, hu5]; omega)
+          rw [slice_len_val, hu5] at this; exact this
+      set prefix_len := if Slice.len auth > 0#usize then core.num.Usize.wrapping_add (Slice.len auth) 5#usize else 3#usize
+      have hpref_le : prefix_len.val ≤ 133 := by rw [hpref_val]; split_ifs <;> omega
+      have hstep_pref : (if Slice.len auth > 0#usize then ok (core.num.Usize.wrapping_add (Slice.len auth) 5#usize) else ok 3#usize) =
+          ok prefix_len := by by_cases h : Slice.len auth > 0#usize <;> simp [prefix_len, h]
+      rw [hstep_pref]; simp only [bind_ok, lift]
+      set i := core.num.Usize.wrapping_add prefix_len 4#usize
+      have hi_val : i.val = prefix_len.val + 4 := by
+        simpa [i, hu4] using wrapping_add_usize_val prefix_len 4#usize (by omega)
+      step with EntityId.type_id_spec entity as ⟨tid, htid⟩
+      step with short_hex_len_spec tid as ⟨lt, hlt⟩
+      have hlt_le : lt.val ≤ 4 := by rw [hlt]; exact hex_short_length_le_4 tid.val
+      set i3 := core.num.Usize.wrapping_add i lt
+      have hi3_val : i3.val = i.val + lt.val := by
+        simpa [i3] using wrapping_add_usize_val i lt (by omega)
+      step with EntityId.instance_id_spec entity as ⟨iid, hiid⟩
+      step with short_hex_len_spec iid as ⟨li, hli⟩
+      have hli_le : li.val ≤ 4 := by rw [hli]; exact hex_short_length_le_4 iid.val
+      set i6 := core.num.Usize.wrapping_add i3 li
+      have hi6_val : i6.val = i3.val + li.val := by
+        simpa [i6] using wrapping_add_usize_val i3 li (by omega)
+      have hcast_maj : (UScalar.cast .U16 major).val = major.val := by
+        rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by have := major.hBounds; scalar_tac)
+      step with short_hex_len_spec (UScalar.cast .U16 major) as ⟨lm, hlm⟩
+      have hlm_le : lm.val ≤ 4 := by rw [hlm]; exact hex_short_length_le_4 _
+      set i9 := core.num.Usize.wrapping_add i6 lm
+      have hi9_val : i9.val = i6.val + lm.val := by
+        simpa [i9] using wrapping_add_usize_val i6 lm (by omega)
+      step with short_hex_len_spec res as ⟨lr, hlr⟩
+      have hlr_le : lr.val ≤ 4 := by rw [hlr]; exact hex_short_length_le_4 res.val
+      set needed := core.num.Usize.wrapping_add i9 lr
+      have hneeded_sum : needed.val = prefix_len.val + 4 + lt.val + li.val + lm.val + lr.val := by
+        have hnw : needed.val = i9.val + lr.val :=
+          wrapping_add_usize_val i9 lr (by omega)
+        omega
+      have hneeded_val : needed.val = s.toUTF8.toList.length := by
+        have hslen := congrArg List.length hs_bytes
+        simp only [List.length_append, asciiToBytes_length, List.length_cons, List.length_nil] at hslen
+        have ht_eq : tid.val = (absUUriRef v).typeId.val := htid
+        have hi_eq : iid.val = (absUUriRef v).instanceId.val := hiid
+        have hm_eq : (UScalar.cast .U16 major).val = (absUUriRef v).major.val := hcast_maj
+        have hr_eq : res.val = (absUUriRef v).resourceId.val := rfl
+        rw [ht_eq] at hlt; rw [hi_eq] at hli; rw [hm_eq] at hlm; rw [hr_eq] at hlr
+        dsimp only [v] at hslen hlt hli hlm hlr
+        rw [hslen, hneeded_sum, hpref_val, hlt, hli, hlm, hlr]
+        by_cases hz : auth.length = 0
+        · simp only [hz, ↓reduceIte, List.length_cons, List.length_nil]; omega
+        · simp only [hz, ↓reduceIte, List.length_append, absBytes_length, List.length_cons, List.length_nil]; omega
+      by_cases hgt : needed.val > out.length
+      · have hgt' : needed > Slice.len out := by
+          change needed.val > (Slice.len out).val; rw [slice_len_val]; exact hgt
+        have hnotfit : ¬ s.toUTF8.toList.length ≤ out.length := by omega
+        simp only [hgt', ↓reduceIte, WP.spec_ok, hs_can, hnotfit]
+        exact ⟨trivial, fun h => absurd h (by omega), hs_le, trivial⟩
+      · have hgt' : ¬ needed > Slice.len out := by
+          change ¬ needed.val > (Slice.len out).val; rw [slice_len_val]; exact hgt
+        have hfit_all : s.toUTF8.toList.length ≤ out.length := by omega
+        simp only [hgt', ↓reduceIte]
+        have hfit_pref : (if auth.length = 0 then 3 else auth.length + 5) ≤ out.length := by
+          rw [← hpref_val]; omega
+        step with write_uri_prefix_spec out auth hfit_pref as ⟨r1, out1, p, hr1, hout1_len, hp_val, hout1_take⟩
+        subst hr1
+        have hp_eq : p.val = prefix_len.val := by rw [hp_val, hpref_val]
+        step with write_slash_hex_u16_spec out1 p tid (by rw [hout1_len, hp_eq, ← hlt]; omega)
+          as ⟨r2, out2, p1, hr2, hout2_len, hp1_val, hout2_take⟩
+        subst hr2
+        step with write_slash_hex_u16_spec out2 p1 iid (by rw [hout2_len, hout1_len, hp1_val, hp_eq, ← hlt, ← hli]; omega)
+          as ⟨r3, out3, p2, hr3, hout3_len, hp2_val, hout3_take⟩
+        subst hr3
+        step with write_slash_hex_u16_spec out3 p2 (UScalar.cast .U16 major)
+          (by rw [hout3_len, hout2_len, hout1_len, hp2_val, hp1_val, hp_eq, ← hlt, ← hli, ← hlm]; omega)
+          as ⟨r4, out4, p3, hr4, hout4_len, hp3_val, hout4_take⟩
+        subst hr4
+        exact WP.spec_mono (write_slash_hex_u16_spec out4 p3 res
+          (by rw [hout4_len, hout3_len, hout2_len, hout1_len, hp3_val, hp2_val, hp1_val, hp_eq, ← hlt, ← hli, ← hlm, ← hlr]; omega))
+          fun res5 ⟨p4, hr5, hout5_len, hp4_val, hout5_take⟩ => by
+            simp only [hs_can, hfit_all, ↓reduceIte]
+            refine ⟨hout5_len.trans (hout4_len.trans (hout3_len.trans (hout2_len.trans hout1_len))),
+              fun h => absurd h (by omega), hs_le, p4, hr5, ?_, ?_⟩
+            · rw [← hneeded_val, hneeded_sum, hp4_val, hp3_val, hp2_val, hp1_val, hp_eq,
+                hlt, hli, hlm, hlr]
+              omega
+            · dsimp only [v] at hs_bytes htid hiid ⊢
+              rw [hout5_take, hout4_take, hout3_take, hout2_take, hout1_take, hs_bytes,
+                htid, hiid, hcast_maj]
+              simp only [List.append_assoc]; rfl
+
+@[step]
+theorem UUri.render_into_spec (u : UpCoreStatusHex.uri.UUri) (out : Slice U8) :
+    UpCoreStatusHex.uri.render.UUri.impl.render_into u out ⦃ r =>
+      r.2.length = out.length ∧
+      (u.authority_field.byte_len.val > 128 → r.1 = .Err .AuthorityTooLong) ∧
+      (match (absUUri u).canonical? with
+       | some s =>
+         s.toUTF8.toList.length ≤ 151 ∧
+         if s.toUTF8.toList.length ≤ out.length then
+           ∃ p, r.1 = .Ok p ∧ p.val = s.toUTF8.toList.length ∧
+             (absBytes r.2).take p.val = s.toUTF8.toList
+         else r.1 = .Err .TextTooLong
+       | none => ∃ err, r.1 = .Err err) ⦄ := by
+  unfold UpCoreStatusHex.uri.render.UUri.impl.render_into
   have h128 : UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val = 128 := max_authority_len_val
   have hcast_al : (UScalar.cast .Usize u.authority_field.byte_len).val = u.authority_field.byte_len.val := by
     rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by have := u.authority_field.byte_len.hBounds; scalar_tac)
+  simp only [lift, bind_ok]
   by_cases hgt : u.authority_field.byte_len.val > 128
   · have hgt' : UScalar.cast .Usize u.authority_field.byte_len > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN := by
       change (UScalar.cast .Usize u.authority_field.byte_len).val > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val; omega
-    have hwf_f : (absUUri u).wellFormed = false := by
-      unfold UPProtocol.Basics.UUri.wellFormed absUUri absAuthority
+    have hcan : (absUUri u).canonical? = none := by
+      unfold UPProtocol.Basics.UUri.canonical? UPProtocol.Basics.UUri.wellFormed absUUri absAuthority
       simp [show ¬ u.authority_field.byte_len.val ≤ 128 by omega]
-    simp [hgt', hwf_f]
+    simp [hgt', hcan]
   · have hgt' : ¬ UScalar.cast .Usize u.authority_field.byte_len > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN := by
       change ¬ (UScalar.cast .Usize u.authority_field.byte_len).val > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val; omega
     have hal128 : u.authority_field.byte_len.val ≤ 128 := by omega
     simp only [hgt', ↓reduceIte]
-    step with AuthorityName.is_valid_spec u.authority_field as ⟨ba, hba1, hba2⟩
-    cases ba with
-    | false =>
-      have hwf_f : (absUUri u).wellFormed = false := by
-        unfold UPProtocol.Basics.UUri.wellFormed
-        have ha : (absUUri u).authorityName = absAuthority u.authority_field := rfl
-        rw [ha]
-        cases ha1 : decide ((absAuthority u.authority_field).length ≤ 128) <;>
-        cases ha2 : ((absAuthority u.authority_field).isEmpty || UPProtocol.Basics.UUri.hostOnly (absAuthority u.authority_field)) <;>
-        cases ha3 : (!(absAuthority u.authority_field).toList.contains '/') <;> simp_all
-      simp [hwf_f, hgt]
-    | true =>
-      have hwf_a : AuthorityWf u.authority_field := hba2 rfl
-      simp only [↓reduceIte]
-      step with EntityId.is_valid_spec u.entity_field as ⟨be, hbe⟩
-      cases be with
-      | false =>
-        have hwf_f : (absUUri u).wellFormed = false := by
-          unfold UPProtocol.Basics.UUri.wellFormed
-          have : ((absUUri u).instanceId != 0) = false := hbe.symm
-          simp [this]
-        simp [hwf_f, hgt]
-      | true =>
-        have hwf_u : (absUUri u).wellFormed = true := by
-          unfold UPProtocol.Basics.UUri.wellFormed
-          have h1 : (decide ((absAuthority u.authority_field).length ≤ 128) &&
-            ((absAuthority u.authority_field).isEmpty || UPProtocol.Basics.UUri.hostOnly (absAuthority u.authority_field)) &&
-            !(absAuthority u.authority_field).toList.contains '/') = true := hba1.symm
-          simp only [Bool.and_eq_true] at h1
-          have h2 : ((absUUri u).instanceId != 0) = true := hbe.symm
-          have ha : (absUUri u).authorityName = absAuthority u.authority_field := rfl
-          rw [ha, h1.1.1, h1.1.2, h1.2, h2]; rfl
-        simp only [↓reduceIte]
-        have hmax : 160 ≤ Usize.max := by scalar_tac
-        have hu1 : (1#usize).val = 1 := by scalar_tac
-        have hu2 : (2#usize).val = 2 := by scalar_tac
-        have hu3 : (3#usize).val = 3 := by scalar_tac
-        step with write_byte_spec (Array.repeat 160#usize 0#u8) 0#usize 117#u8 (by scalar_tac) as ⟨w0, buf1, hw0, hbuf1⟩
-        subst hw0; simp only [↓reduceIte]
-        step with write_byte_spec buf1 1#usize 112#u8 (by scalar_tac) as ⟨w1, buf2, hw1, hbuf2⟩
-        subst hw1; simp only [↓reduceIte]
-        step with write_byte_spec buf2 2#usize 58#u8 (by scalar_tac) as ⟨w2, buf3, hw2, hbuf3⟩
-        subst hw2; simp only [↓reduceIte]
-        have ha_up : absArrayBytes buf3 3 = [117, 112, 58] := by
-          have ha1 := absArrayBytes_set_append (Array.repeat 160#usize 0#u8) buf1 0 117#u8 (by scalar_tac) hbuf1
-          have ha2 := absArrayBytes_set_append buf1 buf2 1 112#u8 (by scalar_tac) hbuf2
-          have ha3 := absArrayBytes_set_append buf2 buf3 2 58#u8 (by scalar_tac) hbuf3
-          rw [ha3, ha2, ha1]; rfl
-        have hauth_utf8 : (absAuthority u.authority_field).toUTF8.toList = absAuthorityBytes u.authority_field := by
-          obtain ⟨s, hs⟩ : ∃ s, String.fromUTF8? (toByteArray (absAuthorityBytes u.authority_field)) = some s := by
-            simp [String.fromUTF8?, hwf_a.2]
-          have habs : absAuthority u.authority_field = s := by unfold absAuthority; simp [hal128, hs]
-          rw [habs]; exact toUTF8_toList_eq_bytes s _ hs
-        have hauth_ascii : ∀ c ∈ (absAuthority u.authority_field).toList, c.toNat < 128 := by
-          have hwf' := hwf_u
-          unfold UPProtocol.Basics.UUri.wellFormed at hwf'
-          simp only [Bool.and_eq_true, Bool.or_eq_true] at hwf'
-          rcases hwf'.1.1.2 with hemp | hho
-          · intro c hc
-            have hsz : (absAuthority u.authority_field).utf8ByteSize = 0 := by
-              simp only [String.isEmpty, beq_iff_eq] at hemp; exact hemp
-            have hlen := utf8Len_eq_utf8ByteSize (absAuthority u.authority_field)
-            cases hl : (absAuthority u.authority_field).toList with
-            | nil => rw [hl] at hc; cases hc
-            | cons x xs =>
-              rw [hl] at hlen; have := char_utf8Size_pos x; simp only [utf8Len_cons] at hlen; omega
-          · exact hostOnly_ascii _ hho
-        have hauth_bytes_eq : absAuthorityBytes u.authority_field = asciiToBytes (absAuthority u.authority_field).toList := by
-          rw [← hauth_utf8, ← String.ofList_toList (s := absAuthority u.authority_field)]
-          simpa [String.ofList_toList] using string_toUTF8_toList_ascii (absAuthority u.authority_field).toList hauth_ascii
-        have hauth_empty_iff : u.authority_field.byte_len.val = 0 ↔ absAuthority u.authority_field = "" := by
-          constructor
-          · intro h0
-            have : (absAuthority u.authority_field).toList = [] := by
-              have hlen := congrArg List.length hauth_bytes_eq
-              rw [absAuthorityBytes, absArrayBytes_length u.authority_field.octets u.authority_field.byte_len.val (by scalar_tac),
-                asciiToBytes_length, h0] at hlen
-              exact List.eq_nil_of_length_eq_zero hlen.symm
-            apply String.toList_injective; simpa using this
-          · intro heq
-            have hlen := congrArg List.length hauth_bytes_eq
-            rw [heq, absAuthorityBytes, absArrayBytes_length u.authority_field.octets u.authority_field.byte_len.val (by scalar_tac)] at hlen
-            exact hlen
-        have hcs_ascii : ∀ c ∈ List.intercalate ['/'] (absUUri u).parts, c.toNat < 128 := by
-          intro c hc
-          have hmem_inter : ∀ (sep : List Char) (ls : List (List Char)),
-              c ∈ List.intercalate sep ls → (∃ p ∈ ls, c ∈ p) ∨ c ∈ sep := by
-            intro sep ls
-            induction ls with
-            | nil => intro h; cases h
-            | cons x xs ih =>
-              cases xs with
-              | nil => intro h; left; exact ⟨x, List.mem_cons_self, by simpa [List.intercalate] using h⟩
-              | cons y ys =>
-                intro h
-                have h1 : List.intercalate sep (x :: y :: ys) = x ++ sep ++ List.intercalate sep (y :: ys) := by
-                  simp [List.intercalate, List.intersperse_cons_cons]
-                rw [h1] at h
-                simp only [List.mem_append] at h
-                rcases h with (hx | hs) | hrest
-                · left; exact ⟨x, List.mem_cons_self, hx⟩
-                · right; exact hs
-                · rcases ih hrest with ⟨p, hp, hcp⟩ | hs
-                  · left; exact ⟨p, List.mem_cons_of_mem x hp, hcp⟩
-                  · right; exact hs
-          rcases hmem_inter ['/'] (absUUri u).parts hc with ⟨p, hp, hcp⟩ | hslash
-          · unfold UPProtocol.Basics.UUri.parts at hp
-            dsimp only at hp
-            by_cases hae : (absUUri u).authorityName = ""
-            · simp only [hae, ↓reduceIte, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hp
-              rcases hp with rfl | rfl | rfl | rfl | rfl
-              · simp only [List.mem_cons, List.not_mem_nil, or_false] at hcp
-                rcases hcp with rfl | rfl | rfl <;> decide
-              · exact hex_short_ascii _ _ hcp
-              · exact hex_short_ascii _ _ hcp
-              · exact hex_short_ascii _ _ hcp
-              · exact hex_short_ascii _ _ hcp
-            · simp only [hae, ↓reduceIte, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hp
-              rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl
-              · simp only [List.mem_cons, List.not_mem_nil, or_false] at hcp
-                rcases hcp with rfl | rfl | rfl <;> decide
-              · cases hcp
-              · exact hauth_ascii _ hcp
-              · exact hex_short_ascii _ _ hcp
-              · exact hex_short_ascii _ _ hcp
-              · exact hex_short_ascii _ _ hcp
-              · exact hex_short_ascii _ _ hcp
-          · simp only [List.mem_singleton] at hslash; subst hslash; decide
-        by_cases hgt0 : u.authority_field.byte_len.val > 0
-        · have hgt0' : UScalar.cast .Usize u.authority_field.byte_len > 0#usize := by
-            change (UScalar.cast .Usize u.authority_field.byte_len).val > (0#usize).val; rw [hcast_al, usize_zero_val]; exact hgt0
-          have hne : absAuthority u.authority_field ≠ "" := fun h => by have := hauth_empty_iff.mpr h; omega
-          simp only [hgt0', ↓reduceIte]
-          step with write_byte_spec buf3 3#usize 47#u8 (by scalar_tac) as ⟨w3, buf4, hw3, hbuf4⟩
-          subst hw3; simp only [↓reduceIte]
-          have hp4 : (core.num.Usize.wrapping_add 3#usize 1#usize).val = 4 := by
-            simpa [hu3, hu1] using wrapping_add_usize_val 3#usize 1#usize (by omega)
-          step with write_byte_spec buf4 (core.num.Usize.wrapping_add 3#usize 1#usize) 47#u8 (by scalar_tac) as ⟨w4, buf5, hw4, hbuf5⟩
-          subst hw4; simp only [↓reduceIte]
-          have hp5 : (core.num.Usize.wrapping_add 3#usize 2#usize).val = 5 := by
-            simpa [hu3, hu2] using wrapping_add_usize_val 3#usize 2#usize (by omega)
-          step with copy_authority_to_text_spec u.authority_field.octets (UScalar.cast .Usize u.authority_field.byte_len)
-            buf5 (core.num.Usize.wrapping_add 3#usize 2#usize) (by omega) (by omega) as ⟨rc, buf6, p, hrc, hp, habs6⟩
-          subst hrc
-          exact WP.spec_mono (render_tail_spec u buf6 p (by omega)) fun r ⟨ru, hru_eq, hru_le, hru_bytes⟩ => by
-            subst hru_eq
-            have ha4 := absArrayBytes_set_append buf3 buf4 3 47#u8 (by scalar_tac) hbuf4
-            have ha5 := absArrayBytes_set_append buf4 buf5 (core.num.Usize.wrapping_add 3#usize 1#usize).val 47#u8 (by scalar_tac) hbuf5
-            have hbytes_spec : absUriText ru = (String.ofList (List.intercalate ['/'] (absUUri u).parts)).toUTF8.toList := by
-              rw [hru_bytes, habs6, hp5, show (5 : Nat) = (core.num.Usize.wrapping_add 3#usize 1#usize).val + 1 by omega,
-                ha5, hp4, ha4, ha_up, hcast_al]
-              have hab_def : absArrayBytes u.authority_field.octets u.authority_field.byte_len.val =
-                  absAuthorityBytes u.authority_field := rfl
-              rw [hab_def, hauth_bytes_eq, string_toUTF8_toList_ascii _ hcs_ascii]
-              unfold UPProtocol.Basics.UUri.parts
-              dsimp only
-              simp [toUInt8, absUUri, hne, List.intercalate, List.append_assoc]
-            have hvalid : (toByteArray (absArrayBytes ru.octets ru.byte_len.val)).IsValidUTF8 := by
-              change (toByteArray (absUriText ru)).IsValidUTF8
-              rw [hbytes_spec, ← string_toByteArray_eq_toByteArray]
-              exact (String.ofList (List.intercalate ['/'] (absUUri u).parts)).isValidUTF8
-            simp only [hwf_u, ↓reduceIte, resultToOption_ok, Option.map_some, hgt, IsEmpty.forall_iff, true_and]
-            refine ⟨congrArg some hbytes_spec, ?_⟩
-            intro ru' h'; cases h'
-            exact ⟨hru_le, ⟨by omega, hvalid⟩, by rw [hbytes_spec, fromUTF8?_toUTF8_toList]⟩
-        · have hgt0' : ¬ UScalar.cast .Usize u.authority_field.byte_len > 0#usize := by
-            change ¬ (UScalar.cast .Usize u.authority_field.byte_len).val > (0#usize).val; rw [hcast_al, usize_zero_val]; omega
-          have heq : absAuthority u.authority_field = "" := hauth_empty_iff.mp (by omega)
-          simp only [hgt0', ↓reduceIte]
-          exact WP.spec_mono (render_tail_spec u buf3 3#usize (by scalar_tac)) fun r ⟨ru, hru_eq, hru_le, hru_bytes⟩ => by
-            subst hru_eq
-            have hbytes_spec : absUriText ru = (String.ofList (List.intercalate ['/'] (absUUri u).parts)).toUTF8.toList := by
-              rw [hru_bytes, hu3, ha_up, string_toUTF8_toList_ascii _ hcs_ascii]
-              unfold UPProtocol.Basics.UUri.parts
-              dsimp only
-              simp [absUUri, heq, List.intercalate, List.append_assoc]
-            have hvalid : (toByteArray (absArrayBytes ru.octets ru.byte_len.val)).IsValidUTF8 := by
-              change (toByteArray (absUriText ru)).IsValidUTF8
-              rw [hbytes_spec, ← string_toByteArray_eq_toByteArray]
-              exact (String.ofList (List.intercalate ['/'] (absUUri u).parts)).isValidUTF8
-            simp only [hwf_u, ↓reduceIte, resultToOption_ok, Option.map_some, hgt, IsEmpty.forall_iff, true_and]
-            refine ⟨congrArg some hbytes_spec, ?_⟩
-            intro ru' h'; cases h'
-            exact ⟨hru_le, ⟨by omega, hvalid⟩, by rw [hbytes_spec, fromUTF8?_toUTF8_toList]⟩
+    step with AuthorityName.as_bytes_spec u.authority_field as ⟨s, hs⟩
+    simp only [hal128, ↓reduceIte] at hs
+    have hslen : s.length = u.authority_field.byte_len.val := by
+      have := absBytes_length s
+      rw [hs, absAuthorityBytes, absArrayBytes_length u.authority_field.octets u.authority_field.byte_len.val (by scalar_tac)] at this
+      exact this.symm
+    have habs_eq : absUUriRef ⟨s, u.entity_field, u.major_field, u.resource_field⟩ = absUUri u := by
+      unfold absUUriRef absUUri absAuthoritySlice absAuthority
+      simp [hslen, hal128, hs]
+    exact WP.spec_mono (render_parts_into_spec s u.entity_field u.major_field u.resource_field out) fun r ⟨h1, _, h3⟩ => by
+      rw [habs_eq] at h3
+      exact ⟨h1, fun h => absurd h hgt, h3⟩
+
+@[step]
+theorem UUriRef.render_into_spec (v : UpCoreStatusHex.uri.UUriRef) (out : Slice U8) :
+    UpCoreStatusHex.uri.render.UUriRef.impl.render_into v out ⦃ r =>
+      r.2.length = out.length ∧
+      (v.authority_slice.length > 128 → r.1 = .Err .AuthorityTooLong) ∧
+      (match (absUUriRef v).canonical? with
+       | some s =>
+         s.toUTF8.toList.length ≤ 151 ∧
+         if s.toUTF8.toList.length ≤ out.length then
+           ∃ p, r.1 = .Ok p ∧ p.val = s.toUTF8.toList.length ∧
+             (absBytes r.2).take p.val = s.toUTF8.toList
+         else r.1 = .Err .TextTooLong
+       | none => ∃ err, r.1 = .Err err) ⦄ := by
+  unfold UpCoreStatusHex.uri.render.UUriRef.impl.render_into
+  step with UUriRef.authority_bytes_spec v as ⟨s, hs⟩
+  step with UUriRef.entity_id_spec v as ⟨e, he⟩
+  step with UUriRef.uentity_major_version_spec v as ⟨m, hm⟩
+  step with UUriRef.resource_id_spec v as ⟨res, hres⟩
+  have hm' : m = v.major_field := UScalar.eq_of_val_eq hm
+  have hres' : res = v.resource_field := UScalar.eq_of_val_eq hres
+  subst hs; subst he; subst hm'; subst hres'
+  exact render_parts_into_spec v.authority_slice v.entity_field v.major_field v.resource_field out
+
+private theorem array160_to_slice_length (a : Array U8 160#usize) :
+    (Array.to_slice a).length = 160 := by
+  simp [Slice.length]
 
 @[step]
 theorem UUri.to_uri_text_spec (u : UpCoreStatusHex.uri.UUri) :
@@ -802,7 +948,42 @@ theorem UUri.to_uri_text_spec (u : UpCoreStatusHex.uri.UUri) :
       (∀ ru, r = .Ok ru → ru.byte_len.val ≤ 151 ∧ UriTextWf ru ∧
         String.fromUTF8? (toByteArray (absUriText ru)) = (absUUri u).canonical?) ⦄ := by
   unfold UpCoreStatusHex.uri.render.UUri.impl.to_uri_text
-  exact render_to_buf_spec u
+  simp only [lift, bind_ok, Array.to_slice_mut, uncurry_apply_pair]
+  have hbuf0_len : (Array.to_slice (Array.repeat 160#usize 0#u8)).length = 160 :=
+    array160_to_slice_length (Array.repeat 160#usize 0#u8)
+  step with UUri.render_into_spec u (Array.to_slice (Array.repeat 160#usize 0#u8)) as ⟨res, s1, hs1_len, hgt_err, hcan⟩
+  rw [hbuf0_len] at hs1_len hcan
+  cases hc : (absUUri u).canonical? with
+  | none =>
+    rw [hc] at hcan
+    obtain ⟨err, herr⟩ := hcan
+    subst herr
+    simp only [WP.spec_ok, resultToOption_err, Option.map_none, true_and]
+    exact ⟨fun h => by have := hgt_err h; cases this; rfl, fun _ h => by cases h⟩
+  | some s =>
+    rw [hc] at hcan
+    obtain ⟨hle151, hfit⟩ := hcan
+    have hle160 : s.toUTF8.toList.length ≤ 160 := by omega
+    simp only [hle160, ↓reduceIte] at hfit
+    obtain ⟨p, hp_ok, hp_val, hp_take⟩ := hfit
+    subst hp_ok
+    have hcast_p : (UScalar.cast .U8 p).val = p.val := by
+      rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
+    have hfrom_val : (Array.from_slice (Array.repeat 160#usize 0#u8) s1).val = s1.val :=
+      Array.from_slice_val (Array.repeat 160#usize 0#u8) s1 hs1_len
+    have habs_text : absUriText { octets := Array.from_slice (Array.repeat 160#usize 0#u8) s1, byte_len := UScalar.cast .U8 p } =
+        s.toUTF8.toList := by
+      unfold absUriText absArrayBytes
+      rw [hcast_p, hfrom_val, List.map_take]
+      exact hp_take
+    have hvalid : (toByteArray (absArrayBytes (Array.from_slice (Array.repeat 160#usize 0#u8) s1) (UScalar.cast .U8 p).val)).IsValidUTF8 := by
+      change (toByteArray (absUriText { octets := Array.from_slice (Array.repeat 160#usize 0#u8) s1, byte_len := UScalar.cast .U8 p })).IsValidUTF8
+      rw [habs_text, ← string_toByteArray_eq_toByteArray]
+      exact s.isValidUTF8
+    simp only [WP.spec_ok, resultToOption_ok, Option.map_some]
+    refine ⟨congrArg some habs_text, (fun h => by have := hgt_err h; cases this), ?_⟩
+    intro ru hru; cases hru
+    exact ⟨by dsimp only; omega, ⟨by dsimp only; omega, hvalid⟩, by rw [habs_text, fromUTF8?_toUTF8_toList]⟩
 
 /-! ## 3. URI string parsing (`parse::parse_bytes` & `UUri::parse`) -/
 

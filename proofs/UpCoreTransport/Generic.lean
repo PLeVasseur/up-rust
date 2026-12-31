@@ -64,33 +64,46 @@ theorem commit_exposure_spec (e : transport.CommitRefused) :
     transport.CommitRefused.impl.exposure e = ok e.exposure := rfl
 theorem commit_into_parts_spec (e : transport.CommitRefused) :
     transport.CommitRefused.impl.into_parts e = ok (e.status, e.exposure, e.reservation) := rfl
+/-- Fail-closed `NonZeroStatusCode`: maps `Ok` (`0`) to `Internal` (`13`), preserving nonzero codes. -/
+def refusalNonZero (e : status.UStatusCode) : status.NonZeroStatusCode :=
+  ⟨(refusalStatus e).raw⟩
+
+theorem nonzero_from_status_or_internal_spec (e : status.UStatusCode) :
+    status.NonZeroStatusCode.impl.from_status_or_internal e = ok (refusalNonZero e) := by
+  unfold status.NonZeroStatusCode.impl.from_status_or_internal refusalNonZero refusalStatus
+  by_cases h : e.raw = 0#i32 <;>
+    simp [status.UStatusCode.impl.is_ok, status.NonZeroStatusCode.impl.INTERNAL, codeOf, h]
+
 theorem commit_into_settled_spec (e : transport.CommitRefused) :
     transport.CommitRefused.impl.into_settled e =
       ok (match e.reservation with
-        | none => .Ok ⟨e.status, e.exposure⟩
+        | none => .Ok ⟨refusalNonZero e.status, e.exposure⟩
         | some _ => .Err e) := by
-  cases h : e.reservation <;> simp [transport.CommitRefused.impl.into_settled, h]
+  cases h : e.reservation <;>
+    simp [transport.CommitRefused.impl.into_settled, nonzero_from_status_or_internal_spec, h]
 
 /-- A settled pre-exposure refusal, failing closed to `Internal` on `Ok`. -/
 def settledNotExposed (e : status.UStatusCode) : transport.SettledCommitError :=
-  ⟨refusalStatus e, .NotExposed⟩
+  ⟨refusalNonZero e, .NotExposed⟩
 
 theorem settled_commit_status_spec (e : transport.SettledCommitError) :
-    transport.SettledCommitError.impl.status e = ok e.status := rfl
+    transport.SettledCommitError.impl.status e = ok ⟨e.status.raw⟩ := rfl
+theorem settled_commit_nonzero_status_spec (e : transport.SettledCommitError) :
+    transport.SettledCommitError.impl.nonzero_status e = ok e.status := rfl
 theorem settled_commit_exposure_spec (e : transport.SettledCommitError) :
     transport.SettledCommitError.impl.exposure e = ok e.exposure := rfl
 
 theorem settled_commit_new_spec (e : status.UStatusCode) (x : transport.Exposure) :
     transport.SettledCommitError.impl.new e x =
-      ok (if e.raw = 0#i32 then none else some ⟨e, x⟩) := by
+      ok (if e.raw = 0#i32 then none else some ⟨⟨e.raw⟩, x⟩) := by
   by_cases h : e.raw = 0#i32 <;>
-    simp [transport.SettledCommitError.impl.new, status.UStatusCode.impl.is_ok, h]
+    simp [transport.SettledCommitError.impl.new, status.UStatusCode.impl.to_nonzero,
+      status.NonZeroStatusCode.impl.from_raw, h]
 
 theorem settled_commit_not_exposed_spec (e : status.UStatusCode) :
     transport.SettledCommitError.impl.not_exposed e = ok (settledNotExposed e) := by
-  unfold transport.SettledCommitError.impl.not_exposed settledNotExposed refusalStatus
-  rw [settled_commit_new_spec]
-  by_cases h : e.raw = 0#i32 <;> simp [h, from_code_eq]
+  unfold transport.SettledCommitError.impl.not_exposed settledNotExposed
+  simp [nonzero_from_status_or_internal_spec]
 
 theorem return_has_loan_spec (e : transport.ReturnRefused) :
     transport.ReturnRefused.impl.has_loan e = ok e.loan.isSome := by
@@ -118,9 +131,10 @@ theorem handoff_into_parts_spec (e : transport.HandoffRefused) :
 theorem handoff_into_settled_spec (e : transport.HandoffRefused) :
     transport.HandoffRefused.impl.into_settled e =
       ok (match e.reservation with
-        | none => .Ok ⟨e.status, e.exposure⟩
+        | none => .Ok ⟨refusalNonZero e.status, e.exposure⟩
         | some _ => .Err e) := by
-  cases h : e.reservation <;> simp [transport.HandoffRefused.impl.into_settled, h]
+  cases h : e.reservation <;>
+    simp [transport.HandoffRefused.impl.into_settled, nonzero_from_status_or_internal_spec, h]
 
 theorem handoff_not_exposed_spec (e : status.UStatusCode) (t : Option lease.TxReservation) :
     transport.HandoffRefused.impl.not_exposed e t = ok ⟨refusalStatus e, .NotExposed, t⟩ := by

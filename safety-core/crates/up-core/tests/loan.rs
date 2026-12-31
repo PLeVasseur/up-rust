@@ -174,6 +174,7 @@ enum SpyFault {
 struct SpyPort {
     inner: Bus,
     aborts: usize,
+    nonzero_on_abort: usize,
     returns: usize,
     fault: SpyFault,
 }
@@ -183,6 +184,7 @@ impl SpyPort {
         Self {
             inner,
             aborts: 0,
+            nonzero_on_abort: 0,
             returns: 0,
             fault: SpyFault::None,
         }
@@ -239,6 +241,13 @@ impl UZeroCopyTransportCore<16, 128> for SpyPort {
 
     fn abort_loan(&mut self, reservation: TxReservation) -> Result<(), CommitRefused> {
         self.aborts += 1;
+        if self.fault == SpyFault::None {
+            if let Ok(bytes) = self.inner.slot_mut(&reservation) {
+                if bytes.iter().any(|&b| b != 0) {
+                    self.nonzero_on_abort += 1;
+                }
+            }
+        }
         if self.fault == SpyFault::FailSlotAndAbortForeign {
             return Err(CommitRefused::rejected(TWO, reservation));
         }
@@ -354,7 +363,12 @@ fn publish_with_handles_absent_empty_short_writes_and_faults() -> Outcome {
     let rx = recv_frame(&mut bus, route)?;
     assert_eq!(bus.view(&rx)?, Some(&b"ok"[..]));
     assert_eq!(bus.lease_meta(&rx)?.payload_len(), Some(2));
+    assert!(
+        bus.verify_loan_tail_wiped(&rx),
+        "short write must zero unused tail bytes [2..6] before return_loan"
+    );
     ok(bus.return_loan(rx))?;
+    assert!(bus.verify_free_slots_wiped());
 
     // SliceWriter works for normal payloads.
     publish_bytes(&mut bus, route, 2, b"hello!")?;
@@ -384,6 +398,11 @@ fn publish_with_handles_absent_empty_short_writes_and_faults() -> Outcome {
         .ok_or("failing writer accepted")?;
     assert_eq!(spy.aborts, 1);
     assert_eq!(
+        spy.nonzero_on_abort, 0,
+        "publish_with must wipe dirty slot bytes before abort_loan"
+    );
+    assert!(spy.inner.verify_free_slots_wiped());
+    assert_eq!(
         err,
         PublishFailure::Write {
             fault: WriteFault::Writer(UCode::DataLoss.into()),
@@ -397,12 +416,16 @@ fn publish_with_handles_absent_empty_short_writes_and_faults() -> Outcome {
         .err()
         .ok_or("ok fault accepted")?;
     assert_eq!(err.status(), UCode::Internal.into());
+    assert_eq!(spy.nonzero_on_abort, 0);
+    assert!(spy.inner.verify_free_slots_wiped());
 
     // Writer overclaim wipes and aborts once.
     let mut overclaim = CountingWriter { calls: 0, mode: 3 };
     let err = publish_with(&mut spy, route, &frame(Some(4), 2)?, &mut overclaim)
         .err()
         .ok_or("overclaim accepted")?;
+    assert_eq!(spy.nonzero_on_abort, 0);
+    assert!(spy.inner.verify_free_slots_wiped());
     assert_eq!(
         err,
         PublishFailure::Write {
@@ -451,10 +474,12 @@ fn publish_with_handles_absent_empty_short_writes_and_faults() -> Outcome {
     ok(spy.inner.abort_loan(tx))?;
     assert_eq!(spy.inner.free_slots(), 4);
 
-    // Verify all slots remain zeroed after fault wipes.
+    // Verify free slots are wiped without calling reserve_loan, including after direct abort.
+    assert!(spy.inner.verify_free_slots_wiped());
     let tx = spy.inner.reserve_loan(route, &frame(Some(16), 2)?)?;
-    assert_eq!(spy.inner.slot_mut(&tx)?, [0; 16]);
+    spy.inner.slot_mut(&tx)?.fill(0xAB);
     ok(spy.inner.abort_loan(tx))?;
+    assert!(spy.inner.verify_free_slots_wiped());
     Ok(())
 }
 
@@ -593,8 +618,13 @@ fn disjoint_zero_copy_transform_covers_both_slot_orders_and_faults() -> Outcome 
         bus.view(&out0)?,
         Some(&[b'p' ^ 0x55, b'i' ^ 0x55, b'n' ^ 0x55, b'g' ^ 0x55][..])
     );
+    assert!(
+        bus.verify_loan_tail_wiped(&out0),
+        "transform short write must zero unused tail bytes [4..8] before return_loan"
+    );
     ok(bus.return_loan(out0))?;
     assert_eq!(bus.free_slots(), 4);
+    assert!(bus.verify_free_slots_wiped());
 
     // Order 2: tx_slot (0) < rx_slot (1).
     let tx0 = bus.reserve_loan(tx_route, &frame(Some(8), 3)?)?;
@@ -607,8 +637,13 @@ fn disjoint_zero_copy_transform_covers_both_slot_orders_and_faults() -> Outcome 
         bus.view(&out1)?,
         Some(&[b'p' ^ 0x55, b'o' ^ 0x55, b'n' ^ 0x55, b'g' ^ 0x55][..])
     );
+    assert!(
+        bus.verify_loan_tail_wiped(&out1),
+        "transform short write must zero unused tail bytes [4..8] before return_loan"
+    );
     ok(bus.return_loan(out1))?;
     assert_eq!(bus.free_slots(), 4);
+    assert!(bus.verify_free_slots_wiped());
 
     // Aliasing / stale / overclaim / callback error wipe TX and leave RX intact for caller.
     publish_bytes(&mut bus, rx_route, 2, b"safe")?;

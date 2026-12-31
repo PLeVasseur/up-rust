@@ -28,11 +28,12 @@ namespace UpCoreUri
 
 /-- The abstraction of an undecodable or over-capacity authority is never well formed. -/
 theorem wellFormed_slash : UPProtocol.Basics.UUri.wellFormed ⟨"/", 0, 1, 0, 0⟩ = false := by
-  decide +kernel
+  simp only [UPProtocol.Basics.UUri.wellFormed, hostOnly_eq_hostOnlyChars]
+  decide
 
 /-- The local (empty) authority is well formed in checked use. -/
 theorem wellFormed_local : UPProtocol.Basics.UUri.wellFormed ⟨"", 0, 1, 0, 0⟩ = true := by
-  decide +kernel
+  decide
 
 theorem absAuthority_over (a : UpCoreStatusHex.uri.AuthorityName) (h : 128 < a.byte_len.val) :
     absAuthority a = "/" := by

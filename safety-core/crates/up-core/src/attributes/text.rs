@@ -164,6 +164,21 @@ impl<const N: usize> TokenBuf<N> {
         self.text.clear();
     }
 
+    /// Overwrite this token buffer in place from `text` and zero unused tail
+    /// bytes. Leaves `self` unchanged on refusal.
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesError::TokenTooLong`] above `N` bytes.
+    #[must_use = "handle text that does not fit"]
+    pub fn copy_from_bytes(&mut self, text: &[u8]) -> Result<(), UAttributesError> {
+        if text.len() > N || text.len() > MAX_TEXT_LEN {
+            return Err(UAttributesError::TokenTooLong);
+        }
+        self.text.copy_from_bytes(text);
+        Ok(())
+    }
+
     /// Explicitly expose the stored credential bytes, for auditable auth and
     /// wire boundaries and never for logging.
     #[must_use]
@@ -308,3 +323,49 @@ impl<const N: usize> PartialEq for TokenBuf<N> {
 }
 
 impl<const N: usize> Eq for TokenBuf<N> {}
+
+#[cfg(test)]
+mod tests {
+    use super::{TokenBuf, TokenSlot};
+
+    #[test]
+    fn clear_and_shrink_zero_every_unused_credential_byte() {
+        let mut slot: TokenSlot<64> = TokenSlot::EMPTY;
+        slot.put_into(Some(b"super-secret-bearer-token-value"));
+        assert_eq!(slot.as_bytes().map(<[u8]>::len), Some(31));
+        assert!(slot
+            .text
+            .bytes
+            .get(31..)
+            .is_some_and(|tail| tail.iter().all(|&b| b == 0)));
+
+        // Overwriting with a shorter token zeroes every stale tail byte.
+        slot.put_into(Some(b"tiny"));
+        assert_eq!(slot.as_bytes(), Some(&b"tiny"[..]));
+        assert!(slot
+            .text
+            .bytes
+            .get(4..)
+            .is_some_and(|tail| tail.iter().all(|&b| b == 0)));
+
+        // Clearing the slot zeroes every backing byte.
+        slot.put_into(None);
+        assert_eq!(slot.as_bytes(), None);
+        assert!(slot.text.bytes.iter().all(|&b| b == 0));
+
+        // Direct TokenBuf copy_from_bytes and clear zero trailing and full bytes.
+        let mut tok = TokenBuf::<64>::EMPTY;
+        assert_eq!(tok.copy_from_bytes(b"another-secret-token"), Ok(()));
+        assert_eq!(tok.expose_secret(), b"another-secret-token");
+        assert_eq!(tok.copy_from_bytes(b"ok"), Ok(()));
+        assert_eq!(tok.expose_secret(), b"ok");
+        assert!(tok
+            .text
+            .bytes
+            .get(2..)
+            .is_some_and(|tail| tail.iter().all(|&b| b == 0)));
+        tok.clear();
+        assert_eq!(tok.len(), 0);
+        assert!(tok.text.bytes.iter().all(|&b| b == 0));
+    }
+}

@@ -1608,27 +1608,18 @@ fn fixed_checks_the_requested_length_below_the_route_ceiling() -> Outcome {
     Ok(())
 }
 
-fn assert_all_slots_zeroed(bus: &mut Bus, bidi: RouteHandle) -> Outcome {
-    let full = frame(Some(32), 2)?;
-    let mut held = Vec::with_capacity(4);
-    for _ in 0..4 {
-        let tx = Z::reserve_loan(bus, bidi, &full)?;
-        assert_eq!(bus.slot_mut(&tx)?, [0; 32]);
-        held.push(tx);
-    }
-    assert_eq!(bus.free_slots(), 0);
-    for tx in held {
-        ok(Z::abort_loan(bus, tx))?;
-    }
+fn assert_all_slots_zeroed(bus: &Bus) {
     assert_eq!(bus.free_slots(), 4);
-    Ok(())
+    assert!(
+        bus.verify_free_slots_wiped(),
+        "free loopback slots must be wiped without calling reserve_loan"
+    );
 }
 
 #[test]
 fn send_only_routes_reclaim_and_wipe_slots_across_all_cores() -> Outcome {
     const SLOTS: usize = 4;
     let send_only_setup = setup(RouteDirection::SendOnly, 32)?;
-    let bidi_setup = setup(RouteDirection::Bidirectional, 32)?;
     let eight = frame(Some(8), 2)?;
     let absent = frame(None, 2)?;
 
@@ -1636,7 +1627,6 @@ fn send_only_routes_reclaim_and_wipe_slots_across_all_cores() -> Outcome {
     {
         let mut bus = Bus::new(ONE);
         let tx_route = Z::prepare_loan_route(&mut bus, &eight, send_only_setup)?;
-        let bidi = Z::prepare_loan_route(&mut bus, &eight, bidi_setup)?;
         for step in 0..(SLOTS + 4) {
             let tx = Z::reserve_loan(&mut bus, tx_route, &eight)?;
             assert_eq!(bus.free_slots(), SLOTS - 1);
@@ -1644,47 +1634,42 @@ fn send_only_routes_reclaim_and_wipe_slots_across_all_cores() -> Outcome {
             bus.slot_mut(&tx)?.fill(fill);
             let written = if step % 2 == 0 { 8 } else { 5 };
             ok(Z::commit_loan(&mut bus, tx, Some(written)))?;
-            assert_eq!(bus.free_slots(), SLOTS);
+            assert_all_slots_zeroed(&bus);
         }
         let tx = Z::reserve_loan(&mut bus, tx_route, &absent)?;
         assert_eq!(bus.free_slots(), SLOTS - 1);
         ok(Z::commit_loan(&mut bus, tx, None))?;
-        assert_eq!(bus.free_slots(), SLOTS);
-        assert_all_slots_zeroed(&mut bus, bidi)?;
+        assert_all_slots_zeroed(&bus);
     }
 
     // Classic core: send
     {
         let mut bus = Bus::new(ONE);
         let tx_route = UTransportCore::prepare_classic_route(&mut bus, &eight, send_only_setup)?;
-        let bidi = UTransportCore::prepare_classic_route(&mut bus, &eight, bidi_setup)?;
         for step in 0..(SLOTS + 4) {
             let payload = [0x50_u8.wrapping_add(step as u8); 8];
             UTransportCore::send(&mut bus, tx_route, &eight, Some(&payload))?;
-            assert_eq!(bus.free_slots(), SLOTS);
+            assert_all_slots_zeroed(&bus);
         }
         UTransportCore::send(&mut bus, tx_route, &absent, None)?;
-        assert_eq!(bus.free_slots(), SLOTS);
-        assert_all_slots_zeroed(&mut bus, bidi)?;
+        assert_all_slots_zeroed(&bus);
     }
 
     // Owned core: handoff
     {
         let mut bus = Bus::new(ONE);
         let tx_route = Owned::prepare_owned_route(&mut bus, &eight, send_only_setup)?;
-        let bidi = Owned::prepare_owned_route(&mut bus, &eight, bidi_setup)?;
         for step in 0..(SLOTS + 4) {
             let tx = Owned::reserve_owned(&mut bus, tx_route, Some(8))?;
             assert_eq!(bus.free_slots(), SLOTS - 1);
             let payload = [0xC0_u8.wrapping_add(step as u8); 8];
             ok(Owned::handoff(&mut bus, tx, &eight, Some(&payload)))?;
-            assert_eq!(bus.free_slots(), SLOTS);
+            assert_all_slots_zeroed(&bus);
         }
         let tx = Owned::reserve_owned(&mut bus, tx_route, None)?;
         assert_eq!(bus.free_slots(), SLOTS - 1);
         ok(Owned::handoff(&mut bus, tx, &absent, None))?;
-        assert_eq!(bus.free_slots(), SLOTS);
-        assert_all_slots_zeroed(&mut bus, bidi)?;
+        assert_all_slots_zeroed(&bus);
     }
 
     Ok(())
@@ -1701,11 +1686,10 @@ fn send_only_routes_preserve_receive_and_validation_refusals() -> Outcome {
         &four,
         setup(RouteDirection::SendOnly, 32)?.with_sizing(PayloadSizing::Fixed),
     )?;
-    let bidi = Z::prepare_loan_route(&mut bus, &four, setup(RouteDirection::Bidirectional, 32)?)?;
 
     // Publish one valid frame first to ensure receive refusals hold after SendOnly activity.
     UTransportCore::send(&mut bus, send_only, &four, Some(b"ping"))?;
-    assert_eq!(bus.free_slots(), 4);
+    assert_all_slots_zeroed(&bus);
 
     // Receiving on SendOnly returns FailedPrecondition across loan and copy APIs.
     assert_eq!(
@@ -1738,18 +1722,18 @@ fn send_only_routes_preserve_receive_and_validation_refusals() -> Outcome {
     let tx = Z::reserve_loan(&mut bus, send_only, &four)?;
     bus.slot_mut(&tx)?.copy_from_slice(b"leak");
     assert_eq!(Z::commit_loan(&mut bus, tx, Some(5)), invalid_commit);
-    assert_eq!(bus.free_slots(), 4);
+    assert_all_slots_zeroed(&bus);
 
     let tx = Z::reserve_loan(&mut bus, fixed_send_only, &four)?;
     bus.slot_mut(&tx)?.copy_from_slice(b"leak");
     assert_eq!(Z::commit_loan(&mut bus, tx, Some(3)), invalid_commit);
-    assert_eq!(bus.free_slots(), 4);
+    assert_all_slots_zeroed(&bus);
 
     // Missing metadata (owned reservation committed via zero-copy) fails and wipes/reclaims.
     let tx = Owned::reserve_owned(&mut bus, send_only, Some(4))?;
     bus.slot_mut(&tx)?.copy_from_slice(b"leak");
     assert_eq!(Z::commit_loan(&mut bus, tx, Some(4)), invalid_commit);
-    assert_eq!(bus.free_slots(), 4);
+    assert_all_slots_zeroed(&bus);
 
     let invalid_settled = Err(SettledCommitError::new(
         UCode::InvalidArgument.into(),
@@ -1790,9 +1774,7 @@ fn send_only_routes_preserve_receive_and_validation_refusals() -> Outcome {
         &mut bus,
         refusal.into_reservation().ok_or("lost")?,
     ))?;
-    assert_eq!(bus.free_slots(), 4);
-
-    assert_all_slots_zeroed(&mut bus, bidi)?;
+    assert_all_slots_zeroed(&bus);
     Ok(())
 }
 
@@ -1855,7 +1837,7 @@ fn empty_consts_and_bind_origin_pristine_lifecycle() -> Outcome {
     assert_eq!(empty_bus.view(&rx)?, Some(&b"ping"[..]));
     assert_eq!(empty_bus.lease_meta(&rx)?, &meta);
     ok(empty_bus.return_loan(rx))?;
-    assert_all_slots_zeroed(&mut empty_bus, route)?;
+    assert_all_slots_zeroed(&empty_bus);
 
     // Opening and closing a route at origin 0 also retires pristine state.
     let mut used_bus = Loopback::<2, 32, 16, 128>::EMPTY;
@@ -1936,7 +1918,7 @@ fn loopback_clear_all_wipes_active_slots_and_invalidates_tokens() -> Outcome {
     assert_eq!(bus.free_slots(), 1);
 
     bus.clear_all();
-    assert_eq!(bus.free_slots(), 4);
+    assert_all_slots_zeroed(&bus);
 
     // Previously issued route, reservation, and loan are all stale.
     assert_eq!(bus.admission(route), refused(UCode::NotFound));

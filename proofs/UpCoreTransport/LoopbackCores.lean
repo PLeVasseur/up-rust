@@ -77,7 +77,8 @@ theorem discard_step (lb : LB S B N M) (h : frame.RouteHandle) (i : Usize) (hi :
     by_cases hq : c.state = .Ready ∧ c.route = h
     · rw [ite_eq_left hq] at hp
       obtain ⟨rfl, c', hrc, hcells⟩ := hp
-      refine ⟨wiped { lb with lanes := lt } i, by simp only [↓reduceIte, wipe_spec, bind_ok], rfl,
+      refine ⟨wiped { lb with lanes := lt, frames_discarded := core.num.U32.saturating_add lb.frames_discarded 1#u32 } i,
+        by simp only [↓reduceIte, wipe_spec, bind_ok], rfl,
         horig, hseq, ?_, ?_, ?_⟩
       · intro k hk
         refine ⟨?_, ?_, ?_⟩
@@ -557,7 +558,7 @@ theorem classic_send_eq (lb : LB S B N M) (h m p) :
           | .Ok _ => ok (.Ok (), lb1)
           | .Err refusal =>
             match refusal.reservation with
-            | none => ok (.Err ⟨refusal.status, refusal.exposure⟩, lb1)
+            | none => ok (.Err ⟨refusalNonZero refusal.status, refusal.exposure⟩, lb1)
             | some _ => ok (.Err (settledNotExposed refusal.status), lb1)) := by
   unfold Up_coreTransportUTransportCore.send
   congr 1

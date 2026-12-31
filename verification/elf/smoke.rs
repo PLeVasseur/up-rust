@@ -9,6 +9,9 @@ use up_core::hex::{
     encode_byte_upper, encode_lower_into, encode_nibble_lower, encode_nibble_upper,
     encode_u16_short_upper,
 };
+use up_core::time::{
+    BootDeadline, BootMs, DurationMs, Entropy62, EpochMs, ExpiryStatus, MonoDeadline, MonoMs, TtlMs,
+};
 use up_core::{HexError, RefusalCode, UCode, UStatus, UStatusCode};
 use up_core::attributes::UAttributesValidationError as Reason;
 use up_core::{EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, TopicAddress};
@@ -16,7 +19,7 @@ use up_core::{SendDecision, SendOutcomes, SendRefusal, TokenBuf, TraceParent, Tr
 use up_core::{UAttributes, UAttributesError, UAttributesRef, UMessage, UMessageType, UPriority};
 use up_core::uri::{MAX_AUTHORITY_LEN, MAX_URI_TEXT_LEN};
 use up_core::{AuthorityName, EntityId, UUri, UUriError, UUriRef, UriTextBuf};
-use up_core::{UuidError, UuidIssuer, UuidV7State, UUID};
+use up_core::{SafetyIdIssuer, SafetySeed74, UuidError, UuidIssuer, UuidV7State, UUID};
 use up_core::{deliver_copy, deliver_loan, DeliveryError, HandoffRefused, SettledCommitError, encode_checked, layout_admits, publish_copy, write_at, write_checked};
 use up_core::{AdmissionPath, CommitRefused, CompactBus, CompactFrame, DrainMark, Exposure, FrameMeta, FrameMetaRef, LeaseState, LeaseTable};
 use up_core::{PayloadSizing, RouteDirection, RouteHandle, RouteSetup, RxCopy, RxLease, RxPoll, TransportOrigin};
@@ -142,6 +145,7 @@ pub fn uvh_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     uri_smoke(check);
     attributes_smoke(check);
     platform_smoke(check);
+    time_and_value_smoke(check);
 }
 
 /// `uuid_string_serialization.feature` scenario 2 rows: well-formed text, not a uProtocol UUID.
@@ -1004,4 +1008,51 @@ fn platform_smoke(check: &mut dyn FnMut(&'static str, bool)) {
         && word == [0, 0, 0, 0, 0, 0, 4, 6] && read_u64(Endian::Big, &word, 0) == Some(1030));
     check("u48 refusal", !write_u48(Endian::Big, &mut word, 0, 1 << 48)
         && word == [0, 0, 0, 0, 0, 0, 4, 6]);
+}
+
+fn time_and_value_smoke(check: &mut dyn FnMut(&'static str, bool)) {
+    let dl = MonoDeadline::after_saturating(MonoMs::from_millis(100), DurationMs::from_millis(50));
+    check("mono deadline edge", !dl.is_expired_at(MonoMs::from_millis(150))
+        && dl.is_expired_at(MonoMs::from_millis(151)));
+    let bdl = BootDeadline::after_saturating(BootMs::from_millis(100), DurationMs::from_millis(50));
+    check("boot deadline edge", !bdl.is_expired_at(BootMs::from_millis(150))
+        && bdl.is_expired_at(BootMs::from_millis(151)));
+    let anchored = BootDeadline::anchor_wire_ttl(
+        EpochMs::from_millis(4800),
+        TtlMs::MS_500,
+        EpochMs::from_millis(5000),
+        BootMs::from_millis(1000),
+        DurationMs::ZERO,
+    );
+    check("boot anchor wire ttl", anchored.is_some_and(|d| d.cutoff() == BootMs::from_millis(1300)));
+    let hdr = UAttributesRef::empty().with_ttl_ms(TtlMs::MS_500);
+    check("fail-closed missing id", hdr.is_expired_at(EpochMs::ZERO)
+        && hdr.expiry_status_at(EpochMs::ZERO) == ExpiryStatus::Expired);
+    let seed = SafetySeed74::from_be_bytes([0x02, 0xA5, 0xF0, 0x0D, 0, 0, 0, 0, 0, 0xF1]);
+    if let Ok(mut ids) = SafetyIdIssuer::seed(7, seed, EpochMs::from_millis(100)) {
+        let a = ids.next_id(None);
+        let b = ids.next_id(Some(EpochMs::from_millis(101)));
+        let c = ids.next_id(Some(EpochMs::from_millis(99)));
+        check("safety id step0", a.is_ok_and(|u| u.msb() == 0x0000_0000_0064_7A97 && u.lsb() == 0xB00D_0000_0000_00F1));
+        check("safety id step1", b.is_ok_and(|u| u.msb() == 0x0000_0000_0065_7A97 && u.lsb() == 0xB00D_0000_0000_00F0));
+        check("safety id rollback", c.is_ok_and(|u| u.timestamp_ms() == 99)
+            && ids.last_good_time() == EpochMs::from_millis(99));
+    } else {
+        check("safety id seed", false);
+    }
+    let mut basic = UuidIssuer::empty();
+    check("issue_from_bytes", basic.issue_from_bytes(EpochMs::from_millis(500), [0xFF; 8]).is_ok()
+        && basic.last_issued_at() == Some(EpochMs::from_millis(500))
+        && Entropy62::from_be_bytes([0xFF; 8]).as_u64() == (1u64 << 62) - 1);
+    const TOPIC: UUri = up_core::local_uuri!(0x10AB, 1, 1, 0x8001);
+    const TOPIC_REF: UUriRef<'static> = up_core::local_uuri_ref!(0x10AB, 1, 1, 0x8001);
+    const CID: UUID = up_core::uuid_v7!(b"01900000-0000-7abc-8000-000000000001");
+    let mut uri_out = [0u8; 32];
+    let mut uuid_out = [0u8; 36];
+    check("const macros and render_into", TOPIC.to_uri_ref() == TOPIC_REF
+        && TOPIC_REF.render_into(&mut uri_out) == Ok(17)
+        && uri_out.get(..17) == Some(&b"up:/10AB/1/1/8001"[..])
+        && CID.encode_hyphenated_into(&mut uuid_out) == Ok(36)
+        && &uuid_out == b"01900000-0000-7abc-8000-000000000001"
+        && UStatusCode::INVALID_ARGUMENT.refusal_code() == Some(RefusalCode::INVALID_ARGUMENT));
 }

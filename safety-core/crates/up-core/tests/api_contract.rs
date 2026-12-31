@@ -11,9 +11,17 @@ use core::hash::{Hash, Hasher};
 use core::mem::size_of;
 use core::str::FromStr;
 use std::collections::hash_map::DefaultHasher;
+use up_core::diag::{
+    CompactFaultEntry, CompactFaultRing, CompactFaultTelemetry, FaultCode, FaultCounters,
+    FaultEntry, FaultRing, FaultTelemetry, NoopObserver,
+};
+use up_core::loopback::LoopbackSnapshot;
+use up_core::status::{FaultClass, NonZeroStatusCode};
 use up_core::{
-    hex, AuthorityName, EntityId, HexError, RefusalCode, UCode, UStatus, UStatusCode, UUri,
-    UUriError, UUriRef, UriTextBuf, UuidError, UuidIssuer, UuidV7State, UUID,
+    hex, AuthorityName, BootDeadline, BootMs, DurationMs, EntityId, Entropy62, EpochDeadline,
+    EpochMs, ExpiryStatus, HexError, MonoDeadline, MonoMs, RefusalCode, SafetyIdIssuer,
+    SafetyIdRefusal, SafetySeed74, TtlMs, UCode, UStatus, UStatusCode, UUri, UUriError, UUriRef,
+    UriTextBuf, UuidError, UuidIssuer, UuidV7State, UUID,
 };
 
 /// Fails to compile unless each type meets every listed bound.
@@ -57,20 +65,54 @@ macro_rules! assert_small_copy {
 // List every public type here. Rust cannot enumerate them for you.
 assert_impl!(
     AuthorityName, EntityId, UUri, UUriError, UUriRef<'static>, UriTextBuf,
-    HexError, RefusalCode, UCode, UStatus<'static>, UStatusCode,
-    UUID, UuidError, UuidV7State
+    HexError, FaultClass, FaultCode, FaultCounters, FaultEntry, CompactFaultEntry,
+    FaultRing<FaultEntry, 8>, CompactFaultRing<16>, FaultTelemetry<FaultEntry, 8>,
+    CompactFaultTelemetry<16>, NoopObserver, LoopbackSnapshot, NonZeroStatusCode,
+    RefusalCode, UCode, UStatus<'static>, UStatusCode,
+    UUID, UuidError, UuidV7State,
+    EpochMs, MonoMs, BootMs, DurationMs, TtlMs, MonoDeadline, EpochDeadline, BootDeadline,
+    Entropy62, ExpiryStatus, SafetySeed74, SafetyIdRefusal
     => Send + Sync + Debug + PartialEq + Eq
 );
-assert_impl!(UuidIssuer => Send + Sync + Debug);
+assert_impl!(UuidIssuer, SafetyIdIssuer => Send + Sync + Debug);
 assert_impl!(AuthorityName, EntityId, UUri, UUriRef<'static> => Hash + Ord);
 assert_impl!(UUriError, UriTextBuf => Hash);
-assert_impl!(UUID, HexError, UuidError, UCode, RefusalCode, UStatusCode => Hash);
-assert_impl!(UCode, RefusalCode => Display);
+assert_impl!(
+    UUID, HexError, UuidError, UCode, RefusalCode, NonZeroStatusCode, UStatusCode, UStatus<'static>,
+    FaultClass, FaultCode, FaultCounters, FaultEntry, CompactFaultEntry, NoopObserver,
+    LoopbackSnapshot,
+    EpochMs, MonoMs, BootMs, DurationMs, TtlMs, MonoDeadline, EpochDeadline, BootDeadline,
+    Entropy62, ExpiryStatus, SafetyIdRefusal
+    => Hash
+);
+assert_impl!(UCode, FaultClass, FaultCode => Display);
 assert_impl!(UUID => Ord + Display + FromStr);
 assert_impl!(AuthorityName, UUri => Display + FromStr<Err = UUriError>);
 assert_impl!(UUriRef<'static>, UriTextBuf => Display);
-assert_impl!(HexError, UuidError, UStatus<'static>, UStatusCode => Display + Error);
+assert_impl!(
+    HexError, UuidError, RefusalCode, NonZeroStatusCode, UStatus<'static>, UStatusCode
+    => Display + Error
+);
 assert_impl!(UUriError => Display + Error);
+assert_impl!(AuthorityName, UStatus<'static> => Default);
+assert_impl!(UCode => From<RefusalCode>);
+assert_impl!(
+    NonZeroStatusCode => From<RefusalCode> + From<UUriError> + From<UuidError>
+        + From<HexError> + From<SafetyIdRefusal>
+);
+assert_impl!(
+    UStatusCode => From<UCode> + From<RefusalCode> + From<NonZeroStatusCode>
+        + From<UUriError> + From<UuidError> + From<HexError> + From<SafetyIdRefusal>
+);
+assert_impl!(UStatus<'static> => From<UCode> + From<UStatusCode> + From<RefusalCode> + From<NonZeroStatusCode>);
+assert_impl!(UUID => From<[u8; 16]> + From<u128> + AsRef<[u8]> + AsRef<[u8; 16]> + TryFrom<&'static [u8]>);
+assert_impl!(AuthorityName, UriTextBuf => AsRef<str> + AsRef<[u8]>);
+assert_impl!(EntityId => From<u32>);
+assert_impl!(u32 => From<EntityId>);
+assert_impl!(u128 => From<UUID>);
+assert_impl!([u8; 16] => From<UUID>);
+assert_impl!(UUri => PartialEq<UUriRef<'static>>);
+assert_impl!(UUriRef<'static> => PartialEq<UUri>);
 
 // `Copy` is a decision with a size budget. Larger values and mutable state
 // must not be `Copy`, nor may the types that contain them.
@@ -78,12 +120,31 @@ assert_small_copy!(EntityId, 64);
 assert_small_copy!(UUriError, 64);
 assert_small_copy!(UUriRef<'static>, 64);
 assert_small_copy!(HexError, 64);
+assert_small_copy!(FaultClass, 1);
+assert_small_copy!(FaultCode, 4);
+assert_small_copy!(FaultCounters, 48);
+assert_small_copy!(FaultEntry, 16);
+assert_small_copy!(CompactFaultEntry, 8);
+assert_small_copy!(NoopObserver, 0);
+assert_small_copy!(LoopbackSnapshot, 24);
+assert_small_copy!(NonZeroStatusCode, 4);
 assert_small_copy!(RefusalCode, 64);
 assert_small_copy!(UCode, 64);
 assert_small_copy!(UStatus<'static>, 64);
 assert_small_copy!(UStatusCode, 64);
 assert_small_copy!(UUID, 64);
 assert_small_copy!(UuidError, 64);
+assert_small_copy!(EpochMs, 8);
+assert_small_copy!(MonoMs, 8);
+assert_small_copy!(BootMs, 8);
+assert_small_copy!(DurationMs, 8);
+assert_small_copy!(TtlMs, 4);
+assert_small_copy!(MonoDeadline, 8);
+assert_small_copy!(EpochDeadline, 8);
+assert_small_copy!(BootDeadline, 8);
+assert_small_copy!(Entropy62, 8);
+assert_small_copy!(ExpiryStatus, 24);
+assert_small_copy!(SafetyIdRefusal, 1);
 assert_not_impl!(AuthorityName: Copy);
 assert_not_impl!(UUri: Copy);
 assert_not_impl!(UriTextBuf: Copy);
@@ -91,6 +152,10 @@ assert_not_impl!(UuidV7State: Copy);
 assert_not_impl!(UuidV7State: Clone);
 assert_not_impl!(UuidIssuer: Copy);
 assert_not_impl!(UuidIssuer: Clone);
+assert_not_impl!(SafetySeed74: Copy);
+assert_not_impl!(SafetySeed74: Clone);
+assert_not_impl!(SafetyIdIssuer: Copy);
+assert_not_impl!(SafetyIdIssuer: Clone);
 
 // Exact signatures. Views borrow and cannot fail; `as_ref` stays free for
 // `core::convert::AsRef`.
@@ -416,9 +481,25 @@ mod attributes {
     assert_impl!(EncodingClass, TraceRules => Hash);
     assert_impl!(MethodAddress<'static>, ReplyAddress<'static>, TopicAddress<'static> => Hash);
     assert_impl!(
-        EndpointError, TraceParentError, UAttributesError, UAttributesValidationError => Display + Error + Hash
+        EndpointError, SendRefusal, TraceParentError, UAttributesError, UAttributesValidationError => Display + Error + Hash
     );
-    assert_impl!(EncodingId => From<u16>);
+    assert_impl!(
+        UStatusCode => From<EndpointError>
+            + From<SendRefusal>
+            + From<BudgetExceeded>
+            + From<TraceParentError>
+            + From<UAttributesError>
+            + From<UAttributesValidationError>
+    );
+    assert_impl!(TraceParent<64> => AsRef<[u8]>);
+    assert_impl!(EncodingId => From<u16> + TryFrom<u32>);
+    assert_impl!(u16, u32 => From<EncodingId>);
+    assert_impl!(UMessageType, UPriority => TryFrom<i32>);
+    assert_impl!(i32 => From<UMessageType> + From<UPriority>);
+    assert_impl!(
+        TopicAddress<'static>, MethodAddress<'static>, ReplyAddress<'static>
+        => AsRef<UUri> + TryFrom<&'static UUri>
+    );
     assert_impl!(UAttributesRef<'static>, TraceRules => Default);
 
     assert_small_copy!(EncodingClass, 64);
@@ -815,6 +896,7 @@ mod transport {
     assert_small_copy!(BidiRoute, 12);
     assert_impl!(TxRoute, RxRoute, BidiRoute => Hash + Ord);
     assert_impl!(LeaseTable<4>, EcuBus<4, 64> => Send + Sync + Debug);
+    assert_impl!(UStatusCode => From<WriteFault> + From<ReceiveFault>);
     assert_not_impl!(EcuFrame: Clone);
     assert_not_impl!(CompactFrame: Clone);
     assert_not_impl!(FrameMeta<8, 300>: Clone);
@@ -834,6 +916,7 @@ mod transport {
     assert_small_copy!(ReceiveFault, 64);
     assert_not_impl!(UStatus<'static>: From<SettledCommitError>);
     assert_not_impl!(UStatusCode: From<SettledCommitError>);
+    assert_not_impl!(up_core::status::NonZeroStatusCode: From<SettledCommitError>);
     // Tier 1 live custody carriers implement Display, never Error/Copy/Clone.
     assert_impl!(
         DeliveryError, ReturnRefused, CommitRefused, HandoffRefused,

@@ -112,7 +112,7 @@ theorem admit_route_wf {lb lb' : LB S B N M} {m : frame.FrameMeta N M} {st : fra
   cases r with
   | Err e => rw [hp.1]; exact hw
   | Ok hd =>
-    obtain ⟨-, -, hmax, -, -, i, -, -, rfl⟩ := hp
+    obtain ⟨-, -, hmax, -, -, i, -, -, pr, rfl⟩ := hp
     refine ⟨?_, hw.2⟩
     intro k e hk hx
     simp only [Array.set_val_eq] at hk
@@ -171,10 +171,12 @@ theorem claim_wf {lb lb' : LB S B N M} {h : frame.RouteHandle} {maxLen : U32} {l
     rw [hres] at hres2; simp only [ok.injEq, Prod.mk.injEq] at hres2; obtain ⟨rfl, rfl⟩ := hres2
     cases rr with
     | Err x =>
-      simp only [Prod.mk.injEq] at hp; obtain ⟨rfl, rfl⟩ := hp
+      obtain ⟨re, hpe⟩ := hp
+      simp only [Prod.mk.injEq] at hpe; obtain ⟨rfl, rfl⟩ := hpe
       exact ⟨hw, fun res hr => by cases hr⟩
     | Ok res =>
-      simp only [Prod.mk.injEq] at hp; obtain ⟨rfl, rfl⟩ := hp
+      obtain ⟨pi, hpe⟩ := hp
+      simp only [Prod.mk.injEq] at hpe; obtain ⟨rfl, rfl⟩ := hpe
       obtain ⟨c, hc, -, -, ho, hg, hlocal, hrc, hcells, -, horig⟩ := hsp
       have hb : res.slot.val < lb.lanes.cells.val.length := getElem?_lt hc
       have hself : (lb.lanes.cells.val.set res.slot.val (reservedCell c h cap))[res.slot.val]? =
@@ -189,8 +191,8 @@ theorem claim_wf {lb lb' : LB S B N M} {h : frame.RouteHandle} {maxLen : U32} {l
         · intro c' hc'
           simp only [wiped, hcells] at hc'
           have := set_self hc'; subst this
-          have hnone : slotMeta (wiped { lb with lanes := lt } (UScalar.cast .Usize res.slot)) res.slot.val = none := by
-            simpa [cast_u32_usize] using slotMeta_wiped_self { lb with lanes := lt } (UScalar.cast .Usize res.slot)
+          have hnone : slotMeta (wiped { lb with lanes := lt, peak_in_use := pi } (UScalar.cast .Usize res.slot)) res.slot.val = none := by
+            simpa [cast_u32_usize] using slotMeta_wiped_self { lb with lanes := lt, peak_in_use := pi } (UScalar.cast .Usize res.slot)
           rw [hnone]
           exact ⟨fun _ => by simp only [reservedCell]; omega, fun hh => by simp [reservedCell] at hh,
             fun _ _ impossible => by cases impossible⟩

@@ -2,7 +2,7 @@
 //! Canonical uppercase URI text rendering (`UUri.canonical?` in `UPProtocol.Spec.Basics.UUri`).
 
 use super::{
-    array_byte_or, authority, byte_or, write_byte, UUri, UUriError, MAX_AUTHORITY_LEN,
+    authority, byte_or, host, write_byte, EntityId, UUri, UUriError, UUriRef, MAX_AUTHORITY_LEN,
     MAX_URI_TEXT_LEN,
 };
 
@@ -95,117 +95,121 @@ impl UriTextBuf {
     }
 }
 
-fn write_short_hex_u16(
-    buf: &mut [u8; MAX_URI_TEXT_LEN],
-    pos: usize,
-    value: u16,
-) -> Result<usize, UUriError> {
+fn write_slice_byte(out: &mut [u8], pos: usize, value: u8) -> bool {
+    if let Some(slot) = out.get_mut(pos) {
+        *slot = value;
+        true
+    } else {
+        false
+    }
+}
+
+const fn short_hex_len(value: u16) -> usize {
+    if value < 16 {
+        1
+    } else if value < 256 {
+        2
+    } else if value < 4096 {
+        3
+    } else {
+        4
+    }
+}
+
+fn write_slash_hex_u16(out: &mut [u8], pos: usize, value: u16) -> Result<usize, UUriError> {
+    if !write_slice_byte(out, pos, b'/') {
+        return Err(UUriError::TextTooLong);
+    }
     let (digits, len) = crate::hex::encode_u16_short_upper(value);
     let slice = match digits.as_slice().get(..len) {
         Some(bytes) => bytes,
         None => return Err(UUriError::TextTooLong),
     };
-    if !crate::transport::copy_into(buf.as_mut_slice(), pos, slice) {
+    let start = pos.wrapping_add(1);
+    if !crate::transport::copy_into(out, start, slice) {
         return Err(UUriError::TextTooLong);
     }
-    Ok(pos.wrapping_add(len))
+    Ok(start.wrapping_add(len))
 }
 
-fn copy_authority_to_text(
-    src: &[u8; MAX_AUTHORITY_LEN],
-    span_len: usize,
-    dst: &mut [u8; MAX_URI_TEXT_LEN],
-    pos: usize,
-) -> Result<usize, UUriError> {
-    if span_len > MAX_AUTHORITY_LEN {
-        return Err(UUriError::AuthorityTooLong);
-    }
-    let mut idx: usize = 0;
-    let mut cursor = pos;
-    let mut copied = true;
-    while idx < span_len && copied {
-        let cur = array_byte_or(src, idx, 0);
-        let wrote = write_byte(dst, cursor, cur);
-        if !wrote {
-            copied = false;
-        } else {
-            cursor = cursor.wrapping_add(1);
-            idx = idx.wrapping_add(1);
-        }
-    }
-    if !copied {
-        return Err(UUriError::TextTooLong);
-    }
-    Ok(cursor)
-}
-
-/// Render a well-formed [`UUri`] into its canonical uppercase URI string (`UUri.canonical?`).
-#[must_use = "handle rendered UriTextBuf or validation error"]
-fn render_to_buf(uuri: &UUri) -> Result<UriTextBuf, UUriError> {
-    let auth_len = uuri.authority_field.byte_len as usize;
+fn validate_authority_bytes(authority_bytes: &[u8]) -> Result<(), UUriError> {
+    let auth_len = authority_bytes.len();
     if auth_len > MAX_AUTHORITY_LEN {
         return Err(UUriError::AuthorityTooLong);
     }
-    if !uuri.authority_field.is_valid() {
+    if auth_len != 0 && !host::is_valid_host_range(authority_bytes, 0, auth_len) {
         return Err(UUriError::InvalidAuthority);
     }
-    if !uuri.entity_field.is_valid() {
+    Ok(())
+}
+
+fn write_uri_prefix(out: &mut [u8], authority_bytes: &[u8]) -> Result<usize, UUriError> {
+    if !crate::transport::copy_into(out, 0, b"up:") {
+        return Err(UUriError::TextTooLong);
+    }
+    let auth_len = authority_bytes.len();
+    if auth_len == 0 {
+        return Ok(3);
+    }
+    if !write_slice_byte(out, 3, b'/') {
+        return Err(UUriError::TextTooLong);
+    }
+    if !write_slice_byte(out, 4, b'/') {
+        return Err(UUriError::TextTooLong);
+    }
+    if !crate::transport::copy_into(out, 5, authority_bytes) {
+        return Err(UUriError::TextTooLong);
+    }
+    Ok(auth_len.wrapping_add(5))
+}
+
+fn render_parts_into(
+    authority_bytes: &[u8],
+    entity: EntityId,
+    major: u8,
+    resource: u16,
+    out: &mut [u8],
+) -> Result<usize, UUriError> {
+    if let Err(err) = validate_authority_bytes(authority_bytes) {
+        return Err(err);
+    }
+    if !entity.is_valid() {
         return Err(UUriError::ZeroInstanceId);
     }
-    let mut buf = [0u8; MAX_URI_TEXT_LEN];
-    if !write_byte(&mut buf, 0, b'u')
-        || !write_byte(&mut buf, 1, b'p')
-        || !write_byte(&mut buf, 2, b':')
-    {
+    let auth_len = authority_bytes.len();
+    let prefix_len = if auth_len > 0 {
+        // `auth_len <= 128`, so `5 + auth_len <= 133`.
+        auth_len.wrapping_add(5)
+    } else {
+        3
+    };
+    // At most `133 + 4 + 4 + 4 + 2 + 4 = 151`.
+    let needed = prefix_len
+        .wrapping_add(4)
+        .wrapping_add(short_hex_len(entity.type_id()))
+        .wrapping_add(short_hex_len(entity.instance_id()))
+        .wrapping_add(short_hex_len(major as u16))
+        .wrapping_add(short_hex_len(resource));
+    if needed > out.len() {
         return Err(UUriError::TextTooLong);
     }
-    let mut pos: usize = 3;
-    if auth_len > 0 {
-        if !write_byte(&mut buf, pos, b'/') || !write_byte(&mut buf, pos.wrapping_add(1), b'/') {
-            return Err(UUriError::TextTooLong);
-        }
-        pos = match copy_authority_to_text(
-            &uuri.authority_field.octets,
-            auth_len,
-            &mut buf,
-            pos.wrapping_add(2),
-        ) {
-            Ok(p) => p,
-            Err(err) => return Err(err),
-        };
-    }
-    if !write_byte(&mut buf, pos, b'/') {
-        return Err(UUriError::TextTooLong);
-    }
-    pos = match write_short_hex_u16(&mut buf, pos.wrapping_add(1), uuri.uentity_type_id()) {
+    let pos = match write_uri_prefix(out, authority_bytes) {
         Ok(p) => p,
         Err(err) => return Err(err),
     };
-    if !write_byte(&mut buf, pos, b'/') {
-        return Err(UUriError::TextTooLong);
-    }
-    pos = match write_short_hex_u16(&mut buf, pos.wrapping_add(1), uuri.uentity_instance_id()) {
+    let pos = match write_slash_hex_u16(out, pos, entity.type_id()) {
         Ok(p) => p,
         Err(err) => return Err(err),
     };
-    if !write_byte(&mut buf, pos, b'/') {
-        return Err(UUriError::TextTooLong);
-    }
-    pos = match write_short_hex_u16(&mut buf, pos.wrapping_add(1), uuri.major_field as u16) {
+    let pos = match write_slash_hex_u16(out, pos, entity.instance_id()) {
         Ok(p) => p,
         Err(err) => return Err(err),
     };
-    if !write_byte(&mut buf, pos, b'/') {
-        return Err(UUriError::TextTooLong);
-    }
-    pos = match write_short_hex_u16(&mut buf, pos.wrapping_add(1), uuri.resource_field) {
+    let pos = match write_slash_hex_u16(out, pos, major as u16) {
         Ok(p) => p,
         Err(err) => return Err(err),
     };
-    Ok(UriTextBuf {
-        octets: buf,
-        byte_len: pos as u8,
-    })
+    write_slash_hex_u16(out, pos, resource)
 }
 
 impl UUri {
@@ -226,6 +230,56 @@ impl UUri {
     /// bad authority and [`UUriError::ZeroInstanceId`] for instance zero.
     #[must_use = "handle rendered UriTextBuf or validation error"]
     pub fn to_uri_text(&self) -> Result<UriTextBuf, UUriError> {
-        render_to_buf(self)
+        let mut buf = [0u8; MAX_URI_TEXT_LEN];
+        let len = match self.render_into(buf.as_mut_slice()) {
+            Ok(len) => len,
+            Err(err) => return Err(err),
+        };
+        Ok(UriTextBuf {
+            octets: buf,
+            byte_len: len as u8,
+        })
+    }
+
+    /// Render canonical uppercase URI text directly into the front of `out`
+    /// without constructing a 161-byte [`UriTextBuf`] temporary. Leaves `out`
+    /// unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// [`UUriError::AuthorityTooLong`] or [`UUriError::InvalidAuthority`] for a
+    /// bad authority, [`UUriError::ZeroInstanceId`] for instance zero, and
+    /// [`UUriError::TextTooLong`] when `out` cannot hold the rendered URI.
+    #[must_use = "handle rendered byte count or error"]
+    pub fn render_into(&self, out: &mut [u8]) -> Result<usize, UUriError> {
+        if self.authority_field.byte_len as usize > MAX_AUTHORITY_LEN {
+            return Err(UUriError::AuthorityTooLong);
+        }
+        render_parts_into(
+            self.authority_field.as_bytes(),
+            self.entity_field,
+            self.major_field,
+            self.resource_field,
+            out,
+        )
+    }
+}
+
+impl UUriRef<'_> {
+    /// Render canonical uppercase URI text directly into the front of `out`.
+    /// Leaves `out` unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// As for [`UUri::render_into`].
+    #[must_use = "handle rendered byte count or error"]
+    pub fn render_into(&self, out: &mut [u8]) -> Result<usize, UUriError> {
+        render_parts_into(
+            self.authority_bytes(),
+            self.entity_id(),
+            self.uentity_major_version(),
+            self.resource_id(),
+            out,
+        )
     }
 }

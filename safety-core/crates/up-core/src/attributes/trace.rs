@@ -4,9 +4,10 @@
 //! Text is read as bytes. A value the specification accepts is ASCII, and a byte outside
 //! visible ASCII is refused, so reading bytes agrees with reading UTF-8 characters.
 
-use super::text::BoundedText;
+use super::text::{BoundedText, MAX_TEXT_LEN};
 use super::UAttributesError;
-use crate::status::bytes_eq;
+use crate::diag::{FaultCode, DOMAIN_TRACE_PARENT};
+use crate::status::{bytes_eq, RefusalCode, UStatusCode};
 
 /// An owned traceparent of at most `N` bytes. Holding one does not mean it is valid: check it
 /// with [`TraceParent::validate`].
@@ -43,6 +44,26 @@ impl<const N: usize> TraceParent<N> {
             Some(copy) => Ok(TraceParent { text: copy }),
             None => Err(UAttributesError::TraceParentTooLong),
         }
+    }
+
+    /// Zero all stored traceparent bytes in place and reset length to zero.
+    pub fn clear(&mut self) {
+        self.text.clear();
+    }
+
+    /// Overwrite this traceparent buffer in place from `text` and zero unused
+    /// tail bytes. Leaves `self` unchanged on refusal.
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesError::TraceParentTooLong`] above `N` bytes.
+    #[must_use = "handle text that does not fit"]
+    pub fn copy_from_bytes(&mut self, text: &[u8]) -> Result<(), UAttributesError> {
+        if text.len() > N || text.len() > MAX_TEXT_LEN {
+            return Err(UAttributesError::TraceParentTooLong);
+        }
+        self.text.copy_from_bytes(text);
+        Ok(())
     }
 
     /// Overwrite an optional traceparent slot in place, zeroing cleared storage and unused tails.
@@ -154,6 +175,34 @@ pub enum TraceParentError {
     InvalidExtension,
     /// A bare trailing hyphen violates [`TraceRules::NonEmptyExtension`].
     EmptyExtension,
+}
+
+impl TraceParentError {
+    /// Canonical [`RefusalCode`] corresponding to this traceparent refusal.
+    pub const fn refusal_code(self) -> RefusalCode {
+        RefusalCode::INVALID_ARGUMENT
+    }
+
+    /// Canonical non-success status code for this refusal.
+    pub const fn to_status_code(self) -> UStatusCode {
+        self.refusal_code().to_status_code()
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_TRACE_PARENT`].
+    pub const fn fault_code(self) -> FaultCode {
+        let detail = match self {
+            TraceParentError::BadLength => 1,
+            TraceParentError::MalformedSyntax => 2,
+            TraceParentError::BadSeparator => 3,
+            TraceParentError::NonHex => 4,
+            TraceParentError::ForbiddenVersion => 5,
+            TraceParentError::ZeroTraceId => 6,
+            TraceParentError::ZeroParentId => 7,
+            TraceParentError::InvalidExtension => 8,
+            TraceParentError::EmptyExtension => 9,
+        };
+        FaultCode::for_domain_refusal(DOMAIN_TRACE_PARENT, detail, self.refusal_code())
+    }
 }
 
 enum ByteClass {

@@ -3,6 +3,7 @@
 
 use super::{EncodingId, UMessageType, UPriority};
 use crate::status::{bytes_eq, UStatusCode};
+use crate::time::{evaluate_expiry, DurationMs, EpochMs, ExpiryStatus, TtlMs};
 use crate::uri::UUri;
 use crate::uuid::UUID;
 
@@ -199,6 +200,13 @@ impl PartialEq for UMessage<'_> {
 impl Eq for UMessage<'_> {}
 
 impl<'a> UAttributesRef<'a> {
+    /// Set the destination or authority-restriction sink address.
+    #[must_use = "use the updated header"]
+    pub const fn with_sink(mut self, sink: &'a UUri) -> Self {
+        self.sink = Some(sink);
+        self
+    }
+
     /// Set the priority class (`UPriority::CS4.to_i32() == 5`; raw `0` is unset).
     #[must_use = "use the updated header"]
     pub const fn with_priority(mut self, priority: UPriority) -> Self {
@@ -211,6 +219,55 @@ impl<'a> UAttributesRef<'a> {
     pub const fn with_ttl(mut self, ttl: u32) -> Self {
         self.ttl = ttl;
         self
+    }
+
+    /// Set a validated positive time to live ([`TtlMs`]).
+    #[must_use = "use the updated header"]
+    pub const fn with_ttl_ms(mut self, ttl: TtlMs) -> Self {
+        self.ttl = ttl.as_millis();
+        self
+    }
+
+    /// The positive time to live, or `None` when `self.ttl == 0`.
+    #[must_use]
+    pub const fn ttl_ms(&self) -> Option<TtlMs> {
+        TtlMs::new(self.ttl)
+    }
+
+    /// Fail-closed 3-state TTL evaluation at `now`.
+    ///
+    /// Returns [`ExpiryStatus::Unbounded`] when `ttl == 0`, and fails closed
+    /// with [`ExpiryStatus::Expired`] whenever `ttl > 0` and `id` is missing
+    /// (`None`) or not a valid uProtocol UUIDv7.
+    pub const fn expiry_status_at(&self, now: EpochMs) -> ExpiryStatus {
+        evaluate_expiry(self.id, self.ttl, now)
+    }
+
+    /// Fail-closed expiry predicate at `now`.
+    ///
+    /// Returns `true` when `ttl > 0` and `id` is missing, non-UUIDv7, or
+    /// `created + ttl < now`.
+    #[must_use]
+    pub const fn is_expired_at(&self, now: EpochMs) -> bool {
+        self.expiry_status_at(now).is_expired()
+    }
+
+    /// Remaining duration until the inclusive deadline at `now`, or `None` if
+    /// unbounded or expired (including missing/non-v7 ID with `ttl > 0`).
+    #[must_use]
+    pub const fn remaining_ttl_at(&self, now: EpochMs) -> Option<DurationMs> {
+        self.expiry_status_at(now).remaining()
+    }
+
+    /// Decode [`Self::priority`] into a canonical [`UPriority`] (`Ok(None)`
+    /// for unset `0`).
+    ///
+    /// # Errors
+    ///
+    /// [`super::UAttributesError::UnknownPriority`] for a priority outside `0..=7`.
+    #[must_use = "handle an unknown priority"]
+    pub const fn priority_class(&self) -> Result<Option<UPriority>, super::UAttributesError> {
+        UPriority::from_i32(self.priority)
     }
 
     /// Set the payload encoding identifier.

@@ -192,45 +192,45 @@ example : ∃ r, uuid.UUID.impl.parse_uprotocol variantNcs = ok r ∧ okUuid r =
 example : ∃ r, uuid.UUID.impl.parse_hyphenated badDigit = ok r ∧ okUuid r = none ∧
     errValue r = some .InvalidDigit := by
   obtain ⟨r, h1, h2, h3⟩ := ok_of_spec (parse_hyphenated_pos_spec badDigit)
-  exact ⟨r, h1, by rw [h2]; decide +kernel, by rw [h3]; decide +kernel⟩
+  exact ⟨r, h1, by rw [h2]; decide, by rw [h3]; decide⟩
 
 example : ∃ r, uuid.UUID.impl.parse_hyphenated braced = ok r ∧ okUuid r = none ∧
     errValue r = some .InvalidLength := by
   obtain ⟨r, h1, h2, h3⟩ := ok_of_spec (parse_hyphenated_pos_spec braced)
-  exact ⟨r, h1, by rw [h2]; decide +kernel, by rw [h3]; decide +kernel⟩
+  exact ⟨r, h1, by rw [h2]; decide, by rw [h3]; decide⟩
 
 example : ∃ r, uuid.UUID.impl.parse_hyphenated underscored = ok r ∧ okUuid r = none ∧
     errValue r = some .MisplacedHyphen := by
   obtain ⟨r, h1, h2, h3⟩ := ok_of_spec (parse_hyphenated_pos_spec underscored)
-  exact ⟨r, h1, by rw [h2]; decide +kernel, by rw [h3]; decide +kernel⟩
+  exact ⟨r, h1, by rw [h2]; decide, by rw [h3]; decide⟩
 
 /-! ## Text, fields and the issuer on concrete values -/
 
 example : (⟨Fin.ofNat _ 0x0000000000017000, Fin.ofNat _ 0x80101010_10101a1a⟩ : UUID).groups =
     [['0', '0', '0', '0', '0', '0', '0', '0'], ['0', '0', '0', '1'], ['7', '0', '0', '0'], ['8', '0', '1', '0'], ['1', '0', '1', '0', '1', '0', '1', '0', '1', 'a', '1', 'a']] := by
-  decide +kernel
+  decide
 
 example : (V7.pack ⟨1000, 5, 42⟩).isV7 = true ∧ (V7.pack ⟨1000, 5, 42⟩).timestamp = 1000 := by
-  decide +kernel
+  decide
 
 example : (V7.pack ⟨1000, 0, 0⟩).expired (some 100) 1100 = false ∧
     (V7.pack ⟨1000, 0, 0⟩).expired (some 100) 1101 = true ∧
     (V7.pack ⟨1000, 0, 0⟩).expired none 5000 = false := by
-  decide +kernel
+  decide
 
 example : issue? [] 0 1000 7 = some ⟨1000, 0, 7⟩ ∧
     issue? [⟨1000, 0, 7⟩] 1 1000 9 = some ⟨1000, 1, 9⟩ ∧
     issue? [⟨1000, 0, 7⟩] 0 1000 9 = none ∧
     issue? [⟨1000, 0, 7⟩] 1 999 9 = none ∧
     issue? [⟨1000, 4095, 7⟩] 1 1000 9 = none := by
-  decide +kernel
+  decide
 
 example : issueError [⟨1000, 0, 7⟩] 0 1000 9 = some .StaleRevision ∧
     issueError [⟨1000, 0, 7⟩] 1 999 9 = some .ClockRollback ∧
     issueError [⟨1000, 4095, 7⟩] 1 1000 9 = some .CounterExhausted ∧
     issueError [⟨1000, 0, 7⟩] 1 (2 ^ 48) 9 = some .OutOfRange ∧
     issueError [] 0 1000 7 = none := by
-  decide +kernel
+  decide
 
 /-- One concrete Rust issue from an empty issuer: the spec issues `⟨1000, 0, 7⟩`. -/
 example : ∃ p, uuid.issuer.UuidIssuer.impl.issue ⟨none, 0#u64⟩ 0#u64 1000#u64 7#u64 = ok p ∧
@@ -243,7 +243,7 @@ example : ∃ p, uuid.issuer.UuidIssuer.impl.issue ⟨none, 0#u64⟩ 0#u64 1000#
   | Ok u =>
     rintro ⟨x, hx, hu, _⟩
     have : x = ⟨1000, 0, 7⟩ := by
-      have e : issue? [] 0 1000 7 = some ⟨1000, 0, 7⟩ := by decide +kernel
+      have e : issue? [] 0 1000 7 = some ⟨1000, 0, 7⟩ := by decide
       simp only [show (0#u64 : U64).val = 0 from rfl, show (1000#u64 : U64).val = 1000 from rfl,
         show (7#u64 : U64).val = 7 from rfl, e, Option.some.injEq] at hx
       exact hx.symm
@@ -252,7 +252,7 @@ example : ∃ p, uuid.issuer.UuidIssuer.impl.issue ⟨none, 0#u64⟩ 0#u64 1000#
     rintro ⟨_, h | h⟩
     · simp only [show (0#u64 : U64).val = 0 from rfl, show (1000#u64 : U64).val = 1000 from rfl,
         show (7#u64 : U64).val = 7 from rfl] at h
-      exfalso; revert h; decide +kernel
+      exfalso; revert h; decide
     · simp at h
 
 /-- `resume` with revision zero refuses with exactly `StaleRevision`. -/

@@ -53,7 +53,7 @@ use crate::frame::{
     AdmissionPath, DrainMark, FrameMeta, FrameMetaRef, PayloadSizing, RouteDirection, RouteHandle,
     RouteSetup, RxRoute, TransportOrigin, TxRoute, WireFormatId,
 };
-use crate::lease::{LeaseTable, RxLease, TxReservation};
+use crate::lease::{LeaseState, LeaseTable, RxLease, TxReservation};
 use crate::loan::{wipe_slice, zero_tail, LoanTransform, UZeroCopyTransformCore};
 use crate::status::{UCode, UStatusCode};
 use crate::transport::{
@@ -158,6 +158,126 @@ impl RouteEntry {
     }
 }
 
+/// Point-in-time occupancy, high-water mark, and refusal snapshot of a
+/// [`Loopback`] pool (`24 B`, `Copy`, all-zero `.bss`, zero secrets).
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub struct LoopbackSnapshot {
+    /// Total physical slot capacity (`SLOTS`, clamped to `u16::MAX`).
+    pub slots_total: u16,
+    /// Instantaneous `Free` slot count.
+    pub slots_free: u16,
+    /// Instantaneous `Reserved` slot count.
+    pub slots_reserved: u16,
+    /// Instantaneous `Ready` (queued) slot count.
+    pub slots_ready: u16,
+    /// Instantaneous `Loaned` slot count.
+    pub slots_loaned: u16,
+    /// High-water mark of simultaneously non-free slots.
+    pub peak_in_use: u16,
+    /// Instantaneous number of open routes.
+    pub open_routes: u16,
+    /// High-water mark of simultaneously open routes.
+    pub peak_routes: u16,
+    /// Saturating count of reservations refused with [`UCode::ResourceExhausted`].
+    pub reserve_exhausted: u32,
+    /// Saturating count of queued frames discarded on route retirement.
+    pub frames_discarded: u32,
+}
+
+const fn clamp_u16(n: usize) -> u16 {
+    if n > 65_535 {
+        65_535
+    } else {
+        n as u16
+    }
+}
+
+const fn clamp_u8(n: u16) -> u8 {
+    if n > 255 {
+        255
+    } else {
+        n as u8
+    }
+}
+
+impl LoopbackSnapshot {
+    /// All-zero snapshot for `.bss` static placement (`0 B` `.data`).
+    pub const EMPTY: Self = Self {
+        slots_total: 0,
+        slots_free: 0,
+        slots_reserved: 0,
+        slots_ready: 0,
+        slots_loaned: 0,
+        peak_in_use: 0,
+        open_routes: 0,
+        peak_routes: 0,
+        reserve_exhausted: 0,
+        frames_discarded: 0,
+    };
+
+    /// Encode all 24 bytes in canonical little-endian wire order.
+    #[must_use]
+    pub const fn to_le_bytes(self) -> [u8; 24] {
+        let [a0, a1] = self.slots_total.to_le_bytes();
+        let [b0, b1] = self.slots_free.to_le_bytes();
+        let [c0, c1] = self.slots_reserved.to_le_bytes();
+        let [d0, d1] = self.slots_ready.to_le_bytes();
+        let [e0, e1] = self.slots_loaned.to_le_bytes();
+        let [f0, f1] = self.peak_in_use.to_le_bytes();
+        let [g0, g1] = self.open_routes.to_le_bytes();
+        let [h0, h1] = self.peak_routes.to_le_bytes();
+        let [r0, r1, r2, r3] = self.reserve_exhausted.to_le_bytes();
+        let [x0, x1, x2, x3] = self.frames_discarded.to_le_bytes();
+        [
+            a0, a1, b0, b1, c0, c1, d0, d1, e0, e1, f0, f1, g0, g1, h0, h1, r0, r1, r2, r3, x0, x1,
+            x2, x3,
+        ]
+    }
+
+    /// Decode a 24-byte little-endian snapshot produced by [`Self::to_le_bytes`].
+    #[must_use = "the decoded loopback snapshot"]
+    pub const fn from_le_bytes(bytes: [u8; 24]) -> Self {
+        let [a0, a1, b0, b1, c0, c1, d0, d1, e0, e1, f0, f1, g0, g1, h0, h1, r0, r1, r2, r3, x0, x1, x2, x3] =
+            bytes;
+        Self {
+            slots_total: u16::from_le_bytes([a0, a1]),
+            slots_free: u16::from_le_bytes([b0, b1]),
+            slots_reserved: u16::from_le_bytes([c0, c1]),
+            slots_ready: u16::from_le_bytes([d0, d1]),
+            slots_loaned: u16::from_le_bytes([e0, e1]),
+            peak_in_use: u16::from_le_bytes([f0, f1]),
+            open_routes: u16::from_le_bytes([g0, g1]),
+            peak_routes: u16::from_le_bytes([h0, h1]),
+            reserve_exhausted: u32::from_le_bytes([r0, r1, r2, r3]),
+            frames_discarded: u32::from_le_bytes([x0, x1, x2, x3]),
+        }
+    }
+
+    /// Compact 8-byte summary for 64-byte CAN-FD periodic health heartbeats
+    /// (`[8 B MonoMs | 48 B FaultCounters | 8 B compact_8b] == 64 B`).
+    #[must_use]
+    pub const fn compact_8b(self) -> [u8; 8] {
+        let exhausted_clamped = if self.reserve_exhausted > 65_535 {
+            65_535u16
+        } else {
+            self.reserve_exhausted as u16
+        };
+        let [e0, e1] = exhausted_clamped.to_le_bytes();
+        [
+            clamp_u8(self.slots_free),
+            clamp_u8(self.slots_reserved),
+            clamp_u8(self.slots_ready),
+            clamp_u8(self.slots_loaned),
+            clamp_u8(self.peak_in_use),
+            clamp_u8(self.peak_routes),
+            e0,
+            e1,
+        ]
+    }
+}
+
 /// The generation at which a route index is used up.
 const LAST_GENERATION: u32 = 0xFFFF_FFFF;
 
@@ -185,6 +305,10 @@ pub struct Loopback<
     // Meaningful only for a live reservation without stored metadata.
     owned_present: [bool; SLOTS],
     routes: [RouteEntry; SLOTS],
+    peak_in_use: u16,
+    peak_routes: u16,
+    reserve_exhausted: u32,
+    frames_discarded: u32,
 }
 
 fn status(code: UCode) -> UStatusCode {
@@ -281,6 +405,10 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             meta_present: [false; SLOTS],
             owned_present: [false; SLOTS],
             routes: core::array::from_fn(|_| RouteEntry::EMPTY),
+            peak_in_use: 0,
+            peak_routes: 0,
+            reserve_exhausted: 0,
+            frames_discarded: 0,
         }
     }
 
@@ -331,6 +459,151 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     #[must_use]
     pub fn free_slots(&self) -> usize {
         self.lanes.free_slots()
+    }
+
+    fn free_slot_is_wiped(&self, index: usize) -> bool {
+        match self.lanes.state(index) {
+            Some(LeaseState::Free) => {}
+            _ => return true,
+        }
+        let payload_clean = match self.slots.get(index) {
+            Some(slot) => slice_all_zero(&slot.bytes, 0),
+            None => return false,
+        };
+        let flag_clean = match self.meta_present.get(index) {
+            Some(present) => !*present,
+            None => return false,
+        };
+        let frame_meta = match self.metas.get(index) {
+            Some(entry) => entry,
+            None => return false,
+        };
+        let attrs = frame_meta.attributes();
+        let p_len = frame_meta.payload_len().is_none();
+        let fmt = frame_meta.wire_format().0 == 0;
+        let kind = attrs.kind().is_none();
+        let id = attrs.id().is_none();
+        let src = attrs.source().is_none();
+        let snk = attrs.sink().is_none();
+        let prio = attrs.priority() == 0;
+        let ttl = attrs.ttl() == 0;
+        let perm = attrs.permission_level().is_none();
+        let tok = attrs.token().is_none();
+        let req = attrs.request_id().is_none();
+        let comm = attrs.commstatus().is_none();
+        let trace = attrs.traceparent().is_none();
+        let enc = attrs.encoding().is_none();
+        payload_clean
+            && flag_clean
+            && p_len
+            && fmt
+            && kind
+            && id
+            && src
+            && snk
+            && prio
+            && ttl
+            && perm
+            && tok
+            && req
+            && comm
+            && trace
+            && enc
+    }
+
+    /// Checks that every slot currently in [`LeaseState::Free`] has all-zero payload bytes
+    /// and cleared metadata, without claiming, mutating, or exposing slot bytes.
+    #[must_use]
+    pub fn verify_free_slots_wiped(&self) -> bool {
+        let mut clean = true;
+        let mut index: usize = 0;
+        while index < SLOTS {
+            if !self.free_slot_is_wiped(index) {
+                clean = false;
+            }
+            // `index < SLOTS <= usize::MAX`, so the increment never wraps.
+            index = index.wrapping_add(1);
+        }
+        clean
+    }
+
+    /// Checks that every byte past the published payload length of `loan` (`written..MTU`)
+    /// is zeroed, without claiming, mutating, or exposing slot bytes.
+    #[must_use]
+    pub fn verify_loan_tail_wiped(&self, loan: &RxLease) -> bool {
+        let written = match self.lanes.ready_len(loan) {
+            Ok(len) => len as usize,
+            Err(_) => return false,
+        };
+        if written > MTU {
+            return false;
+        }
+        match self.slots.get(loan.slot() as usize) {
+            Some(slot) => slice_all_zero(&slot.bytes, written),
+            None => false,
+        }
+    }
+
+    /// Whether route slot `index` currently holds an admitted route.
+    fn route_is_open(&self, index: usize) -> bool {
+        match self.routes.get(index) {
+            Some(entry) => entry.active,
+            None => false,
+        }
+    }
+
+    /// Count currently open routes.
+    fn open_route_count(&self) -> u16 {
+        let mut count: u16 = 0;
+        let mut index: usize = 0;
+        while index < SLOTS {
+            if self.route_is_open(index) {
+                count = count.saturating_add(1);
+            }
+            index = index.wrapping_add(1);
+        }
+        count
+    }
+
+    /// Pull a `24 B` `Copy` telemetry snapshot of slot occupancy, route counts,
+    /// high-water marks, and exhaustion/discard totals (`#[inline(never)]` keeps
+    /// hot callers' stack untouched).
+    #[inline(never)]
+    pub fn snapshot(&self) -> LoopbackSnapshot {
+        let mut free: u16 = 0;
+        let mut reserved: u16 = 0;
+        let mut ready: u16 = 0;
+        let mut loaned: u16 = 0;
+        let mut index: usize = 0;
+        while index < SLOTS {
+            if let Some(state) = self.lanes.state(index) {
+                match state {
+                    LeaseState::Free => free = free.saturating_add(1),
+                    LeaseState::Reserved => reserved = reserved.saturating_add(1),
+                    LeaseState::Ready => ready = ready.saturating_add(1),
+                    LeaseState::Loaned => loaned = loaned.saturating_add(1),
+                }
+            }
+            index = index.wrapping_add(1);
+        }
+        LoopbackSnapshot {
+            slots_total: clamp_u16(SLOTS),
+            slots_free: free,
+            slots_reserved: reserved,
+            slots_ready: ready,
+            slots_loaned: loaned,
+            peak_in_use: self.peak_in_use,
+            open_routes: self.open_route_count(),
+            peak_routes: self.peak_routes,
+            reserve_exhausted: self.reserve_exhausted,
+            frames_discarded: self.frames_discarded,
+        }
+    }
+
+    /// Reset high-water marks to current instantaneous slot and route occupancy.
+    pub fn reset_peaks(&mut self) {
+        self.peak_in_use = clamp_u16(SLOTS.saturating_sub(self.lanes.free_slots()));
+        self.peak_routes = self.open_route_count();
     }
 
     /// The open route that `route` names.
@@ -395,6 +668,10 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
                 sink: crate::attributes::copy_uuri(sink),
             },
         );
+        let open_count = self.open_route_count();
+        if open_count > self.peak_routes {
+            self.peak_routes = open_count;
+        }
         Ok(RouteHandle::new(
             self.lanes.origin(),
             index as u32,
@@ -486,6 +763,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         let mut index: usize = 0;
         while index < SLOTS {
             if index <= 0xFFFF_FFFF && self.lanes.discard(index as u32, route) {
+                self.frames_discarded = self.frames_discarded.saturating_add(1);
                 self.wipe(index);
             }
             // `index < SLOTS <= usize::MAX`, so the increment never wraps.
@@ -494,7 +772,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     }
 
     /// Wipe every slot payload and inline metadata entry, close every open route,
-    /// and reset every lane back to [`LeaseState::Free`](crate::LeaseState::Free)
+    /// and reset every lane back to [`LeaseState::Free`]
     /// at its next generation.
     ///
     /// Call this on ECU mode reset or before dropping a [`Loopback`] so no
@@ -521,6 +799,10 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             // `index < SLOTS <= usize::MAX`, so this never wraps.
             index = index.wrapping_add(1);
         }
+        self.peak_in_use = 0;
+        self.peak_routes = 0;
+        self.reserve_exhausted = 0;
+        self.frames_discarded = 0;
     }
 
     /// Zero a slot's bytes (no effect past the last slot).
@@ -581,10 +863,19 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
         match self.lanes.reserve(route, len as u32) {
             Ok(reservation) => {
+                let in_use = clamp_u16(SLOTS.saturating_sub(self.lanes.free_slots()));
+                if in_use > self.peak_in_use {
+                    self.peak_in_use = in_use;
+                }
                 self.wipe(reservation.slot() as usize);
                 Ok(reservation)
             }
-            Err(refusal) => Err(refusal),
+            Err(refusal) => {
+                if refusal == UStatusCode::RESOURCE_EXHAUSTED {
+                    self.reserve_exhausted = self.reserve_exhausted.saturating_add(1);
+                }
+                Err(refusal)
+            }
         }
     }
 
@@ -1316,6 +1607,22 @@ macro_rules! repeat_const {
     };
 }
 
+fn slice_all_zero(bytes: &[u8], start: usize) -> bool {
+    let mut diff: u8 = 0;
+    let mut idx = start;
+    while idx < bytes.len() {
+        match bytes.get(idx) {
+            Some(byte) => {
+                diff |= *byte;
+            }
+            None => return false,
+        }
+        // `idx < bytes.len() <= usize::MAX`, so the increment never wraps.
+        idx = idx.wrapping_add(1);
+    }
+    diff == 0
+}
+
 macro_rules! impl_loopback_empty {
     ($($slots:tt),+ $(,)?) => {
         $(
@@ -1332,6 +1639,10 @@ macro_rules! impl_loopback_empty {
                     meta_present: [false; $slots],
                     owned_present: [false; $slots],
                     routes: repeat_const!(RouteEntry::EMPTY; $slots),
+                    peak_in_use: 0,
+                    peak_routes: 0,
+                    reserve_exhausted: 0,
+                    frames_discarded: 0,
                 };
             }
         )+
@@ -1346,6 +1657,14 @@ impl<const MTU: usize> core::fmt::Debug for Slot<MTU> {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "<{MTU} bytes>")
+    }
+}
+
+#[cfg(not(charon))]
+impl Default for LoopbackSnapshot {
+    #[inline]
+    fn default() -> Self {
+        Self::EMPTY
     }
 }
 

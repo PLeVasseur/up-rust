@@ -212,8 +212,14 @@ impl AuthorityName {
 
     /// True iff this authority is the wildcard `"*"`.
     #[must_use]
-    pub fn is_wildcard(&self) -> bool {
-        self.byte_len == 1 && array_byte_or(&self.octets, 0, 0) == WILDCARD_AUTHORITY_BYTE
+    pub const fn is_wildcard(&self) -> bool {
+        self.byte_len == 1 && self.octets[0] == WILDCARD_AUTHORITY_BYTE
+    }
+
+    /// Overwrite this authority in place from `src`.
+    pub(crate) fn copy_from(&mut self, src: &Self) {
+        let _ = crate::transport::copy_into(self.octets.as_mut_slice(), 0, src.octets.as_slice());
+        self.byte_len = src.byte_len;
     }
 
     /// The authority's UTF-8 bytes, empty for the local device.

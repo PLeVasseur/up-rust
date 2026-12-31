@@ -5,10 +5,11 @@
 //! [`TransformFailure`]) are move-only (`!Copy`, `!Clone`, `!Error`) so callers
 //! must inspect and settle retained slot tokens explicitly.
 
+use crate::diag::{FaultCode, DOMAIN_TRANSPORT};
 use crate::frame::{DrainMark, FrameMeta, FrameMetaRef, RouteHandle, RxRoute, TxRoute};
 use crate::lease::{RxLease, TxReservation};
 use crate::platform::Endian;
-use crate::status::{UCode, UStatusCode};
+use crate::status::{NonZeroStatusCode, UCode, UStatusCode};
 use crate::transport::{
     copy_into, CommitRefused, Exposure, ReturnRefused, RxPoll, SettledCommitError,
     UZeroCopyRefSubmit, UZeroCopyRx, UZeroCopyTransportCore, UZeroCopyTx,
@@ -275,6 +276,38 @@ impl WriteFault {
             WriteFault::Slot(code) | WriteFault::Writer(code) => refusal_status(code),
             WriteFault::Overclaim { .. } => UStatusCode::from_code(UCode::OutOfRange),
         }
+    }
+
+    /// Canonical non-success status code for this fault (alias of [`Self::status`]).
+    pub const fn to_status_code(self) -> UStatusCode {
+        self.status()
+    }
+
+    /// The open non-success status corresponding to this write fault.
+    pub const fn nonzero_status(self) -> NonZeroStatusCode {
+        NonZeroStatusCode::from_status_or_internal(self.status())
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_TRANSPORT`] (`detail 0x11..=0x13`).
+    pub const fn fault_code(self) -> FaultCode {
+        let detail = match self {
+            WriteFault::Slot(_) => 0x11,
+            WriteFault::Writer(_) => 0x12,
+            WriteFault::Overclaim { .. } => 0x13,
+        };
+        FaultCode::for_domain_nonzero(DOMAIN_TRANSPORT, detail, self.nonzero_status())
+    }
+}
+
+impl From<WriteFault> for NonZeroStatusCode {
+    fn from(fault: WriteFault) -> Self {
+        fault.nonzero_status()
+    }
+}
+
+impl From<WriteFault> for UStatusCode {
+    fn from(fault: WriteFault) -> Self {
+        fault.to_status_code()
     }
 }
 
@@ -700,6 +733,38 @@ impl ReceiveFault {
                 refusal_status(code)
             }
         }
+    }
+
+    /// Canonical non-success status code for this fault (alias of [`Self::status`]).
+    pub const fn to_status_code(self) -> UStatusCode {
+        self.status()
+    }
+
+    /// The open non-success status corresponding to this receive fault.
+    pub const fn nonzero_status(self) -> NonZeroStatusCode {
+        NonZeroStatusCode::from_status_or_internal(self.status())
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_TRANSPORT`] (`detail 0x21..=0x23`).
+    pub const fn fault_code(self) -> FaultCode {
+        let detail = match self {
+            ReceiveFault::Poll(_) => 0x21,
+            ReceiveFault::Access(_) => 0x22,
+            ReceiveFault::Reader(_) => 0x23,
+        };
+        FaultCode::for_domain_nonzero(DOMAIN_TRANSPORT, detail, self.nonzero_status())
+    }
+}
+
+impl From<ReceiveFault> for NonZeroStatusCode {
+    fn from(fault: ReceiveFault) -> Self {
+        fault.nonzero_status()
+    }
+}
+
+impl From<ReceiveFault> for UStatusCode {
+    fn from(fault: ReceiveFault) -> Self {
+        fault.to_status_code()
     }
 }
 

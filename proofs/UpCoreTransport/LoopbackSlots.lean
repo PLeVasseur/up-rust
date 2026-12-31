@@ -36,16 +36,29 @@ theorem sending_spec (lb : LB S B N M) (h : frame.RouteHandle) :
     simp only [allows_send_spec, bind_ok]
     cases (directionAllows e.direction).1 <;> simp [status_eq]
 
+theorem clamp_u16_spec (n : Usize) :
+    ∃ r, loopback.clamp_u16 n = ok r ∧ r.val = min n.val 65535 := by
+  unfold loopback.clamp_u16
+  by_cases h : n > 65535#usize
+  · refine ⟨65535#u16, by simp only [h, ↓reduceIte], ?_⟩
+    have : 65535 < n.val := by scalar_tac
+    simp only [show (65535#u16).val = 65535 from rfl]; omega
+  · refine ⟨UScalar.cast .U16 n, by simp only [h, ↓reduceIte], ?_⟩
+    have hle : n.val ≤ 65535 := by scalar_tac
+    have hc : (UScalar.cast .U16 n).val = n.val := by
+      rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by simp; omega)
+    omega
+
 /-- `claim`: a length above the route's largest payload is refused with `InvalidArgument`.
-Otherwise the lease table reserves a slot, and the granted slot is wiped: all zero, with no
-metadata. A refusal changes nothing. -/
+Otherwise the lease table reserves a slot, updates `peak_in_use` (or `reserve_exhausted` on
+`ResourceExhausted`), and wipes the granted slot: all zero, with no metadata. -/
 theorem claim_spec (lb : LB S B N M) (h : frame.RouteHandle) (maxLen : U32) (len : Usize) :
     ∃ r, loopback.Loopback.impl.claim lb h maxLen len = ok r ∧
       if maxLen.val < len.val then r = (.Err (codeOf .InvalidArgument), lb)
       else ∃ c : U32, c.val = len.val ∧ ∃ rr lt, lease.LeaseTable.impl.reserve lb.lanes h c = ok (rr, lt) ∧
         match rr with
-        | .Ok res => r = (.Ok res, wiped { lb with lanes := lt } (UScalar.cast .Usize res.slot))
-        | .Err x => r = (.Err x, lb) := by
+        | .Ok res => ∃ pi, r = (.Ok res, wiped { lb with lanes := lt, peak_in_use := pi } (UScalar.cast .Usize res.slot))
+        | .Err x => ∃ re, r = (.Err x, { lb with reserve_exhausted := re }) := by
   unfold loopback.Loopback.impl.claim
   simp only [bind_ok, lift]
   have hcm := cast_u32_usize maxLen
@@ -59,10 +72,26 @@ theorem claim_spec (lb : LB S B N M) (h : frame.RouteHandle) (maxLen : U32) (len
     simp only [hl, hle, ↓reduceIte, hres, bind_ok, uncurry_apply_pair]
     cases rr with
     | Ok res =>
-      exact ⟨_, by simp only [tx_slot_spec, bind_ok, wipe_spec], _, hc, _, _, hres, rfl⟩
+      obtain ⟨fs, hfs, -⟩ := free_slots_spec lt
+      obtain ⟨in_use, hcl, -⟩ := clamp_u16_spec (core.num.Usize.saturating_sub S fs)
+      let pi := if in_use > lb.peak_in_use then in_use else lb.peak_in_use
+      refine ⟨(.Ok res, wiped { lb with lanes := lt, peak_in_use := pi } (UScalar.cast .Usize res.slot)),
+        ?_, _, hc, _, _, hres, pi, rfl⟩
+      simp only [hfs, hcl, tx_slot_spec, bind_ok]
+      by_cases hgt : in_use > lb.peak_in_use <;> simp [hgt, pi, wipe_spec]
     | Err x =>
       obtain ⟨rfl, -⟩ := hp
-      exact ⟨_, rfl, _, hc, _, _, hres, rfl⟩
+      obtain ⟨b, hb, -⟩ := status_code_eq_iff x (codeOf .ResourceExhausted)
+      have hre : status.UStatusCode.impl.RESOURCE_EXHAUSTED = ok (codeOf .ResourceExhausted) := by
+        simp [status.UStatusCode.impl.RESOURCE_EXHAUSTED, status.UStatusCode.impl.from_code,
+          status.UCode.impl.to_i32, codeOf]
+      cases b with
+      | true =>
+        refine ⟨(.Err x, { lb with reserve_exhausted := core.num.U32.saturating_add lb.reserve_exhausted 1#u32 }),
+          by simp [hre, hb], _, hc, _, _, hres, _, rfl⟩
+      | false =>
+        refine ⟨(.Err x, { lb with reserve_exhausted := lb.reserve_exhausted }),
+          by simp [hre, hb], _, hc, _, _, hres, lb.reserve_exhausted, rfl⟩
 
 /-- The reserved length of a frame: its payload length, zero when it is absent. -/
 def frameLen (m : frame.FrameMeta N M) : Usize :=
@@ -614,5 +643,248 @@ theorem receive_copy_spec (lb : LB S B N M) (h : frame.RouteHandle) (mark : fram
     | Err e =>
       obtain ⟨u, lt, hu, -⟩ := unloan_spec lb1.lanes loan
       exact ⟨_, by simp only [hu, bind_ok, uncurry_apply_pair], _, _, rfl, v, d, _, hv, hd, hc, _, _, hu, rfl⟩
+
+private theorem slice_all_zero_loop_unfold (bytes : Slice U8) (diff : U8) (idx : Usize) :
+    loopback.slice_all_zero_loop bytes diff idx =
+      (do
+        let r ← loopback.slice_all_zero_loop.body bytes diff idx
+        match r with
+        | .cont (d1, i1) => loopback.slice_all_zero_loop bytes d1 i1
+        | .done res => ok res) := by
+  rw [loopback.slice_all_zero_loop, loop.eq_1]
+  congr 1; funext r; cases r with
+  | cont x => cases x; rfl
+  | done v => rfl
+
+private theorem u8_or_eq_zero (x y : U8) : (x ||| y) = 0#u8 ↔ x = 0#u8 ∧ y = 0#u8 := by
+  constructor
+  · intro h
+    have hbv : x.bv ||| y.bv = 0#8 := congrArg UScalar.bv h
+    have hx : x.bv = 0#8 := by
+      apply BitVec.eq_of_getLsbD_eq; intro i hi
+      have := congrArg (fun b => b.getLsbD i) hbv
+      simp only [BitVec.getLsbD_or, BitVec.getLsbD_zero, Bool.or_eq_false_iff] at this
+      simpa [BitVec.getLsbD_zero] using this.1
+    have hy : y.bv = 0#8 := by
+      apply BitVec.eq_of_getLsbD_eq; intro i hi
+      have := congrArg (fun b => b.getLsbD i) hbv
+      simp only [BitVec.getLsbD_or, BitVec.getLsbD_zero, Bool.or_eq_false_iff] at this
+      simpa [BitVec.getLsbD_zero] using this.2
+    exact ⟨UScalar.eq_of_val_eq (congrArg BitVec.toNat hx),
+      UScalar.eq_of_val_eq (congrArg BitVec.toNat hy)⟩
+  · rintro ⟨rfl, rfl⟩
+    rfl
+
+/-- `loopback::slice_all_zero` checks every byte in `bytes[start..]` without panicking or mutating. -/
+theorem slice_all_zero_spec (bytes : Slice U8) (start : Usize) :
+    ∃ b, loopback.slice_all_zero bytes start = ok b ∧
+      (b = true ↔ ∀ j, start.val ≤ j → j < bytes.val.length → bytes.val[j]? = some 0#u8) := by
+  have hlen_le : bytes.val.length ≤ Usize.max := slice_len_le_max bytes
+  have hloop : ∀ k (diff : U8) (idx : Usize),
+      idx.val + k = bytes.val.length →
+      ∃ b, loopback.slice_all_zero_loop bytes diff idx = ok b ∧
+        (b = true ↔ diff = 0#u8 ∧ ∀ j, idx.val ≤ j → j < bytes.val.length → bytes.val[j]? = some 0#u8) := by
+    intro k
+    induction k with
+    | zero =>
+      intro diff idx hidx
+      rw [slice_all_zero_loop_unfold]; unfold loopback.slice_all_zero_loop.body
+      have hge : ¬ idx < Slice.len bytes := fun h => by
+        have := (UScalar.lt_equiv idx (Slice.len bytes)).mp h
+        simp only [Slice.len_val, Slice.length] at this; omega
+      simp only [hge, ↓reduceIte, bind_ok]
+      exact ⟨decide (diff = 0#u8), rfl, by
+        simp only [decide_eq_true_eq]
+        exact ⟨fun h => ⟨h, fun j hj1 hj2 => by omega⟩, fun h => h.1⟩⟩
+    | succ k ih =>
+      intro diff idx hidx
+      rw [slice_all_zero_loop_unfold]; unfold loopback.slice_all_zero_loop.body
+      have hlt : idx < Slice.len bytes := (UScalar.lt_equiv idx (Slice.len bytes)).mpr (by
+        simp only [Slice.len_val, Slice.length]; omega)
+      have hbi : idx.val < bytes.val.length := by omega
+      let idx1 : Usize := core.num.Usize.wrapping_add idx 1#usize
+      have hidx1 : idx1.val = idx.val + 1 := by
+        rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; omega)]; rfl
+      let byte := bytes.val[idx.val]'hbi
+      let diff1 : U8 := diff ||| byte
+      obtain ⟨b, hb, hiff⟩ := ih diff1 idx1 (by omega)
+      refine ⟨b, ?_, ?_⟩
+      · simp only [hlt, ↓reduceIte, lift, bind_ok, core.slice.Slice.get,
+          core.slice.index.Usize.get, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hbi]
+        simpa [idx1, diff1, byte] using hb
+      · rw [hiff, u8_or_eq_zero]
+        constructor
+        · rintro ⟨⟨hd, hbyte⟩, hrest⟩
+          refine ⟨hd, fun j hj1 hj2 => ?_⟩
+          by_cases hjeq : j = idx.val
+          · subst hjeq; exact (List.getElem?_eq_getElem hbi).trans (congrArg some hbyte)
+          · exact hrest j (by omega) hj2
+        · rintro ⟨hd, hall⟩
+          have h0 := hall idx.val (Nat.le_refl _) hbi
+          rw [List.getElem?_eq_getElem hbi, Option.some.injEq] at h0
+          exact ⟨⟨hd, h0⟩, fun j hj1 hj2 => hall j (by omega) hj2⟩
+  unfold loopback.slice_all_zero
+  by_cases hle : start.val ≤ bytes.val.length
+  · obtain ⟨b, hb, hiff⟩ := hloop (bytes.val.length - start.val) 0#u8 start (by omega)
+    exact ⟨b, hb, hiff.trans ⟨fun h => h.2, fun h => ⟨rfl, h⟩⟩⟩
+  · rw [slice_all_zero_loop_unfold]; unfold loopback.slice_all_zero_loop.body
+    have hge : ¬ start < Slice.len bytes := fun h => by
+      have := (UScalar.lt_equiv start (Slice.len bytes)).mp h
+      simp only [Slice.len_val, Slice.length] at this; omega
+    simp only [hge, ↓reduceIte, bind_ok]
+    exact ⟨true, rfl, ⟨fun _ j hj1 hj2 => by omega, fun _ => rfl⟩⟩
+
+/-- `Loopback::free_slot_is_wiped` inspects a free slot without mutating `lb` or panicking. -/
+theorem free_slot_is_wiped_spec (lb : LB S B N M) (index : Usize) :
+    ∃ b, loopback.Loopback.impl.free_slot_is_wiped lb index = ok b := by
+  unfold loopback.Loopback.impl.free_slot_is_wiped lease.LeaseTable.impl.state
+  simp only [lift, bind_ok, core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq]
+  cases (Array.to_slice lb.lanes.cells).val[index.val]? with
+  | none => simp only [bind_ok]; exact ⟨true, rfl⟩
+  | some cell =>
+    simp only [bind_ok]
+    cases cell.state with
+    | Reserved | Ready | Loaned => exact ⟨true, rfl⟩
+    | Free =>
+      cases (Array.to_slice lb.slots).val[index.val]? with
+      | none => exact ⟨false, rfl⟩
+      | some slot =>
+        obtain ⟨pc, hpc, _⟩ := slice_all_zero_spec (Array.to_slice slot.bytes) 0#usize
+        simp only [hpc, bind_ok]
+        cases (Array.to_slice lb.meta_present).val[index.val]? with
+        | none => exact ⟨false, rfl⟩
+        | some present =>
+          cases (Array.to_slice lb.metas).val[index.val]? with
+          | none => exact ⟨false, rfl⟩
+          | some entry =>
+            have htok : ∃ o, attributes.owned.UAttributes.impl.token entry.attributes = ok o := by
+              unfold attributes.owned.UAttributes.impl.token attributes.owned.UAttributes.impl.expose_token
+                attributes.text.TokenSlot.impl.as_bytes attributes.text.BoundedText.impl.as_bytes
+              split_ifs
+              · simp only [lift, bind_ok, core.slice.Slice.get,
+                  core.slice.index.SliceIndexRangeToUsizeSlice.get]
+                split_ifs <;> (simp only [bind_ok]; exact ⟨_, rfl⟩)
+              · exact ⟨none, rfl⟩
+            have htp : ∃ o, attributes.owned.UAttributes.impl.traceparent entry.attributes = ok o := by
+              unfold attributes.owned.UAttributes.impl.traceparent
+              cases entry.attributes.traceparent with
+              | none => exact ⟨none, rfl⟩
+              | some text =>
+                unfold attributes.trace.TraceParent.impl.as_bytes attributes.text.BoundedText.impl.as_bytes
+                simp only [lift, bind_ok, core.slice.Slice.get,
+                  core.slice.index.SliceIndexRangeToUsizeSlice.get]
+                split_ifs <;> (simp only [bind_ok]; exact ⟨_, rfl⟩)
+            obtain ⟨_, htok'⟩ := htok
+            obtain ⟨_, htp'⟩ := htp
+            have hite : ∀ {p : Prop} [Decidable p] {a b : Result Bool},
+                (∃ x, a = ok x) → (∃ y, b = ok y) → ∃ z, (if p then a else b) = ok z := by
+              intro p _ a b ha hb
+              by_cases h : p
+              · simpa [h] using ha
+              · simpa [h] using hb
+            have hsrc : ∃ o, attributes.owned.UAttributes.impl.source entry.attributes = ok o := by
+              unfold attributes.owned.UAttributes.impl.source
+              cases entry.attributes.source <;> exact ⟨_, rfl⟩
+            have hsnk : ∃ o, attributes.owned.UAttributes.impl.sink entry.attributes = ok o := by
+              unfold attributes.owned.UAttributes.impl.sink
+              cases entry.attributes.sink <;> exact ⟨_, rfl⟩
+            obtain ⟨_, hsrc'⟩ := hsrc
+            obtain ⟨_, hsnk'⟩ := hsnk
+            simp only [frame.FrameMeta.impl.attributes, frame.FrameMeta.impl.payload_len,
+              frame.FrameMeta.impl.wire_format, attributes.owned.UAttributes.impl.kind,
+              attributes.owned.UAttributes.impl.id, hsrc', hsnk',
+              attributes.owned.UAttributes.impl.priority,
+              attributes.owned.UAttributes.impl.ttl, attributes.owned.UAttributes.impl.permission_level,
+              htok', attributes.owned.UAttributes.impl.request_id,
+              attributes.owned.UAttributes.impl.commstatus, htp',
+              attributes.owned.UAttributes.impl.encoding, bind_ok]
+            repeat (first | exact ⟨_, rfl⟩ | apply hite)
+
+private theorem verify_free_slots_wiped_loop_unfold (lb : LB S B N M) (clean : Bool) (idx : Usize) :
+    loopback.Loopback.impl.verify_free_slots_wiped_loop lb clean idx =
+      (do
+        let r ← loopback.Loopback.impl.verify_free_slots_wiped_loop.body lb clean idx
+        match r with
+        | .cont (c1, i1) => loopback.Loopback.impl.verify_free_slots_wiped_loop lb c1 i1
+        | .done res => ok res) := by
+  rw [loopback.Loopback.impl.verify_free_slots_wiped_loop, loop.eq_1]
+  congr 1; funext r; cases r with
+  | cont x => cases x; rfl
+  | done v => rfl
+
+/-- `Loopback::verify_free_slots_wiped` checks every free slot in `0..S` without claiming or mutating. -/
+theorem verify_free_slots_wiped_spec (lb : LB S B N M) :
+    ∃ b, loopback.Loopback.impl.verify_free_slots_wiped lb = ok b ∧
+      (b = true ↔ ∀ i : Usize, i.val < S.val → loopback.Loopback.impl.free_slot_is_wiped lb i = ok true) := by
+  have hmax : S.val ≤ Usize.max := by scalar_tac
+  have hloop : ∀ k (clean : Bool) (idx : Usize),
+      idx.val + k = S.val →
+      ∃ b, loopback.Loopback.impl.verify_free_slots_wiped_loop lb clean idx = ok b ∧
+        (b = true ↔ clean = true ∧
+          ∀ i : Usize, idx.val ≤ i.val → i.val < S.val →
+            loopback.Loopback.impl.free_slot_is_wiped lb i = ok true) := by
+    intro k
+    induction k with
+    | zero =>
+      intro clean idx hidx
+      rw [verify_free_slots_wiped_loop_unfold]
+      unfold loopback.Loopback.impl.verify_free_slots_wiped_loop.body
+      have hge : ¬ idx < S := fun h => by have := (UScalar.lt_equiv idx S).mp h; omega
+      simp only [hge, ↓reduceIte, bind_ok]
+      exact ⟨clean, rfl, ⟨fun h => ⟨h, fun i hi1 hi2 => by omega⟩, fun h => h.1⟩⟩
+    | succ k ih =>
+      intro clean idx hidx
+      rw [verify_free_slots_wiped_loop_unfold]
+      unfold loopback.Loopback.impl.verify_free_slots_wiped_loop.body
+      have hlt : idx < S := (UScalar.lt_equiv idx S).mpr (by omega)
+      let idx1 : Usize := core.num.Usize.wrapping_add idx 1#usize
+      have hidx1 : idx1.val = idx.val + 1 := by
+        rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; omega)]; rfl
+      obtain ⟨bi, hbi⟩ := free_slot_is_wiped_spec lb idx
+      let clean1 : Bool := if bi then clean else false
+      obtain ⟨b, hb, hiff⟩ := ih clean1 idx1 (by omega)
+      refine ⟨b, ?_, ?_⟩
+      · simp only [hlt, ↓reduceIte, hbi, bind_ok, lift]
+        cases bi <;> simpa [idx1, clean1] using hb
+      · rw [hiff]
+        cases bi
+        · simp only [clean1, Bool.false_eq_true, ↓reduceIte, false_and, false_iff, not_and]
+          intro _ hall
+          have := hall idx (Nat.le_refl _) (by omega)
+          rw [hbi, ok.injEq] at this
+          exact absurd this (by decide)
+        · simp only [clean1, ↓reduceIte]
+          constructor
+          · rintro ⟨hc, hrest⟩
+            refine ⟨hc, fun i hi1 hi2 => ?_⟩
+            by_cases hieq : i.val = idx.val
+            · have : i = idx := UScalar.eq_of_val_eq hieq
+              subst this; exact hbi
+            · exact hrest i (by omega) hi2
+          · rintro ⟨hc, hall⟩
+            exact ⟨hc, fun i hi1 hi2 => hall i (by omega) hi2⟩
+  unfold loopback.Loopback.impl.verify_free_slots_wiped
+  obtain ⟨b, hb, hiff⟩ := hloop S.val true 0#usize (by rw [show (0#usize).val = 0 from rfl]; omega)
+  exact ⟨b, hb, hiff.trans ⟨fun h i hi => h.2 i (Nat.zero_le _) hi, fun h => ⟨rfl, fun i _ hi => h i hi⟩⟩⟩
+
+/-- `Loopback::verify_loan_tail_wiped` checks that every byte past `written` in a live loan slot is zero. -/
+theorem verify_loan_tail_wiped_spec (lb : LB S B N M) (loan : lease.RxLease) :
+    ∃ b, loopback.Loopback.impl.verify_loan_tail_wiped lb loan = ok b := by
+  unfold loopback.Loopback.impl.verify_loan_tail_wiped
+  rw [ready_len_spec]
+  simp only [bind_ok]
+  cases liveCell lb.lanes loan.is_local loan.origin loan.slot.val loan.generation .Loaned with
+  | none => exact ⟨false, rfl⟩
+  | some cell =>
+    simp only [lift, bind_ok]
+    split_ifs
+    · exact ⟨false, rfl⟩
+    · simp only [rx_slot_spec, bind_ok, core.slice.Slice.get,
+        core.slice.index.Usize.get, Slice.getElem?_Usize_eq]
+      cases (Array.to_slice lb.slots).val[(UScalar.cast .Usize loan.slot).val]? with
+      | none => exact ⟨false, rfl⟩
+      | some slot =>
+        obtain ⟨b, hb, _⟩ := slice_all_zero_spec (Array.to_slice slot.bytes) (UScalar.cast .Usize cell.len)
+        exact ⟨b, hb⟩
 
 end UpCoreTransport

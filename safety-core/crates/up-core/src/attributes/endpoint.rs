@@ -9,6 +9,9 @@ use super::header::same_uuid;
 use super::kind::UPriority;
 use super::validate::UAttributesValidationError;
 use super::{UAttributesRef, UMessageType};
+use crate::diag::{FaultCode, DOMAIN_ENDPOINT};
+use crate::status::{RefusalCode, UStatusCode};
+use crate::time::TtlMs;
 use crate::uri::{UUri, UUriError};
 use crate::uuid::UUID;
 
@@ -29,6 +32,30 @@ pub enum EndpointError {
     NotReply,
 }
 
+impl EndpointError {
+    /// Canonical [`RefusalCode`] corresponding to this endpoint refusal.
+    pub const fn refusal_code(self) -> RefusalCode {
+        RefusalCode::INVALID_ARGUMENT
+    }
+
+    /// Canonical non-success status code for this refusal.
+    pub const fn to_status_code(self) -> UStatusCode {
+        self.refusal_code().to_status_code()
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_ENDPOINT`].
+    pub const fn fault_code(self) -> FaultCode {
+        let detail = match self {
+            EndpointError::Malformed(_) => 1,
+            EndpointError::Wildcard => 2,
+            EndpointError::NotTopic => 3,
+            EndpointError::NotMethod => 4,
+            EndpointError::NotReply => 5,
+        };
+        FaultCode::for_domain_refusal(DOMAIN_ENDPOINT, detail, self.refusal_code())
+    }
+}
+
 /// The resource interval an endpoint must lie in.
 pub(super) enum EndpointRole {
     /// `0x8000..=0xFFFE`.
@@ -39,7 +66,7 @@ pub(super) enum EndpointRole {
     Reply,
 }
 
-fn check_role(address: &UUri, role: &EndpointRole) -> Result<(), EndpointError> {
+const fn check_role(address: &UUri, role: &EndpointRole) -> Result<(), EndpointError> {
     match role {
         EndpointRole::Topic => {
             if address.is_event() {
@@ -63,6 +90,20 @@ fn check_role(address: &UUri, role: &EndpointRole) -> Result<(), EndpointError> 
             }
         }
     }
+}
+
+/// A well-formed, concrete local address (empty authority) with the right role.
+const fn check_local_endpoint(address: &UUri, role: &EndpointRole) -> Result<(), EndpointError> {
+    if !address.has_unnamed_authority() {
+        return Err(EndpointError::Malformed(UUriError::InvalidAuthority));
+    }
+    if !address.entity_id().is_valid() {
+        return Err(EndpointError::Malformed(UUriError::ZeroInstanceId));
+    }
+    if !address.is_concrete() {
+        return Err(EndpointError::Wildcard);
+    }
+    check_role(address, role)
 }
 
 /// A well-formed, concrete address with the right role (`endpoint`).
@@ -101,6 +142,24 @@ impl<'a> TopicAddress<'a> {
         }
     }
 
+    /// Check at compile time or run time that `address` is a concrete local
+    /// topic (empty authority, nonzero instance, no wildcards, resource
+    /// `0x8000..=0xFFFE`).
+    ///
+    /// # Errors
+    ///
+    /// [`EndpointError::Malformed`] for a non-local authority or zero instance,
+    /// [`EndpointError::Wildcard`] for any wildcard field, and
+    /// [`EndpointError::NotTopic`] when the resource is outside
+    /// `0x8000..=0xFFFE`.
+    #[must_use = "handle an address without the local topic role"]
+    pub const fn local(address: &'a UUri) -> Result<Self, EndpointError> {
+        match check_local_endpoint(address, &EndpointRole::Topic) {
+            Ok(()) => Ok(TopicAddress { address }),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The address.
     #[must_use = "returns the address without side effects"]
     pub const fn uri(self) -> &'a UUri {
@@ -126,6 +185,23 @@ impl<'a> MethodAddress<'a> {
     #[must_use = "handle an address without the method role"]
     pub fn new(address: &'a UUri) -> Result<Self, EndpointError> {
         match check_endpoint(address, &EndpointRole::Method) {
+            Ok(()) => Ok(MethodAddress { address }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Check at compile time or run time that `address` is a concrete local
+    /// RPC method (empty authority, nonzero instance, no wildcards, resource
+    /// `1..=0x7FFF`).
+    ///
+    /// # Errors
+    ///
+    /// [`EndpointError::Malformed`] for a non-local authority or zero instance,
+    /// [`EndpointError::Wildcard`] for any wildcard field, and
+    /// [`EndpointError::NotMethod`] when the resource is outside `1..=0x7FFF`.
+    #[must_use = "handle an address without the local method role"]
+    pub const fn local(address: &'a UUri) -> Result<Self, EndpointError> {
+        match check_local_endpoint(address, &EndpointRole::Method) {
             Ok(()) => Ok(MethodAddress { address }),
             Err(error) => Err(error),
         }
@@ -162,6 +238,23 @@ impl<'a> ReplyAddress<'a> {
         }
     }
 
+    /// Check at compile time or run time that `address` is a concrete local
+    /// reply endpoint (empty authority, nonzero instance, no wildcards,
+    /// resource `0`).
+    ///
+    /// # Errors
+    ///
+    /// [`EndpointError::Malformed`] for a non-local authority or zero instance,
+    /// [`EndpointError::Wildcard`] for any wildcard field, and
+    /// [`EndpointError::NotReply`] when the resource is not `0`.
+    #[must_use = "handle an address without the local reply role"]
+    pub const fn local(address: &'a UUri) -> Result<Self, EndpointError> {
+        match check_local_endpoint(address, &EndpointRole::Reply) {
+            Ok(()) => Ok(ReplyAddress { address }),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The address.
     #[must_use = "returns the address without side effects"]
     pub const fn uri(self) -> &'a UUri {
@@ -178,7 +271,7 @@ impl<'a> UAttributesRef<'a> {
     /// [`UAttributesValidationError::InvalidId`] if `id` is not a uProtocol
     /// UUID.
     #[must_use = "handle an identifier that is not a uProtocol UUID"]
-    pub fn publish(
+    pub const fn publish(
         id: UUID,
         source: TopicAddress<'a>,
     ) -> Result<UAttributesRef<'a>, UAttributesValidationError> {
@@ -201,7 +294,7 @@ impl<'a> UAttributesRef<'a> {
     /// [`UAttributesValidationError::InvalidId`] if `id` is not a uProtocol
     /// UUID.
     #[must_use = "handle an identifier that is not a uProtocol UUID"]
-    pub fn notification(
+    pub const fn notification(
         id: UUID,
         source: TopicAddress<'a>,
         sink: ReplyAddress<'a>,
@@ -255,7 +348,7 @@ impl<'a> UAttributesRef<'a> {
     /// otherwise [`UAttributesValidationError::InvalidId`] if `id` is not a
     /// uProtocol UUID.
     #[must_use = "handle a zero time to live or an invalid identifier"]
-    pub fn request(
+    pub const fn request(
         id: UUID,
         source: ReplyAddress<'a>,
         sink: MethodAddress<'a>,
@@ -276,6 +369,23 @@ impl<'a> UAttributesRef<'a> {
             ttl: ttl_ms,
             ..UAttributesRef::empty()
         })
+    }
+
+    /// A Request header using a validated positive [`TtlMs`], eliminating zero
+    /// TTL and unit ambiguity at compile time.
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesValidationError::InvalidId`] if `id` is not a uProtocol
+    /// UUID.
+    #[must_use = "handle an invalid identifier"]
+    pub const fn request_typed(
+        id: UUID,
+        source: ReplyAddress<'a>,
+        sink: MethodAddress<'a>,
+        ttl: TtlMs,
+    ) -> Result<UAttributesRef<'a>, UAttributesValidationError> {
+        Self::request(id, source, sink, ttl.as_millis())
     }
 
     /// The Response header to `request`, with its own distinct `id`. It takes the

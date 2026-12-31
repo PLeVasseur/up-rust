@@ -210,9 +210,99 @@ theorem is_ok_spec (c : status.UCode) :
     status.UCode.impl.is_ok c ⦃ r => r = decide (absUCode c = .ok) ⦄ := by
   cases c <;> simp [status.UCode.impl.is_ok, absUCode]
 
+private theorem utf8EncodeChar_ascii_char (c : Char) (hc : c.toNat < 128) :
+    String.utf8EncodeChar c = [UInt8.ofNat c.toNat] := by
+  unfold String.utf8EncodeChar
+  dsimp only
+  have hle : c.val.toNat ≤ 127 := by
+    have : c.val.toNat = c.toNat := rfl
+    omega
+  simp only [hle, ↓reduceIte]
+  rfl
+
+private theorem byteArray_toList_of_loop (bs : List UInt8) (acc : ByteArray) :
+    (List.toByteArray.loop bs acc).data.toList = acc.data.toList ++ bs := by
+  induction bs generalizing acc with
+  | nil => simp [List.toByteArray.loop]
+  | cons x xs ih =>
+    simp only [List.toByteArray.loop, ih, ByteArray.push, _root_.Array.toList_push,
+      List.append_assoc, List.singleton_append]
+
+private theorem byteArray_toList_eq_data_local (b : ByteArray) : b.toList = b.data.toList := by
+  have hloop : ∀ (i : Nat) (r : List UInt8), i ≤ b.size →
+      ByteArray.toList.loop b i r = r.reverse ++ b.data.toList.drop i := by
+    intro i r hi
+    induction hn : b.size - i generalizing i r with
+    | zero =>
+      rw [ByteArray.toList.loop.eq_def]
+      have hge : ¬ (i < b.size) := by omega
+      simp only [hge, ↓reduceIte]
+      have hlen : b.data.toList.length ≤ i := by
+        have : b.size = b.data.toList.length := by cases b; simp [ByteArray.size]
+        omega
+      rw [List.drop_eq_nil_of_le hlen, List.append_nil]
+    | succ k ih =>
+      rw [ByteArray.toList.loop.eq_def]
+      have hlt : i < b.size := by omega
+      simp only [hlt, ↓reduceIte]
+      rw [ih (i + 1) (b.get! i :: r) (by omega) (by omega)]
+      rw [List.reverse_cons, List.append_assoc, List.singleton_append]
+      have hlen : i < b.data.toList.length := by cases b; simpa [ByteArray.size] using hlt
+      have hget : b.get! i = b.data.toList[i]'hlen := by
+        cases b with | mk a =>
+        have ha : i < a.size := by simpa [ByteArray.size] using hlt
+        simp [ByteArray.get!, ha]
+      rw [hget, ← List.drop_eq_getElem_cons hlen]
+  unfold ByteArray.toList
+  simpa using hloop 0 [] (Nat.zero_le _)
+
+theorem absChars_toStr_ascii (s : String) (h : s.toByteArray.size ≤ U32.max)
+    (hasc : s.toList.all (fun c => decide (c.toNat < 128)) = true) :
+    absChars (toStr s h).val = s.toList := by
+  have hba : s.toByteArray.toList = s.toList.map (fun c => UInt8.ofNat c.toNat) := by
+    rw [← String.ofList_toList (s := s), String.toByteArray_ofList]
+    simp only [List.utf8Encode]
+    rw [byteArray_toList_eq_data_local]
+    have hloop := byteArray_toList_of_loop (s.toList.flatMap String.utf8EncodeChar) ByteArray.empty
+    change (List.toByteArray (s.toList.flatMap String.utf8EncodeChar)).data.toList = _
+    rw [List.toByteArray, hloop]
+    have hempty : ByteArray.empty.data.toList = [] := rfl
+    rw [hempty, List.nil_append]
+    clear h hloop hempty
+    have hflat : ∀ l : List Char, l.all (fun c => decide (c.toNat < 128)) = true →
+        l.flatMap String.utf8EncodeChar = l.map (fun c => UInt8.ofNat c.toNat) := by
+      intro l hl
+      induction l with
+      | nil => rfl
+      | cons c cs ih =>
+        simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at hl
+        simp only [List.flatMap_cons, List.map_cons, utf8EncodeChar_ascii_char c hl.1,
+          List.singleton_append, ih hl.2]
+    rw [String.toList_ofList]
+    exact hflat s.toList hasc
+  unfold absChars toStr
+  rw [Slice.from_val, hba, List.map_map, List.map_map]
+  have hid : ∀ l : List Char, l.all (fun c => decide (c.toNat < 128)) = true →
+      l.map (((fun x : U8 => Char.ofNat x.val) ∘ fun x : UInt8 => x.toBitVec#uscalar) ∘
+        fun c : Char => UInt8.ofNat c.toNat) = l := by
+    intro l hl
+    induction l with
+    | nil => rfl
+    | cons c cs ih =>
+      simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at hl
+      simp only [List.map_cons, Function.comp_apply, List.cons.injEq]
+      refine ⟨?_, ih hl.2⟩
+      have hv : ((UInt8.ofNat c.toNat).toBitVec#uscalar : U8).val = c.toNat := by
+        change (UInt8.ofNat c.toNat).toNat = c.toNat
+        rw [UInt8.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+      rw [hv, Char.ofNat_toNat]
+  exact hid s.toList hasc
+
 theorem as_str_spec (c : status.UCode) :
     status.UCode.impl.as_str c ⦃ r => absChars r.val = (protoName (absUCode c)).toList ⦄ := by
-  cases c <;> simp only [status.UCode.impl.as_str, WP.spec_ok, absUCode, protoName] <;> decide +kernel
+  cases c <;>
+    (simp only [status.UCode.impl.as_str, WP.spec_ok, absUCode, protoName];
+     exact absChars_toStr_ascii _ _ (by decide))
 
 theorem ucode_eq_spec (a b : status.UCode) :
     status.UCode.Insts.CoreCmpPartialEqUCode.eq a b ⦃ r => r = decide (absUCode a = absUCode b) ⦄ := by

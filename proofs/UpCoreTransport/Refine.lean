@@ -633,9 +633,9 @@ theorem endpoint_rejection {lb : LB S B N M} {route : frame.RouteHandle} {e : lo
     rw [h] at hres; simp only [ok.injEq, Prod.mk.injEq] at hres
     obtain ⟨rfl,rfl⟩ := hres
     rw [p]
-    simp [notExposed, settledNotExposed]
+    simp [notExposed, settledNotExposed, refusalNonZero, refusalStatus, codeOf]
   · rw [b okm]
-    simp [notExposed, settledNotExposed]
+    simp [notExposed, settledNotExposed, refusalNonZero, refusalStatus, codeOf]
 
 theorem owned_endpoint_rejection (lb : LB S B N M) (res : lease.TxReservation)
     (m : frame.FrameMeta N M) (p : Option (Slice U8)) (c : lease.Cell) (e : loopback.RouteEntry)
@@ -707,7 +707,9 @@ theorem zc_reserve_refines_grant {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Tran
       match r with
       | .Ok res => ∃ p', ZeroCopy.grant h p (metaLen m) attrs =
           .ok (poolKey h p' res.slot res.generation, p') ∧ PoolRel lb'.lanes p'
-      | .Err e => lb' = lb ∧ ∃ code, e = codeOf code ∧
+      | .Err e => lb'.lanes = lb.lanes ∧ lb'.slots = lb.slots ∧ lb'.metas = lb.metas ∧
+          lb'.meta_present = lb.meta_present ∧ lb'.owned_present = lb.owned_present ∧
+          lb'.routes = lb.routes ∧ ∃ code, e = codeOf code ∧
           ZeroCopy.grant h p (metaLen m) attrs = .error (absUCode code) := by
   obtain ⟨⟨r, lb'⟩, hf, hp⟩ := reserve_frame_spec lb route m
   refine ⟨r, lb', hf, agrees, ?_⟩
@@ -715,7 +717,7 @@ theorem zc_reserve_refines_grant {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Tran
   | none =>
     have hc := hclosed.mp ho
     simp only [sendRoute, ho, Prod.mk.injEq] at hp; obtain ⟨rfl, rfl⟩ := hp
-    exact ⟨rfl, .NotFound, rfl, by simp [ZeroCopy.grant, hc]; rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, .NotFound, rfl, by simp [ZeroCopy.grant, hc]; rfl⟩
   | some e =>
     have hc : p.port.closed = false := by
       cases h2 : p.port.closed
@@ -732,18 +734,20 @@ theorem zc_reserve_refines_grant {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Tran
     split_ifs at hcp with hlt
     · simp only [Prod.mk.injEq] at hcp; obtain ⟨rfl, rfl⟩ := hcp
       simp only [Prod.mk.injEq] at hp; obtain ⟨rfl, rfl⟩ := hp
-      exact ⟨rfl, .InvalidArgument, rfl, by simp [ZeroCopy.grant, hc, hb.1, hb.2, hlt]; rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, .InvalidArgument, rfl, by simp [ZeroCopy.grant, hc, hb.1, hb.2, hlt]; rfl⟩
     · obtain ⟨cap, hcap, r3, lt, hres, hcp⟩ := hcp
       obtain ⟨r4, t4, hres2, hg⟩ := reserve_refines_grant hr hb hc hS route cap (by omega) attrs
       rw [hres] at hres2; simp only [ok.injEq, Prod.mk.injEq] at hres2; obtain ⟨rfl, rfl⟩ := hres2
       rw [hcap] at hg
       cases r3 with
       | Err x =>
-        simp only [Prod.mk.injEq] at hcp; obtain ⟨rfl, rfl⟩ := hcp
+        obtain ⟨re, hpe⟩ := hcp
+        simp only [Prod.mk.injEq] at hpe; obtain ⟨rfl, rfl⟩ := hpe
         simp only [Prod.mk.injEq] at hp; obtain ⟨rfl, rfl⟩ := hp
-        exact ⟨rfl, .ResourceExhausted, hg.2.1, hg.2.2⟩
+        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, .ResourceExhausted, hg.2.1, hg.2.2⟩
       | Ok res =>
-        simp only [Prod.mk.injEq] at hcp; obtain ⟨rfl, rfl⟩ := hcp
+        obtain ⟨pi, hpe⟩ := hcp
+        simp only [Prod.mk.injEq] at hpe; obtain ⟨rfl, rfl⟩ := hpe
         simp only [Prod.mk.injEq] at hp; obtain ⟨rfl, rfl⟩ := hp
         obtain ⟨p', hgr, hrel, -⟩ := hg
         exact ⟨p', hgr, hrel⟩

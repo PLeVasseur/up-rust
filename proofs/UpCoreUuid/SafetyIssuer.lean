@@ -1,0 +1,431 @@
+-- SPDX-License-Identifier: Apache-2.0
+import UpCoreUuid.Issuer
+import UpCoreTime
+import UpCoreAttributes.Text
+import UPProtocol.Spec.Safety.UUID
+
+/-!
+# `SafetyIdIssuer` refines `UPProtocol.Spec.Safety.UUID` and typed `UuidIssuer` helpers
+
+Proves bit-for-bit refinement of `up_core::uuid::SafetySeed74` and
+`up_core::uuid::SafetyIdIssuer` against `UPProtocol.Safety.{seedIssuer, carriedTime,
+nonTimestamp, packId, countRefusal, generateId}`, plus typed `UuidIssuer::{last_issued_at,
+issue_next, issue_from_bytes}` against `UpCoreUuid.issue_full_spec`.
+-/
+
+open Aeneas Aeneas.Std Result
+open UPProtocol.Basics
+open UpCoreStatusHex UpCoreUuid UpCoreTime
+
+namespace UpCoreUuid.SafetyIssuer
+
+/-- Well-formedness invariant on a 74-bit safety seed: `high_bits < 2^10`. -/
+def SeedWf (s : uuid.safety.SafetySeed74) : Prop :=
+  s.high_bits.val < 2 ^ 10
+
+/-- Abstraction of a well-formed Rust `SafetySeed74` to `Fin (2 ^ 74)`. -/
+def absSeed (s : uuid.safety.SafetySeed74) (h : SeedWf s) : Fin (2 ^ 74) :=
+  ⟨s.high_bits.val * 2 ^ 64 + s.low_bits.val, by
+    have hlo : s.low_bits.val < 2 ^ 64 := by scalar_tac
+    unfold SeedWf at h
+    omega⟩
+
+/-- Well-formedness invariant on `SafetyIdIssuer`: seed fits 74 bits and `last_good_time < 2^48`. -/
+def SafetyIssuerWf (g : uuid.safety.SafetyIdIssuer) : Prop :=
+  g.seed_hi.val < 2 ^ 10 ∧ g.last_good_time.val < 2 ^ 48
+
+/-- Abstraction of a well-formed Rust `SafetyIdIssuer` to `UPProtocol.Safety.SafetyIdIssuer`. -/
+def absSafetyIssuer (g : uuid.safety.SafetyIdIssuer) (h : SafetyIssuerWf g) :
+    UPProtocol.Safety.SafetyIdIssuer where
+  route := g.route.val
+  initSeed := ⟨g.seed_hi.val * 2 ^ 64 + g.seed_lo.val, by
+    have hlo : g.seed_lo.val < 2 ^ 64 := by scalar_tac
+    have hhi := h.1
+    omega⟩
+  lastGoodTime := ⟨g.last_good_time.val, h.2⟩
+  seq64 := ⟨g.seq64.val, by scalar_tac⟩
+  exhausted := g.exhausted
+  refusals := ⟨g.refusals.val, by scalar_tac⟩
+
+private theorem val_sat_add_u64 (a b : U64) :
+    (core.num.U64.saturating_add a b).val = min U64.max (a.val + b.val) := by
+  change (BitVec.ofNat 64 (min (UScalar.max .U64) (a.val + b.val))).toNat = min U64.max (a.val + b.val)
+  rw [BitVec.toNat_ofNat]
+  have h1 : UScalar.max .U64 = 18446744073709551615 := by scalar_tac
+  have h2 : U64.max = 18446744073709551615 := U64.max_eq
+  omega
+
+theorem rand_b_mask_spec : uuid.safety.RAND_B_MASK ⦃ m => m.val = 2 ^ 62 - 1 ⦄ := by
+  unfold uuid.safety.RAND_B_MASK
+  step*
+
+theorem safety_seed_try_from_parts_spec (hi : U16) (lo : U64) :
+    ∃ r, uuid.safety.SafetySeed74.impl.try_from_parts hi lo = ok r ∧
+      (hi.val < 2 ^ 10 → ∃ s, r = some s ∧ SeedWf s ∧ s.high_bits = hi ∧ s.low_bits = lo) ∧
+      (¬ hi.val < 2 ^ 10 → r = none) := by
+  unfold uuid.safety.SafetySeed74.impl.try_from_parts uuid.safety.SEED_HIGH_MAX
+  by_cases hle : hi ≤ 1023#u16
+  · have hlt : hi.val < 2 ^ 10 := by
+      have := (UScalar.le_equiv hi 1023#u16).mp hle
+      have : (1023#u16).val = 1023 := rfl
+      omega
+    refine ⟨some ⟨hi, lo⟩, by simp [hle], fun _ => ⟨⟨hi, lo⟩, rfl, hlt, rfl, rfl⟩,
+      fun h => absurd hlt h⟩
+  · have hge : ¬ hi.val < 2 ^ 10 := by
+      intro hlt; exact hle ((UScalar.le_equiv hi 1023#u16).mpr (by
+        have : (1023#u16).val = 1023 := rfl; omega))
+    refine ⟨none, by simp [hle], fun h => absurd h hge, fun _ => rfl⟩
+
+theorem safety_seed_from_be_bytes_spec (bytes : Array U8 10#usize) :
+    uuid.safety.SafetySeed74.impl.from_be_bytes bytes ⦃ s => SeedWf s ⦄ := by
+  unfold uuid.safety.SafetySeed74.impl.from_be_bytes
+  step*
+  have hi_lt : (b0 &&& 3#u8).val < 4 := by
+    rw [UScalar.val_and, show (3#u8).val = 2 ^ 2 - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod]
+    exact Nat.mod_lt _ (by positivity)
+  have hb1_lt : b1.val < 256 := by scalar_tac
+  have hi2_val : i2.val = (b0 &&& 3#u8).val * 256 := by
+    rw [i2_post, i1_post, U8.cast_U16_val_eq, i_post, Nat.shiftLeft_eq, u16_size]
+    rw [Nat.mod_eq_of_lt (by omega)]
+  unfold SeedWf
+  simp only [high_bits_post, UScalar.val_or, hi2_val, i3_post, U8.cast_U16_val_eq]
+  rw [show (b0 &&& 3#u8).val * 256 = 2 ^ 8 * (b0 &&& 3#u8).val by ring,
+    ← Nat.two_pow_add_eq_or_of_lt hb1_lt]
+  omega
+
+private theorem to_be_bytes16_val (v : U16) :
+    (core.num.U16.to_be_bytes v).val.map (fun x => UInt8.ofNat x.val) = (leBytes 2 v.val).reverse := by
+  simp only [core.num.U16.to_be_bytes, Array.from_val, List.map_map, BitVec.toBEBytes,
+    List.map_reverse]
+  congr 1
+  exact toLEBytes_leBytes 2 16 v.bv rfl
+
+private theorem list2_eq {α : Type} : ∀ (l : List α), l.length = 2 →
+    ∃ a b, l = [a, b]
+  | [a, b], _ => ⟨a, b, rfl⟩
+
+private theorem u16_to_be_bytes_inj {a b : U16}
+    (h : (core.num.U16.to_be_bytes a).val = (core.num.U16.to_be_bytes b).val) : a = b := by
+  have hm := congrArg (fun l => leVal (l.map (fun x : U8 => UInt8.ofNat x.val)).reverse) h
+  rw [to_be_bytes16_val, to_be_bytes16_val, List.reverse_reverse, List.reverse_reverse,
+    leVal_leBytes, leVal_leBytes] at hm
+  have ha : a.val < 256 ^ 2 := by have := a.hBounds; simp only [UScalarTy.U16_numBits_eq] at this; omega
+  have hb : b.val < 256 ^ 2 := by have := b.hBounds; simp only [UScalarTy.U16_numBits_eq] at this; omega
+  rw [Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at hm
+  exact UScalar.eq_of_val_eq hm
+
+private theorem u64_to_be_bytes_inj {a b : U64}
+    (h : (core.num.U64.to_be_bytes a).val = (core.num.U64.to_be_bytes b).val) : a = b := by
+  have hm := congrArg (fun l => leVal (l.map (fun x : U8 => UInt8.ofNat x.val)).reverse) h
+  rw [to_be_bytes64_val, to_be_bytes64_val, List.reverse_reverse, List.reverse_reverse,
+    leVal_leBytes, leVal_leBytes] at hm
+  have ha : a.val < 256 ^ 8 := by have := a.hBounds; simp only [UScalarTy.U64_numBits_eq] at this; omega
+  have hb : b.val < 256 ^ 8 := by have := b.hBounds; simp only [UScalarTy.U64_numBits_eq] at this; omega
+  rw [Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at hm
+  exact UScalar.eq_of_val_eq hm
+
+/-- `SafetySeed74::to_be_bytes` succeeds unconditionally and yields the concatenation of
+`high_bits.to_be_bytes()` and `low_bits.to_be_bytes()`. -/
+theorem safety_seed_to_be_bytes_spec (s : uuid.safety.SafetySeed74) :
+    ∃ r, uuid.safety.SafetySeed74.impl.to_be_bytes s = ok r ∧
+      r.val = (core.num.U16.to_be_bytes s.high_bits).val ++ (core.num.U64.to_be_bytes s.low_bits).val := by
+  unfold uuid.safety.SafetySeed74.impl.to_be_bytes
+  obtain ⟨h0, h1, hhi⟩ := list2_eq (core.num.U16.to_be_bytes s.high_bits).val (by simp)
+  obtain ⟨l0, l1, l2, l3, l4, l5, l6, l7, hlo⟩ :=
+    list8 (core.num.U64.to_be_bytes s.low_bits).val (by simp)
+  refine ⟨Array.make 10#usize [h0, h1, l0, l1, l2, l3, l4, l5, l6, l7], ?_, ?_⟩
+  · simp [lift, Array.index_usize, hhi, hlo]
+  · simp [Array.make, hhi, hlo]
+
+/-- `SafetySeed74::ct_eq` compares both seeds in constant time via `ct_eq_bytes`, scrubs its
+10-byte stack temporaries, and agrees with structural equality. -/
+theorem safety_seed_ct_eq_spec (a b : uuid.safety.SafetySeed74) :
+    ∃ r, uuid.safety.SafetySeed74.impl.ct_eq a b = ok r ∧ (r = true ↔ a = b) := by
+  unfold uuid.safety.SafetySeed74.impl.ct_eq
+  obtain ⟨la, hla, hlav⟩ := safety_seed_to_be_bytes_spec a
+  obtain ⟨lb, hlb, hlbv⟩ := safety_seed_to_be_bytes_spec b
+  rw [hla, hlb]
+  simp only [lift, bind_ok]
+  obtain ⟨r, hr, hiff⟩ := UpCoreAttributes.ct_eq_bytes_spec (Array.to_slice la) (Array.to_slice lb)
+  rw [hr]
+  simp only [bind_ok, Array.to_slice_mut, slice_fill_u8_eq, core.hint.black_box,
+    core.sync.atomic.compiler_fence, uncurry_apply_pair]
+  refine ⟨r, rfl, hiff.trans ?_⟩
+  constructor
+  · intro heq
+    have hval : la.val = lb.val := by simpa [Array.val_to_slice] using congrArg Slice.val heq
+    rw [hlav, hlbv] at hval
+    have hlen : (core.num.U16.to_be_bytes a.high_bits).val.length =
+        (core.num.U16.to_be_bytes b.high_bits).val.length := by simp
+    have hparts := List.append_inj hval hlen
+    cases a; cases b
+    simp only [uuid.safety.SafetySeed74.mk.injEq]
+    exact ⟨u16_to_be_bytes_inj hparts.1, u64_to_be_bytes_inj hparts.2⟩
+  · rintro rfl
+    apply Slice.ext
+    simp only [Array.val_to_slice, hlav, hlbv]
+
+/-- `SafetySeed74::clear` zeroes both halves of the seed in place. -/
+theorem safety_seed_clear_spec (s : uuid.safety.SafetySeed74) :
+    ∃ s', uuid.safety.SafetySeed74.impl.clear s = ok s' ∧
+      s' = ⟨0#u16, 0#u64⟩ ∧ ∃ hwf : SeedWf s', (absSeed s' hwf).val = 0 := by
+  have hwf : SeedWf ⟨0#u16, 0#u64⟩ := by unfold SeedWf; simp
+  refine ⟨⟨0#u16, 0#u64⟩, ?_, rfl, hwf, by simp [absSeed]⟩
+  simp [uuid.safety.SafetySeed74.impl.clear, core.hint.black_box,
+    core.sync.atomic.compiler_fence]
+
+/-- `SafetyIdIssuer::clear` zeroes the stored route seed and resets every issuer field in place. -/
+theorem safety_issuer_clear_spec (g : uuid.safety.SafetyIdIssuer) :
+    ∃ g', uuid.safety.SafetyIdIssuer.impl.clear g = ok g' ∧
+      g' = { seed_lo := 0#u64, last_good_time := time.EpochMs.impl.ZERO, seq64 := 0#u64,
+             refusals := 0#u64, route := 0#u32, seed_hi := 0#u16, exhausted := false } ∧
+      ∃ hwf : SafetyIssuerWf g',
+        absSafetyIssuer g' hwf = UPProtocol.Safety.seedIssuer 0 ⟨0, by omega⟩ ⟨0, by omega⟩ := by
+  let z : uuid.safety.SafetyIdIssuer :=
+    { seed_lo := 0#u64, last_good_time := time.EpochMs.impl.ZERO, seq64 := 0#u64,
+      refusals := 0#u64, route := 0#u32, seed_hi := 0#u16, exhausted := false }
+  have hwf : SafetyIssuerWf z := by
+    unfold SafetyIssuerWf; simp [z, time.EpochMs.impl.ZERO]
+  refine ⟨z, ?_, rfl, hwf, ?_⟩
+  · simp [z, uuid.safety.SafetyIdIssuer.impl.clear, core.hint.black_box,
+      core.sync.atomic.compiler_fence]
+  · simp [z, absSafetyIssuer, UPProtocol.Safety.seedIssuer, time.EpochMs.impl.ZERO]
+
+/-- `SafetyIdIssuer::seed` refines `UPProtocol.Safety.seedIssuer`. -/
+theorem safety_issuer_seed_refines (route : U32) (seed : uuid.safety.SafetySeed74)
+    (hseed : SeedWf seed) (setup_time : time.EpochMs) :
+    ∃ r, uuid.safety.SafetyIdIssuer.impl.seed route seed setup_time = ok r ∧
+      (∀ (hlt : setup_time.val < 2 ^ 48),
+        ∃ g, r = .Ok g ∧ ∃ (hwf : SafetyIssuerWf g),
+          absSafetyIssuer g hwf =
+            UPProtocol.Safety.seedIssuer route.val (absSeed seed hseed) ⟨setup_time.val, hlt⟩) ∧
+      (¬ setup_time.val < 2 ^ 48 → r = .Err .OutOfRange) := by
+  unfold uuid.safety.SafetyIdIssuer.impl.seed time.EpochMs.impl.as_millis
+  obtain ⟨lim, hlim, hlimv⟩ := ok_of_spec unix_ms_limit_spec
+  rw [bind_ok, hlim, bind_ok]
+  by_cases hge : setup_time ≥ lim
+  · have hnot : ¬ setup_time.val < 2 ^ 48 := by
+      have := (UScalar.le_equiv lim setup_time).mp hge; omega
+    exact ⟨.Err .OutOfRange, by simp [hge], fun h => absurd h hnot, fun _ => rfl⟩
+  · have hlt : setup_time.val < 2 ^ 48 := by
+      by_contra hn; exact hge ((UScalar.le_equiv lim setup_time).mpr (by omega))
+    let g : uuid.safety.SafetyIdIssuer :=
+      { seed_lo := seed.low_bits, last_good_time := setup_time, seq64 := 0#u64,
+        refusals := 0#u64, route := route, seed_hi := seed.high_bits, exhausted := false }
+    have hwf : SafetyIssuerWf g := ⟨hseed, hlt⟩
+    refine ⟨.Ok g, by simp [hge, g], ?_, fun hn => absurd hlt hn⟩
+    intro hlt'
+    refine ⟨g, rfl, hwf, ?_⟩
+    simp [absSafetyIssuer, absSeed, UPProtocol.Safety.seedIssuer, g]
+
+/-- `SafetyIdIssuer::carried_time` refines `UPProtocol.Safety.SafetyIdIssuer.carriedTime`. -/
+theorem safety_issuer_carried_time_spec (g : uuid.safety.SafetyIdIssuer)
+    (hwf : SafetyIssuerWf g) (wall : Option time.EpochMs) :
+    uuid.safety.SafetyIdIssuer.impl.carried_time g wall ⦃ t =>
+      t.val = ((absSafetyIssuer g hwf).carriedTime (wall.map UScalar.val)).val ∧
+      t.val < 2 ^ 48 ⦄ := by
+  unfold uuid.safety.SafetyIdIssuer.impl.carried_time
+  cases wall with
+  | none =>
+    simp only [WP.spec_ok, Option.map_none, UPProtocol.Safety.SafetyIdIssuer.carriedTime,
+      absSafetyIssuer]
+    exact ⟨trivial, hwf.2⟩
+  | some ms =>
+    obtain ⟨lim, hlim, hlimv⟩ := ok_of_spec unix_ms_limit_spec
+    simp only [time.EpochMs.impl.as_millis, bind_ok, hlim]
+    by_cases hlt : ms < lim
+    · have hltv : ms.val < 2 ^ 48 := by have := (UScalar.lt_equiv ms lim).mp hlt; omega
+      simp only [hlt, ↓reduceIte, WP.spec_ok, Option.map_some,
+        UPProtocol.Safety.SafetyIdIssuer.carriedTime, hltv, ↓reduceDIte]
+      exact ⟨trivial, trivial⟩
+    · have hgev : ¬ ms.val < 2 ^ 48 := by
+        intro h; exact hlt ((UScalar.lt_equiv ms lim).mpr (by omega))
+      simp only [hlt, ↓reduceIte, WP.spec_ok, Option.map_some,
+        UPProtocol.Safety.SafetyIdIssuer.carriedTime, hgev, ↓reduceDIte, absSafetyIssuer]
+      exact ⟨trivial, hwf.2⟩
+
+/-- `SafetyIdIssuer::next_id` refines `UPProtocol.Safety.generateId` bit-for-bit across
+normal issuance, unreadable/out-of-range clock fallback, backward good readings, period
+exhaustion latching at `2^64 - 1`, and saturating refusal counting. -/
+theorem safety_issuer_next_id_refines (g : uuid.safety.SafetyIdIssuer)
+    (hwf : SafetyIssuerWf g) (wall : Option time.EpochMs) :
+    uuid.safety.SafetyIdIssuer.impl.next_id g wall ⦃ p =>
+      ∃ (hwf' : SafetyIssuerWf p.2),
+        let specStep := UPProtocol.Safety.generateId (absSafetyIssuer g hwf) (wall.map UScalar.val)
+        absSafetyIssuer p.2 hwf' = specStep.1 ∧
+        match p.1 with
+        | .Ok id =>
+          ∃ inp, specStep.2 = .issued (absUuid id) inp ∧ (absUuid id).isV7 = true
+        | .Err .PeriodExhausted =>
+          specStep.2 = .refused .periodExhausted ⦄ := by
+  unfold uuid.safety.SafetyIdIssuer.impl.next_id
+  cases hexh : g.exhausted with
+  | true =>
+    simp only [↓reduceIte, lift, bind_ok, WP.spec_ok]
+    refine ⟨hwf, ?_, ?_⟩
+    · unfold UPProtocol.Safety.generateId UPProtocol.Safety.SafetyIdIssuer.countRefusal
+      simp only [absSafetyIssuer, hexh, ↓reduceIte]
+      have hsat := val_sat_add_u64 g.refusals 1#u64
+      have hmax : U64.max = 2 ^ 64 - 1 := by rw [U64.max_eq]; norm_num
+      have h1 : (1#u64).val = 1 := rfl
+      have hr_lt : g.refusals.val < 2 ^ 64 := by scalar_tac
+      by_cases hlt : g.refusals.val + 1 < 2 ^ 64
+      · simp only [hlt, ↓reduceDIte]
+        congr 1
+        apply Fin.ext
+        simp only [hsat, hmax, h1]; omega
+      · simp only [hlt, ↓reduceDIte]
+        congr 1
+        apply Fin.ext
+        simp only [hsat, hmax, h1]; omega
+    · simp [UPProtocol.Safety.generateId, absSafetyIssuer, hexh]
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    step with safety_issuer_carried_time_spec g hwf wall as ⟨carried, hct_eq, hct_lt⟩
+    simp only [lift, bind_ok]
+    step as ⟨i1, hi1, _⟩
+    step as ⟨i2, hi2, _⟩
+    step with rand_b_mask_spec as ⟨i3, hi3⟩
+    simp only [bind_ok, time.EpochMs.impl.as_millis]
+    step as ⟨i5, hi5, _⟩
+    step as ⟨i7, hi7, _⟩
+    step with from_words_spec as ⟨id, hid⟩
+    have hhi := hwf.1
+    have hlo_lt : g.seed_lo.val < 2 ^ 64 := by scalar_tac
+    have hseq_lt : g.seq64.val < 2 ^ 64 := by scalar_tac
+    set mixed : U64 := g.seq64 ^^^ g.seed_lo
+    have hmix_val : mixed.val = g.seq64.val ^^^ g.seed_lo.val := UScalar.val_xor g.seq64 g.seed_lo
+    have hmix_lt : mixed.val < 2 ^ 64 := by scalar_tac
+    have hi1_val : i1.val = g.seed_hi.val * 4 := by
+      rw [hi1, Nat.shiftLeft_eq, U16.cast_U64_val_eq, u64_size]
+      rw [Nat.mod_eq_of_lt (by omega)]
+    have hi2_val : i2.val = mixed.val / 2 ^ 62 := by
+      rw [hi2, Nat.shiftRight_eq_div_pow]
+    have hi2_lt : i2.val < 4 := by rw [hi2_val]; omega
+    have hra_val : (i1 ||| i2).val = g.seed_hi.val * 4 + mixed.val / 2 ^ 62 := by
+      rw [UScalar.val_or, hi1_val, hi2_val, show g.seed_hi.val * 4 = 2 ^ 2 * g.seed_hi.val by ring,
+        ← Nat.two_pow_add_eq_or_of_lt (by omega)]
+    have hra_lt : (i1 ||| i2).val < 4096 := by rw [hra_val]; omega
+    have hrb_val : (mixed &&& i3).val = mixed.val % 2 ^ 62 := by
+      rw [UScalar.val_and, hi3, Nat.and_two_pow_sub_one_eq_mod]
+    have hrb_lt : (mixed &&& i3).val < 2 ^ 62 := by rw [hrb_val]; exact Nat.mod_lt _ (by positivity)
+    have hi5_val : i5.val = carried.val * 2 ^ 16 := by
+      rw [hi5, Nat.shiftLeft_eq, u64_size, Nat.mod_eq_of_lt (by omega)]
+    have hi7_val : i7.val = 2 ^ 63 := by
+      rw [hi7, Nat.shiftLeft_eq, u64_size]; norm_num
+    have hid_spec : absUuid id = UPProtocol.Safety.packId
+        ((absSafetyIssuer g hwf).carriedTime (wall.map UScalar.val))
+        (UPProtocol.Safety.nonTimestamp (absSafetyIssuer g hwf).initSeed
+          (absSafetyIssuer g hwf).seq64) := by
+      rw [hid]
+      unfold UPProtocol.Safety.packId UPProtocol.Safety.nonTimestamp V7.pack absWords
+      simp only [UUID.mk.injEq]
+      have hdiv64 : (g.seed_hi.val * 2 ^ 64 + g.seed_lo.val) / 2 ^ 64 = g.seed_hi.val := by omega
+      have hmod64 : (g.seed_hi.val * 2 ^ 64 + g.seed_lo.val) % 2 ^ 64 = g.seed_lo.val := by omega
+      have hnt : g.seed_hi.val * 2 ^ 64 + (g.seq64.val ^^^ g.seed_lo.val) =
+          g.seed_hi.val * 2 ^ 64 + mixed.val := by rw [hmix_val]
+      have hra_spec : (g.seed_hi.val * 2 ^ 64 + mixed.val) / 2 ^ 62 = (i1 ||| i2).val := by
+        rw [hra_val]; omega
+      have hrb_spec : (g.seed_hi.val * 2 ^ 64 + mixed.val) % 2 ^ 62 = (mixed &&& i3).val := by
+        rw [hrb_val, show g.seed_hi.val * 2 ^ 64 + mixed.val = 2 ^ 62 * (g.seed_hi.val * 4) + mixed.val by omega,
+          Nat.mul_add_mod]
+      have hra_lt' : (i1.val ||| i2.val) < 4096 := by rw [← UScalar.val_or]; exact hra_lt
+      have hrb_lt' : (mixed.val &&& i3.val) < 2 ^ 62 := by rw [← UScalar.val_and]; exact hrb_lt
+      constructor
+      · apply Fin.ext
+        rw [Fin.val_ofNat, ← hct_eq]
+        simp only [Fin.val_ofNat, absSafetyIssuer, UScalar.val_or, hi5_val,
+          show (28672#u64).val = 28672 from rfl, hdiv64, hmod64, hnt, hra_spec]
+        rw [Nat.mod_eq_of_lt hra_lt']
+        have e1 : carried.val * 2 ^ 16 ||| 28672 = 2 ^ 16 * carried.val + 28672 := by
+          rw [Nat.mul_comm, ← Nat.two_pow_add_eq_or_of_lt (by norm_num)]
+        rw [e1]
+        have e2 : (2 ^ 16 * carried.val + 28672) ||| (i1.val ||| i2.val) =
+            2 ^ 12 * (16 * carried.val + 7) + (i1.val ||| i2.val) := by
+          rw [show 2 ^ 16 * carried.val + 28672 = 2 ^ 12 * (16 * carried.val + 7) by ring,
+            ← Nat.two_pow_add_eq_or_of_lt hra_lt']
+        rw [e2, Nat.mod_eq_of_lt (by omega)]
+        omega
+      · apply Fin.ext
+        simp only [Fin.val_ofNat, absSafetyIssuer, UScalar.val_or, hi7_val, hdiv64, hmod64, hnt,
+          hrb_spec, UScalar.val_and]
+        rw [Nat.mod_eq_of_lt hrb_lt']
+        have e3 : 2 ^ 63 ||| (mixed.val &&& i3.val) = 2 ^ 63 + (mixed.val &&& i3.val) := by
+          have := Nat.two_pow_add_eq_or_of_lt (a := 1) (show (mixed.val &&& i3.val) < 2 ^ 63 by omega)
+          simpa using this.symm
+        rw [e3, Nat.mod_eq_of_lt (by omega)]
+        omega
+    have hid_v7 : (absUuid id).isV7 = true := by
+      rw [hid_spec]
+      unfold UPProtocol.Safety.packId
+      have hv7 : ∀ x : V7, x.pack.isV7 = true := fun x => by
+        have h1 := x.unixMs.isLt
+        have h2 := x.randA.isLt
+        have h3 := x.randB.isLt
+        simp only [UUID.isV7, UUID.version, UUID.variant, V7.pack, Fin.val_ofNat,
+          Bool.and_eq_true, beq_iff_eq]
+        omega
+      exact hv7 _
+    have hadd := U64.checked_add_bv_spec g.seq64 1#u64
+    have hmax : U64.max = 2 ^ 64 - 1 := by rw [U64.max_eq]; norm_num
+    have h1 : (1#u64).val = 1 := rfl
+    cases ho : U64.checked_add g.seq64 1#u64 with
+    | none =>
+      rw [ho] at hadd
+      have hge : ¬ g.seq64.val + 1 < 2 ^ 64 := by omega
+      simp only [WP.spec_ok]
+      refine ⟨⟨hhi, hct_lt⟩, ?_, ?_⟩
+      · unfold UPProtocol.Safety.generateId
+        simp only [absSafetyIssuer, hexh, Bool.false_eq_true, ↓reduceIte, hge, ↓reduceDIte]
+        congr 1
+        apply Fin.ext
+        exact hct_eq
+      · unfold UPProtocol.Safety.generateId
+        simp only [absSafetyIssuer, hexh, Bool.false_eq_true, ↓reduceIte, hge, ↓reduceDIte]
+        exact ⟨_, congrArg (fun u => UPProtocol.Safety.IdOutcome.issued u _) hid_spec.symm, hid_v7⟩
+    | some next_seq =>
+      rw [ho] at hadd
+      obtain ⟨_, hns_val, _⟩ := hadd
+      have hlt : g.seq64.val + 1 < 2 ^ 64 := by omega
+      simp only [WP.spec_ok]
+      refine ⟨⟨hhi, hct_lt⟩, ?_, ?_⟩
+      · unfold UPProtocol.Safety.generateId
+        simp only [absSafetyIssuer, hexh, Bool.false_eq_true, ↓reduceIte, hlt, ↓reduceDIte]
+        congr 1
+        · apply Fin.ext; exact hct_eq
+        · apply Fin.ext; exact hns_val
+      · unfold UPProtocol.Safety.generateId
+        simp only [absSafetyIssuer, hexh, Bool.false_eq_true, ↓reduceIte, hlt, ↓reduceDIte]
+        exact ⟨_, congrArg (fun u => UPProtocol.Safety.IdOutcome.issued u _) hid_spec.symm, hid_v7⟩
+
+/-- `UuidIssuer::issue_next` delegates to `UuidIssuer::issue` at the issuer's current revision,
+matching `UPProtocol.Basics.issue?` and `commit`. -/
+theorem uuid_issuer_issue_next_refines (s : uuid.issuer.UuidIssuer) (log : History)
+    (hs : Represents s log) (now : time.EpochMs) (entropy : time.Entropy62) :
+    uuid.issuer.UuidIssuer.impl.issue_next s now entropy ⦃ p =>
+      (match p.1 with
+      | .Ok u => ∃ x, issue? log s.issued_count.val now.val entropy.val = some x ∧
+          absUuid u = V7.pack x ∧ Represents p.2 (commit log s.issued_count.val now.val entropy.val)
+      | .Err _ => p.2 = s ∧
+          (issue? log s.issued_count.val now.val entropy.val = none ∨ s.issued_count.val = 2 ^ 64 - 1)) ∧
+      errValue p.1 = issueError log s.issued_count.val now.val entropy.val ⦄ := by
+  unfold uuid.issuer.UuidIssuer.impl.issue_next time.EpochMs.impl.as_millis time.Entropy62.impl.as_u64
+  simp only [bind_ok]
+  exact issue_full_spec s log hs s.issued_count now entropy
+
+/-- `UuidIssuer::issue_from_bytes` masks 8 raw bytes to 62 bits and delegates to `issue_next`. -/
+theorem uuid_issuer_issue_from_bytes_refines (s : uuid.issuer.UuidIssuer) (log : History)
+    (hs : Represents s log) (now : time.EpochMs) (entropy_bytes : Array U8 8#usize) :
+    uuid.issuer.UuidIssuer.impl.issue_from_bytes s now entropy_bytes ⦃ p =>
+      ∃ e : time.Entropy62, e.val < 2 ^ 62 ∧
+      (match p.1 with
+      | .Ok u => ∃ x, issue? log s.issued_count.val now.val e.val = some x ∧
+          absUuid u = V7.pack x ∧ Represents p.2 (commit log s.issued_count.val now.val e.val)
+      | .Err _ => p.2 = s ∧
+          (issue? log s.issued_count.val now.val e.val = none ∨ s.issued_count.val = 2 ^ 64 - 1)) ⦄ := by
+  unfold uuid.issuer.UuidIssuer.impl.issue_from_bytes
+  step with entropy62_from_be_bytes_spec entropy_bytes as ⟨e, he_lt⟩
+  step with uuid_issuer_issue_next_refines s log hs now e as ⟨p, hp, _⟩
+  exact ⟨e, he_lt, hp⟩
+
+end UpCoreUuid.SafetyIssuer

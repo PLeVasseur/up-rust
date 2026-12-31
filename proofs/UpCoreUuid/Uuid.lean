@@ -295,7 +295,12 @@ theorem read?_split (x y : List Char) (hx : x.length = 4) (hy : y.length = 8) :
 theorem subl_split (l : List Char) : subl l 24 36 = subl l 24 28 ++ subl l 28 36 := by
   simp only [subl, show 36 - 24 = 4 + 8 by rfl, List.take_add, List.drop_drop]
 
-theorem hyphen_ofNat : ∀ n < 256, (Char.ofNat n = '-') = (n = 45) := by decide +kernel
+theorem hyphen_ofNat : ∀ n < 256, (Char.ofNat n = '-') = (n = 45) := by
+  intro n hn
+  have hval : (Char.ofNat n).toNat = n := by
+    change (Char.ofNat n).val.toNat = n
+    simp [Char.ofNat, Nat.isValidChar, show n < 0xd800 by omega]
+  exact propext ⟨fun h => by rw [← hval, h]; rfl, fun h => by subst h; rfl⟩
 
 theorem hyphen_at_spec (text : Slice U8) (i : Usize) :
     uuid.hyphen_at text i ⦃ b => b = decide ((absChars text.val)[i.val]? = some '-') ⦄ := by

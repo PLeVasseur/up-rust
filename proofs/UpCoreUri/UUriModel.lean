@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreUri.Authority
+import UpCoreStatusHex.Status
 
 /-!
 # `UUriError`, `EntityId`, `UUri`, `UUriRef` and matching refinement proofs
@@ -1093,258 +1094,355 @@ theorem UUri.new_spec (a : UpCoreStatusHex.uri.AuthorityName) (e : UpCoreStatusH
     intro h
     cases hiff.mpr h
 
-/-! ## 5. Wildcard matching (`UUri::matches`, `UUri::checked_match`) -/
+/-! ## 5. Wildcard matching (`UUriRef::matches`, `UUri::matches`, `UUri::checked_match`) -/
 
-private theorem match_res_ok_spec (p c : UpCoreStatusHex.uri.UUri) :
-    (do let b ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-        if b then ok true else ok (decide (p.resource_field = c.resource_field))) ⦃ r =>
-      r = (decide ((absUUri p).resourceId = UPProtocol.Basics.UUri.anyId ∨
-                       (absUUri p).resourceId = (absUUri c).resourceId)) ⦄ := by
-  step with UUri.has_wildcard_resource_id_spec p as ⟨b, hb⟩
-  cases b with
-  | true =>
-    simp [show (absUUri p).resourceId = UPProtocol.Basics.UUri.anyId by exact beq_iff_eq.mp hb.symm]
+@[step]
+theorem field_matches_u8_spec (w : Bool) (p c : U8) :
+    UpCoreStatusHex.uri.filter.field_matches_u8 w p c ⦃ r =>
+      r = (w || decide (p = c)) ⦄ := by
+  unfold UpCoreStatusHex.uri.filter.field_matches_u8
+  cases w <;> simp
+
+@[step]
+theorem field_matches_u16_spec (w : Bool) (p c : U16) :
+    UpCoreStatusHex.uri.filter.field_matches_u16 w p c ⦃ r =>
+      r = (w || decide (p = c)) ⦄ := by
+  unfold UpCoreStatusHex.uri.filter.field_matches_u16
+  cases w <;> simp
+
+@[step]
+theorem UUriRef.has_wildcard_authority_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_authority v ⦃ r =>
+      r = ((absUUriRef v).authorityName == UPProtocol.Basics.UUri.anyAuthority) ⦄ := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_authority
+  by_cases h1 : v.authority_slice.length = 1
+  · have h1' : Slice.len v.authority_slice = 1#usize :=
+      UScalar.eq_of_val_eq (by rw [slice_len_val]; simpa using h1)
+    simp only [h1', ↓reduceIte]
+    step with byte_or_spec v.authority_slice 0#usize 0#u8 as ⟨b, hb⟩
+    have hlt0 : 0 < v.authority_slice.val.length := by change 0 < v.authority_slice.length; omega
+    have hb_eq : b = v.authority_slice.val[0]'hlt0 := by
+      simpa [Slice.length, hlt0, usize_zero_val] using hb
+    have hb_list : absBytes v.authority_slice = [toUInt8 b] := by
+      apply List.ext_getElem
+      · rw [absBytes_length, h1]; rfl
+      · intro k hk1 hk2
+        have hk0 : k = 0 := by simp at hk2; exact hk2
+        subst hk0
+        simp only [absBytes, List.getElem_map, List.getElem_singleton, hb_eq]
+    have hle : v.authority_slice.length ≤ 128 := by omega
+    by_cases hstar : b = UpCoreStatusHex.uri.WILDCARD_AUTHORITY_BYTE
+    · have h42 : toUInt8 b = 42 := by
+        rw [hstar]; apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+        change (toUInt8 UpCoreStatusHex.uri.WILDCARD_AUTHORITY_BYTE).toNat = 42
+        rw [toUInt8_toNat, wildcard_authority_byte_val]
+      have hasc : isAsciiBytes [42] := by intro x hx; simp at hx; subst hx; decide
+      have habs : absAuthoritySlice v.authority_slice = "*" := by
+        unfold absAuthoritySlice; rw [hb_list, h42, fromUTF8?_ascii [42] hasc]; simp [hle]; rfl
+      simp [hstar, absUUriRef, habs, UPProtocol.Basics.UUri.anyAuthority]
+    · simp only [hstar, decide_false]
+      symm; apply beq_false_of_ne; intro heq
+      have hne42 : toUInt8 b ≠ 42 := fun h => hstar (toUInt8_inj (by
+        rw [h]; apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+        change 42 = (toUInt8 UpCoreStatusHex.uri.WILDCARD_AUTHORITY_BYTE).toNat
+        rw [toUInt8_toNat, wildcard_authority_byte_val]))
+      unfold absUUriRef absAuthoritySlice at heq
+      simp only [hle, ↓reduceIte] at heq
+      cases hutf : String.fromUTF8? (toByteArray (absBytes v.authority_slice)) with
+      | none => rw [hutf] at heq; exact absurd heq (by decide)
+      | some s =>
+        rw [hutf] at heq; dsimp only at heq
+        have hbytes := toUTF8_toList_eq_bytes s (absBytes v.authority_slice) hutf
+        have hstar_bytes : UPProtocol.Basics.UUri.anyAuthority.toUTF8.toList = [42] := by
+          have hasc : isAsciiBytes [42] := by intro x hx; simp at hx; subst hx; decide
+          exact toUTF8_toList_eq_bytes "*" [42] (by simpa [asciiString, asciiChars] using fromUTF8?_ascii [42] hasc)
+        rw [heq, hstar_bytes, hb_list] at hbytes
+        exact hne42 (List.singleton_injective hbytes.symm)
+  · have h1' : Slice.len v.authority_slice ≠ 1#usize := fun h => h1 (by
+      have := congrArg UScalar.val h; rw [slice_len_val] at this; simpa using this)
+    simp only [h1', ↓reduceIte, WP.spec_ok]
+    symm; apply beq_false_of_ne; intro heq
+    unfold absUUriRef absAuthoritySlice at heq
+    by_cases hle : v.authority_slice.length ≤ 128
+    · simp only [hle, ↓reduceIte] at heq
+      cases hutf : String.fromUTF8? (toByteArray (absBytes v.authority_slice)) with
+      | none => rw [hutf] at heq; exact absurd heq (by decide)
+      | some s =>
+        rw [hutf] at heq; dsimp only at heq
+        have hbytes := toUTF8_toList_eq_bytes s (absBytes v.authority_slice) hutf
+        rw [heq] at hbytes
+        have hlen := congrArg List.length hbytes
+        rw [absBytes_length] at hlen
+        have hstar_bytes : UPProtocol.Basics.UUri.anyAuthority.toUTF8.toList = [42] := by
+          have hasc : isAsciiBytes [42] := by intro x hx; simp at hx; subst hx; decide
+          exact toUTF8_toList_eq_bytes "*" [42] (by simpa [asciiString, asciiChars] using fromUTF8?_ascii [42] hasc)
+        rw [hstar_bytes] at hlen
+        exact h1 hlen.symm
+    · simp only [hle, ↓reduceIte] at heq; exact absurd heq (by decide)
+
+@[step]
+theorem UUriRef.has_wildcard_entity_type_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_entity_type v ⦃ r =>
+      r = ((absUUriRef v).typeId == UPProtocol.Basics.UUri.anyId) ⦄ := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_entity_type
+  exact EntityId.has_wildcard_type_spec v.entity_field
+
+@[step]
+theorem UUriRef.has_wildcard_entity_instance_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_entity_instance v ⦃ r =>
+      r = ((absUUriRef v).instanceId == UPProtocol.Basics.UUri.anyId) ⦄ := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_entity_instance
+  exact EntityId.has_wildcard_instance_spec v.entity_field
+
+@[step]
+theorem UUriRef.has_wildcard_version_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_version v ⦃ r =>
+      r = ((absUUriRef v).major == UPProtocol.Basics.UUri.anyVersion) ⦄ := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_version
+  simp only [WP.spec_ok]
+  rw [Bool.eq_iff_iff]; simp only [decide_eq_true_eq, beq_iff_eq, Fin.ext_iff]
+  change (v.major_field = UpCoreStatusHex.uri.WILDCARD_VERSION_MAJOR) ↔ v.major_field.val = 255
+  constructor
+  · intro h; rw [h, wildcard_version_major_val]
+  · intro h; exact UScalar.eq_of_val_eq (by rw [h, wildcard_version_major_val])
+
+@[step]
+theorem UUriRef.has_wildcard_resource_id_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_resource_id v ⦃ r =>
+      r = ((absUUriRef v).resourceId == UPProtocol.Basics.UUri.anyId) ⦄ := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_resource_id
+  simp only [WP.spec_ok]
+  rw [Bool.eq_iff_iff]; simp only [decide_eq_true_eq, beq_iff_eq, Fin.ext_iff]
+  change (v.resource_field = UpCoreStatusHex.uri.WILDCARD_RESOURCE_ID) ↔ v.resource_field.val = 65535
+  constructor
+  · intro h; rw [h, wildcard_resource_id_val]
+  · intro h; exact UScalar.eq_of_val_eq (by rw [h, wildcard_resource_id_val])
+
+private theorem match_ref_fields_spec (p c : UpCoreStatusHex.uri.UUriRef) :
+    (do
+      let b1 ← UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_entity_type p
+      let i ← UpCoreStatusHex.uri.UUriRef.impl.uentity_type_id p
+      let i1 ← UpCoreStatusHex.uri.UUriRef.impl.uentity_type_id c
+      let b2 ← UpCoreStatusHex.uri.filter.field_matches_u16 b1 i i1
+      if b2 then
+        let b3 ← UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_entity_instance p
+        let i2 ← UpCoreStatusHex.uri.UUriRef.impl.uentity_instance_id p
+        let i3 ← UpCoreStatusHex.uri.UUriRef.impl.uentity_instance_id c
+        let b4 ← UpCoreStatusHex.uri.filter.field_matches_u16 b3 i2 i3
+        if b4 then
+          let b5 ← UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_version p
+          let i4 ← UpCoreStatusHex.uri.UUriRef.impl.uentity_major_version p
+          let i5 ← UpCoreStatusHex.uri.UUriRef.impl.uentity_major_version c
+          let b6 ← UpCoreStatusHex.uri.filter.field_matches_u8 b5 i4 i5
+          if b6 then
+            let b7 ← UpCoreStatusHex.uri.UUriRef.impl.has_wildcard_resource_id p
+            let i6 ← UpCoreStatusHex.uri.UUriRef.impl.resource_id p
+            let i7 ← UpCoreStatusHex.uri.UUriRef.impl.resource_id c
+            UpCoreStatusHex.uri.filter.field_matches_u16 b7 i6 i7
+          else ok false
+        else ok false
+      else ok false) ⦃ r =>
+      r = decide (((absUUriRef p).typeId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).typeId = (absUUriRef c).typeId) ∧
+                  ((absUUriRef p).instanceId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).instanceId = (absUUriRef c).instanceId) ∧
+                  ((absUUriRef p).major = UPProtocol.Basics.UUri.anyVersion ∨ (absUUriRef p).major = (absUUriRef c).major) ∧
+                  ((absUUriRef p).resourceId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).resourceId = (absUUriRef c).resourceId)) ⦄ := by
+  step with UUriRef.has_wildcard_entity_type_spec p as ⟨b1, hb1⟩
+  step with UUriRef.uentity_type_id_spec p as ⟨tp, htp⟩
+  step with UUriRef.uentity_type_id_spec c as ⟨tc, htc⟩
+  step with field_matches_u16_spec b1 tp tc as ⟨b2, hb2⟩
+  have hteq : tp = tc ↔ (absUUriRef p).typeId = (absUUriRef c).typeId := by
+    constructor
+    · intro h; exact Fin.ext (by rw [← htp, ← htc, h])
+    · intro h; exact UScalar.eq_of_val_eq (by rw [htp, htc, h])
+  have hb2' : b2 = decide ((absUUriRef p).typeId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).typeId = (absUUriRef c).typeId) := by
+    rw [hb2, hb1, Bool.eq_iff_iff]; simp [hteq]
+  cases b2 with
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
-    have hnw : (absUUri p).resourceId ≠ UPProtocol.Basics.UUri.anyId := by
-      intro h; have := beq_iff_eq.mpr h; rw [this] at hb; cases hb
-    rw [Bool.eq_iff_iff]; simp only [decide_eq_true_eq, hnw, false_or]
-    simp only [absUUri, Fin.ext_iff]
-    constructor
-    · intro h; rw [h]
-    · intro h; exact UScalar.eq_of_val_eq h
-
-private theorem match_ver_res_ok_spec (p c : UpCoreStatusHex.uri.UUri)
-    :
-    (do let b3 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_version p
-        if b3 then
-          let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-          if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-        else
-          if p.major_field = c.major_field then
-            let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-            if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-          else ok false) ⦃ r =>
-      r = (decide (((absUUri p).major = UPProtocol.Basics.UUri.anyVersion ∨
-                        (absUUri p).major = (absUUri c).major) ∧
-                       ((absUUri p).resourceId = UPProtocol.Basics.UUri.anyId ∨
-                        (absUUri p).resourceId = (absUUri c).resourceId))) ⦄ := by
-  step with UUri.has_wildcard_version_spec p as ⟨b3, hb3⟩
-  cases b3 with
+    have hnf : ¬ ((absUUriRef p).typeId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).typeId = (absUUriRef c).typeId) := by
+      intro h; have := (decide_eq_true_eq.mpr h); rw [this] at hb2'; cases hb2'
+    simp [hnf]
   | true =>
+    have hok1 : (absUUriRef p).typeId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).typeId = (absUUriRef c).typeId :=
+      decide_eq_true_eq.mp hb2'.symm
     simp only [↓reduceIte]
-    have hw : (absUUri p).major = UPProtocol.Basics.UUri.anyVersion := beq_iff_eq.mp hb3.symm
-    exact WP.spec_mono (match_res_ok_spec p c) fun r hr => by simp [hr, hw]
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    have hnw : (absUUri p).major ≠ UPProtocol.Basics.UUri.anyVersion := by
-      intro h; have := beq_iff_eq.mpr h; rw [this] at hb3; cases hb3
-    by_cases hv : p.major_field = c.major_field
-    · simp only [hv, ↓reduceIte]
-      have hmv : (absUUri p).major = (absUUri c).major := by simp [absUUri, hv]
-      exact WP.spec_mono (match_res_ok_spec p c) fun r hr => by simp [hr, hmv]
-    · simp only [hv, ↓reduceIte, WP.spec_ok]
-      have hnmv : (absUUri p).major ≠ (absUUri c).major := by
-        intro h; apply hv; apply UScalar.eq_of_val_eq
-        exact congrArg Fin.val h
-      simp [hnw, hnmv]
+    step with UUriRef.has_wildcard_entity_instance_spec p as ⟨b3, hb3⟩
+    step with UUriRef.uentity_instance_id_spec p as ⟨ip, hip⟩
+    step with UUriRef.uentity_instance_id_spec c as ⟨ic, hic⟩
+    step with field_matches_u16_spec b3 ip ic as ⟨b4, hb4⟩
+    have hieq : ip = ic ↔ (absUUriRef p).instanceId = (absUUriRef c).instanceId := by
+      constructor
+      · intro h; exact Fin.ext (by rw [← hip, ← hic, h])
+      · intro h; exact UScalar.eq_of_val_eq (by rw [hip, hic, h])
+    have hb4' : b4 = decide ((absUUriRef p).instanceId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).instanceId = (absUUriRef c).instanceId) := by
+      rw [hb4, hb3, Bool.eq_iff_iff]; simp [hieq]
+    cases b4 with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
+      have hnf : ¬ ((absUUriRef p).instanceId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).instanceId = (absUUriRef c).instanceId) := by
+        intro h; have := (decide_eq_true_eq.mpr h); rw [this] at hb4'; cases hb4'
+      simp [hnf]
+    | true =>
+      have hok2 : (absUUriRef p).instanceId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).instanceId = (absUUriRef c).instanceId :=
+        decide_eq_true_eq.mp hb4'.symm
+      simp only [↓reduceIte]
+      step with UUriRef.has_wildcard_version_spec p as ⟨b5, hb5⟩
+      step with UUriRef.uentity_major_version_spec p as ⟨vp, hvp⟩
+      step with UUriRef.uentity_major_version_spec c as ⟨vc, hvc⟩
+      step with field_matches_u8_spec b5 vp vc as ⟨b6, hb6⟩
+      have hveq : vp = vc ↔ (absUUriRef p).major = (absUUriRef c).major := by
+        constructor
+        · intro h; exact Fin.ext (by rw [← hvp, ← hvc, h])
+        · intro h; exact UScalar.eq_of_val_eq (by rw [hvp, hvc, h])
+      have hb6' : b6 = decide ((absUUriRef p).major = UPProtocol.Basics.UUri.anyVersion ∨ (absUUriRef p).major = (absUUriRef c).major) := by
+        rw [hb6, hb5, Bool.eq_iff_iff]; simp [hveq]
+      cases b6 with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
+        have hnf : ¬ ((absUUriRef p).major = UPProtocol.Basics.UUri.anyVersion ∨ (absUUriRef p).major = (absUUriRef c).major) := by
+          intro h; have := (decide_eq_true_eq.mpr h); rw [this] at hb6'; cases hb6'
+        simp [hnf]
+      | true =>
+        have hok3 : (absUUriRef p).major = UPProtocol.Basics.UUri.anyVersion ∨ (absUUriRef p).major = (absUUriRef c).major :=
+          decide_eq_true_eq.mp hb6'.symm
+        simp only [↓reduceIte]
+        step with UUriRef.has_wildcard_resource_id_spec p as ⟨b7, hb7⟩
+        step with UUriRef.resource_id_spec p as ⟨rp, hrp⟩
+        step with UUriRef.resource_id_spec c as ⟨rc, hrc⟩
+        step with field_matches_u16_spec b7 rp rc as ⟨b8, hb8⟩
+        have hreq : rp = rc ↔ (absUUriRef p).resourceId = (absUUriRef c).resourceId := by
+          constructor
+          · intro h; exact Fin.ext (by rw [← hrp, ← hrc, h])
+          · intro h; exact UScalar.eq_of_val_eq (by rw [hrp, hrc, h])
+        rw [hb8, hb7, Bool.eq_iff_iff]
+        simp [hok1, hok2, hok3, hreq]
 
-private theorem match_inst_ver_res_ok_spec (p c : UpCoreStatusHex.uri.UUri)
-    :
-    (do let b2 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_entity_instance p
-        if b2 then
-          let b3 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_version p
-          if b3 then
-            let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-            if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-          else
-            if p.major_field = c.major_field then
-              let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-              if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-            else ok false
-        else
-          let i ← UpCoreStatusHex.uri.UUri.impl.uentity_instance_id p
-          let i1 ← UpCoreStatusHex.uri.UUri.impl.uentity_instance_id c
-          if i = i1 then
-            let b3 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_version p
-            if b3 then
-              let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-              if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-            else
-              if p.major_field = c.major_field then
-                let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-                if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-              else ok false
-          else ok false) ⦃ r =>
-      r = (decide (((absUUri p).instanceId = UPProtocol.Basics.UUri.anyId ∨
-                        (absUUri p).instanceId = (absUUri c).instanceId) ∧
-                       ((absUUri p).major = UPProtocol.Basics.UUri.anyVersion ∨
-                        (absUUri p).major = (absUUri c).major) ∧
-                       ((absUUri p).resourceId = UPProtocol.Basics.UUri.anyId ∨
-                        (absUUri p).resourceId = (absUUri c).resourceId))) ⦄ := by
-  step with UUri.has_wildcard_entity_instance_spec p as ⟨b2, hb2⟩
-  cases b2 with
-  | true =>
-    simp only [↓reduceIte]
-    have hw : (absUUri p).instanceId = UPProtocol.Basics.UUri.anyId := beq_iff_eq.mp hb2.symm
-    exact WP.spec_mono (match_ver_res_ok_spec p c) fun r hr => by simp [hr, hw]
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    have hnw : (absUUri p).instanceId ≠ UPProtocol.Basics.UUri.anyId := by
-      intro h; have := beq_iff_eq.mpr h; rw [this] at hb2; cases hb2
-    step with UUri.uentity_instance_id_spec p as ⟨ip, hip⟩
-    step with UUri.uentity_instance_id_spec c as ⟨ic, hic⟩
-    by_cases hi : ip = ic
-    · simp only [hi, ↓reduceIte]
-      have hmi : (absUUri p).instanceId = (absUUri c).instanceId := Fin.ext (by rw [← hip, ← hic, hi])
-      exact WP.spec_mono (match_ver_res_ok_spec p c) fun r hr => by simp [hr, hmi]
-    · simp only [hi, ↓reduceIte, WP.spec_ok]
-      have hnmi : (absUUri p).instanceId ≠ (absUUri c).instanceId := by
-        intro h; apply hi; exact UScalar.eq_of_val_eq (by rw [hip, hic, h])
-      simp [hnw, hnmi]
-
-private theorem match_type_tail_ok_spec (p c : UpCoreStatusHex.uri.UUri)
-    :
-    (do let b1 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_entity_type p
-        if b1 then
-          let b2 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_entity_instance p
-          if b2 then
-            let b3 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_version p
-            if b3 then
-              let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-              if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-            else
-              if p.major_field = c.major_field then
-                let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-                if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-              else ok false
-          else
-            let i ← UpCoreStatusHex.uri.UUri.impl.uentity_instance_id p
-            let i1 ← UpCoreStatusHex.uri.UUri.impl.uentity_instance_id c
-            if i = i1 then
-              let b3 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_version p
-              if b3 then
-                let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-                if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-              else
-                if p.major_field = c.major_field then
-                  let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-                  if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-                else ok false
-            else ok false
-        else
-          let i ← UpCoreStatusHex.uri.UUri.impl.uentity_type_id p
-          let i1 ← UpCoreStatusHex.uri.UUri.impl.uentity_type_id c
-          if i = i1 then
-            let b2 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_entity_instance p
-            if b2 then
-              let b3 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_version p
-              if b3 then
-                let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-                if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-              else
-                if p.major_field = c.major_field then
-                  let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-                  if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-                else ok false
-            else
-              let i2 ← UpCoreStatusHex.uri.UUri.impl.uentity_instance_id p
-              let i3 ← UpCoreStatusHex.uri.UUri.impl.uentity_instance_id c
-              if i2 = i3 then
-                let b3 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_version p
-                if b3 then
-                  let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-                  if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-                else
-                  if p.major_field = c.major_field then
-                    let b4 ← UpCoreStatusHex.uri.UUri.impl.has_wildcard_resource_id p
-                    if b4 then ok true else ok (decide (p.resource_field = c.resource_field))
-                  else ok false
-              else ok false
-          else ok false) ⦃ r =>
-      r = (decide (((absUUri p).typeId = UPProtocol.Basics.UUri.anyId ∨
-                        (absUUri p).typeId = (absUUri c).typeId) ∧
-                       ((absUUri p).instanceId = UPProtocol.Basics.UUri.anyId ∨
-                        (absUUri p).instanceId = (absUUri c).instanceId) ∧
-                       ((absUUri p).major = UPProtocol.Basics.UUri.anyVersion ∨
-                        (absUUri p).major = (absUUri c).major) ∧
-                       ((absUUri p).resourceId = UPProtocol.Basics.UUri.anyId ∨
-                        (absUUri p).resourceId = (absUUri c).resourceId))) ⦄ := by
-  step with UUri.has_wildcard_entity_type_spec p as ⟨b1, hb1⟩
-  cases b1 with
-  | true =>
-    simp only [↓reduceIte]
-    have hw : (absUUri p).typeId = UPProtocol.Basics.UUri.anyId := beq_iff_eq.mp hb1.symm
-    exact WP.spec_mono (match_inst_ver_res_ok_spec p c) fun r hr => by simp [hr, hw]
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    have hnw : (absUUri p).typeId ≠ UPProtocol.Basics.UUri.anyId := by
-      intro h; have := beq_iff_eq.mpr h; rw [this] at hb1; cases hb1
-    step with UUri.uentity_type_id_spec p as ⟨tp, htp⟩
-    step with UUri.uentity_type_id_spec c as ⟨tc, htc⟩
-    by_cases ht : tp = tc
-    · simp only [ht, ↓reduceIte]
-      have hmt : (absUUri p).typeId = (absUUri c).typeId := Fin.ext (by rw [← htp, ← htc, ht])
-      exact WP.spec_mono (match_inst_ver_res_ok_spec p c) fun r hr => by simp [hr, hmt]
-    · simp only [ht, ↓reduceIte, WP.spec_ok]
-      have hnmt : (absUUri p).typeId ≠ (absUUri c).typeId := by
-        intro h; apply ht; exact UScalar.eq_of_val_eq (by rw [htp, htc, h])
-      simp [hnw, hnmt]
-
-/-- `UUri::matches` is `UUri.rawAccepts` on the abstractions when both authorities satisfy the
-representation invariant, and a byte-level OCL decision for every value. -/
+/-- `UUriRef::matches` is `UUri.rawAccepts` on the abstractions when both views satisfy `ViewWf`,
+and exact slice-byte matching for every value. -/
 @[step]
-theorem UUri.matches_spec (p c : UpCoreStatusHex.uri.UUri) :
-    UpCoreStatusHex.uri.filter.UUri.impl.matches p c ⦃ r =>
-      r = (((absUUri p).authorityName == UPProtocol.Basics.UUri.anyAuthority ||
-             (p.authority_field.byte_len == c.authority_field.byte_len &&
-              absAuthorityBytes p.authority_field == absAuthorityBytes c.authority_field)) &&
-           decide (((absUUri p).typeId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).typeId = (absUUri c).typeId) ∧
-                   ((absUUri p).instanceId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).instanceId = (absUUri c).instanceId) ∧
-                   ((absUUri p).major = UPProtocol.Basics.UUri.anyVersion ∨ (absUUri p).major = (absUUri c).major) ∧
-                   ((absUUri p).resourceId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).resourceId = (absUUri c).resourceId))) ∧
-      (AuthorityWf p.authority_field → AuthorityWf c.authority_field →
-        r = (absUUri p).rawAccepts (absUUri c)) ⦄ := by
-  unfold UpCoreStatusHex.uri.filter.UUri.impl.matches
-  step with UUri.has_wildcard_authority_spec p as ⟨ba, hba⟩
+theorem UUriRef.matches_spec (p c : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.filter.UUriRef.impl.matches p c ⦃ r =>
+      r = (((absUUriRef p).authorityName == UPProtocol.Basics.UUri.anyAuthority ||
+             (absBytes p.authority_slice == absBytes c.authority_slice)) &&
+           decide (((absUUriRef p).typeId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).typeId = (absUUriRef c).typeId) ∧
+                   ((absUUriRef p).instanceId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).instanceId = (absUUriRef c).instanceId) ∧
+                   ((absUUriRef p).major = UPProtocol.Basics.UUri.anyVersion ∨ (absUUriRef p).major = (absUUriRef c).major) ∧
+                   ((absUUriRef p).resourceId = UPProtocol.Basics.UUri.anyId ∨ (absUUriRef p).resourceId = (absUUriRef c).resourceId))) ∧
+      (ViewWf p → ViewWf c → r = (absUUriRef p).rawAccepts (absUUriRef c)) ⦄ := by
+  have hview_eq : ViewWf p → ViewWf c →
+      (absBytes p.authority_slice == absBytes c.authority_slice) =
+      ((absUUriRef p).authorityName == (absUUriRef c).authorityName) := by
+    intro hwp hwc
+    obtain ⟨sp, hsp⟩ : ∃ s, String.fromUTF8? (toByteArray (absBytes p.authority_slice)) = some s := by
+      simp [String.fromUTF8?, hwp.2]
+    obtain ⟨sc, hsc⟩ : ∃ s, String.fromUTF8? (toByteArray (absBytes c.authority_slice)) = some s := by
+      simp [String.fromUTF8?, hwc.2]
+    have hap : (absUUriRef p).authorityName = sp := by
+      unfold absUUriRef absAuthoritySlice; simp [hwp.1, hsp]
+    have hac : (absUUriRef c).authorityName = sc := by
+      unfold absUUriRef absAuthoritySlice; simp [hwc.1, hsc]
+    have hbp := toUTF8_toList_eq_bytes sp (absBytes p.authority_slice) hsp
+    have hbc := toUTF8_toList_eq_bytes sc (absBytes c.authority_slice) hsc
+    rw [hap, hac, Bool.eq_iff_iff]; simp only [beq_iff_eq]
+    constructor
+    · intro h
+      have hutf : sp.toUTF8.toList = sc.toUTF8.toList := by rw [hbp, hbc, h]
+      have := congrArg (fun l => String.fromUTF8? (toByteArray l)) hutf
+      rw [fromUTF8?_toUTF8_toList, fromUTF8?_toUTF8_toList] at this
+      exact Option.some.inj this
+    · intro h; rw [← hbp, ← hbc, h]
+  unfold UpCoreStatusHex.uri.filter.UUriRef.impl.matches
+  step with UUriRef.has_wildcard_authority_spec p as ⟨ba, hba⟩
   cases ba with
   | true =>
     simp only [↓reduceIte]
-    have hw : (absUUri p).authorityName = UPProtocol.Basics.UUri.anyAuthority := beq_iff_eq.mp hba.symm
-    exact WP.spec_mono (match_type_tail_ok_spec p c) fun r hr => by
+    have hw : (absUUriRef p).authorityName = UPProtocol.Basics.UUri.anyAuthority := beq_iff_eq.mp hba.symm
+    exact WP.spec_mono (match_ref_fields_spec p c) fun r hr => by
       refine ⟨by simp [hr, hw], ?_⟩
       intro _ _; simp [hr, hw, UPProtocol.Basics.UUri.rawAccepts, UPProtocol.Basics.UUri.rawMatches]
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte]
-    have hnw : (absUUri p).authorityName ≠ UPProtocol.Basics.UUri.anyAuthority := by
+    have hnw : (absUUriRef p).authorityName ≠ UPProtocol.Basics.UUri.anyAuthority := by
       intro h; have := beq_iff_eq.mpr h; rw [this] at hba; cases hba
-    step with AuthorityName.eq_spec p.authority_field c.authority_field as ⟨ra, hra1, hra2⟩
-    cases hbeq : (p.authority_field.byte_len == c.authority_field.byte_len &&
-                  absAuthorityBytes p.authority_field == absAuthorityBytes c.authority_field) with
+    step with UUriRef.authority_bytes_spec p as ⟨sp, hsp⟩
+    step with UUriRef.authority_bytes_spec c as ⟨sc, hsc⟩
+    subst hsp; subst hsc
+    step with UpCoreStatusHex.bytes_eq_spec p.authority_slice c.authority_slice as ⟨auth_ok, hauth⟩
+    have hbytes_beq : decide (p.authority_slice = c.authority_slice) =
+        (absBytes p.authority_slice == absBytes c.authority_slice) := by
+      rw [Bool.eq_iff_iff]; simp only [decide_eq_true_eq, beq_iff_eq, absBytes]
+      constructor
+      · intro h; rw [h]
+      · intro h
+        rw [Slice.eq_iff]
+        apply List.ext_getElem
+        · have := congrArg List.length h; simp at this; exact this
+        · intro k hk1 hk2
+          have := congrArg (fun l => l[k]?) h
+          simp [hk1, hk2] at this
+          exact toUInt8_inj this
+    rw [hbytes_beq] at hauth
+    cases auth_ok with
     | true =>
-      have hra_t : ra = true := by rw [hra1, hbeq]
-      subst hra_t
+      have heq : (absBytes p.authority_slice == absBytes c.authority_slice) = true := hauth.symm
       simp only [↓reduceIte]
-      exact WP.spec_mono (match_type_tail_ok_spec p c) fun r hr => by
-        refine ⟨by simp [hr], ?_⟩
+      exact WP.spec_mono (match_ref_fields_spec p c) fun r hr => by
+        refine ⟨by simp [hr, heq], ?_⟩
         intro hwp hwc
-        have ha_eq := hra2 hwp hwc
-        have hstr : (absUUri p).authorityName = (absUUri c).authorityName :=
-          beq_iff_eq.mp ha_eq.symm
+        have hstr : (absUUriRef p).authorityName = (absUUriRef c).authorityName := by
+          have := hview_eq hwp hwc; rw [heq] at this; exact beq_iff_eq.mp this.symm
         simp [hr, hstr, UPProtocol.Basics.UUri.rawAccepts, UPProtocol.Basics.UUri.rawMatches]
     | false =>
-      have hra_f : ra = false := by rw [hra1, hbeq]
-      subst hra_f
+      have hne : (absBytes p.authority_slice == absBytes c.authority_slice) = false := hauth.symm
       simp only [Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
-      refine ⟨by simp [beq_false_of_ne hnw], ?_⟩
+      refine ⟨by simp [beq_false_of_ne hnw, hne], ?_⟩
       intro hwp hwc
-      have ha_eq := hra2 hwp hwc
-      have hane : (absUUri p).authorityName ≠ (absUUri c).authorityName := by
+      have hane : (absUUriRef p).authorityName ≠ (absUUriRef c).authorityName := by
         intro h
-        have ht : (absAuthority p.authority_field == absAuthority c.authority_field) = true :=
-          beq_iff_eq.mpr h
-        rw [← ha_eq] at ht; cases ht
+        have ht : ((absUUriRef p).authorityName == (absUUriRef c).authorityName) = true := beq_iff_eq.mpr h
+        rw [← hview_eq hwp hwc, hne] at ht; cases ht
       simp [UPProtocol.Basics.UUri.rawAccepts, UPProtocol.Basics.UUri.rawMatches, hnw, hane]
+
+/-- `UUri::matches` delegates to `UUriRef::matches`, refining `UUri.rawAccepts` on the abstractions
+when both authorities satisfy `AuthorityWf`, and exact authority-byte equality whenever both
+authorities are within the 128-byte bound. -/
+@[step]
+theorem UUri.matches_spec (p c : UpCoreStatusHex.uri.UUri) :
+    UpCoreStatusHex.uri.filter.UUri.impl.matches p c ⦃ r =>
+      (p.authority_field.byte_len.val ≤ 128 → c.authority_field.byte_len.val ≤ 128 →
+        r = (((absUUri p).authorityName == UPProtocol.Basics.UUri.anyAuthority ||
+               (p.authority_field.byte_len == c.authority_field.byte_len &&
+                absAuthorityBytes p.authority_field == absAuthorityBytes c.authority_field)) &&
+             decide (((absUUri p).typeId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).typeId = (absUUri c).typeId) ∧
+                     ((absUUri p).instanceId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).instanceId = (absUUri c).instanceId) ∧
+                     ((absUUri p).major = UPProtocol.Basics.UUri.anyVersion ∨ (absUUri p).major = (absUUri c).major) ∧
+                     ((absUUri p).resourceId = UPProtocol.Basics.UUri.anyId ∨ (absUUri p).resourceId = (absUUri c).resourceId)))) ∧
+      (AuthorityWf p.authority_field → AuthorityWf c.authority_field →
+        r = (absUUri p).rawAccepts (absUUri c)) ⦄ := by
+  unfold UpCoreStatusHex.uri.filter.UUri.impl.matches
+  step with UUri.to_uri_ref_spec p as ⟨vp, hvp_le, hvp_wf⟩
+  step with UUri.to_uri_ref_spec c as ⟨vc, hvc_le, hvc_wf⟩
+  exact WP.spec_mono (UUriRef.matches_spec vp vc) fun r ⟨hr1, hr2⟩ => by
+    refine ⟨?_, ?_⟩
+    · intro hpl hcl
+      obtain ⟨hpb, hpu⟩ := hvp_le hpl
+      obtain ⟨hcb, hcu⟩ := hvc_le hcl
+      have hlen_eq : (absAuthorityBytes p.authority_field == absAuthorityBytes c.authority_field) =
+          (p.authority_field.byte_len == c.authority_field.byte_len &&
+           absAuthorityBytes p.authority_field == absAuthorityBytes c.authority_field) := by
+        rw [Bool.eq_iff_iff]; simp only [Bool.and_eq_true, beq_iff_eq]
+        constructor
+        · intro h
+          refine ⟨?_, h⟩
+          have hl := congrArg List.length h
+          rw [absAuthorityBytes, absAuthorityBytes,
+            absArrayBytes_length p.authority_field.octets p.authority_field.byte_len.val (by scalar_tac),
+            absArrayBytes_length c.authority_field.octets c.authority_field.byte_len.val (by scalar_tac)] at hl
+          exact UScalar.eq_of_val_eq hl
+        · exact And.right
+      rw [hr1, hpb, hcb, hpu, hcu, ← hlen_eq]
+    · intro hwp hwc
+      rw [hr2 (hvp_wf hwp) (hvc_wf hwc), (hvp_le hwp.1).2, (hvc_le hwc.1).2]
 
 /-- `UUri::checked_match` refines `UUri.checkedMatch`: `Ok b` exactly when both addresses are
 well formed, with `b` the raw decision, and `Err` exactly when the spec returns `none`. -/

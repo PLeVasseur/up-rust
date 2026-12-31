@@ -18,6 +18,14 @@ import UpCoreTransport.Witness
 import UpCorePlatform.Headline
 import UpCorePlatform.NonVacuity
 import UpCoreProfiles
+import UpCoreBootDeadline
+import UpCoreTime
+import UpCoreUuid.SafetyIssuer
+import UpCoreUuid.ValuePack
+import UpCoreUri.ValuePack
+import UpCoreAttributes.ValuePack
+import UpCoreStatusHex.ValuePack
+import UpCoreDiag
 
 /-! # `up-core` release root
 

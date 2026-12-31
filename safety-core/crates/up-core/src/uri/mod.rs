@@ -37,6 +37,9 @@ mod tests;
 
 pub use render::UriTextBuf;
 
+use crate::diag::{FaultCode, DOMAIN_URI};
+use crate::status::{RefusalCode, UStatusCode};
+
 /// Maximum UTF-8 byte length of a `UUri` authority (`UUri.wellFormed`).
 pub const MAX_AUTHORITY_LEN: usize = 128;
 
@@ -104,15 +107,16 @@ pub struct AuthorityName {
 /// and the deployment instance in the high 16 bits.
 #[must_use]
 #[derive(Clone, Copy)]
-#[cfg_attr(not(charon), derive(Debug, PartialOrd, Ord))]
+#[cfg_attr(not(charon), derive(PartialOrd, Ord))]
 pub struct EntityId {
     packed: u32,
 }
 
 /// A uProtocol address or filter pattern (`UUri`).
 ///
-/// [`UUri::new`] and [`UUri::parse`] build addresses that are valid in checked
-/// use. Not `Copy`; borrow with `&UUri` or [`UUri::to_uri_ref`]:
+/// [`UUri::new`], [`UUri::local`], [`UUri::for_authority`] and [`UUri::parse`]
+/// build addresses that are valid in checked use. Not `Copy`; borrow with
+/// `&UUri` or [`UUri::to_uri_ref`]:
 ///
 /// ```compile_fail,E0382
 /// let address = up_core::UUri::any();
@@ -121,7 +125,7 @@ pub struct EntityId {
 /// ```
 #[must_use]
 #[derive(Clone)]
-#[cfg_attr(not(charon), derive(Debug, PartialOrd, Ord))]
+#[cfg_attr(not(charon), derive(PartialOrd, Ord))]
 pub struct UUri {
     pub(crate) authority_field: AuthorityName,
     pub(crate) entity_field: EntityId,
@@ -211,6 +215,21 @@ impl UUriError {
             UUriError::InvalidSyntax => 6,
             UUriError::TextTooLong => 7,
         }
+    }
+
+    /// Canonical [`RefusalCode`] corresponding to this URI refusal.
+    pub const fn refusal_code(self) -> RefusalCode {
+        RefusalCode::INVALID_ARGUMENT
+    }
+
+    /// Canonical non-success status code for this refusal.
+    pub const fn to_status_code(self) -> UStatusCode {
+        self.refusal_code().to_status_code()
+    }
+
+    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_URI`].
+    pub const fn fault_code(self) -> FaultCode {
+        FaultCode::for_domain_refusal(DOMAIN_URI, self.code(), self.refusal_code())
     }
 }
 
@@ -356,6 +375,74 @@ impl UUri {
             Ok(()) => Ok(address),
             Err(err) => Err(err),
         }
+    }
+
+    /// Construct a checked local address (empty authority, nonzero
+    /// `instance_id`) at compile time or run time (`UUri.wellFormed`).
+    ///
+    /// ```
+    /// use up_core::{UUri, UUriError};
+    ///
+    /// const TOPIC: Result<UUri, UUriError> = UUri::local(0x10A, 2, 1, 0x8001);
+    /// assert!(TOPIC.is_ok());
+    /// assert_eq!(UUri::local(0x10A, 0, 1, 0x8001), Err(UUriError::ZeroInstanceId));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`UUriError::ZeroInstanceId`] when `instance_id == 0`.
+    #[must_use = "check for a zero entity instance identifier"]
+    pub const fn local(
+        type_id: u16,
+        instance_id: u16,
+        major_version: u8,
+        resource_id: u16,
+    ) -> Result<Self, UUriError> {
+        if instance_id == 0 {
+            Err(UUriError::ZeroInstanceId)
+        } else {
+            Ok(Self::from_packed_fields(
+                AuthorityName::empty(),
+                EntityId::from_parts(type_id, instance_id),
+                major_version,
+                resource_id,
+            ))
+        }
+    }
+
+    /// An authority-only filter (`//authority/FFFF/FFFF/FF/FFFF`) for Publish
+    /// authority sinks, checked in `const` context.
+    ///
+    /// Callers supplying a raw [`AuthorityName`] built via
+    /// [`AuthorityName::from_utf8_bytes`] should still call [`UUri::validate`].
+    ///
+    /// # Errors
+    ///
+    /// [`UUriError::AuthorityTooLong`] for an over-capacity authority and
+    /// [`UUriError::InvalidAuthority`] when `authority` is empty or the
+    /// wildcard `"*"`.
+    #[must_use = "check for an empty or wildcard authority"]
+    pub const fn for_authority(authority: AuthorityName) -> Result<Self, UUriError> {
+        if authority.byte_len as usize > MAX_AUTHORITY_LEN {
+            return Err(UUriError::AuthorityTooLong);
+        }
+        if authority.is_empty() || authority.is_wildcard() {
+            return Err(UUriError::InvalidAuthority);
+        }
+        Ok(Self::from_packed_fields(
+            authority,
+            EntityId::any(),
+            WILDCARD_VERSION_MAJOR,
+            WILDCARD_RESOURCE_ID,
+        ))
+    }
+
+    /// Overwrite this address in place from `src` without creating a by-value copy.
+    pub(crate) fn copy_from(&mut self, src: &Self) {
+        self.authority_field.copy_from(&src.authority_field);
+        self.entity_field = src.entity_field;
+        self.major_field = src.major_field;
+        self.resource_field = src.resource_field;
     }
 
     /// Assemble an address from its parts without checking them, for raw
@@ -540,8 +627,252 @@ impl UUri {
 
     /// Whether the authority is the wildcard `"*"`.
     #[must_use]
-    pub fn has_wildcard_authority(&self) -> bool {
+    pub const fn has_wildcard_authority(&self) -> bool {
         self.authority_field.is_wildcard()
+    }
+
+    /// Whether the service type is the wildcard `0xFFFF`.
+    #[must_use]
+    pub const fn has_wildcard_entity_type(&self) -> bool {
+        self.entity_field.has_wildcard_type()
+    }
+
+    /// Whether the instance is the wildcard `0xFFFF`.
+    #[must_use]
+    pub const fn has_wildcard_entity_instance(&self) -> bool {
+        self.entity_field.has_wildcard_instance()
+    }
+
+    /// Whether the major version is the wildcard `0xFF`.
+    #[must_use]
+    pub const fn has_wildcard_version(&self) -> bool {
+        self.major_field == WILDCARD_VERSION_MAJOR
+    }
+
+    /// Whether the resource is the wildcard `0xFFFF`.
+    #[must_use]
+    pub const fn has_wildcard_resource_id(&self) -> bool {
+        self.resource_field == WILDCARD_RESOURCE_ID
+    }
+
+    /// Whether any of the five fields is a wildcard (not `UUri.concrete`).
+    #[must_use]
+    pub const fn is_wildcard(&self) -> bool {
+        self.has_wildcard_authority()
+            || self.has_wildcard_entity_type()
+            || self.has_wildcard_entity_instance()
+            || self.has_wildcard_version()
+            || self.has_wildcard_resource_id()
+    }
+
+    /// Whether no field is a wildcard (`UUri.concrete`).
+    #[must_use]
+    pub const fn is_concrete(&self) -> bool {
+        !self.is_wildcard()
+    }
+
+    /// Whether the resource is an RPC method, `1..=0x7FFF` (`UUri.method`).
+    #[must_use]
+    pub const fn is_rpc_method(&self) -> bool {
+        matches!(self.resource_field, 1..=0x7FFF)
+    }
+
+    /// Whether the resource is the reply endpoint `0` (`UUri.reply`), the
+    /// same test as [`UUri::is_notification_destination`].
+    #[must_use]
+    pub const fn is_rpc_response(&self) -> bool {
+        self.resource_field == 0
+    }
+
+    /// Whether the resource is a topic, `0x8000..=0xFFFE` (`UUri.topic`).
+    #[must_use]
+    pub const fn is_event(&self) -> bool {
+        matches!(self.resource_field, 0x8000..=0xFFFE)
+    }
+
+    /// Whether the resource is the notification endpoint `0` (`UUri.reply`),
+    /// the same test as [`UUri::is_rpc_response`].
+    #[must_use]
+    pub const fn is_notification_destination(&self) -> bool {
+        self.resource_field == 0
+    }
+}
+
+/// Field-wise equality; authorities compare their active bytes.
+impl PartialEq for UUri {
+    fn eq(&self, other: &Self) -> bool {
+        self.entity_field == other.entity_field
+            && self.major_field == other.major_field
+            && self.resource_field == other.resource_field
+            && self.authority_field == other.authority_field
+    }
+}
+
+impl Eq for UUri {}
+
+impl<'a> UUriRef<'a> {
+    /// A checked local borrowed view (empty authority, nonzero `instance_id`),
+    /// usable in `const` and `static` `.rodata` tables.
+    ///
+    /// ```
+    /// use up_core::{UUriError, UUriRef};
+    ///
+    /// const VIEW: Result<UUriRef<'static>, UUriError> = UUriRef::local(0x10A, 2, 1, 0x8001);
+    /// assert!(VIEW.is_ok());
+    /// assert_eq!(UUriRef::local(0x10A, 0, 1, 0x8001), Err(UUriError::ZeroInstanceId));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`UUriError::ZeroInstanceId`] when `instance_id == 0`.
+    #[must_use = "check for a zero entity instance identifier"]
+    pub const fn local(
+        type_id: u16,
+        instance_id: u16,
+        major_version: u8,
+        resource_id: u16,
+    ) -> Result<Self, UUriError> {
+        if instance_id == 0 {
+            Err(UUriError::ZeroInstanceId)
+        } else {
+            Ok(Self {
+                authority_slice: &[],
+                entity_field: EntityId::from_parts(type_id, instance_id),
+                major_field: major_version,
+                resource_field: resource_id,
+            })
+        }
+    }
+
+    /// A `const`-constructible view over an already-UTF-8 `authority` string
+    /// slice and the remaining address fields.
+    ///
+    /// Like [`UUriRef::try_from_parts`], this checks authority capacity only;
+    /// call [`UUriRef::validate`] to enforce the host grammar and nonzero
+    /// instance.
+    ///
+    /// ```
+    /// use up_core::{EntityId, UUriError, UUriRef};
+    ///
+    /// const VIEW: Result<UUriRef<'static>, UUriError> =
+    ///     UUriRef::from_str_parts("vcu-1", EntityId::from_parts(0x10A, 2), 1, 0x8001);
+    /// assert!(VIEW.is_ok());
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`UUriError::AuthorityTooLong`] when `authority` is longer than
+    /// [`MAX_AUTHORITY_LEN`] bytes.
+    #[must_use = "check for an authority capacity error"]
+    pub const fn from_str_parts(
+        authority: &'a str,
+        entity_id: EntityId,
+        major_version: u8,
+        resource_id: u16,
+    ) -> Result<Self, UUriError> {
+        let authority_bytes = authority.as_bytes();
+        if authority_bytes.len() > MAX_AUTHORITY_LEN {
+            return Err(UUriError::AuthorityTooLong);
+        }
+        Ok(Self {
+            authority_slice: authority_bytes,
+            entity_field: entity_id,
+            major_field: major_version,
+            resource_field: resource_id,
+        })
+    }
+
+    /// A view over `authority_bytes` and the other fields.
+    ///
+    /// # Errors
+    ///
+    /// [`UUriError::InvalidUtf8`] for an authority that is not UTF-8 and
+    /// [`UUriError::AuthorityTooLong`] for one longer than 128 bytes.
+    #[must_use = "check for UTF-8 or authority capacity error"]
+    pub fn try_from_parts(
+        authority_bytes: &'a [u8],
+        entity_id: EntityId,
+        major_version: u8,
+        resource_id: u16,
+    ) -> Result<Self, UUriError> {
+        if !authority::is_valid_utf8(authority_bytes) {
+            return Err(UUriError::InvalidUtf8);
+        }
+        if authority_bytes.len() > MAX_AUTHORITY_LEN {
+            return Err(UUriError::AuthorityTooLong);
+        }
+        Ok(Self {
+            authority_slice: authority_bytes,
+            entity_field: entity_id,
+            major_field: major_version,
+            resource_field: resource_id,
+        })
+    }
+
+    /// The authority bytes.
+    #[must_use]
+    pub const fn authority_bytes(&self) -> &'a [u8] {
+        self.authority_slice
+    }
+
+    /// The authority as UTF-8 text, empty for the local device.
+    #[must_use]
+    #[inline]
+    pub fn authority_str(&self) -> &'a str {
+        match core::str::from_utf8(self.authority_slice) {
+            Ok(text) => text,
+            // Unreachable: `try_from_parts`, `from_str_parts`, and `to_uri_ref` store valid UTF-8.
+            Err(_) => "",
+        }
+    }
+
+    /// The packed entity identifier.
+    #[must_use = "returns the packed EntityId without side effects"]
+    pub const fn entity_id(&self) -> EntityId {
+        self.entity_field
+    }
+
+    /// The packed 32-bit `ue_id`.
+    #[must_use]
+    pub const fn uentity_id(&self) -> u32 {
+        self.entity_field.as_u32()
+    }
+
+    /// The service type (`ue_id & 0xFFFF`).
+    #[must_use]
+    pub const fn uentity_type_id(&self) -> u16 {
+        self.entity_field.type_id()
+    }
+
+    /// The deployment instance (`ue_id >> 16`).
+    #[must_use]
+    pub const fn uentity_instance_id(&self) -> u16 {
+        self.entity_field.instance_id()
+    }
+
+    /// The major version.
+    #[must_use]
+    pub const fn uentity_major_version(&self) -> u8 {
+        self.major_field
+    }
+
+    /// The resource identifier.
+    #[must_use]
+    pub const fn resource_id(&self) -> u16 {
+        self.resource_field
+    }
+
+    /// Whether the authority is empty, so the address names the local device.
+    #[must_use]
+    pub const fn has_unnamed_authority(&self) -> bool {
+        self.authority_slice.is_empty()
+    }
+
+    /// Whether the authority is the wildcard `"*"`.
+    #[must_use]
+    pub fn has_wildcard_authority(&self) -> bool {
+        self.authority_slice.len() == 1
+            && byte_or(self.authority_slice, 0, 0) == WILDCARD_AUTHORITY_BYTE
     }
 
     /// Whether the service type is the wildcard `0xFFFF`.
@@ -590,8 +921,7 @@ impl UUri {
         matches!(self.resource_field, 1..=0x7FFF)
     }
 
-    /// Whether the resource is the reply endpoint `0` (`UUri.reply`), the
-    /// same test as [`UUri::is_notification_destination`].
+    /// Whether the resource is the reply endpoint `0` (`UUri.reply`).
     #[must_use]
     pub const fn is_rpc_response(&self) -> bool {
         self.resource_field == 0
@@ -603,88 +933,10 @@ impl UUri {
         matches!(self.resource_field, 0x8000..=0xFFFE)
     }
 
-    /// Whether the resource is the notification endpoint `0` (`UUri.reply`),
-    /// the same test as [`UUri::is_rpc_response`].
+    /// Whether the resource is the notification endpoint `0` (`UUri.reply`).
     #[must_use]
     pub const fn is_notification_destination(&self) -> bool {
         self.resource_field == 0
-    }
-}
-
-/// Field-wise equality; authorities compare their active bytes.
-impl PartialEq for UUri {
-    fn eq(&self, other: &Self) -> bool {
-        self.entity_field == other.entity_field
-            && self.major_field == other.major_field
-            && self.resource_field == other.resource_field
-            && self.authority_field == other.authority_field
-    }
-}
-
-impl Eq for UUri {}
-
-impl<'a> UUriRef<'a> {
-    /// A view over `authority_bytes` and the other fields.
-    ///
-    /// # Errors
-    ///
-    /// [`UUriError::InvalidUtf8`] for an authority that is not UTF-8 and
-    /// [`UUriError::AuthorityTooLong`] for one longer than 128 bytes.
-    #[must_use = "check for UTF-8 or authority capacity error"]
-    pub fn try_from_parts(
-        authority_bytes: &'a [u8],
-        entity_id: EntityId,
-        major_version: u8,
-        resource_id: u16,
-    ) -> Result<Self, UUriError> {
-        if !authority::is_valid_utf8(authority_bytes) {
-            return Err(UUriError::InvalidUtf8);
-        }
-        if authority_bytes.len() > MAX_AUTHORITY_LEN {
-            return Err(UUriError::AuthorityTooLong);
-        }
-        Ok(Self {
-            authority_slice: authority_bytes,
-            entity_field: entity_id,
-            major_field: major_version,
-            resource_field: resource_id,
-        })
-    }
-
-    /// The authority bytes.
-    #[must_use]
-    pub const fn authority_bytes(&self) -> &'a [u8] {
-        self.authority_slice
-    }
-
-    /// The packed entity identifier.
-    #[must_use = "returns the packed EntityId without side effects"]
-    pub const fn entity_id(&self) -> EntityId {
-        self.entity_field
-    }
-
-    /// The service type (`ue_id & 0xFFFF`).
-    #[must_use]
-    pub const fn uentity_type_id(&self) -> u16 {
-        self.entity_field.type_id()
-    }
-
-    /// The deployment instance (`ue_id >> 16`).
-    #[must_use]
-    pub const fn uentity_instance_id(&self) -> u16 {
-        self.entity_field.instance_id()
-    }
-
-    /// The major version.
-    #[must_use]
-    pub const fn uentity_major_version(&self) -> u8 {
-        self.major_field
-    }
-
-    /// The resource identifier.
-    #[must_use]
-    pub const fn resource_id(&self) -> u16 {
-        self.resource_field
     }
 
     /// Checked-use validity, as for [`UUri::is_valid`].

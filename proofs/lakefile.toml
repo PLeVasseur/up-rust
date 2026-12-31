@@ -58,4 +58,13 @@ globs = ["UpCorePlatform.+"]
 name = "UpCoreProfiles"
 
 [[lean_lib]]
+name = "UpCoreBootDeadline"
+
+[[lean_lib]]
+name = "UpCoreTime"
+
+[[lean_lib]]
+name = "UpCoreDiag"
+
+[[lean_lib]]
 name = "UpCoreAllProofs"

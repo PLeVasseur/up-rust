@@ -13,10 +13,11 @@ use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 
-impl fmt::Display for UUriError {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl UUriError {
+    /// Static ASCII diagnostic description without `core::fmt`.
+    #[must_use]
+    pub const fn as_static_str(self) -> &'static str {
+        match self {
             UUriError::InvalidUtf8 => "input is not valid UTF-8",
             UUriError::AuthorityTooLong => "authority is longer than 128 bytes",
             UUriError::InvalidAuthority => "authority is not a valid host",
@@ -26,7 +27,14 @@ impl fmt::Display for UUriError {
                 "URI text has a bad scheme, slash layout or hexadecimal segment"
             }
             UUriError::TextTooLong => "URI text is longer than 160 bytes",
-        })
+        }
+    }
+}
+
+impl fmt::Display for UUriError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_static_str())
     }
 }
 
@@ -43,6 +51,123 @@ impl Hash for EntityId {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_u32().hash(state);
+    }
+}
+
+impl From<u32> for EntityId {
+    #[inline]
+    fn from(packed: u32) -> Self {
+        EntityId::from_packed(packed)
+    }
+}
+
+impl From<EntityId> for u32 {
+    #[inline]
+    fn from(id: EntityId) -> Self {
+        id.as_u32()
+    }
+}
+
+impl AsRef<[u8]> for AuthorityName {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl AsRef<str> for AuthorityName {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl TryFrom<&[u8]> for AuthorityName {
+    type Error = UUriError;
+
+    #[inline]
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        AuthorityName::from_valid_bytes(bytes)
+    }
+}
+
+impl TryFrom<&str> for AuthorityName {
+    type Error = UUriError;
+
+    #[inline]
+    fn try_from(text: &str) -> Result<Self, Self::Error> {
+        AuthorityName::from_valid_bytes(text.as_bytes())
+    }
+}
+
+impl AsRef<[u8]> for UriTextBuf {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl AsRef<str> for UriTextBuf {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl TryFrom<&[u8]> for UriTextBuf {
+    type Error = UUriError;
+
+    #[inline]
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        UriTextBuf::from_bytes(bytes)
+    }
+}
+
+impl TryFrom<&str> for UriTextBuf {
+    type Error = UUriError;
+
+    #[inline]
+    fn try_from(text: &str) -> Result<Self, Self::Error> {
+        UriTextBuf::from_bytes(text.as_bytes())
+    }
+}
+
+impl TryFrom<&[u8]> for UUri {
+    type Error = UUriError;
+
+    #[inline]
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        UUri::parse(bytes)
+    }
+}
+
+impl TryFrom<&str> for UUri {
+    type Error = UUriError;
+
+    #[inline]
+    fn try_from(text: &str) -> Result<Self, Self::Error> {
+        UUri::parse(text.as_bytes())
+    }
+}
+
+/// Prints type and instance identifiers in hexadecimal.
+impl fmt::Debug for EntityId {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "EntityId({:#X}, {:#X})",
+            self.type_id(),
+            self.instance_id()
+        )
+    }
+}
+
+/// Empty local authority.
+impl Default for AuthorityName {
+    #[inline]
+    fn default() -> Self {
+        AuthorityName::empty()
     }
 }
 
@@ -128,16 +253,37 @@ impl Hash for UriTextBuf {
     }
 }
 
-/// Prints the authority as text.
+/// Prints the canonical URI text (`UUri("up://...")`).
+impl fmt::Debug for UUri {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("UUri(\"")?;
+        write_parts(&self.to_uri_ref(), f)?;
+        f.write_str("\")")
+    }
+}
+
+/// Prints the canonical URI text (`UUriRef("up://...")`).
 impl fmt::Debug for UUriRef<'_> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UUriRef")
-            .field("authority", &authority_text(self))
-            .field("entity_id", &self.entity_id())
-            .field("major_version", &self.uentity_major_version())
-            .field("resource_id", &self.resource_id())
-            .finish()
+        f.write_str("UUriRef(\"")?;
+        write_parts(self, f)?;
+        f.write_str("\")")
+    }
+}
+
+impl PartialEq<UUriRef<'_>> for UUri {
+    #[inline]
+    fn eq(&self, other: &UUriRef<'_>) -> bool {
+        self.to_uri_ref() == *other
+    }
+}
+
+impl PartialEq<UUri> for UUriRef<'_> {
+    #[inline]
+    fn eq(&self, other: &UUri) -> bool {
+        *self == other.to_uri_ref()
     }
 }
 

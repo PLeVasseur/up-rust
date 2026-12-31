@@ -186,7 +186,13 @@ theorem str_as_bytes_spec (s : Str) : core.str.Str.impl.as_bytes s ⦃ r => r = 
 
 /-- The empty literal has no bytes. -/
 theorem absBytes_empty_str : absBytes (toStr "") = [] := by
-  have h : "".toByteArray.toList = [] := by decide +kernel
+  have h : "".toByteArray.toList = [] := by
+    rw [← String.ofList_toList (s := ""), String.toByteArray_ofList]
+    change ([].utf8Encode).toList = []
+    have he : [].utf8Encode = ByteArray.empty := rfl
+    rw [he, ByteArray.toList, ByteArray.toList.loop.eq_def]
+    have h0 : ¬ (0 < ByteArray.empty.size) := by decide
+    simp only [h0, ↓reduceIte, List.reverse_nil]
   simp only [absBytes, toStr, Slice.from_val, h, List.map_nil]
 
 theorem absBytes_empty_slice : absBytes (Array.to_slice (Std.Array.empty U8)) = [] := by
