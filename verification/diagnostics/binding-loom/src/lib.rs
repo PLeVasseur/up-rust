@@ -7,10 +7,10 @@
 //!
 //! The runner uses `jq` to select the libraries emitted by Cargo.
 //!
-//! Covers 28 exhaustive Loom models across all 7 concurrent primitives of `up-binding-core`:
+//! Covers 30 exhaustive Loom models across all 7 concurrent primitives of `up-binding-core`:
 //! * `counter` (5 models): `PortableCounter64`
 //! * `ring` (3 models): `SpscRing`
-//! * `slot_pool` (2 models): `SpscSlotPool`, `SlotTx`, `SlotRx`, `SlotWrite`, `SlotRead`
+//! * `slot_pool` (4 models): `SpscSlotPool`, `SlotTx`, `SlotRx`, `SlotWrite`, `SlotRead`
 //! * `snapshot` (5 models): `SeqLockCopy`, `SeqLockWriter`, `SeqLockReader`, `SeqStamp`
 //! * `teardown` (10 models): `RevokeFence`, `Active`, `PinnedForeignOwner`, `ActiveRef`, `TeardownBarriers`
 //! * `static_once` (3 models): `StaticOnce<T>`, `StaticOnce<MaybeUninit<T>>`
@@ -227,7 +227,7 @@ mod driver {
                 n.parse().ok()
             })
             .expect("missing test result summary");
-        assert_eq!(metric_count, 28);
+        assert_eq!(metric_count, 30);
         assert_eq!(passed, metric_count);
     }
 }

@@ -4,8 +4,8 @@
 
 # `up-rust-diag-binding-loom`
 
-- Loom 0.7.3 exhaustively explores 28 concurrency models using DPOR. They cover counter
-  updates (`counter` × 5), FIFO wraparound (`ring` × 3), slot reuse (`slot_pool` × 2),
+- Loom 0.7.3 exhaustively explores 30 concurrency models using DPOR. They cover counter
+  updates (`counter` × 5), FIFO wraparound (`ring` × 3), slot reuse and wakeups (`slot_pool` × 4),
   snapshot consistency (`snapshot` × 5), revocation and destruction (`teardown` × 10),
   and one-time initialization (`static_once` × 3).
 - Run `cargo +1.100.1 test --manifest-path verification/diagnostics/binding-loom/Cargo.toml --offline --locked --release -- --nocapture`.

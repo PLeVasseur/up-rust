@@ -3,7 +3,8 @@
 
 use crate::{EXHAUSTED, explore};
 use loom::sync::Arc;
-use loom::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use loom::sync::atomic::Ordering::{Relaxed, SeqCst};
+use loom::sync::atomic::{AtomicBool, AtomicU32};
 use loom::thread;
 use up_binding_core::platform::{Align64, SpscSlotPool};
 
@@ -139,4 +140,77 @@ fn slot_pool_abort_stash_preserves_spsc_exclusivity() {
             }
         },
     );
+}
+
+type WakePool = SpscSlotPool<2, 1>;
+const WAKE_OUTCOMES: &[&str] = &["recheck", "wake_hint_true", "wake_hint_false"];
+
+/// Drain one signaled item while the peer publishes another. The channel holds a pending
+/// doorbell across the gap between the recheck and sleep.
+fn check_wake(
+    pool: WakePool,
+    publish: fn(&WakePool) -> bool,
+    take: fn(&WakePool) -> Option<usize>,
+) -> usize {
+    let pool = Arc::new(pool);
+    let latch = Arc::new(AtomicBool::new(true));
+    let peer = pool.clone();
+    let signal = latch.clone();
+    let (ring, doorbell) = loom::sync::mpsc::channel();
+    let sender = thread::spawn(move || {
+        let was_empty = publish(&peer);
+        signal.swap(true, SeqCst);
+        ring.send(()).unwrap();
+        was_empty
+    });
+
+    assert_eq!(take(&pool), Some(0));
+    assert!(latch.swap(false, SeqCst));
+    let recheck = take(&pool);
+    let value = recheck.or_else(|| {
+        doorbell.recv().unwrap();
+        assert!(latch.swap(false, SeqCst));
+        take(&pool)
+    });
+    assert_eq!(value, Some(1));
+    match (recheck, sender.join().unwrap()) {
+        (Some(_), _) => 0,
+        (None, true) => 1,
+        (None, false) => 2,
+    }
+}
+
+#[test]
+fn ready_ring_wakes_receiver_after_commit() {
+    explore("slot_pool_ready_wake", WAKE_OUTCOMES, || {
+        let pool = WakePool::new();
+        tx_send(&pool, &[]);
+        check_wake(
+            pool,
+            |p| p.loom_with_tx(|tx| tx.try_claim().unwrap().commit_notify(1).unwrap()),
+            |p| p.loom_with_rx(|rx| rx.try_receive().map(|r| r.len())),
+        )
+    });
+}
+
+#[test]
+fn free_ring_wakes_producer_after_release() {
+    explore("slot_pool_free_wake", WAKE_OUTCOMES, || {
+        let pool = WakePool::new();
+        tx_send(&pool, &[0]);
+        tx_send(&pool, &[1]);
+        assert_eq!(rx_take_copy(&pool), Some(vec![0]));
+        check_wake(
+            pool,
+            |p| p.loom_with_rx(|rx| rx.try_receive().unwrap().release_notify()),
+            |p| {
+                p.loom_with_tx(|tx| {
+                    let w = tx.try_claim().ok()?;
+                    let index = w.slot_index();
+                    w.commit(0).unwrap();
+                    Some(index as usize)
+                })
+            },
+        )
+    });
 }

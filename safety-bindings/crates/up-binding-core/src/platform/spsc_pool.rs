@@ -526,8 +526,14 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment>
         self.commit(written)
     }
 
-    /// Publish the first `written` bytes to [`SlotRx`] in `O(1)` wait-free time and report
-    /// `was_empty` (`true` on a `0 -> 1` edge for ISR/IPC doorbells).
+    /// Publish the first `written` bytes to [`SlotRx`] in `O(1)` wait-free time. The ready ring's
+    /// `was_empty` is an advisory pre-publication observation for telemetry. This hint alone
+    /// MUST NOT suppress a wake.
+    ///
+    /// If the receiver can sleep, the caller MUST unconditionally signal its latching doorbell
+    /// after every successful commit, including [`Self::commit`]. The receiver must loop, arming
+    /// then rechecking for frames before sleeping. Use `SeqCst` exchanges to clear the latch
+    /// when arming and set it when signaling, or equivalent doorbell ordering.
     ///
     /// Executes zero `O(SLOT_LEN)` wipes on the commit path; [`SlotRx`] exposes only `&slot[..written]`
     /// and performs word-wide volatile erasure on consumer release.
@@ -616,8 +622,14 @@ impl<'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> SlotRx<'a, SLO
         SLOT_LEN
     }
 
-    /// Pop the oldest published frame in `O(1)` wait-free time and report `was_full` (`true` on an
-    /// `SLOTS -> SLOTS - 1` transition), or `None` if empty.
+    /// Pop the oldest frame in `O(1)` wait-free time, or return `None` if empty. The ready ring's
+    /// `was_full` is an advisory pre-publication observation for telemetry. This hint alone
+    /// MUST NOT suppress a wake.
+    ///
+    /// Receiving keeps physical storage loaned until [`SlotRead::release`],
+    /// [`SlotRead::release_notify`] or drop. If the producer can sleep, the caller MUST
+    /// unconditionally signal its latching doorbell after every return. The producer must loop,
+    /// arming then rechecking for free slots before sleeping (`SeqCst` or equivalent ordering).
     #[must_use]
     pub fn try_receive_notify(&mut self) -> Option<(SlotRead<'_, 'a, SLOTS, SLOT_LEN, A>, bool)> {
         #[cfg(not(target_has_atomic = "32"))]
@@ -713,8 +725,14 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> SlotRead<'_, '_, S
         cell.with(|ptr| f(unsafe { &*ptr }.get(..self.len).unwrap_or(&[])))
     }
 
-    /// Wipe the entire slot on the consumer thread using word-wide volatile stores and return it to
-    /// [`SlotTx`], reporting whether `free_ring` transitioned `0 -> 1` (`was_empty`).
+    /// Wipe the entire slot with word-wide volatile stores and return it to [`SlotTx`]. The free
+    /// ring's `was_empty` is an advisory pre-publication observation for telemetry. This hint
+    /// alone MUST NOT suppress a wake.
+    ///
+    /// If the producer can sleep, the caller MUST unconditionally signal its latching doorbell
+    /// after every slot return, including [`Self::release`] and drop. The producer must loop,
+    /// arming then rechecking for free slots before sleeping. Use `SeqCst` exchanges to clear
+    /// the latch when arming and set it when signaling, or equivalent doorbell ordering.
     #[must_use]
     pub fn release_notify(mut self) -> bool {
         self.release_inner()

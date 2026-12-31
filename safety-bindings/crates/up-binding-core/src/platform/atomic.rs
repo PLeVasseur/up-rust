@@ -371,12 +371,14 @@ impl<const N: usize, A: Alignment> Producer<'_, N, A> {
         self.len() >= N
     }
 
-    /// Push a ledger key and report `was_empty` (`true` on a `0 -> 1` transition from the
-    /// producer's observation) so callers can ring an ISR/IPC doorbell (NVIC `pend`, Embassy
-    /// `Signal`, FreeRTOS `xTaskNotifyFromISR`, or IPCC IRQ) once per burst instead of every push.
+    /// Push a ledger key. `was_empty` is an advisory pre-publication observation for telemetry.
+    /// The consumer can drain the ring before publication. This hint alone MUST NOT suppress a wake.
     ///
-    /// Consumers sleeping on an edge-triggered doorbell should drain in a loop and re-check after
-    /// arming their wake primitive (or use a latching signal/IRQ).
+    /// If the consumer can sleep, the caller MUST unconditionally signal its latching doorbell
+    /// (NVIC `pend`, Embassy `Signal`, FreeRTOS `xTaskNotifyFromISR`, or IPCC IRQ) after every
+    /// successful push, including [`Self::try_push`]. The consumer must loop, arming the latch
+    /// then rechecking for work before sleeping. Use `SeqCst` exchanges to clear the latch
+    /// when arming and set it when signaling, or equivalent platform doorbell ordering.
     ///
     /// # Errors
     /// [`CustodyRefused`] carrying the original `key` (`ResourceExhausted` when full, preserving
@@ -472,9 +474,13 @@ impl<const N: usize, A: Alignment> Consumer<'_, N, A> {
         }
     }
 
-    /// Pop the oldest `key` and report `was_full` (`true` on a `N -> N - 1` transition from the
-    /// consumer's observation) so callers can ring a backpressure-cleared ISR/IPC doorbell once
-    /// space reopens.
+    /// Pop the oldest key. `was_full` is an advisory pre-publication observation for telemetry.
+    /// The producer can fill the ring before publication. This hint alone MUST NOT suppress a wake.
+    ///
+    /// If the producer can sleep, the caller MUST unconditionally signal its latching doorbell
+    /// after every successful pop, including [`Self::try_pop`]. The producer must loop, arming
+    /// then rechecking for space before sleeping with the `SeqCst` or equivalent doorbell
+    /// ordering described in [`Producer::try_push_notify`].
     #[must_use]
     pub fn try_pop_notify(&mut self) -> Option<(u32, bool)> {
         #[cfg(not(target_has_atomic = "32"))]

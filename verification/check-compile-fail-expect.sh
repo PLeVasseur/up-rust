@@ -85,6 +85,7 @@ while IFS= read -r -d '' file; do
         if (sub(/\*\/.*/, "", line)) block = 0
         sub(/^[[:space:]]*\* ?/, "", line)
       } else if (!sub(/^[[:space:]]*\/\/[\/!] ?/, "", line)) next
+      sub(/^([[:space:]]*> ?)+/, "", line)
       info = line
       sub(/^[[:space:]]*/, "", info)
     }

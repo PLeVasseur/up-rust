@@ -355,7 +355,7 @@ impl MappedRange {
 /// * [`Self::verify_slice`] validates foreign `(ptr, len)` pairs against `base + slot * stride + within`
 ///   and returns `&[u8]` derived strictly from the attested mapping's provenance (use ONLY when
 ///   concurrent writes to that specific slot are excluded, e.g., `WriterTrust::TrustedSealed`).
-/// * [`Self::slot_atomic_ptr`] validates `(slot, within, len, required_align)` and returns
+/// * `slot_atomic_ptr` validates `(slot, within, len, required_align)` and returns
 ///   `*const AtomicU8` for atomic byte-by-byte snapshots over live untrusted cross-process writers
 ///   without materializing `&[u8]`.
 #[must_use]
@@ -382,7 +382,7 @@ impl<O> MappedArena<O> {
     /// `slots * stride <= mapping_len` and initialized backing pages until `owner` drops.
     /// * For [`Self::verify_slice`], all CPU/DMA writers to a verified slot MUST be excluded for
     ///   the duration of each returned `&[u8]` borrow.
-    /// * For [`Self::slot_atomic_ptr`], `base` MUST carry valid atomic-read provenance (such as a
+    /// * For `slot_atomic_ptr`, `base` MUST carry valid atomic-read provenance (such as a
     ///   POSIX `MAP_SHARED` `PROT_READ` mapping or an `[AtomicU8]` buffer).
     /// * `owner` MUST NOT relocate or retag `base`'s read provenance when `MappedArena<O>` moves
     ///   (use an OS/FFI mapping guard or `Arc<T>`, never a `noalias` unique pointer like `Box<T>`).
