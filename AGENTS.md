@@ -24,7 +24,7 @@ Active slices integrate on `proven-from-scratch` ahead of upstream `main`; CI ru
 ## Verification Commands
 
 All 5 bare-metal ISAs (`thumbv7em-none-eabihf`, `armv7r-none-eabihf`, `armv8r-none-eabihf`,
-`riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`) pass `up-elf-check@ad77034`
+`riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`) pass `up-elf-check@092ed51`
 static ELF analysis within `4,096 B` stack (`0 B .data`, `24,000 B .bss` / `1,744–2,096 B` stack
 in `up-core`; `0 B .data`, `9,676–9,680 B .bss` / `800–1,264 B` stack in `up-binding-core`) plus
 5-ISA QEMU smoke (`QEMU_EMULATED_ONLY`).

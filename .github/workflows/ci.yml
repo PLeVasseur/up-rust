@@ -31,6 +31,7 @@ env:
   RUST_NIGHTLY: "nightly-2026-12-01"
   CARGO_DENY_VERSION: "0.22.3"
   CARGO_MUTANTS_VERSION: "27.1.0"
+  KANI_VERIFIER_VERSION: "0.69.0"
   UP_DISCLOSURES: >-
     PRODUCTION = NO-GO · SILICON_QUALIFICATION = NO-GO · ASIL-B = NO-GO ·
     QEMU_EMULATED_ONLY · PRODUCT_QUALIFICATION_PASS = false
@@ -135,11 +136,11 @@ jobs:
           RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MAIN}" doc \
             --manifest-path qm/Cargo.toml --locked --no-deps --all-features
 
-      - name: Verify shm-caller and walking-skeleton (+1.100.1)
+      - name: Verify drt, shm-caller, and walking-skeleton (+1.100.1)
         shell: bash
         run: |
           set -euo pipefail
-          for lane in shm-caller walking-skeleton; do
+          for lane in drt shm-caller walking-skeleton; do
             manifest="verification/diagnostics/${lane}/Cargo.toml"
             cargo "+${RUST_MAIN}" fmt --manifest-path "$manifest" --check
             cargo "+${RUST_MAIN}" clippy --manifest-path "$manifest" \
@@ -147,6 +148,9 @@ jobs:
               -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
             cargo "+${RUST_MAIN}" test --manifest-path "$manifest" --locked -- --nocapture
           done
+          RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MAIN}" doc \
+            --manifest-path verification/diagnostics/drt/Cargo.toml \
+            --locked --no-deps
           RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MAIN}" doc \
             --manifest-path verification/diagnostics/walking-skeleton/Cargo.toml \
             --locked --no-deps
@@ -200,6 +204,7 @@ jobs:
             safety-bindings/Cargo.toml \
             qm/Cargo.toml \
             verification/diagnostics/binding-loom/Cargo.toml \
+            verification/diagnostics/drt/Cargo.toml \
             verification/diagnostics/shm-caller/Cargo.toml \
             verification/diagnostics/walking-skeleton/Cargo.toml; do
             cargo deny --manifest-path "$manifest" --config deny.toml --locked \
@@ -305,6 +310,64 @@ jobs:
         shell: bash
         run: |
           printf '### ci (binding-loom)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  kani:
+    name: Kani CBMC harnesses (up-binding-core)
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_MAIN}" --profile minimal
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.kani
+          key: >-
+            kani-${{ runner.os }}-${{ runner.arch }}-${{ env.KANI_VERIFIER_VERSION }}
+
+      - name: Install pinned kani-verifier and setup CBMC/toolchain bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-kani >/dev/null 2>&1; then
+            cargo "+${RUST_MAIN}" install --locked kani-verifier \
+              --version "${KANI_VERIFIER_VERSION}"
+          fi
+          kani_dir="$HOME/.kani/kani-${KANI_VERIFIER_VERSION}"
+          if [ ! -f "${kani_dir}/rust-toolchain-version" ]; then
+            cargo-kani setup
+          elif [ ! -x "${kani_dir}/toolchain/bin/rustc" ]; then
+            tc="$(tr -d '[:space:]' <"${kani_dir}/rust-toolchain-version")"
+            rustup toolchain install "$tc" --profile minimal
+            ln -sfn "${RUSTUP_HOME:-$HOME/.rustup}/toolchains/${tc}" "${kani_dir}/toolchain"
+          fi
+          cargo kani --version
+
+      - name: Verify all up-binding-core Kani CBMC harnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo kani --manifest-path safety-bindings/Cargo.toml \
+            -p up-binding-core -j 2 --output-format terse
+          git diff --exit-code safety-bindings/Cargo.lock
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (kani)\n> %s\n' "$UP_DISCLOSURES" \
             >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
   rustdoc-api-parity:
@@ -474,7 +537,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: "PLeVasseur/up-verify-harness"
-          ref: "ad770347f787d953c022ef660fbef0dfca4170c2"
+          ref: "092ed517a756de10c146439758690a7c5bbf8f5f"
           path: tools
           persist-credentials: false
 
@@ -617,7 +680,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: "PLeVasseur/up-verify-harness"
-          ref: "ad770347f787d953c022ef660fbef0dfca4170c2"
+          ref: "092ed517a756de10c146439758690a7c5bbf8f5f"
           path: tools
           persist-credentials: false
 
@@ -631,7 +694,8 @@ jobs:
           key: >-
             lean-up-rust-${{ runner.os }}-${{ runner.arch }}-${{
             hashFiles('repo/proofs/lean-toolchain', 'repo/proofs/lakefile.toml',
-            'repo/proofs/lake-manifest.json', 'tools/UpLeanCheck/lean-toolchain') }}
+            'repo/proofs/lake-manifest.json', 'repo/proofs/SPEC_PIN.json',
+            'tools/UpLeanCheck/lean-toolchain') }}
 
       - name: Install elan, pinned Lean 4.36 toolchain, and Aeneas Lean backend
         shell: bash
@@ -706,6 +770,12 @@ jobs:
           json_out="$tmp/audit.json"
           repo_proofs="$(pwd)/repo/proofs"
           spec_dir="${repo_proofs}/.lake/packages/up-spec-lean4"
+          pinned_commit="$(jq -r '.commit' "${repo_proofs}/SPEC_PIN.json")"
+          actual_commit="$(git -C "$spec_dir" rev-parse HEAD)"
+          if [ "$actual_commit" != "$pinned_commit" ]; then
+            echo "::error::up-spec-lean4 commit mismatch: expected $pinned_commit, got $actual_commit"
+            exit 1
+          fi
           ulc_args=(proofs)
           if [ -d "$spec_dir" ]; then
             ulc_args+=(--spec "$spec_dir")
@@ -785,6 +855,28 @@ jobs:
             cd repo/proofs
             lake check --from-export="$tmp/scoped.ndjson" --paranoid --inadvisably-no-sandbox
           )
+
+      - name: Build Lean DRT oracle and run Rust-vs-Lean DRT cross-check
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_MAIN}" --profile minimal \
+            --component rustfmt --component clippy
+
+          (
+            cd repo/proofs
+            lake --no-cache --wfail build up-core-drt
+          )
+
+          drt_manifest="repo/verification/diagnostics/drt/Cargo.toml"
+          drt_bin="$(cd repo/proofs && pwd)/.lake/build/bin/up-core-drt"
+          cargo "+${RUST_MAIN}" fmt --manifest-path "$drt_manifest" --check
+          cargo "+${RUST_MAIN}" clippy --manifest-path "$drt_manifest" \
+            --locked --all-targets -- \
+            -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
+          UP_CORE_DRT_BIN="$drt_bin" UP_CORE_DRT_REQUIRE=1 \
+            cargo "+${RUST_MAIN}" test --manifest-path "$drt_manifest" --locked -- --nocapture
+          cargo "+${RUST_MAIN}" run --manifest-path "$drt_manifest" --locked -- --oracle "$drt_bin"
 
       - name: Record mandatory disclosures
         if: always()

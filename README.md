@@ -25,13 +25,15 @@ ECU silicon, or safety case exists yet.
   hosted volatile credential erasure). QM denotes ISO 26262 Quality Management scope and makes
   no certification claim.
 - **`proofs/`**: Lean 4 (`v4.36.0`) refinement proofs of the Charon/Aeneas extraction of
-  `safety-core` (`up-core`) against the pinned `up-spec-lean4` `v0.12.0` specification
-  (`6cf520378b293f505533ab382689bcccaa2a30d8`, recorded in `proofs/SPEC_PIN.json`).
+  `safety-core` (`up-core`) against the pinned `up-spec-lean4` `v0.12.1` specification
+  (`ef16835a8a83b422f54e35fefe436079d826e693`, recorded in `proofs/SPEC_PIN.json`), plus the
+  standalone executable Lean 4 DRT oracle (`proofs/drt/Drt.lean`, Lake target `up-core-drt`,
+  outside `UpCoreAllProofs`).
 - **`verification/elf/`**: Bare-metal ELF audit probes and QEMU smoke suites (`probe.rs`,
   `smoke.rs` for `up-core`; `binding_probe.rs`, `binding_smoke.rs` for `up-binding-core`) for
   `up-elf-check`.
 - **`verification/diagnostics/<lane>/`**: Standalone `DIAGNOSTIC_ONLY` Edition 2024 packages
-  (`binding-loom/`, `shm-caller/`, `walking-skeleton/`).
+  (`binding-loom/`, `drt/`, `shm-caller/`, `walking-skeleton/`).
 
 ## Architecture Highlights
 
@@ -72,14 +74,18 @@ CI runs directly via stock toolchains and pinned standalone tools in
   `dead_code`, `unreachable_pub`, `clippy::ignore_without_reason`, and numeric `cast_*` lints),
   `cargo test`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`, `cargo-deny`, and
   `cargo-mutants` (on PR/schedule/dispatch).
-- **Concurrency and aliasing**: Miri under both Stacked Borrows (`-Zmiri-strict-provenance`)
-  and Tree Borrows (`-Zmiri-tree-borrows -Zmiri-strict-provenance`), 31 exhaustive Loom 0.7.3
-  models in `verification/diagnostics/binding-loom/`, and offline pinned-nightly `rustdoc` JSON
-  API parity diffs (`default` vs `cfg(test)` vs `cfg(loom)`).
-- **Formal proofs (Lean 4.36.0)**: Charon (`--cfg charon`) -> Aeneas (`-impl-namespace`) ->
-  `lake --no-cache --wfail build UpCoreAllProofs` -> `UpLeanCheck@ad77034 --gen-prefix UpCore`
-  -> module-wide `nanoda_bin` replay -> theorem-scoped `lake check --paranoid`.
-- **5-ISA bare-metal ELF and QEMU smoke (`up-elf-check@ad77034`)**: All 5 bare-metal ISAs
+- **Concurrency, aliasing, and bounded model checking**: Miri under both Stacked Borrows
+  (`-Zmiri-strict-provenance`) and Tree Borrows (`-Zmiri-tree-borrows -Zmiri-strict-provenance`),
+  31 exhaustive Loom 0.7.3 models in `verification/diagnostics/binding-loom/`, 27 Kani 0.69.0
+  CBMC harnesses in `safety-bindings/crates/up-binding-core`, and offline pinned-nightly
+  `rustdoc` JSON API parity diffs (`default` vs `cfg(test)` vs `cfg(loom)`).
+- **Formal proofs and Rust-vs-Lean DRT (Lean 4.36.0)**: Charon (`--cfg charon`) -> Aeneas
+  (`-impl-namespace`) -> `lake --no-cache --wfail build UpCoreAllProofs` ->
+  `UpLeanCheck@092ed51 --gen-prefix UpCore` -> module-wide `nanoda_bin` replay ->
+  theorem-scoped `lake check --paranoid`, plus standalone executable Rust-vs-Lean DRT
+  (`proofs/drt/Drt.lean` `up-core-drt` vs `verification/diagnostics/drt/`: 800 deterministic
+  vectors, 0 divergences, comparator mutation and 5 perturbed live-oracle negative controls).
+- **5-ISA bare-metal ELF and QEMU smoke (`up-elf-check@092ed51`)**: All 5 bare-metal ISAs
   (`thumbv7em-none-eabihf`, `riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`,
   `armv7r-none-eabihf`, `armv8r-none-eabihf`) pass static ELF stack analysis within the
   `4,096 B` stack budget (call graph + IRQ reserve) with `0 B .data`, plus QEMU smoke on all 5
@@ -113,7 +119,14 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 # Exhaustive Loom models (31 models):
 cargo +1.100.1 test --manifest-path verification/diagnostics/binding-loom/Cargo.toml --locked -- --nocapture
 
-# 5-ISA bare-metal ELF & QEMU smoke (up-elf-check@ad77034):
+# Kani CBMC harnesses (27 harnesses in up-binding-core):
+cargo kani --manifest-path safety-bindings/Cargo.toml -p up-binding-core -j 2 --output-format terse
+
+# Rust-vs-Lean DRT cross-check (800 vectors + negative controls):
+(cd proofs && lake --no-cache --wfail build up-core-drt)
+UP_CORE_DRT_REQUIRE=1 cargo +1.100.1 test --manifest-path verification/diagnostics/drt/Cargo.toml --locked -- --nocapture
+
+# 5-ISA bare-metal ELF & QEMU smoke (up-elf-check@092ed51):
 up-elf-check audit --crate-dir safety-core/crates/up-core \
   --probe verification/elf/probe.rs --smoke verification/elf/smoke.rs \
   --target all --stack-budget 4096 --qemu

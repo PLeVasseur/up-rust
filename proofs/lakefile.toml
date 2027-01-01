@@ -9,7 +9,7 @@ relaxedAutoImplicit = false
 
 # Portable dependency declarations; `up proofs` passes Lake `--packages <json>` offline to resolve:
 # - `up-spec-lean4`: `UP_SPEC_DIR`, `$XDG_DATA_HOME/up/current/spec`, or sibling `../../up-spec-lean4`
-#   (pinned in `proofs/SPEC_PIN.json` to v0.12.0 / 6cf520378b293f505533ab382689bcccaa2a30d8).
+#   (pinned in `proofs/SPEC_PIN.json` to v0.12.1 / ef16835a8a83b422f54e35fefe436079d826e693).
 # - `aeneas`: `UP_AENEAS_LEAN_DIR`, `$XDG_DATA_HOME/up/toolchains/aeneas/backends/lean`
 #   (the `bootstrap.sh --tier 2` install path), or `$XDG_DATA_HOME/up/lean-packages-v4.36.0/aeneas`.
 # For direct `lake` invocations without `up proofs`, pass `--packages` pointing at the
@@ -17,7 +17,7 @@ relaxedAutoImplicit = false
 [[require]]
 name = "up-spec-lean4"
 git = "https://github.com/PLeVasseur/up-spec-lean4"
-rev = "6cf520378b293f505533ab382689bcccaa2a30d8"
+rev = "ef16835a8a83b422f54e35fefe436079d826e693"
 
 # Overridden locally via `--packages` to `$XDG_DATA_HOME/up/toolchains/aeneas/backends/lean`.
 [[require]]
@@ -66,3 +66,8 @@ name = "UpCoreTime"
 
 [[lean_lib]]
 name = "UpCoreAllProofs"
+
+[[lean_exe]]
+name = "up-core-drt"
+srcDir = "drt"
+root = "Drt"
