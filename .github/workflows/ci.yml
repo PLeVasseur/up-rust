@@ -971,7 +971,8 @@ jobs:
             --locked --all-targets -- \
             -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
           UP_CORE_DRT_BIN="$drt_bin" UP_CORE_DRT_REQUIRE=1 \
-            cargo "+${RUST_MAIN}" test --manifest-path "$drt_manifest" --locked -- --nocapture
+            cargo "+${RUST_MAIN}" test --manifest-path "$drt_manifest" --locked -- \
+              --include-ignored --nocapture
           cargo "+${RUST_MAIN}" run --manifest-path "$drt_manifest" --locked -- --oracle "$drt_bin"
 
       - name: Record mandatory disclosures
