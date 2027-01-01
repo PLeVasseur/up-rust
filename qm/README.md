@@ -6,7 +6,7 @@
 **Mandatory Release Disclosures:**
 `PRODUCTION = NO-GO` · `SILICON_QUALIFICATION = NO-GO` · `ASIL-B = NO-GO` · `QEMU_EMULATED_ONLY` (`PRODUCT_QUALIFICATION_PASS = false`)
 
-From this directory run `cargo run -p up-rust --example quickstart` to send a message through `up-core` v2 `Tx`/`Rx` and each SDK transport capability.
+From this directory run `cargo run -p up-rust --example quickstart --features test-util` to send a message through `up-core` v2 `Tx`/`Rx` and each SDK transport capability.
 
 ## Contents
 

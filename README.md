@@ -12,12 +12,12 @@ ECU silicon, or safety case exists yet.
 
 ## Layout
 
-- **`safety-core/`**: Cargo workspace, Rust Edition 2021, MSRV 1.88
+- **`safety-core/`**: Cargo workspace, Rust Edition 2021, MSRV 1.89
   (`safety-core/rust-toolchain.toml`, `safety-core/clippy.toml`), `#![no_std]`,
   `#![forbid(unsafe_code)]`, zero external dependencies, and its own `Cargo.lock` (`up-core`).
   Wire-format-agnostic.
 - **`safety-bindings/`**: Nested audited-binding `#![no_std]` Cargo workspace
-  (Edition 2021, MSRV 1.88, `safety-bindings/rust-toolchain.toml`,
+  (Edition 2021, MSRV 1.89, `safety-bindings/rust-toolchain.toml`,
   `safety-bindings/clippy.toml`, zero external dependencies, own `Cargo.lock`) for
   `up-binding-core`.
 - **`qm/`**: Non-safety-critical Rust Edition 2024 `std` workspace (`up-rust`,
@@ -69,7 +69,7 @@ ECU silicon, or safety case exists yet.
 CI runs directly via stock toolchains and pinned standalone tools in
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
-- **Stock Rust (`+1.88.0` for `safety-core`/`safety-bindings`, `+1.100.1` for `qm` and
+- **Stock Rust (`+1.89.0` for `safety-core`/`safety-bindings`, `+1.100.1` for `qm` and
   diagnostics)**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (enforcing
   `dead_code`, `unreachable_pub`, `clippy::ignore_without_reason`, and numeric `cast_*` lints),
   `cargo test`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`, `cargo-deny`, and
@@ -90,7 +90,7 @@ CI runs directly via stock toolchains and pinned standalone tools in
   `armv7r-none-eabihf`, `armv8r-none-eabihf`) pass static ELF stack analysis within the
   `4,096 B` stack budget (call graph + IRQ reserve) with `0 B .data`, plus QEMU smoke on all 5
   ISAs (`QEMU_EMULATED_ONLY`, `PRODUCT_QUALIFICATION_PASS = false`):
-  - **`up-core`** (`verification/elf/{probe,smoke}.rs`): `0 B .data`, `24,000 B .bss`
+  - **`up-core`** (`verification/elf/{probe,smoke}.rs`): `0 B .data`, `25,024 B .bss`
     (`AUDIT_BSS` static probe storage covering `EcuBus`, `CompactBus`, and all 6 profiles),
     stack `1,744–2,096 B / 4,096 B` (`riscv32imac` `1,744 B`, `thumbv7em` `1,820 B`,
     `armv7r`/`armv8r` `1,864 B`, `aarch64` `2,096 B`), `50/50` QEMU checks passing per ISA.
@@ -124,7 +124,7 @@ cargo kani --manifest-path safety-bindings/Cargo.toml -p up-binding-core -j 2 --
 
 # Rust-vs-Lean DRT cross-check (800 vectors + negative controls):
 (cd proofs && lake --no-cache --wfail build up-core-drt)
-UP_CORE_DRT_REQUIRE=1 cargo +1.100.1 test --manifest-path verification/diagnostics/drt/Cargo.toml --locked -- --nocapture
+UP_CORE_DRT_REQUIRE=1 cargo +1.100.1 test --manifest-path verification/diagnostics/drt/Cargo.toml --locked -- --include-ignored --nocapture
 
 # 5-ISA bare-metal ELF & QEMU smoke (up-elf-check from up-verify-harness):
 ../up-verify-harness/up-elf-check/target/release/up-elf-check audit \
