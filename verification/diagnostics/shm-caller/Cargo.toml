@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Standalone shared-memory integration tests depend on both product crates.
+# Standalone shared-memory integration tests depend on in-repo product crates only.
 # Neither product workspace depends on these tests.
 [workspace]
 
@@ -10,14 +10,17 @@ edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
-description = "Shared-memory transport tests using up-rust and up-binding-core slot custody"
+description = "Shared-memory transport tests using up-core, up-binding-core, and up-rust"
 
 [dev-dependencies]
-up-rust = { path = "../../../qm/crates/up-rust", features = ["test-util"] }
+up-core = { path = "../../../safety-core/crates/up-core", default-features = false }
 up-binding-core = { path = "../../../safety-bindings/crates/up-binding-core", default-features = false }
+up-rust = { path = "../../../qm/crates/up-rust", features = ["test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+dead_code = "deny"
+unreachable_pub = "deny"
 unused_must_use = "deny"
 unexpected_cfgs = "deny"
 
@@ -27,3 +30,4 @@ expect_used = "deny"
 panic = "deny"
 indexing_slicing = "deny"
 await_holding_lock = "deny"
+ignore_without_reason = "deny"

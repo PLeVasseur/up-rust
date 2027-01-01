@@ -1,69 +1,133 @@
 // SPDX-License-Identifier: Apache-2.0
-//! QEMU_EMULATED_ONLY. The harness supplies the reporting callback.
+//! Bare-metal QEMU smoke suite for clean-room `up-binding-core` (`QEMU_EMULATED_ONLY`).
+//!
+//! Covers `SpscSlotPool::try_split`, `SlotWrite: TxBacking`, `TxEnvelope`, `SlotRead: RxBacking`,
+//! `RxPin`, `WireCodec`/`WireEnvelope` slot framing, `ZeroizeOnDrop`, `ScrubRef`, `Scrubbing`,
+//! `SlotWriter`, `RegionDescriptor`, `AtomicMappedArena`, `SpscRing`, `SeqLockCopy`,
+//! `PortableCounter64`, `RevokeFence`, `PinnedForeignOwner`, `StaticOnce`, and `TeardownBarriers`.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
-use up_binding_core::local::{AlignedSlots, SlotCustody, SlotStorage};
-use up_binding_core::platform::*;
-use up_core::frame::{AdmissionPath, TransportOrigin};
-use up_core::platform::PowerOfTwoAlign;
-use up_core::profiles::{CompactAttributes, CompactFrame};
-use up_core::wire::{USerializedWireCore, USerializedWireOwned};
-use up_core::{
-    AuthorityName, EncodingId, EntityId, RefusalCode, RouteDirection, RouteHandle, RouteSetup,
-    TopicAddress, UAttributesRef, UCode, UStatusCode, UUri, WireFormatId, UUID,
-};
+use core::pin::Pin;
+use core::ptr::NonNull;
+use core::sync::atomic::AtomicU8;
 
-static SMOKE_SLOTS: StaticOnce<AlignedSlots<2, 64>> = StaticOnce::new(AlignedSlots::new());
-static SMOKE_TOPIC: UUri = UUri::from_packed_fields(
-    AuthorityName::empty(),
-    EntityId::from_parts(0x10AB, 1),
-    1,
-    0x8001,
-);
+use up_binding_core::platform::{
+    Align8, AtomicMappedArena, PinnedForeignOwner, PortableCounter64, RegionDescriptor,
+    RevokeFence, SeqLockCopy, SlotWriter, SpscRing, SpscSlotPool, StaticOnce, TeardownBarriers,
+    ALIGN_32, ALIGN_64,
+};
+use up_binding_core::{
+    CustodyRefused, FrameLayout, ResultCustodyExt, ScrubRef, Scrubbing, Snapshot, WriterTrust,
+    ZeroizeOnDrop,
+};
+use up_core::attributes::TokenBuf;
+use up_core::platform::PowerOfTwoAlign;
+use up_core::uuid::SafetySeed74;
+use up_core::wire::{NoEnvelope, WireCodec, WireEnvelope};
+use up_core::{route_setup, RefusalCode, RouteSetup, UCode, UStatusCode, WireFormatId};
+
+static SMOKE_POOL: SpscSlotPool<2, 64, Align8> = SpscSlotPool::new();
+static SMOKE_OWNER: PinnedForeignOwner<SpscSlotPool<2, 64, Align8>> =
+    PinnedForeignOwner::new_uninitialized();
+static SMOKE_ONCE: StaticOnce<[u8; 16]> = StaticOnce::new([0u8; 16]);
+static SMOKE_ATOMIC_MEM: [AtomicU8; 8] = [
+    AtomicU8::new(0),
+    AtomicU8::new(0),
+    AtomicU8::new(0),
+    AtomicU8::new(0),
+    AtomicU8::new(0),
+    AtomicU8::new(0),
+    AtomicU8::new(0),
+    AtomicU8::new(0),
+];
 
 const SMOKE_INVALID: RefusalCode = RefusalCode::from_code(UCode::InvalidArgument).unwrap();
+const SMOKE_SETUP: RouteSetup = route_setup!(DirectTrustedSealed, Bidirectional, 8, 32);
 
-struct SmokeCodec {
-    id: UUID,
-}
+struct U32BeCodec;
 
-impl USerializedWireCore for SmokeCodec {
-    type Message = CompactAttributes;
+impl WireCodec for U32BeCodec {
+    type Message = u32;
 
     fn wire_format(&self) -> WireFormatId {
         WireFormatId(1)
     }
 
-    fn encode(&self, _: &Self::Message, out: &mut [u8]) -> Result<usize, UStatusCode> {
-        let Some(first) = out.first_mut() else {
-            return Err(UStatusCode::from_code(UCode::ResourceExhausted));
+    fn encode(&self, msg: &u32, out: &mut [u8]) -> Result<usize, UStatusCode> {
+        let Some(dst) = out.get_mut(..4) else {
+            return Err(UStatusCode::RESOURCE_EXHAUSTED);
         };
-        *first = 0x5A;
-        Ok(1)
+        dst.copy_from_slice(&msg.to_be_bytes());
+        Ok(4)
     }
 
-    fn decode_into(&self, bytes: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode> {
-        if bytes != [0x5A] {
-            return Err(UStatusCode::from_code(UCode::InvalidArgument));
-        }
-        let Ok(topic) = TopicAddress::new(&SMOKE_TOPIC) else {
-            return Err(UStatusCode::from_code(UCode::InvalidArgument));
+    fn decode_into(&self, bytes: &[u8], out: &mut u32) -> Result<(), UStatusCode> {
+        let [a, b, c, d] = *bytes else {
+            return Err(UStatusCode::INVALID_ARGUMENT);
         };
-        let Ok(mut view) = UAttributesRef::publish(self.id, topic) else {
-            return Err(UStatusCode::from_code(UCode::InvalidArgument));
-        };
-        view.encoding = Some(EncodingId(1));
-        out.copy_from_raw_ref(&view)
-            .map_err(|_| UStatusCode::from_code(UCode::ResourceExhausted))
+        *out = u32::from_be_bytes([a, b, c, d]);
+        Ok(())
     }
 }
 
-impl USerializedWireOwned for SmokeCodec {
-    fn decode(&self, bytes: &[u8]) -> Result<Self::Message, UStatusCode> {
-        let mut out = CompactAttributes::empty_raw();
-        self.decode_into(bytes, &mut out)?;
-        Ok(out)
+struct XorTagEnvelope;
+
+impl WireEnvelope for XorTagEnvelope {
+    fn header_len(&self) -> usize {
+        1
+    }
+
+    fn trailer_len(&self) -> usize {
+        1
+    }
+
+    fn seal(
+        &self,
+        header: &mut [u8],
+        payload: &[u8],
+        trailer: &mut [u8],
+    ) -> Result<(), UStatusCode> {
+        let [h0] = header else {
+            return Err(UStatusCode::INVALID_ARGUMENT);
+        };
+        let [t0] = trailer else {
+            return Err(UStatusCode::INVALID_ARGUMENT);
+        };
+        *h0 = 0xA5;
+        let mut xor = 0xA5u8;
+        for &b in payload {
+            xor ^= b;
+        }
+        *t0 = xor;
+        Ok(())
+    }
+
+    fn verify<'a>(&self, frame: &'a [u8]) -> Result<&'a [u8], UStatusCode> {
+        if frame.len() < 2 {
+            return Err(UStatusCode::INVALID_ARGUMENT);
+        }
+        let Some(&h0) = frame.first() else {
+            return Err(UStatusCode::INVALID_ARGUMENT);
+        };
+        if h0 != 0xA5 {
+            return Err(UStatusCode::DATA_LOSS);
+        }
+        let Some((&tag, rest)) = frame.split_last() else {
+            return Err(UStatusCode::INVALID_ARGUMENT);
+        };
+        let Some((_, body)) = rest.split_first() else {
+            return Err(UStatusCode::INVALID_ARGUMENT);
+        };
+        let mut xor = h0;
+        for &b in body {
+            xor ^= b;
+        }
+        if xor != tag {
+            return Err(UStatusCode::DATA_LOSS);
+        }
+        Ok(body)
     }
 }
 
@@ -93,9 +157,7 @@ impl SmokeTx {
         }
         out
     }
-}
 
-impl SmokeTx {
     fn initialize(
         &mut self,
         fill: impl FnOnce(&mut SlotWriter<'_>) -> Result<(), RefusalCode>,
@@ -120,81 +182,205 @@ impl SmokeTx {
 }
 
 #[inline(never)]
-fn make_smoke_frame(id: UUID, out: &mut Option<CompactFrame>) {
-    let Ok(topic) = TopicAddress::new(&SMOKE_TOPIC) else {
-        return;
+fn smoke_spsc_pool(check: &mut dyn FnMut(&'static str, bool)) {
+    let split_ok = match SMOKE_POOL.try_split() {
+        Ok((mut tx, mut rx)) => {
+            let second_refused = SMOKE_POOL.try_split().is_err();
+
+            // SlotWrite: TxBacking -> TxEnvelope -> commit_no_prefix -> SlotRead::pin
+            let env_ok = match tx.try_claim() {
+                Ok(slot) => {
+                    let base = slot.base_addr();
+                    match slot.envelope(&SMOKE_SETUP, 4, Some(4)) {
+                        Ok(mut env) => {
+                            let m_ok = env.write_metadata(b"META").is_ok();
+                            let p_ok = env.fill_payload_writer(|w| w.put_slice(b"BODY")) == Ok(4);
+                            let c_ok = env.commit_no_prefix().is_ok();
+                            let rx_ok = match rx.try_receive() {
+                                Some(read) => match read.pin() {
+                                    Ok(pin) => {
+                                        let bytes_ok =
+                                            pin.payload() == Some(&b"META\0\0\0\0BODY"[..]);
+                                        let ptr_ok = pin
+                                            .payload()
+                                            .is_some_and(|p| p.as_ptr().addr() == base);
+                                        drop(pin);
+                                        bytes_ok && ptr_ok
+                                    }
+                                    Err(_) => false,
+                                },
+                                None => false,
+                            };
+                            m_ok && p_ok && c_ok && rx_ok
+                        }
+                        Err(_) => false,
+                    }
+                }
+                Err(_) => false,
+            };
+            check(
+                "spsc try_split + TxBacking envelope + RxPin",
+                env_ok && second_refused,
+            );
+
+            // Direct WireCodec + WireEnvelope framing and NoEnvelope round-trip
+            let framed_ok = match tx.try_claim() {
+                Ok(mut slot) => {
+                    let n = slot.write_framed(&U32BeCodec, &XorTagEnvelope, &0xCAFE_BABE);
+                    let pushed = n == Ok(6) && slot.commit(6).is_ok();
+                    let decoded_ok = match rx.try_receive() {
+                        Some(read) => {
+                            let mut val = 0u32;
+                            let ok = read
+                                .decode_framed(&U32BeCodec, &XorTagEnvelope, &mut val)
+                                .is_ok()
+                                && val == 0xCAFE_BABE;
+                            read.release();
+                            ok
+                        }
+                        None => false,
+                    };
+                    pushed && decoded_ok
+                }
+                Err(_) => false,
+            };
+            check("spsc SlotWrite::write_framed + decode_framed", framed_ok);
+
+            let raw_ok = match tx.try_claim() {
+                Ok(mut slot) => {
+                    let n = slot.write_framed(&U32BeCodec, &NoEnvelope, &0x1234_5678);
+                    let pushed = n == Ok(4) && slot.commit(4).is_ok();
+                    let decoded_ok = match rx.try_receive() {
+                        Some(read) => {
+                            let mut val = 0u32;
+                            let ok = read
+                                .decode_framed(&U32BeCodec, &NoEnvelope, &mut val)
+                                .is_ok()
+                                && val == 0x1234_5678;
+                            drop(read);
+                            ok
+                        }
+                        None => false,
+                    };
+                    pushed && decoded_ok
+                }
+                Err(_) => false,
+            };
+            check("spsc NoEnvelope round-trip + drop wipe", raw_ok);
+
+            // Exhaustion + abort wipes and recycles slot
+            let exhaust_ok = {
+                let p1 = tx
+                    .try_claim()
+                    .is_ok_and(|s| s.write_and_commit(b"one").is_ok());
+                let p2 = tx
+                    .try_claim()
+                    .is_ok_and(|s| s.write_and_commit(b"two").is_ok());
+                let full = tx.try_claim().is_err();
+                let r1 = rx.try_receive().is_some_and(|r| r.as_bytes() == b"one");
+                let r2 = rx.try_receive().is_some_and(|r| r.as_bytes() == b"two");
+                let mut wrote_and_aborted = false;
+                if let Ok(mut s) = tx.try_claim() {
+                    let _ = s.write_bytes(b"SECRET!!");
+                    s.abort();
+                    wrote_and_aborted = true;
+                }
+                let abort_wiped = wrote_and_aborted
+                    && match tx.try_claim() {
+                        Ok(mut clean) => {
+                            let wiped = clean.as_mut_slice().iter().all(|&b| b == 0);
+                            clean.abort();
+                            wiped
+                        }
+                        Err(_) => false,
+                    };
+                p1 && p2 && full && r1 && r2 && abort_wiped
+            };
+            check("spsc exhaustion and abort volatile wipe", exhaust_ok);
+
+            drop((tx, rx));
+            true
+        }
+        Err(_) => false,
     };
-    let Ok(mut view) = UAttributesRef::publish(id, topic) else {
-        return;
-    };
-    view.encoding = Some(EncodingId(1));
-    *out = CompactFrame::for_len(&view, Some(4), WireFormatId(1)).ok();
+    // Re-splitting succeeds after both endpoints drop.
+    let resplit_ok = split_ok && SMOKE_POOL.try_split().is_ok();
+    check("spsc resplit after endpoint drop", resplit_ok);
+
+    // PinnedForeignOwner<SpscSlotPool> shared try_split + TeardownBarriers::ALL
+    let owner = Pin::static_ref(&SMOKE_OWNER);
+    let pinned_ok = owner.try_install_default().is_ok()
+        && match owner.enter() {
+            Ok(active) => {
+                let ok = match active.try_split() {
+                    Ok((mut tx, mut rx)) => {
+                        let sent = tx
+                            .try_claim()
+                            .is_ok_and(|s| s.write_and_commit(b"hi").is_ok());
+                        let got = rx.try_receive().is_some_and(|r| r.as_bytes() == b"hi");
+                        drop((tx, rx));
+                        sent && got
+                    }
+                    Err(_) => false,
+                };
+                drop(active);
+                owner.revoke();
+                ok && owner.confirm_and_destroy(TeardownBarriers::ALL).is_ok()
+                    && owner.is_destroyed()
+            }
+            Err(_) => false,
+        };
+    check(
+        "pinned foreign owner spsc try_split and teardown",
+        pinned_ok,
+    );
 }
 
 #[inline(never)]
-fn smoke_custody(
-    slots: &'static mut AlignedSlots<2, 64>,
-    check: &mut dyn FnMut(&'static str, bool),
-) {
-    let origin = TransportOrigin(7);
-    let route = RouteHandle::new(origin, 0, 0);
-    let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0002);
-    let codec = SmokeCodec { id };
-    let mut frame = None;
-    make_smoke_frame(id, &mut frame);
-    let Ok(setup) = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::Bidirectional,
-        8,
-        16,
-    ) else {
-        check("custody setup", false);
-        return;
-    };
-    let Some(ref meta) = frame else {
-        check("custody frame", false);
-        return;
-    };
-    let mut custody = SlotCustody::<_, 2>::new(origin, slots);
-    check("custody admits", custody.check_admits(&setup).is_ok());
-
-    let mut scratch = [0u8; 16];
-    let mut xform_ok = false;
-    if let Ok(tx1) = custody.grant(route, &setup, &codec, meta, &mut scratch) {
-        if let Ok(p) = custody.payload_mut(&tx1) {
-            p.copy_from_slice(b"abcd");
-        }
-        if custody.publish(tx1, Some(4)).is_ok() {
-            let m1 = custody.drain_mark();
-            if let Some(rx1) = custody.take(route, m1) {
-                let mut decoded = CompactAttributes::empty_raw();
-                let hdr_ok = custody.header_into(&rx1, &codec, &mut decoded).is_ok()
-                    && decoded.id() == Some(id);
-                if let Ok(tx2) = custody.grant(route, &setup, &codec, meta, &mut scratch) {
-                    let copied = custody.transform_payload(&rx1, &tx2, |input, out| {
-                        let Some(src) = input else {
-                            return Err(UStatusCode::from_code(UCode::InvalidArgument));
-                        };
-                        for (dst, byte) in out.iter_mut().zip(src) {
-                            *dst = byte.to_ascii_uppercase();
-                        }
-                        Ok(4)
-                    });
-                    let gb1 = custody.give_back(rx1).is_ok();
-                    let pub2 = custody.publish(tx2, Some(4)).is_ok();
-                    let m2 = custody.drain_mark();
-                    if let Some(rx2) = custody.take(route, m2) {
-                        let pay2 = custody.payload(&rx2) == Ok(Some(&b"ABCD"[..]));
-                        let gb2 = custody.give_back(rx2).is_ok();
-                        xform_ok = hdr_ok && copied == Ok(4) && gb1 && pub2 && pay2 && gb2;
-                    }
-                }
-            }
-        }
+fn smoke_zeroize_and_scrub(check: &mut dyn FnMut(&'static str, bool)) {
+    fn early_return(
+        token: &mut TokenBuf<16>,
+        seed: &mut SafetySeed74,
+        raw: &mut [u8; 8],
+    ) -> Result<(), UCode> {
+        let _tg = ZeroizeOnDrop::new(token);
+        let _sg = ZeroizeOnDrop::new(seed);
+        let _rg = ZeroizeOnDrop::new(raw);
+        Err(UCode::PermissionDenied)
     }
+
+    let mut token = match TokenBuf::<16>::from_bytes(b"0123456789abcdef") {
+        Ok(t) => t,
+        Err(_) => {
+            check("zeroize_on_drop early return", false);
+            return;
+        }
+    };
+    let mut seed = SafetySeed74::from_be_bytes([0xFF; 10]);
+    let mut raw = *b"secrets!";
+    let err = early_return(&mut token, &mut seed, &mut raw);
     check(
-        "custody transform",
-        xform_ok && custody.free_slots() == 2 && custody.verify_free_slots_wiped(),
+        "zeroize_on_drop wipes on early return",
+        err == Err(UCode::PermissionDenied)
+            && token.is_empty()
+            && seed.to_be_bytes() == [0u8; 10]
+            && raw == [0u8; 8],
+    );
+
+    let mut armed = *b"wipe-me!";
+    {
+        let _g = ScrubRef::new(&mut armed);
+    }
+    let mut disarmed = *b"keep-me!";
+    {
+        let mut g = ScrubRef::new(&mut disarmed);
+        g.disarm();
+    }
+    let mut owned = Scrubbing::new(*b"owned123");
+    owned.scrub_now();
+    check(
+        "scrub_ref armed/disarmed and scrubbing",
+        armed == [0u8; 8] && &disarmed == b"keep-me!" && *owned == [0u8; 8],
     );
 }
 
@@ -230,59 +416,91 @@ fn smoke_uninit(check: &mut dyn FnMut(&'static str, bool)) {
     );
 }
 
-pub fn uvh_smoke(check: &mut dyn FnMut(&'static str, bool)) {
-    let align32 = PowerOfTwoAlign::new(32);
-    check("region granule", align32.is_some());
-    if let Some(a) = align32 {
-        let desc = RegionDescriptor::try_local_aligned(2, 40, a).map(|d| d.with_line(Some(a)));
-        check(
-            "descriptor",
-            desc.is_ok_and(|d| d.validate_geometry().is_ok() && d.line() == Some(a))
-                && RegionDescriptor::try_local_aligned(0, 40, a).is_err(),
-        );
-    }
-    let static_once_ok = match SMOKE_SLOTS.try_take() {
-        Ok(slots) => {
-            let disjoint_ok =
-                slots.disjoint_slots(0, 1).is_some() && slots.disjoint_slots(0, 0).is_none();
-            let second_refused = SMOKE_SLOTS.try_take().is_err();
-            smoke_custody(slots, check);
-            disjoint_ok && second_refused
-        }
-        Err(_) => false,
-    };
-    check("static once", static_once_ok);
+pub fn up_smoke(check: &mut dyn FnMut(&'static str, bool)) {
+    check(
+        "writer trust and frame layout",
+        WriterTrust::Unrestricted.admission_path().is_err()
+            && WriterTrust::TrustedSealed.admission_path().is_ok()
+            && FrameLayout::for_aligned_slot(&SMOKE_SETUP, 9, Some(16), 32)
+                .is_ok_and(|l| l.payload_offset() == 16),
+    );
+    let mut snap = Snapshot::<16>::new();
+    check(
+        "snapshot capture and wipe",
+        snap.capture(Some(b"snap")).is_ok()
+            && snap.payload() == Some(&b"snap"[..])
+            && snap.capture(None).is_ok()
+            && snap.payload().is_none(),
+    );
+    let refused: Result<(), CustodyRefused<RefusalCode, u32>> =
+        Err(CustodyRefused::from_refusal(SMOKE_INVALID, 99));
+    check(
+        "custody refused abandon_err",
+        refused.abandon_err() == Err(SMOKE_INVALID),
+    );
+
+    let dma = RegionDescriptor::try_dma_aligned(2, 40, ALIGN_32, ALIGN_64);
+    check(
+        "region dma descriptor",
+        dma.is_ok_and(|d| d.is_geometry_valid() && d.stride == 64 && d.line() == Some(ALIGN_64))
+            && RegionDescriptor::try_local_aligned(0, 40, ALIGN_32).is_err(),
+    );
+
+    let atomic_arena_ok = RegionDescriptor::try_local_aligned(1, 8, PowerOfTwoAlign::ONE)
+        .is_ok_and(|desc| {
+            let base = NonNull::from(&SMOKE_ATOMIC_MEM).cast::<UnsafeCell<u8>>();
+            // SAFETY: `SMOKE_ATOMIC_MEM` is a static `[AtomicU8; 8]` with interior-mutable `!Freeze` provenance.
+            unsafe { AtomicMappedArena::new_attested((), desc, base, 8) }.is_ok_and(|arena| {
+                let mut out = [0xFFu8; 4];
+                arena
+                    .copy_slot_atomic(0, 0, &mut out, PowerOfTwoAlign::ONE)
+                    .is_ok()
+                    && out == [0u8; 4]
+            })
+        });
+    check("atomic mapped arena copy_slot_atomic", atomic_arena_ok);
+
+    check(
+        "static once take and refuse second",
+        SMOKE_ONCE.try_take().is_ok() && SMOKE_ONCE.try_take().is_err(),
+    );
+
+    smoke_spsc_pool(check);
+    smoke_zeroize_and_scrub(check);
     smoke_uninit(check);
+
     if let Ok(mut ring) = SpscRing::<2>::try_new() {
         let (mut tx, mut rx) = ring.split();
         check(
-            "fifo",
+            "spsc ring fifo",
             tx.try_push(7).is_ok()
                 && tx.try_push(8).is_ok()
-                && tx.try_push(9).err().map(|refused| refused.into_inner()) == Some(9)
+                && tx.try_push(9).err().map(|r| r.into_inner()) == Some(9)
                 && rx.try_pop() == Some(7)
                 && rx.try_pop() == Some(8)
                 && rx.try_pop().is_none(),
         );
     } else {
-        check("fifo", false);
+        check("spsc ring fifo", false);
     }
+
     if let Ok(mut seq) = SeqLockCopy::<3>::try_new() {
         let (mut writer, reader) = seq.split();
         let mut scratch = [0xff; 8];
         check(
-            "empty wipe",
+            "seqlock empty wipe",
             reader.try_snapshot(&mut scratch, 1).is_err() && scratch == [0; 8],
         );
         check(
-            "snapshot",
+            "seqlock snapshot",
             writer.try_publish(b"abcde").is_ok()
                 && reader.try_snapshot(&mut scratch, 1) == Ok(5)
                 && scratch == *b"abcde\0\0\0",
         );
     } else {
-        check("snapshot", false);
+        check("seqlock snapshot", false);
     }
+
     let counter = PortableCounter64::new(u64::MAX);
     check(
         "counter saturation",
@@ -290,27 +508,17 @@ pub fn uvh_smoke(check: &mut dyn FnMut(&'static str, bool)) {
             && counter.try_issue_nonzero().err().map(|e| e.code())
                 == Some(UCode::ResourceExhausted),
     );
+
     let fence = RevokeFence::new();
     let guard = fence.try_enter();
     fence.revoke();
     check(
-        "active",
+        "revoke fence active",
         guard.is_ok() && !fence.is_quiescent() && fence.try_enter().is_err(),
     );
     drop(guard);
     check(
-        "quiescent",
+        "revoke fence quiescent",
         fence.is_quiescent() && fence.take_wake_debt() && !fence.take_wake_debt(),
-    );
-    let owner = core::pin::pin!(PinnedForeignOwner::new_unregistered(7u32));
-    owner.as_ref().revoke();
-    owner.as_ref().mark_foreign_disabled();
-    owner.as_ref().mark_callbacks_joined();
-    owner.as_ref().mark_samples_returned();
-    check("pending", owner.as_ref().try_destroy().is_err());
-    owner.as_ref().mark_device_completed();
-    check(
-        "exact once",
-        owner.as_ref().try_destroy().is_ok() && owner.as_ref().try_destroy().is_err(),
     );
 }

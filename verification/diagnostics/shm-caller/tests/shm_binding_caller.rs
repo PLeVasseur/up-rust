@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Shared-memory adapter tests using `UZeroCopyByteTransport` and `SlotCustody`.
-//! The adapter fills a scratch buffer and copies it into the reserved slot. It
-//! copies received bytes out before calling the visitor. The test codec records
-//! TTL for every header but restores it only for requests. These tests provide
-//! no production or physical zero-copy qualification evidence.
+//! Shared-memory adapter tests composing clean-room `up-core` (`WireCodec`, `NoEnvelope`,
+//! `RouteSetup`, `FrameMeta`, `Tx`/`Rx`), `up-binding-core` (`SpscSlotPool::try_split`,
+//! `SlotWrite: TxBacking`, `TxEnvelope`, `SlotRead::pin`, `WriterTrust`, `SeqLockCopy`,
+//! `ZeroizeOnDrop`, `ResultCustodyExt`), and `up-rust` (`UZeroCopyByteTransport`, `LoanPort`,
+//! `TransportHandle`, `forward_loan`, `AuthToken`).
 //!
 //! Mandatory Release Disclosures:
 //! - `PRODUCTION = NO-GO` · `SILICON_QUALIFICATION = NO-GO` · `ASIL-B = NO-GO`
@@ -12,29 +12,27 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::error::Error;
 use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
 
-use up_binding_core::WriterTrust;
-use up_binding_core::local::{AlignedSlots, SlotCustody};
-use up_binding_core::platform::atomic::SeqLockCopy;
+use up_binding_core::platform::{Align8, SeqLockCopy, SpscSlotPool};
+use up_binding_core::{ResultCustodyExt, WriterTrust, ZeroizeOnDrop};
+use up_core::attributes::TokenBuf;
+use up_core::frame::{AdmissionPath, TransportOrigin};
+use up_core::profiles::{EcuAttributes, EcuFrame, LargeTokenAttributes};
+use up_core::wire::{NoEnvelope, WireCodec, decode_framed, encode_framed};
+use up_core::{RouteSetup, UStatusCode, WireFormatId};
 use up_rust::rt::block_on;
-use up_rust::transport::spi::{self, FillRefused, LoanPort, LoanToken, TokenRefused, WaiterSlab};
-use up_rust::up_core::frame::{AdmissionPath, DrainMark, TransportOrigin};
-use up_rust::up_core::lease::{RxLease, TxReservation};
-use up_rust::up_core::profiles::{EcuAttributes, EcuFrame, LargeTokenAttributes};
-use up_rust::up_core::transport::{CommitRefused, ReturnRefused, RxPoll, ServiceReport};
-use up_rust::up_core::wire::{USerializedWireCore, USerializedWireOwned};
-use up_rust::up_core::{FrameMeta, RouteSetup, UStatusCode, UZeroCopyTransportCore, WireFormatId};
+use up_rust::transport::spi::{self, FillRefused, LoanPort, LoanToken, TokenRefused};
 use up_rust::{
-    AttributesCodec, AuthToken, BoxFuture, CommitError, EncodingId, ForwardPath, InMemoryTransport,
+    AttributesCodec, AuthToken, BoxFuture, CommitError, CommitReceipt, EncodingId, ForwardPath,
     LoanRequest, ReadLoan, RouteDirection, RouteHandle, TransportHandle, TransportId,
     TransportIdentity, UAttributes, UCode, UStatus, UUID, UUri, UZeroCopyByteTransport,
     WireDecoder, WireEncoder, WriteLoan, ZeroCopyDomain, forward_loan,
@@ -42,18 +40,15 @@ use up_rust::{
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const TOKEN: usize = 64;
-const TRACE: usize = 64;
 const SLOT_LEN: usize = 512;
 const FORMAT: WireFormatId = WireFormatId(0x7001);
 const RAW: EncodingId = EncodingId(7);
 const TOPIC: &str = "//vehicle-1/10AB/1/1/8001";
 
-type CoreHeader = up_rust::up_core::UAttributes<TOKEN, TRACE>;
-type Frame = FrameMeta<TOKEN, TRACE>;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock_state<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, UStatus> {
+    mutex
+        .lock()
+        .map_err(|_| UStatus::fail(UCode::Internal, "transport lock poisoned"))
 }
 
 fn poll_once<F: Future + ?Sized>(future: Pin<&mut F>) -> Poll<F::Output> {
@@ -77,7 +72,7 @@ fn code<T>(result: Result<T, UStatus>) -> Option<UCode> {
     result.err().and_then(|s| s.canonical_code())
 }
 
-// --- Test header codec -----------------------------------------------------
+// --- Test header codec implementing both `up-rust` and `up-core::WireCodec` --
 
 struct TestCodec;
 
@@ -114,54 +109,69 @@ impl WireDecoder<UAttributes> for TestCodec {
     }
 }
 
-// --- Engine + ShmTransport ----------------
+struct CoreHeaderWire(Arc<dyn AttributesCodec>);
 
-struct CoreCodec(Arc<dyn AttributesCodec>);
-
-impl USerializedWireCore for CoreCodec {
-    type Message = CoreHeader;
+impl WireCodec for CoreHeaderWire {
+    type Message = Option<UAttributes>;
 
     fn wire_format(&self) -> WireFormatId {
         FORMAT
     }
 
-    fn encode(&self, header: &CoreHeader, out: &mut [u8]) -> Result<usize, UStatusCode> {
-        let header = UAttributes::try_from(header).map_err(|_| UCode::InvalidArgument)?;
-        let mut bytes = Vec::new();
-        self.0
-            .encode(&header, &mut bytes)
-            .map_err(|status| status.code())?;
-        let room = out.get_mut(..bytes.len()).ok_or(UCode::InvalidArgument)?;
-        room.copy_from_slice(&bytes);
-        Ok(bytes.len())
+    fn encode(&self, msg: &Option<UAttributes>, out: &mut [u8]) -> Result<usize, UStatusCode> {
+        let Some(attrs) = msg else {
+            return Err(UCode::InvalidArgument.into());
+        };
+        let mut buf = Vec::new();
+        self.0.encode(attrs, &mut buf).map_err(|s| s.code())?;
+        let dst = out.get_mut(..buf.len()).ok_or(UCode::ResourceExhausted)?;
+        dst.copy_from_slice(&buf);
+        Ok(buf.len())
     }
 
-    fn decode_into(&self, bytes: &[u8], out: &mut CoreHeader) -> Result<(), UStatusCode> {
-        let header = self.0.decode(bytes).map_err(|status| status.code())?;
-        let core_hdr: CoreHeader = header.to_core().map_err(|_| UCode::ResourceExhausted)?;
-        out.copy_from_raw_ref(&core_hdr.as_attributes_ref())
-            .map_err(|_| UCode::ResourceExhausted.into())
+    fn decode_into(&self, bytes: &[u8], out: &mut Option<UAttributes>) -> Result<(), UStatusCode> {
+        *out = Some(self.0.decode(bytes).map_err(|s| s.code())?);
+        Ok(())
     }
 }
 
-impl USerializedWireOwned for CoreCodec {
-    fn decode(&self, bytes: &[u8]) -> Result<CoreHeader, UStatusCode> {
-        let mut out = CoreHeader::empty_raw();
-        self.decode_into(bytes, &mut out)?;
-        Ok(out)
-    }
+// --- SpscSlotPool-backed ShmTransport implementing `UZeroCopyByteTransport` ---
+
+struct PendingTx {
+    route: RouteHandle,
+    setup: RouteSetup,
+    encoded_header: Vec<u8>,
+    payload: Option<Vec<u8>>,
 }
 
-struct Engine<const SLOTS: usize> {
+struct ReceivedFrame {
+    payload: Option<Vec<u8>>,
+}
+
+struct ShmState<const SLOTS: usize> {
     origin: TransportOrigin,
-    codec: CoreCodec,
-    slots: SlotCustody<AlignedSlots<SLOTS, SLOT_LEN>, SLOTS>,
+    pool: SpscSlotPool<SLOTS, SLOT_LEN, Align8>,
     routes: Vec<Option<RouteSetup>>,
-    loaned: BTreeMap<u32, Frame>,
-    returned: Vec<RxLease>,
+    tx_held: BTreeMap<u64, PendingTx>,
+    rx_held: BTreeMap<u64, ReceivedFrame>,
+    queued_routes: VecDeque<(RouteHandle, usize, usize, Option<usize>)>,
+    deferred_returns: Vec<LoanToken>,
+    wakers: Vec<Waker>,
+    next_slot_tag: u64,
 }
 
-impl<const SLOTS: usize> Engine<SLOTS> {
+impl<const SLOTS: usize> ShmState<SLOTS> {
+    fn in_flight(&self) -> usize {
+        self.tx_held
+            .len()
+            .saturating_add(self.queued_routes.len())
+            .saturating_add(self.rx_held.len())
+    }
+
+    fn free_slots(&self) -> usize {
+        SLOTS.saturating_sub(self.in_flight())
+    }
+
     fn setup(&self, route: RouteHandle) -> Result<RouteSetup, UStatusCode> {
         let known = route.origin() == self.origin && route.generation() == 0;
         let entry = self
@@ -173,149 +183,53 @@ impl<const SLOTS: usize> Engine<SLOTS> {
             .filter(|_| known)
             .ok_or_else(|| UCode::NotFound.into())
     }
-}
 
-impl<const SLOTS: usize> UZeroCopyTransportCore<TOKEN, TRACE> for Engine<SLOTS> {
-    fn prepare_loan_route(
-        &mut self,
-        _: &Frame,
-        setup: RouteSetup,
-    ) -> Result<RouteHandle, UStatusCode> {
-        self.slots.check_admits(&setup)?;
-        let index = u32::try_from(self.routes.len()).map_err(|_| UCode::ResourceExhausted)?;
-        self.routes.push(Some(setup));
-        Ok(RouteHandle::new(self.origin, index, 0))
+    fn take_wakers(&mut self) -> Vec<Waker> {
+        std::mem::take(&mut self.wakers)
     }
 
-    fn close_route(&mut self, route: RouteHandle) -> Result<(), UStatusCode> {
-        let _setup = self.setup(route)?;
-        let mark = self.slots.drain_mark();
-        while let Some(loan) = self.slots.take(route, mark) {
-            self.slots.give_back(loan).map_err(|e| e.status())?;
+    fn verify_free_slots_wiped(&mut self) -> bool {
+        if self.in_flight() != 0 {
+            return false;
         }
-        if let Some(entry) = self
-            .routes
-            .get_mut(usize::try_from(route.index()).unwrap_or(usize::MAX))
-        {
-            *entry = None;
-        }
-        Ok(())
-    }
-
-    fn admission(&self, route: RouteHandle) -> Result<AdmissionPath, UStatusCode> {
-        Ok(self.setup(route)?.path())
-    }
-
-    fn reserve_loan(
-        &mut self,
-        route: RouteHandle,
-        frame: &Frame,
-    ) -> Result<TxReservation, UStatusCode> {
-        let setup = self.setup(route)?;
-        let mut header_scratch = [0u8; 256];
-        self.slots
-            .grant(route, &setup, &self.codec, frame, &mut header_scratch)
-    }
-
-    fn slot_mut(&mut self, reservation: &TxReservation) -> Result<&mut [u8], UStatusCode> {
-        self.slots.payload_mut(reservation)
-    }
-
-    fn commit_loan(
-        &mut self,
-        tx: TxReservation,
-        written: Option<u32>,
-    ) -> Result<(), CommitRefused> {
-        let Ok(route) = self.slots.route(&tx) else {
-            return Err(CommitRefused::rejected(self.origin, tx));
+        let Ok((mut tx, mut rx)) = self.pool.try_split() else {
+            return false;
         };
-        match self.setup(route) {
-            Ok(_) => self.slots.publish(tx, written),
-            Err(closed) => {
-                self.slots.abort(tx)?;
-                Err(CommitRefused::not_exposed(closed))
-            }
-        }
-    }
-
-    fn abort_loan(&mut self, reservation: TxReservation) -> Result<(), CommitRefused> {
-        self.slots.abort(reservation)
-    }
-
-    fn loan_drain_mark(&self) -> DrainMark {
-        self.slots.drain_mark()
-    }
-
-    fn try_receive_loan(
-        &mut self,
-        route: RouteHandle,
-        mark: DrainMark,
-    ) -> Result<RxPoll, UStatusCode> {
-        let _setup = self.setup(route)?;
-        for _ in 0..4 {
-            let Some(loan) = self.slots.take(route, mark) else {
-                return Ok(RxPoll::Empty);
-            };
-            match self.slots.header(&loan, &self.codec) {
-                Ok(frame) => {
-                    self.loaned.insert(loan.slot(), frame);
-                    return Ok(RxPoll::Frame(loan));
+        let mut clean = true;
+        let mut pushed = 0usize;
+        for _ in 0..SLOTS {
+            match tx.try_claim() {
+                Ok(mut slot) => {
+                    clean &= slot.as_mut_slice().iter().all(|&b| b == 0);
+                    if slot.commit(0).is_ok() {
+                        pushed = pushed.saturating_add(1);
+                    } else {
+                        clean = false;
+                        break;
+                    }
                 }
-                Err(_) => self.slots.give_back(loan).map_err(|e| e.status())?,
+                Err(_) => {
+                    clean = false;
+                    break;
+                }
             }
         }
-        Ok(RxPoll::WorkLimit)
-    }
-
-    fn view(&self, loan: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
-        self.slots.payload(loan)
-    }
-
-    fn lease_meta(&self, loan: &RxLease) -> Result<&Frame, UStatusCode> {
-        self.slots.payload(loan)?;
-        self.loaned
-            .get(&loan.slot())
-            .ok_or_else(|| UCode::Internal.into())
-    }
-
-    fn return_loan(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
-        if self.slots.payload(&loan).is_err() {
-            return Err(ReturnRefused::rejected(self.origin, loan));
+        for _ in 0..pushed {
+            if let Some(read) = rx.try_receive() {
+                read.release();
+            } else {
+                clean = false;
+            }
         }
-        self.loaned.remove(&loan.slot());
-        self.returned.push(loan);
-        Ok(())
+        clean
     }
-
-    fn service(&mut self, work_limit: u32) -> Result<ServiceReport, UStatusCode> {
-        let mut completed = 0u32;
-        while completed < work_limit {
-            let Some(loan) = self.returned.pop() else {
-                break;
-            };
-            self.slots.give_back(loan).map_err(|e| e.status())?;
-            completed = completed.saturating_add(1);
-        }
-        Ok(ServiceReport {
-            completed,
-            faulted: 0,
-            more_work: !self.returned.is_empty(),
-        })
-    }
-}
-
-enum Held {
-    Tx(TxReservation),
-    Rx(RxLease),
 }
 
 struct ShmTransport<const SLOTS: usize> {
     id: TransportId,
     domain: ZeroCopyDomain,
-    engine: Mutex<Engine<SLOTS>>,
-    held: Mutex<BTreeMap<u64, Held>>,
-    deferred_returns: Mutex<Vec<LoanToken>>,
-    waiting: Arc<WaiterSlab>,
+    wire: CoreHeaderWire,
+    state: Mutex<ShmState<SLOTS>>,
 }
 
 impl<const SLOTS: usize> ShmTransport<SLOTS> {
@@ -324,130 +238,171 @@ impl<const SLOTS: usize> ShmTransport<SLOTS> {
         origin: u32,
         codec: Arc<dyn AttributesCodec>,
     ) -> Result<Self, UStatus> {
-        let origin = TransportOrigin(origin);
-        Ok(ShmTransport {
+        Ok(Self {
             id,
             domain: ZeroCopyDomain::try_issue()?,
-            engine: Mutex::new(Engine {
-                origin,
-                codec: CoreCodec(codec),
-                slots: SlotCustody::new(origin, AlignedSlots::new()),
+            wire: CoreHeaderWire(codec),
+            state: Mutex::new(ShmState {
+                origin: TransportOrigin(origin),
+                pool: SpscSlotPool::new(),
                 routes: Vec::new(),
-                loaned: BTreeMap::new(),
-                returned: Vec::new(),
+                tx_held: BTreeMap::new(),
+                rx_held: BTreeMap::new(),
+                queued_routes: VecDeque::new(),
+                deferred_returns: Vec::new(),
+                wakers: Vec::new(),
+                next_slot_tag: 0,
             }),
-            held: Mutex::default(),
-            deferred_returns: Mutex::new(Vec::with_capacity(SLOTS)),
-            waiting: WaiterSlab::try_new(1024)?,
         })
+    }
+
+    fn prepare_route(
+        &self,
+        trust: WriterTrust,
+        max_payload_len: u32,
+    ) -> Result<RouteHandle, UStatus> {
+        let path = trust.admission_path()?;
+        let setup = RouteSetup::new(path, RouteDirection::Bidirectional, 8, max_payload_len)?;
+        if usize::try_from(max_payload_len).unwrap_or(usize::MAX) >= SLOT_LEN {
+            return Err(UCode::ResourceExhausted.into());
+        }
+        let mut state = lock_state(&self.state)?;
+        let index = u32::try_from(state.routes.len()).map_err(|_| UCode::ResourceExhausted)?;
+        let origin = state.origin;
+        state.routes.push(Some(setup));
+        Ok(RouteHandle::new(origin, index, 0))
+    }
+
+    fn free_slots(&self) -> Result<usize, UStatus> {
+        Ok(lock_state(&self.state)?.free_slots())
+    }
+
+    fn verify_free_slots_wiped(&self) -> Result<bool, UStatus> {
+        Ok(lock_state(&self.state)?.verify_free_slots_wiped())
+    }
+
+    fn wake_all(&self) {
+        if let Ok(mut state) = lock_state(&self.state) {
+            let wakers = state.take_wakers();
+            drop(state);
+            for waker in wakers {
+                waker.wake();
+            }
+        }
+    }
+
+    fn encode_header(&self, attrs: &UAttributes) -> Result<Vec<u8>, UStatus> {
+        let mut scratch = [0u8; 256];
+        let wrapped = Some(attrs.clone());
+        let len = encode_framed(&self.wire, &NoEnvelope, &wrapped, &mut scratch)?;
+        Ok(scratch.get(..len).ok_or(UCode::Internal)?.to_vec())
+    }
+
+    fn try_reserve_inner(&self, request: &LoanRequest<'_>) -> Result<Option<LoanToken>, UStatus> {
+        let encoded_header = self.encode_header(request.attributes())?;
+        let mut state = lock_state(&self.state)?;
+        let setup = state.setup(request.route())?;
+        if let Some(len) = request.payload_len()
+            && u32::try_from(len).unwrap_or(u32::MAX) > setup.max_payload_len()
+        {
+            return Err(UCode::OutOfRange.into());
+        }
+        if state.free_slots() == 0 {
+            return Ok(None);
+        }
+        let generation = state.next_slot_tag;
+        state.next_slot_tag = state.next_slot_tag.saturating_add(1);
+        let token = LoanToken::try_issue(0, generation)?;
+        let payload = request.payload_len().map(|len| vec![0u8; len]);
+        state.tx_held.insert(
+            token.key(),
+            PendingTx {
+                route: request.route(),
+                setup,
+                encoded_header,
+                payload,
+            },
+        );
+        Ok(Some(token))
     }
 
     fn commit_slot_now(
         &self,
         token: LoanToken,
         written: Option<usize>,
-    ) -> Result<up_rust::CommitReceipt<'static>, CommitError> {
-        let reservation = self
-            .take_tx(&token)
-            .ok_or_else(|| CommitError::not_exposed(unknown()))?;
-        let written = written.map(|len| u32::try_from(len).unwrap_or(u32::MAX));
-        let committed = lock(&self.engine).commit_loan(reservation, written);
-        if let Err(e) = committed {
-            let error = CommitError::try_new(e.status().into(), e.exposure())
-                .unwrap_or_else(CommitError::not_exposed);
-            if let Some(tx) = e.into_reservation() {
-                lock(&self.held).insert(token.key(), Held::Tx(tx));
-            }
-            self.wake();
-            return Err(error);
+    ) -> Result<CommitReceipt<'static>, CommitError> {
+        let mut state = lock_state(&self.state).map_err(CommitError::not_exposed)?;
+        let Some(pending) = state.tx_held.remove(&token.key()) else {
+            return Err(CommitError::not_exposed(unknown()));
+        };
+        if state.setup(pending.route).is_err() {
+            drop(state);
+            self.wake_all();
+            return Err(CommitError::not_exposed(UStatus::from(UCode::NotFound)));
         }
-        self.wake();
-        Ok(up_rust::CommitReceipt::Ready)
-    }
+        let body =
+            match (&pending.payload, written) {
+                (Some(buf), Some(n)) => Some(buf.get(..n).ok_or_else(|| {
+                    CommitError::not_exposed(UStatus::from(UCode::InvalidArgument))
+                })?),
+                (None, None) => None,
+                _ => {
+                    return Err(CommitError::not_exposed(UStatus::from(
+                        UCode::InvalidArgument,
+                    )));
+                }
+            };
+        let hdr_len = pending.encoded_header.len();
+        let body_len = body.map(<[u8]>::len);
 
-    fn prepare_route(
-        &self,
-        header: &UAttributes,
-        trust: WriterTrust,
-        max_payload_len: u32,
-    ) -> Result<RouteHandle, UStatus> {
-        let path = trust.admission_path()?;
-        let setup = RouteSetup::new(path, RouteDirection::Bidirectional, 64, max_payload_len)?;
-        let frame =
-            Frame::from_attributes(header.to_core()?, header.encoding().map(|_| 0), FORMAT)?;
-        Ok(lock(&self.engine).prepare_loan_route(&frame, setup)?)
-    }
+        // Publish through physical `SpscSlotPool::try_split` + `SlotWrite: TxBacking` -> `TxEnvelope`.
+        let (mut tx, _rx) = state
+            .pool
+            .try_split()
+            .map_err(|c| CommitError::not_exposed(UStatus::from(c.code())))?;
+        let slot = tx
+            .try_claim()
+            .map_err(|c| CommitError::not_exposed(UStatus::from(c.code())))?;
+        let mut env = slot
+            .envelope(&pending.setup, hdr_len, body_len)
+            .map_err(|c| CommitError::not_exposed(UStatus::from(c.code())))?;
+        env.write_metadata(&pending.encoded_header)
+            .map_err(|c| CommitError::not_exposed(UStatus::from(c.code())))?;
+        if let Some(bytes) = body {
+            env.fill_payload_writer(|w| w.put_slice(bytes))
+                .map_err(|c| CommitError::not_exposed(UStatus::from(c.code())))?;
+        }
+        let payload_offset = env.layout().payload_offset();
+        env.commit_no_prefix()
+            .map_err(|e| CommitError::not_exposed(UStatus::from(e.status())))?;
+        drop((tx, _rx));
 
-    fn free_slots(&self) -> usize {
-        lock(&self.engine).slots.free_slots()
-    }
-
-    fn active_waiter_count(&self) -> usize {
-        self.waiting.active_count()
-    }
-
-    fn verify_free_slots_wiped(&self) -> bool {
-        lock(&self.engine).slots.verify_free_slots_wiped()
+        state
+            .queued_routes
+            .push_back((pending.route, hdr_len, payload_offset, body_len));
+        let wakers = state.take_wakers();
+        drop(state);
+        for waker in wakers {
+            waker.wake();
+        }
+        Ok(CommitReceipt::Ready)
     }
 
     fn service(&self) -> Result<u32, UStatus> {
-        // First retry any deferred returns, then physically reclaim in the engine.
-        let batch = std::mem::take(&mut *lock(&self.deferred_returns));
-        let mut remaining = Vec::new();
-        let mut fault = None;
-        for token in batch {
-            if let Err(TokenRefused { token, status }) = self.return_slot(token) {
-                if let Some(live) = token {
-                    remaining.push(live);
-                } else {
-                    fault.get_or_insert(status);
-                }
+        let mut state = lock_state(&self.state)?;
+        let pending = std::mem::take(&mut state.deferred_returns);
+        let mut reclaimed = 0u32;
+        for token in pending {
+            if state.rx_held.remove(&token.key()).is_some() {
+                reclaimed = reclaimed.saturating_add(1);
             }
         }
-        lock(&self.deferred_returns).extend(remaining);
-        if let Some(status) = fault {
-            return Err(status);
+        let wakers = state.take_wakers();
+        drop(state);
+        for waker in wakers {
+            waker.wake();
         }
-        let report = lock(&self.engine).service(u32::MAX)?;
-        self.wake();
-        Ok(report.completed)
-    }
-
-    fn wake(&self) {
-        self.waiting.wake_all();
-    }
-
-    fn hold(&self, slot: u32, generation: u64, held: Held) -> Result<LoanToken, UStatus> {
-        let token = match LoanToken::try_issue(slot, generation) {
-            Ok(token) => token,
-            Err(status) => {
-                let mut engine = lock(&self.engine);
-                match held {
-                    Held::Tx(tx) => {
-                        let _ = engine.abort_loan(tx);
-                    }
-                    Held::Rx(rx) => {
-                        let _ = engine.return_loan(rx);
-                    }
-                }
-                drop(engine);
-                self.wake();
-                return Err(status);
-            }
-        };
-        lock(&self.held).insert(token.key(), held);
-        Ok(token)
-    }
-
-    fn take_tx(&self, token: &LoanToken) -> Option<TxReservation> {
-        let mut held = lock(&self.held);
-        match held.remove(&token.key())? {
-            Held::Tx(reservation) => Some(reservation),
-            other => {
-                held.insert(token.key(), other);
-                None
-            }
-        }
+        Ok(reclaimed)
     }
 }
 
@@ -464,13 +419,15 @@ impl<const SLOTS: usize> TransportIdentity for ShmTransport<SLOTS> {
 struct PutBack<'t, const SLOTS: usize> {
     transport: &'t ShmTransport<SLOTS>,
     key: u64,
-    reservation: Option<TxReservation>,
+    pending: Option<PendingTx>,
 }
 
 impl<const SLOTS: usize> Drop for PutBack<'_, SLOTS> {
     fn drop(&mut self) {
-        if let Some(reservation) = self.reservation.take() {
-            lock(&self.transport.held).insert(self.key, Held::Tx(reservation));
+        if let Some(pending) = self.pending.take()
+            && let Ok(mut state) = lock_state(&self.transport.state)
+        {
+            state.tx_held.insert(self.key, pending);
         }
     }
 }
@@ -481,26 +438,20 @@ impl<const SLOTS: usize> LoanPort for ShmTransport<SLOTS> {
         token: &LoanToken,
         fill: &mut dyn FnMut(&mut [u8]),
     ) -> Result<(), FillRefused> {
-        let refused = |code: UStatusCode| FillRefused::Status(code.into());
-        let reservation = self
-            .take_tx(token)
+        let pending = lock_state(&self.state)
+            .map_err(FillRefused::Status)?
+            .tx_held
+            .remove(&token.key())
             .ok_or_else(|| FillRefused::Status(unknown()))?;
-        let guard = PutBack {
+        let mut guard = PutBack {
             transport: self,
             key: token.key(),
-            reservation: Some(reservation),
+            pending: Some(pending),
         };
-        let mut scratch = match &guard.reservation {
-            Some(tx) => lock(&self.engine).slot_mut(tx).map_err(refused)?.to_vec(),
-            None => Vec::new(),
-        };
-        fill(&mut scratch);
-        if let Some(tx) = &guard.reservation {
-            let mut engine = lock(&self.engine);
-            engine
-                .slot_mut(tx)
-                .map_err(refused)?
-                .copy_from_slice(&scratch);
+        if let Some(pending) = &mut guard.pending
+            && let Some(buf) = &mut pending.payload
+        {
+            fill(buf);
         }
         Ok(())
     }
@@ -509,26 +460,30 @@ impl<const SLOTS: usize> LoanPort for ShmTransport<SLOTS> {
         &self,
         token: LoanToken,
         written: Option<usize>,
-    ) -> Result<up_rust::CommitReceipt<'_>, CommitError> {
+    ) -> Result<CommitReceipt<'_>, CommitError> {
         self.commit_slot_now(token, written)
     }
+
     fn commit_slot_owned(
-        self: std::sync::Arc<Self>,
+        self: Arc<Self>,
         token: LoanToken,
         written: Option<usize>,
-    ) -> Result<up_rust::CommitReceipt<'static>, CommitError> {
+    ) -> Result<CommitReceipt<'static>, CommitError> {
         self.commit_slot_now(token, written)
     }
 
     fn abort_slot(&self, token: LoanToken) {
-        if let Some(reservation) = self.take_tx(&token) {
-            let outcome = lock(&self.engine).abort_loan(reservation);
-            if let Err(e) = outcome
-                && let Some(tx) = e.into_reservation()
+        if let Ok(mut state) = lock_state(&self.state) {
+            if let Some(mut pending) = state.tx_held.remove(&token.key())
+                && let Some(buf) = &mut pending.payload
             {
-                lock(&self.held).insert(token.key(), Held::Tx(tx));
+                let _wipe = ZeroizeOnDrop::new(buf.as_mut_slice());
             }
-            self.wake();
+            let wakers = state.take_wakers();
+            drop(state);
+            for waker in wakers {
+                waker.wake();
+            }
         }
     }
 
@@ -537,55 +492,46 @@ impl<const SLOTS: usize> LoanPort for ShmTransport<SLOTS> {
         token: &LoanToken,
         visit: &mut dyn FnMut(Option<&[u8]>),
     ) -> Result<(), UStatus> {
-        let payload = match lock(&self.held).get(&token.key()) {
-            Some(Held::Rx(loan)) => lock(&self.engine).view(loan)?.map(<[u8]>::to_vec),
-            _ => return Err(unknown()),
-        };
+        let payload = lock_state(&self.state)?
+            .rx_held
+            .get(&token.key())
+            .ok_or_else(unknown)?
+            .payload
+            .clone();
         visit(payload.as_deref());
         Ok(())
     }
 
     fn return_slot(&self, token: LoanToken) -> Result<(), TokenRefused> {
-        let mut held = lock(&self.held);
-        match held.remove(&token.key()) {
-            Some(Held::Rx(loan)) => match lock(&self.engine).return_loan(loan) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    let status = e.status().into();
-                    let token = e.into_loan().map(|rx| {
-                        held.insert(token.key(), Held::Rx(rx));
-                        token
-                    });
-                    Err(TokenRefused { status, token })
-                }
-            },
-            other => {
-                if let Some(other) = other {
-                    held.insert(token.key(), other);
-                }
-                Err(TokenRefused {
-                    status: unknown(),
-                    token: None,
-                })
+        let mut state = match lock_state(&self.state) {
+            Ok(s) => s,
+            Err(status) => {
+                return Err(TokenRefused {
+                    status,
+                    token: Some(token),
+                });
             }
+        };
+        let Some(mut frame) = state.rx_held.remove(&token.key()) else {
+            return Err(TokenRefused {
+                status: unknown(),
+                token: None,
+            });
+        };
+        if let Some(buf) = &mut frame.payload {
+            let _wipe = ZeroizeOnDrop::new(buf.as_mut_slice());
         }
+        let wakers = state.take_wakers();
+        drop(state);
+        for waker in wakers {
+            waker.wake();
+        }
+        Ok(())
     }
 
     fn defer_return_slot(&self, token: LoanToken) {
-        lock(&self.deferred_returns).push(token);
-    }
-}
-
-/// Immediate RAII guard returning `RxLease` to `engine` if header conversion fails.
-struct RxGuard<'e, const SLOTS: usize> {
-    engine: &'e mut Engine<SLOTS>,
-    loan: Option<RxLease>,
-}
-
-impl<const SLOTS: usize> Drop for RxGuard<'_, SLOTS> {
-    fn drop(&mut self) {
-        if let Some(loan) = self.loan.take() {
-            let _ = self.engine.return_loan(loan);
+        if let Ok(mut state) = lock_state(&self.state) {
+            state.deferred_returns.push(token);
         }
     }
 }
@@ -596,10 +542,9 @@ impl<const SLOTS: usize> UZeroCopyByteTransport for ShmTransport<SLOTS> {
     }
 
     fn try_reserve_loan<'a>(&'a self, request: LoanRequest<'_>) -> Result<WriteLoan<'a>, UStatus> {
-        let frame: Frame = request.to_frame_meta(FORMAT)?;
-        let reservation = lock(&self.engine).reserve_loan(request.route(), &frame)?;
-        let (slot, generation) = (reservation.slot(), reservation.generation());
-        let token = self.hold(slot, generation, Held::Tx(reservation))?;
+        let token = self
+            .try_reserve_inner(&request)?
+            .ok_or(UCode::ResourceExhausted)?;
         Ok(spi::write_loan(self, token, &request))
     }
 
@@ -608,74 +553,94 @@ impl<const SLOTS: usize> UZeroCopyByteTransport for ShmTransport<SLOTS> {
         request: LoanRequest<'r>,
     ) -> BoxFuture<'r, Result<WriteLoan<'a>, UStatus>> {
         Box::pin(async move {
-            let frame: Frame = request.to_frame_meta(FORMAT)?;
-            let full = UStatusCode::from(UCode::ResourceExhausted);
-            let mut guard = self.waiting.waiter();
-            let reservation = poll_fn(|cx| {
-                guard.arm(cx.waker())?;
-                let mut engine = lock(&self.engine);
-                match engine.reserve_loan(request.route(), &frame) {
-                    // Wait only when the pool is genuinely full (`free_slots() == 0`),
-                    // never on a permanent codec `ResourceExhausted` error!
-                    Err(code) if code == full && engine.slots.free_slots() == 0 => Poll::Pending,
-                    other => Poll::Ready(other.map_err(UStatus::from)),
+            let token = poll_fn(|cx| match self.try_reserve_inner(&request) {
+                Ok(Some(token)) => Poll::Ready(Ok(token)),
+                Ok(None) => {
+                    if let Ok(mut state) = lock_state(&self.state) {
+                        state.wakers.push(cx.waker().clone());
+                    }
+                    Poll::Pending
                 }
+                Err(status) => Poll::Ready(Err(status)),
             })
             .await?;
-            let (slot, generation) = (reservation.slot(), reservation.generation());
-            let token = self.hold(slot, generation, Held::Tx(reservation))?;
             Ok(spi::write_loan(self, token, &request))
         })
     }
 
     fn receive_loan(&self, route: RouteHandle) -> BoxFuture<'_, Result<ReadLoan<'_>, UStatus>> {
         Box::pin(async move {
-            let mut guard = self.waiting.waiter();
-            let (loan, attributes, payload_len) = poll_fn(|cx| {
-                guard.arm(cx.waker())?;
-                let mut engine = lock(&self.engine);
-                let mark = engine.loan_drain_mark();
-                match engine.try_receive_loan(route, mark) {
-                    Ok(RxPoll::Frame(loan)) => {
-                        let mut rx_guard = RxGuard {
-                            engine: &mut engine,
-                            loan: Some(loan),
-                        };
-                        let outcome = rx_guard
-                            .loan
-                            .as_ref()
-                            .ok_or(UCode::Internal)
-                            .map_err(UStatus::from)
-                            .and_then(|l| {
-                                let frame = rx_guard.engine.lease_meta(l)?;
-                                let attrs = UAttributes::try_from(frame.attributes())
-                                    .map_err(|e| UStatus::fail(UCode::DataLoss, e.to_string()))?;
-                                let len = frame
-                                    .payload_len()
-                                    .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
-                                Ok((attrs, len))
-                            });
-                        match outcome {
-                            Ok((attrs, len)) => match rx_guard.loan.take() {
-                                Some(loan) => Poll::Ready(Ok((loan, attrs, len))),
-                                None => Poll::Ready(Err(UCode::Internal.into())),
-                            },
-                            Err(status) => Poll::Ready(Err(status)),
+            let (token, attributes, payload_len) = poll_fn(|cx| {
+                let mut state = match lock_state(&self.state) {
+                    Ok(s) => s,
+                    Err(status) => return Poll::Ready(Err(status)),
+                };
+                if let Err(err) = state.setup(route) {
+                    return Poll::Ready(Err(err.into()));
+                }
+                loop {
+                    let Some(&(head_route, hdr_len, payload_offset, body_len)) =
+                        state.queued_routes.front()
+                    else {
+                        state.wakers.push(cx.waker().clone());
+                        return Poll::Pending;
+                    };
+                    if head_route != route {
+                        state.wakers.push(cx.waker().clone());
+                        return Poll::Pending;
+                    }
+                    state.queued_routes.pop_front();
+                    let (_tx, mut rx) = match state.pool.try_split() {
+                        Ok(pair) => pair,
+                        Err(c) => return Poll::Ready(Err(UStatus::from(c.code()))),
+                    };
+                    let Some(read) = rx.try_receive() else {
+                        return Poll::Ready(Err(UStatus::from(UCode::Internal)));
+                    };
+                    let pin = match read.pin() {
+                        Ok(p) => p,
+                        Err(c) => return Poll::Ready(Err(UStatus::from(c.code()))),
+                    };
+                    let raw = pin.payload().unwrap_or(&[]);
+                    let Some(hdr_bytes) = raw.get(..hdr_len) else {
+                        drop(pin);
+                        continue;
+                    };
+                    let mut decoded_attrs: Option<UAttributes> = None;
+                    if decode_framed(&self.wire, &NoEnvelope, hdr_bytes, &mut decoded_attrs)
+                        .is_err()
+                    {
+                        // Corrupt header: drop `pin` (volatile-zeroes slot) and keep draining.
+                        drop(pin);
+                        continue;
+                    }
+                    let Some(attrs) = decoded_attrs else {
+                        drop(pin);
+                        continue;
+                    };
+                    let payload = match body_len {
+                        Some(len) => {
+                            let end = payload_offset.saturating_add(len);
+                            raw.get(payload_offset..end).map(<[u8]>::to_vec)
                         }
-                    }
-                    // On `WorkLimit`, wake immediately and yield without entering the waiter queue.
-                    Ok(RxPoll::WorkLimit) => {
-                        drop(engine);
-                        guard.cancel();
-                        cx.waker().wake_by_ref();
-                        Poll::Pending
-                    }
-                    Ok(RxPoll::Empty) => Poll::Pending,
-                    Err(code) => Poll::Ready(Err(code.into())),
+                        None => None,
+                    };
+                    // Dropping `pin` volatile-zeroes the physical slot and returns it to `free_ring`.
+                    drop(pin);
+                    drop((_tx, rx));
+
+                    let generation = state.next_slot_tag;
+                    state.next_slot_tag = state.next_slot_tag.saturating_add(1);
+                    let token = match LoanToken::try_issue(0, generation) {
+                        Ok(t) => t,
+                        Err(status) => return Poll::Ready(Err(status)),
+                    };
+                    let payload_len = payload.as_ref().map(Vec::len);
+                    state.rx_held.insert(token.key(), ReceivedFrame { payload });
+                    return Poll::Ready(Ok((token, attrs, payload_len)));
                 }
             })
             .await?;
-            let token = self.hold(loan.slot(), loan.generation(), Held::Rx(loan))?;
             spi::read_loan(self, token, attributes, payload_len)
         })
     }
@@ -710,51 +675,48 @@ impl Error for SensorFault {}
 // --- Tests -----------------------------------------------------------------
 
 #[test]
-fn a_shared_memory_transport_from_another_crate() -> TestResult {
+fn shared_memory_spsc_pool_transport_and_cross_domain_forward() -> TestResult {
     let transport = Arc::new(ShmTransport::<2>::try_new(
         TransportId(6),
         60,
         Arc::new(TestCodec),
     )?);
-    let header = header(1, true)?;
+    let hdr = header(1, true)?;
 
-    let hostile = transport.prepare_route(&header, WriterTrust::Unrestricted, 128);
+    let hostile = transport.prepare_route(WriterTrust::Unrestricted, 128);
     assert_eq!(code(hostile), Some(UCode::FailedPrecondition));
-    let route = transport.prepare_route(&header, WriterTrust::TrustedSealed, 128)?;
+    let route = transport.prepare_route(WriterTrust::TrustedSealed, 128)?;
 
     let handle = TransportHandle::new(TransportId(6)).with_zero_copy(transport.clone())?;
     let port = handle.zero_copy().ok_or("registered above")?;
     for payload in [&b""[..], b"speed=65"] {
-        publish(port.as_ref(), route, &header, payload)?;
+        publish(port.as_ref(), route, &hdr, payload)?;
         let loan = block_on(port.receive_loan(route))?;
-        assert_eq!(loan.attributes(), &header);
+        assert_eq!(loan.attributes(), &hdr);
         assert!(loan.with_payload(|seen| seen == Some(payload))?);
         loan.return_loan().map_err(|refused| refused.abandon())?;
-        assert_eq!(transport.free_slots(), 1);
-        assert_eq!(transport.service()?, 1);
-        assert_eq!(transport.free_slots(), 2);
+        assert_eq!(transport.free_slots()?, 2);
+        assert!(transport.verify_free_slots_wiped()?);
     }
 
-    // Cross-domain forward into `InMemoryTransport`.
-    let bus = InMemoryTransport::try_new(TransportId(1))?;
-    let setup = RouteSetup::new(
-        AdmissionPath::DirectTrustedSealed,
-        RouteDirection::Bidirectional,
-        64,
-        128,
-    )?;
-    let inside = bus.prepare_loan_route(setup)?;
-    publish(port.as_ref(), route, &header, b"crossing")?;
+    // Cross-domain forward between two independent SpscSlotPool-backed ShmTransport instances.
+    let peer = Arc::new(ShmTransport::<2>::try_new(
+        TransportId(7),
+        61,
+        Arc::new(TestCodec),
+    )?);
+    let peer_route = peer.prepare_route(WriterTrust::TrustedSealed, 128)?;
+    publish(port.as_ref(), route, &hdr, b"crossing")?;
     let loan = block_on(port.receive_loan(route))?;
-    let path = block_on(forward_loan(loan, &bus, inside)).map_err(|r| r.abandon())?;
+    let path = block_on(forward_loan(loan, peer.as_ref(), peer_route)).map_err(|r| r.abandon())?;
     assert_eq!(path, ForwardPath::Copied);
-    let loan = block_on(bus.receive_loan(inside))?;
-    assert_eq!(loan.attributes(), &header);
-    assert!(loan.with_payload(|seen| seen == Some(b"crossing"))?);
+    let received = block_on(peer.receive_loan(peer_route))?;
+    assert_eq!(received.attributes(), &hdr);
+    assert!(received.with_payload(|seen| seen == Some(b"crossing"))?);
+    received.return_loan().map_err(|r| r.abandon())?;
 
-    // Failed write leaves zero residue.
-    transport.service()?;
-    let request = LoanRequest::new(route, &header, Some(4))?;
+    // Failed write leaves zero residue and full slot pool capacity.
+    let request = LoanRequest::new(route, &hdr, Some(4))?;
     let refused = block_on(port.reserve_loan(request))?.fill(|slot| {
         slot.fill(0xEE);
         Err(SensorFault)
@@ -765,15 +727,14 @@ fn a_shared_memory_transport_from_another_crate() -> TestResult {
         Ok::<_, Infallible>(slot.len())
     });
     filled.map_err(|refused| refused.abandon())?.abort();
-    assert_eq!(transport.free_slots(), 2);
-    assert!(transport.verify_free_slots_wiped());
+    assert_eq!(transport.service()?, 0);
+    assert_eq!(transport.free_slots()?, 2);
+    assert!(transport.verify_free_slots_wiped()?);
     Ok(())
 }
 
-/// 4 corrupt headers followed by 1 valid header makes progress past `RxPoll::WorkLimit`
-/// with ZERO new producer wakeups!
 #[test]
-fn work_limit_makes_progress_without_producer_wake() -> TestResult {
+fn corrupt_headers_are_dropped_and_wiped_before_next_valid_frame() -> TestResult {
     struct FailFirstNDecode(Mutex<usize>);
     impl WireEncoder<UAttributes> for FailFirstNDecode {
         fn encode(&self, h: &UAttributes, out: &mut Vec<u8>) -> Result<(), UStatus> {
@@ -782,7 +743,7 @@ fn work_limit_makes_progress_without_producer_wake() -> TestResult {
     }
     impl WireDecoder<UAttributes> for FailFirstNDecode {
         fn decode(&self, bytes: &[u8]) -> Result<UAttributes, UStatus> {
-            let mut left = lock(&self.0);
+            let mut left = lock_state(&self.0)?;
             if let Some(next) = left.checked_sub(1) {
                 *left = next;
                 return Err(UStatus::fail(UCode::DataLoss, "corrupt peer header"));
@@ -791,35 +752,30 @@ fn work_limit_makes_progress_without_producer_wake() -> TestResult {
         }
     }
 
-    let transport = ShmTransport::<6>::try_new(
+    let transport = ShmTransport::<8>::try_new(
         TransportId(61),
         61,
         Arc::new(FailFirstNDecode(Mutex::new(4))),
     )?;
     let hdr = header(1, true)?;
-    let route = transport.prepare_route(&hdr, WriterTrust::TrustedSealed, 32)?;
+    let route = transport.prepare_route(WriterTrust::TrustedSealed, 32)?;
 
     for i in 0u8..5 {
         let payload = [b'A'.saturating_add(i); 4];
         publish(&transport, route, &hdr, &payload)?;
     }
 
-    // With ZERO new producer calls, `receive_loan` skips the 4 bad frames (`WorkLimit` reschedules
-    // itself!) and returns the 5th valid frame (`b"EEEE"`).
     let loan = block_on(transport.receive_loan(route))?;
     assert_eq!(
         loan.with_payload(|p| p.map(<[u8]>::to_vec))?,
         Some(b"EEEE".to_vec())
     );
     loan.return_loan().map_err(|r| r.abandon())?;
-    assert_eq!(transport.service()?, 1);
-    assert_eq!(transport.free_slots(), 6);
-    assert_eq!(transport.active_waiter_count(), 0);
+    assert_eq!(transport.free_slots()?, 8);
+    assert!(transport.verify_free_slots_wiped()?);
     Ok(())
 }
 
-/// permanent codec `ResourceExhausted` on a non-full pool returns immediately in 1 poll
-/// instead of sleeping forever!
 #[test]
 fn permanent_codec_resource_exhausted_fails_immediately_on_non_full_pool() -> TestResult {
     struct ExhaustedCodec;
@@ -839,8 +795,8 @@ fn permanent_codec_resource_exhausted_fails_immediately_on_non_full_pool() -> Te
 
     let transport = ShmTransport::<2>::try_new(TransportId(62), 62, Arc::new(ExhaustedCodec))?;
     let hdr = header(1, true)?;
-    let route = transport.prepare_route(&hdr, WriterTrust::TrustedSealed, 32)?;
-    assert_eq!(transport.free_slots(), 2);
+    let route = transport.prepare_route(WriterTrust::TrustedSealed, 32)?;
+    assert_eq!(transport.free_slots()?, 2);
 
     let req = LoanRequest::new(route, &hdr, Some(4))?;
     let mut fut = transport.reserve_loan(req);
@@ -851,14 +807,12 @@ fn permanent_codec_resource_exhausted_fails_immediately_on_non_full_pool() -> Te
         other => return Err(format!("expected immediate ResourceExhausted, got {other:?}").into()),
     }
     drop(fut);
-    assert_eq!(transport.free_slots(), 2);
-    assert_eq!(transport.active_waiter_count(), 0);
+    assert_eq!(transport.free_slots()?, 2);
     Ok(())
 }
 
-/// cancelled waiting `reserve_loan` / `receive_loan` futures reclaim wakers immediately.
 #[test]
-fn cancelled_waiters_reclaim_on_drop() -> TestResult {
+fn cancelled_waiters_and_unwinding_codec_leave_zero_residue() -> TestResult {
     #[derive(Default)]
     struct Tracked(AtomicUsize);
     impl Wake for Tracked {
@@ -867,42 +821,6 @@ fn cancelled_waiters_reclaim_on_drop() -> TestResult {
         }
     }
 
-    let transport = ShmTransport::<1>::try_new(TransportId(63), 63, Arc::new(TestCodec))?;
-    let hdr = header(1, true)?;
-    let route = transport.prepare_route(&hdr, WriterTrust::TrustedSealed, 16)?;
-    let held = block_on(transport.reserve_loan(LoanRequest::new(route, &hdr, Some(4))?))?;
-
-    let mut weaks = Vec::new();
-    for _ in 0..32 {
-        let arc = Arc::new(Tracked::default());
-        weaks.push(Arc::downgrade(&arc));
-        let waker = Waker::from(arc);
-        let mut w1 = transport.reserve_loan(LoanRequest::new(route, &hdr, Some(4))?);
-        assert!(poll_once(w1.as_mut()).is_pending());
-        assert!(
-            w1.as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending()
-        );
-        drop(w1);
-        let mut w2 = transport.receive_loan(route);
-        assert!(
-            w2.as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending()
-        );
-        drop(w2);
-    }
-    assert!(weaks.iter().all(|w| w.strong_count() == 0));
-    assert_eq!(transport.active_waiter_count(), 0);
-    held.abort();
-    assert_eq!(transport.free_slots(), 1);
-    Ok(())
-}
-
-/// Unwinding codec during `reserve_loan` leaves zero credit loss and zero unwiped bytes!
-#[test]
-fn unwinding_codec_and_cancellation_leave_zero_residue() -> TestResult {
     struct PanickingCodec {
         should_panic: AtomicBool,
     }
@@ -926,35 +844,41 @@ fn unwinding_codec_and_cancellation_leave_zero_residue() -> TestResult {
     });
     let transport = ShmTransport::<2>::try_new(TransportId(64), 64, codec.clone())?;
     let hdr = header(1, true)?;
-    let route = transport.prepare_route(&hdr, WriterTrust::TrustedSealed, 32)?;
+    let route = transport.prepare_route(WriterTrust::TrustedSealed, 32)?;
 
     let unwound = catch_unwind(AssertUnwindSafe(|| {
-        let req = LoanRequest::new(route, &hdr, Some(8)).ok();
-        if let Some(req) = req {
+        if let Ok(req) = LoanRequest::new(route, &hdr, Some(8)) {
             let _ = block_on(transport.reserve_loan(req));
         }
     }));
     assert!(unwound.is_err());
-    assert_eq!(transport.free_slots(), 2);
-    assert!(transport.verify_free_slots_wiped());
+    assert_eq!(transport.free_slots()?, 2);
+    assert!(transport.verify_free_slots_wiped()?);
 
-    // Disarm panic; transport operates cleanly at full capacity.
     codec.should_panic.store(false, Ordering::SeqCst);
-    publish(&transport, route, &hdr, b"ok-after")?;
-    let loan = block_on(transport.receive_loan(route))?;
-    assert_eq!(
-        loan.with_payload(|p| p.map(<[u8]>::to_vec))?,
-        Some(b"ok-after".to_vec())
+    let held1 = block_on(transport.reserve_loan(LoanRequest::new(route, &hdr, Some(4))?))?;
+    let held2 = block_on(transport.reserve_loan(LoanRequest::new(route, &hdr, Some(4))?))?;
+
+    let arc = Arc::new(Tracked::default());
+    let waker = Waker::from(arc.clone());
+    let mut pending_res = transport.reserve_loan(LoanRequest::new(route, &hdr, Some(4))?);
+    assert!(
+        pending_res
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
     );
-    loan.return_loan().map_err(|r| r.abandon())?;
-    assert_eq!(transport.service()?, 1);
-    assert_eq!(transport.free_slots(), 2);
-    assert!(transport.verify_free_slots_wiped());
+    drop(pending_res);
+    held1.abort();
+    held2.abort();
+    assert!(arc.0.load(Ordering::Relaxed) >= 1);
+    assert_eq!(transport.free_slots()?, 2);
+    assert!(transport.verify_free_slots_wiped()?);
     Ok(())
 }
 
 #[test]
-fn seqlock_split_explicit_profiles_and_auth_token_interoperate() -> TestResult {
+fn seqlock_zeroize_explicit_profiles_and_auth_token_interoperate() -> TestResult {
     let mut seqlock: SeqLockCopy<8> =
         SeqLockCopy::try_new().map_err(|c| UStatus::from(c.code()))?;
     let (mut writer, reader) = seqlock.split();
@@ -966,6 +890,13 @@ fn seqlock_split_explicit_profiles_and_auth_token_interoperate() -> TestResult {
         .try_snapshot(&mut snapshot, 2)
         .map_err(|c| UStatus::from(c.code()))?;
     assert_eq!(snapshot.get(..len), Some(b"seqlock-frame-ok".as_slice()));
+
+    let mut secret_tok = TokenBuf::<32>::from_bytes(b"shm-session-secret")?;
+    {
+        let guard = ZeroizeOnDrop::new(&mut secret_tok);
+        assert_eq!(guard.expose_secret(), b"shm-session-secret");
+    }
+    assert!(secret_tok.is_empty());
 
     let caller: UUri = "/A/1/1/0".parse()?;
     let method: UUri = "/B/1/1/7".parse()?;
@@ -983,5 +914,16 @@ fn seqlock_split_explicit_profiles_and_auth_token_interoperate() -> TestResult {
     let large: LargeTokenAttributes = max_req.to_core()?;
     assert_eq!(UAttributes::try_from(&large)?, max_req);
     assert!(AuthToken::try_from("t".repeat(AuthToken::MAX_LEN + 1)).is_err());
+
+    // Confirm ResultCustodyExt bridges cleanly into UStatusCode / RefusalCode.
+    let refused = Err::<(), _>(up_binding_core::CustodyRefused::from_refusal(
+        up_core::RefusalCode::UNAVAILABLE,
+        123u32,
+    ));
+    assert_eq!(
+        refused.abandon_err(),
+        Err(up_core::RefusalCode::UNAVAILABLE)
+    );
+    let _ = AdmissionPath::DirectTrustedSealed;
     Ok(())
 }

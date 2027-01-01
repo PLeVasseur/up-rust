@@ -26,6 +26,7 @@ name = "up-rust-diag-shm-caller"
 version = "0.1.0"
 dependencies = [
  "up-binding-core",
+ "up-core",
  "up-rust",
 ]
 

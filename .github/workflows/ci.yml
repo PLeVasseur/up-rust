@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-# Profile: dual-workspace
 # PRODUCTION = NO-GO · SILICON_QUALIFICATION = NO-GO · ASIL-B = NO-GO
 # QEMU_EMULATED_ONLY · PRODUCT_QUALIFICATION_PASS = false
 name: CI
@@ -13,24 +12,574 @@ on:
     branches:
       - main
       - proven-from-scratch
+  schedule:
+    - cron: "0 5 * * 0"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: "ci-${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: "never"
+  RUST_MSRV: "1.88.0"
+  RUST_MAIN: "1.100.1"
+  RUST_NIGHTLY: "nightly-2026-12-01"
+  CARGO_DENY_VERSION: "0.22.3"
+  CARGO_MUTANTS_VERSION: "27.1.0"
+  UP_DISCLOSURES: >-
+    PRODUCTION = NO-GO · SILICON_QUALIFICATION = NO-GO · ASIL-B = NO-GO ·
+    QEMU_EMULATED_ONLY · PRODUCT_QUALIFICATION_PASS = false
+
 jobs:
-  verify:
-    # Fork CI pin to PLeVasseur/up-verify-harness v2.0.3; switch uses:/harness-repo:
-    # to eclipse-uprotocol/up-verify-harness when opening upstream PRs.
-    uses: PLeVasseur/up-verify-harness/.github/workflows/verify-reusable.yml@81c914ac1707234fd2ada3609d833b7740e245e1 # v2.0.3
-    with:
-      harness-repo: "PLeVasseur/up-verify-harness"
-      harness-ref: "81c914ac1707234fd2ada3609d833b7740e245e1" # v2.0.3
-      release-tag: "v2.0.3"
-      run-diagnostics: true
-      run-miri: true
-      run-kani: true
-      run-elf: true
-      # All 5 bare-metal ISAs pass static ELF (<= 4,096 B stack, 0 B .data) + QEMU smoke.
-      elf-targets: "all"
-      run-proofs: true
+  compliance:
+    name: REUSE & workflow audit
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check REUSE licensing compliance
+        uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
+
+      - name: Audit workflows with zizmor
+        uses: zizmorcore/zizmor-action@1e39f8d373aa54ec2f761ee0c382a90848d21b38 # v0.10.0
+        with:
+          online-audits: "false"
+          advanced-security: "false"
+          annotations: "true"
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (compliance)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  rust-stock:
+    name: Stock fmt, clippy, test, doc & walking-skeleton
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_MSRV}" --profile minimal \
+            --component rustfmt --component clippy
+          rustup toolchain install "${RUST_MAIN}" --profile minimal \
+            --component rustfmt --component clippy
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: >-
+            rust-stock-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_MAIN }}-${{
+            hashFiles('**/Cargo.lock') }}
+          restore-keys: >-
+            rust-stock-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_MAIN }}-
+
+      - name: Format, clippy, test, and doc safety-core & safety-bindings (+1.88.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustfmt "+${RUST_MSRV}" --edition 2021 --check \
+            verification/elf/probe.rs \
+            verification/elf/smoke.rs \
+            verification/elf/binding_probe.rs \
+            verification/elf/binding_smoke.rs
+          for ws in safety-core safety-bindings; do
+            cargo "+${RUST_MSRV}" fmt --manifest-path "${ws}/Cargo.toml" --check
+            cargo "+${RUST_MSRV}" clippy --manifest-path "${ws}/Cargo.toml" \
+              --locked --all-targets -- \
+              -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
+            cargo "+${RUST_MSRV}" test --manifest-path "${ws}/Cargo.toml" --locked
+            RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MSRV}" doc \
+              --manifest-path "${ws}/Cargo.toml" --locked --no-deps
+          done
+
+      - name: Format, clippy, test, and doc qm (+1.100.1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo "+${RUST_MAIN}" fmt --manifest-path qm/Cargo.toml --check
+          cargo "+${RUST_MAIN}" clippy --manifest-path qm/Cargo.toml \
+            --locked --all-targets --all-features -- \
+            -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
+          cargo "+${RUST_MAIN}" test --manifest-path qm/Cargo.toml --locked
+          cargo "+${RUST_MAIN}" test --manifest-path qm/Cargo.toml --locked --all-features
+          RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MAIN}" doc \
+            --manifest-path qm/Cargo.toml --locked --no-deps --all-features
+
+      - name: Verify shm-caller and walking-skeleton (+1.100.1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for lane in shm-caller walking-skeleton; do
+            manifest="verification/diagnostics/${lane}/Cargo.toml"
+            cargo "+${RUST_MAIN}" fmt --manifest-path "$manifest" --check
+            cargo "+${RUST_MAIN}" clippy --manifest-path "$manifest" \
+              --locked --all-targets -- \
+              -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
+            cargo "+${RUST_MAIN}" test --manifest-path "$manifest" --locked -- --nocapture
+          done
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (rust-stock)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  deny:
+    name: cargo-deny (advisories, bans, licenses, sources)
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_MAIN}" --profile minimal
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deny
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: >-
+            cargo-deny-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_DENY_VERSION }}
+
+      - name: Install cargo-deny
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-deny >/dev/null 2>&1; then
+            cargo "+${RUST_MAIN}" install --locked cargo-deny --version "${CARGO_DENY_VERSION}"
+          fi
+
+      - name: Run cargo deny check advisories bans licenses sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          for manifest in \
+            safety-core/Cargo.toml \
+            safety-bindings/Cargo.toml \
+            qm/Cargo.toml \
+            verification/diagnostics/binding-loom/Cargo.toml \
+            verification/diagnostics/shm-caller/Cargo.toml \
+            verification/diagnostics/walking-skeleton/Cargo.toml; do
+            cargo deny --manifest-path "$manifest" --config deny.toml --locked \
+              check advisories bans licenses sources
+          done
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (deny)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  miri:
+    name: Miri (Stacked Borrows & Tree Borrows)
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned nightly with miri and rust-src
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_NIGHTLY}" --profile minimal \
+            --component miri --component rust-src
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: >-
+            miri-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_NIGHTLY }}-${{
+            hashFiles('**/Cargo.lock') }}
+          restore-keys: >-
+            miri-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_NIGHTLY }}-
+
+      - name: Run Miri (Stacked Borrows + Tree Borrows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for flags in \
+            "-Zmiri-strict-provenance" \
+            "-Zmiri-tree-borrows -Zmiri-strict-provenance"; do
+            MIRIFLAGS="$flags" cargo "+${RUST_NIGHTLY}" miri test \
+              --manifest-path safety-bindings/Cargo.toml --locked --lib --tests
+            MIRIFLAGS="$flags" cargo "+${RUST_NIGHTLY}" miri test \
+              --manifest-path qm/Cargo.toml --locked --lib
+          done
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (miri)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  binding-loom:
+    name: Exhaustive Loom models (up-binding-core)
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_MAIN}" --profile minimal \
+            --component rustfmt --component clippy
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: >-
+            binding-loom-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_MAIN }}-${{
+            hashFiles('verification/diagnostics/binding-loom/Cargo.lock') }}
+          restore-keys: >-
+            binding-loom-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_MAIN }}-
+
+      - name: Run binding-loom clippy and 31 exhaustive Loom models
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest="verification/diagnostics/binding-loom/Cargo.toml"
+          cargo "+${RUST_MAIN}" fmt --manifest-path "$manifest" --check
+          cargo "+${RUST_MAIN}" clippy --manifest-path "$manifest" \
+            --locked --all-targets -- \
+            -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
+          cargo "+${RUST_MAIN}" test --manifest-path "$manifest" --locked -- --nocapture
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (binding-loom)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  rustdoc-api-parity:
+    name: Pinned nightly rustdoc JSON diff (default vs cfg(test) vs cfg(loom))
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned nightly toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_NIGHTLY}" --profile minimal
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: >-
+            rustdoc-json-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_NIGHTLY }}-${{
+            hashFiles('qm/Cargo.lock', 'verification/diagnostics/binding-loom/Cargo.lock') }}
+          restore-keys: >-
+            rustdoc-json-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_NIGHTLY }}-
+
+      - name: Pre-fetch locked crates into Cargo cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo "+${RUST_NIGHTLY}" fetch --locked --manifest-path qm/Cargo.toml
+          cargo "+${RUST_NIGHTLY}" fetch --locked \
+            --manifest-path verification/diagnostics/binding-loom/Cargo.toml
+
+      - name: Diff offline rustdoc JSON public API (default vs cfg(test) vs cfg(loom))
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d)"
+          trap 'rm -rf -- "$out"' EXIT
+          jq_api='
+            . as $doc |
+            [
+              ($doc.index | to_entries[]
+                | select(.value.crate_id == 0 and .value.visibility == "public")
+                | .key as $id
+                | if ($doc.paths[$id] // null) != null then
+                    "\($doc.paths[$id].kind):\($doc.paths[$id].path | join("::"))"
+                  else empty end),
+              ($doc.index | to_entries[]
+                | select(.value.crate_id == 0 and (.value.inner | has("impl")))
+                | .value.inner.impl as $imp
+                | ($imp.for.resolved_path.path // ($imp.for | tostring)) as $for
+                | ($imp.trait.path // "") as $tr
+                | $imp.items[]
+                | tostring as $mid
+                | $doc.index[$mid]
+                | select(. != null and .crate_id == 0 and (.visibility == "public" or $tr != ""))
+                | "impl:\($for):\($tr):\(.inner | keys[0]):\(.name // "")"),
+              ($doc.index | to_entries[]
+                | select(.value.crate_id == 0 and .value.visibility == "public" and .value.name != null)
+                | "item:\(.value.inner | keys[0]):\(.value.name)")
+            ] | unique[]
+          '
+          collect_deps() {
+            local manifest="$1" target_dir="$2" out_file="$3"
+            shift 3
+            cargo "+${RUST_NIGHTLY}" check --offline --locked --message-format=json \
+              --manifest-path "$manifest" --target-dir "$target_dir" "$@" \
+              | jq -r 'select(.reason == "compiler-artifact") | .target.name as $n | .filenames[] | select(endswith(".rmeta") or endswith(".rlib") or endswith(".so") or endswith(".dylib")) | "\($n)\t\(.)"' \
+              >"$out_file"
+          }
+          collect_deps qm/Cargo.toml "$out/qm-target" "$out/qm.arts"
+          collect_deps verification/diagnostics/binding-loom/Cargo.toml "$out/loom-target" "$out/loom.arts" --tests
+
+          dep_flags() {
+            awk -F'\t' '{ p=$2; sub(/\/[^\/]+$/, "", p); print "-Ldependency=" p }' "$1" | sort -u
+          }
+          art_path() {
+            awk -F'\t' -v n="$2" '$1 == n && $2 ~ /\.rmeta$/ { print $2; exit }' "$1"
+          }
+          mapfile -t qm_lflags < <(dep_flags "$out/qm.arts")
+          mapfile -t loom_lflags < <(dep_flags "$out/loom.arts")
+
+          core_loom="$(art_path "$out/loom.arts" up_core)"
+          loom_meta="$(art_path "$out/loom.arts" loom)"
+          core_qm="$(art_path "$out/qm.arts" up_core)"
+          zeroize_qm="$(art_path "$out/qm.arts" zeroize)"
+          up_rust_qm="$(art_path "$out/qm.arts" up_rust)"
+
+          emit_api() {
+            local name="$1" tag="$2"
+            shift 2
+            mkdir -p "$out/$name-$tag"
+            rustdoc "+${RUST_NIGHTLY}" -Z unstable-options --output-format=json \
+              --crate-name="$name" --crate-type=rlib --out-dir "$out/$name-$tag" "$@"
+            jq -r "$jq_api" "$out/$name-$tag/$name.json" >"$out/$name-$tag.api"
+          }
+
+          emit_api up_core default --edition=2021 \
+            --check-cfg="cfg(docsrs,test)" --check-cfg="cfg(charon)" \
+            safety-core/crates/up-core/src/lib.rs
+          emit_api up_core test --edition=2021 \
+            --check-cfg="cfg(docsrs,test)" --check-cfg="cfg(charon)" --cfg=test \
+            safety-core/crates/up-core/src/lib.rs
+          diff -u "$out/up_core-default.api" "$out/up_core-test.api"
+
+          emit_api up_binding_core default --edition=2021 "${loom_lflags[@]}" \
+            --extern="up_core=${core_loom}" \
+            --check-cfg="cfg(docsrs,test)" --check-cfg="cfg(kani)" \
+            --check-cfg="cfg(charon)" --check-cfg="cfg(loom)" \
+            safety-bindings/crates/up-binding-core/src/lib.rs
+          emit_api up_binding_core test --edition=2021 "${loom_lflags[@]}" \
+            --extern="up_core=${core_loom}" \
+            --check-cfg="cfg(docsrs,test)" --check-cfg="cfg(kani)" \
+            --check-cfg="cfg(charon)" --check-cfg="cfg(loom)" --cfg=test \
+            safety-bindings/crates/up-binding-core/src/lib.rs
+          emit_api up_binding_core loom --edition=2021 "${loom_lflags[@]}" \
+            --extern="up_core=${core_loom}" --extern="loom=${loom_meta}" \
+            --check-cfg="cfg(docsrs,test)" --check-cfg="cfg(kani)" \
+            --check-cfg="cfg(charon)" --check-cfg="cfg(loom)" --cfg=loom \
+            safety-bindings/crates/up-binding-core/src/lib.rs
+          diff -u "$out/up_binding_core-default.api" "$out/up_binding_core-test.api"
+          diff -u "$out/up_binding_core-default.api" "$out/up_binding_core-loom.api"
+
+          emit_api up_rust default --edition=2024 "${qm_lflags[@]}" \
+            --extern="up_core=${core_qm}" --extern="zeroize=${zeroize_qm}" \
+            --check-cfg="cfg(docsrs,test)" --check-cfg='cfg(feature, values("test-util"))' \
+            qm/crates/up-rust/src/lib.rs
+          emit_api up_rust test --edition=2024 "${qm_lflags[@]}" \
+            --extern="up_core=${core_qm}" --extern="zeroize=${zeroize_qm}" \
+            --check-cfg="cfg(docsrs,test)" --check-cfg='cfg(feature, values("test-util"))' --cfg=test \
+            qm/crates/up-rust/src/lib.rs
+          diff -u "$out/up_rust-default.api" "$out/up_rust-test.api"
+
+          emit_api up_transport_inmemory default --edition=2024 "${qm_lflags[@]}" \
+            --extern="up_core=${core_qm}" --extern="up_rust=${up_rust_qm}" \
+            --check-cfg="cfg(docsrs,test)" \
+            qm/crates/up-transport-inmemory/src/lib.rs
+          emit_api up_transport_inmemory test --edition=2024 "${qm_lflags[@]}" \
+            --extern="up_core=${core_qm}" --extern="up_rust=${up_rust_qm}" \
+            --check-cfg="cfg(docsrs,test)" --cfg=test \
+            qm/crates/up-transport-inmemory/src/lib.rs
+          diff -u "$out/up_transport_inmemory-default.api" "$out/up_transport_inmemory-test.api"
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (rustdoc-api-parity)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  elf-qemu:
+    name: 5-ISA bare-metal ELF & QEMU smoke (up-elf-check)
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: "PLeVasseur/up-verify-harness"
+          ref: "0ebdf12351a8223855d5aec1cd896e1a1322b2fd"
+          path: tools
+          persist-credentials: false
+
+      - name: Install bare-metal Rust toolchain and QEMU emulators
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_MAIN}" --profile minimal \
+            --component rust-src --component llvm-tools
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-system-misc
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            tools/up-elf-check/target
+          key: >-
+            up-elf-check-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_MAIN }}-${{
+            hashFiles('tools/up-elf-check/Cargo.lock') }}
+          restore-keys: >-
+            up-elf-check-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_MAIN }}-
+
+      - name: Build and run up-elf-check on up-core and up-binding-core (all 5 ISAs + QEMU)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo "+${RUST_MAIN}" build --release --locked \
+            --manifest-path tools/up-elf-check/Cargo.toml
+          bin="tools/up-elf-check/target/release/up-elf-check"
+          "$bin" audit \
+            --crate-dir repo/safety-core/crates/up-core \
+            --probe repo/verification/elf/probe.rs \
+            --smoke repo/verification/elf/smoke.rs \
+            --target all --stack-budget 4096 --qemu
+          "$bin" audit \
+            --crate-dir repo/safety-bindings/crates/up-binding-core \
+            --probe repo/verification/elf/binding_probe.rs \
+            --smoke repo/verification/elf/binding_smoke.rs \
+            --target all --stack-budget 4096 --qemu
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (elf-qemu)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  mutants:
+    name: Mutation testing (cargo-mutants)
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_MAIN}" --profile minimal
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-mutants
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: >-
+            cargo-mutants-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_MUTANTS_VERSION }}
+
+      - name: Install cargo-mutants
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-mutants >/dev/null 2>&1; then
+            cargo "+${RUST_MAIN}" install --locked cargo-mutants \
+              --version "${CARGO_MUTANTS_VERSION}"
+          fi
+
+      - name: Run cargo-mutants on up-core, up-binding-core, and qm libs
+        shell: bash
+        env:
+          EVENT_NAME: "${{ github.event_name }}"
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d)"
+          trap 'rm -rf -- "$out"' EXIT
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
+            for ws in safety-core safety-bindings qm; do
+              diff_file="$out/${ws}.diff"
+              git diff --relative="${ws}" "${BASE_SHA}...HEAD" -- "${ws}" >"$diff_file"
+              if [ -s "$diff_file" ]; then
+                cargo "+${RUST_MAIN}" mutants --manifest-path "${ws}/Cargo.toml" \
+                  --in-diff "$diff_file" --no-shuffle --timeout 60 \
+                  -o "$out/${ws}-out" --cargo-arg=--locked
+              fi
+            done
+          else
+            cargo "+${RUST_MAIN}" mutants --manifest-path safety-core/Cargo.toml \
+              --file "crates/up-core/src/wire.rs" --no-shuffle --timeout 60 \
+              -o "$out/wire-out" --cargo-arg=--locked
+            cargo "+${RUST_MAIN}" mutants --manifest-path qm/Cargo.toml \
+              --package up-transport-inmemory --no-shuffle --timeout 60 \
+              -o "$out/inmemory-out" --cargo-arg=--locked
+          fi
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (mutants)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"

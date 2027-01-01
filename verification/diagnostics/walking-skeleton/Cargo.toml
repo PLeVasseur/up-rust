@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Standalone cross-crate walking skeleton composing safety-core, safety-bindings, and qm
+# with zero new dependencies on any product crate.
+[workspace]
+
+[package]
+name = "up-rust-diag-walking-skeleton"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+description = "End-to-end walking skeleton composing up-core, up-binding-core, up-rust, and up-transport-inmemory"
+
+[dependencies]
+up-core = { path = "../../../safety-core/crates/up-core", default-features = false }
+up-binding-core = { path = "../../../safety-bindings/crates/up-binding-core", default-features = false }
+up-rust = { path = "../../../qm/crates/up-rust" }
+up-transport-inmemory = { path = "../../../qm/crates/up-transport-inmemory" }
+
+[lints.rust]
+# Library crate enforces `#![forbid(unsafe_code)]` in `src/lib.rs`; crate-level `deny`
+# lets the isolated `tests/heap_budget.rs` GlobalAlloc harness opt in narrowly.
+unsafe_code = "deny"
+dead_code = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+unused_must_use = "deny"
+unreachable_pub = "deny"
+unexpected_cfgs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+await_holding_lock = "deny"
+ignore_without_reason = "deny"
