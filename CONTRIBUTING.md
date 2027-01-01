@@ -23,28 +23,31 @@
 - Keep `up-rust` wire-format-agnostic (zero wire or Protobuf dependencies, including in
   `verification/diagnostics/<lane>/`) and `safety-core/` `#![no_std]` + `#![forbid(unsafe_code)]`
   with zero external dependencies.
-- `up verify` covers `boundary`, `fmt`, `clippy`, `doc`, `nextest` (tests + doctests), `deny`,
-  `hack`, `machete`, `miri`, `kani` (Tier 3), `proofs` (Tier 2), and `elf`. All 5 bare-metal
+- Run stock Cargo checks (`fmt`, `clippy`, `doc`, `test`, `deny`), Miri, Kani (Tier 3),
+  Lean proofs (`lake --no-cache --wfail build`), and `up-elf-check` directly. All 5 bare-metal
   ISAs pass static ELF analysis within the `4,096 B` stack budget (including IRQ reserve and
   align-64 slack) with `0 B .data` (`0 B .bss` in `up-core`; `192 B .bss` static pool in
   `up-binding-core`), plus 3-ISA QEMU smoke
   (`thumbv7em-none-eabihf`, `riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`,
   plus static-only `armv7r-none-eabihf` and `armv8r-none-eabihf`; `QEMU_EMULATED_ONLY`):
   ```sh
-  # Tier 1 fast inner loop and Rust checks (no Lean/QEMU required):
-  up verify --fast
-  up verify --stage boundary,fmt,clippy,doc,nextest,deny,hack,machete,miri
+  # Stock Rust checks across safety-core, safety-bindings, and qm (+1.100.1):
+  for ws in safety-core safety-bindings qm; do
+    cargo +1.100.1 fmt --manifest-path "${ws}/Cargo.toml" --check
+    cargo +1.100.1 clippy --manifest-path "${ws}/Cargo.toml" --locked --offline --all-targets -- -D warnings
+    cargo +1.100.1 test --manifest-path "${ws}/Cargo.toml" --locked --offline
+    cargo +1.100.1 deny --manifest-path "${ws}/Cargo.toml" --config deny.toml --locked --offline check bans licenses sources
+  done
 
-  # Full Tier 2 verification across proofs and all 5 bare-metal ISAs (QEMU_EMULATED_ONLY):
-  up verify
-
-  # Standalone Tier 2 proofs and 5-ISA bare-metal ELF/QEMU:
-  up proofs
-  up elf audit \
+  # Standalone Lean proofs and 5-ISA bare-metal ELF/QEMU (QEMU_EMULATED_ONLY):
+  (cd proofs && lake --no-cache --wfail build)
+  ../up-verify-harness/up-elf-check/target/release/up-elf-check audit \
     --crate-dir safety-core/crates/up-core \
+    --probe verification/elf/probe.rs \
+    --smoke verification/elf/smoke.rs \
     --target all \
     --stack-budget 4096 \
     --qemu
   ```
 
-See [`README.md`](README.md) and `up --help` for full layout and verification details.
+See [`README.md`](README.md) for full layout and verification details.

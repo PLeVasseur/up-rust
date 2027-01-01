@@ -103,11 +103,11 @@ CI runs directly via stock toolchains and pinned standalone tools in
 ### Common Commands
 
 ```sh
-# Safety-core & safety-bindings stock checks (+1.88.0):
+# Safety-core & safety-bindings stock checks (+1.100.1):
 for ws in safety-core safety-bindings; do
-  cargo +1.88.0 fmt --manifest-path "${ws}/Cargo.toml" --check
-  cargo +1.88.0 clippy --manifest-path "${ws}/Cargo.toml" --locked --all-targets -- -D warnings
-  cargo +1.88.0 test --manifest-path "${ws}/Cargo.toml" --locked
+  cargo +1.100.1 fmt --manifest-path "${ws}/Cargo.toml" --check
+  cargo +1.100.1 clippy --manifest-path "${ws}/Cargo.toml" --locked --all-targets -- -D warnings
+  cargo +1.100.1 test --manifest-path "${ws}/Cargo.toml" --locked
 done
 
 # Miri (Stacked Borrows & Tree Borrows) on safety-bindings:
@@ -126,11 +126,13 @@ cargo kani --manifest-path safety-bindings/Cargo.toml -p up-binding-core -j 2 --
 (cd proofs && lake --no-cache --wfail build up-core-drt)
 UP_CORE_DRT_REQUIRE=1 cargo +1.100.1 test --manifest-path verification/diagnostics/drt/Cargo.toml --locked -- --nocapture
 
-# 5-ISA bare-metal ELF & QEMU smoke (up-elf-check@092ed51):
-up-elf-check audit --crate-dir safety-core/crates/up-core \
+# 5-ISA bare-metal ELF & QEMU smoke (up-elf-check from up-verify-harness):
+../up-verify-harness/up-elf-check/target/release/up-elf-check audit \
+  --crate-dir safety-core/crates/up-core \
   --probe verification/elf/probe.rs --smoke verification/elf/smoke.rs \
   --target all --stack-budget 4096 --qemu
-up-elf-check audit --crate-dir safety-bindings/crates/up-binding-core \
+../up-verify-harness/up-elf-check/target/release/up-elf-check audit \
+  --crate-dir safety-bindings/crates/up-binding-core \
   --probe verification/elf/binding_probe.rs --smoke verification/elf/binding_smoke.rs \
   --target all --stack-budget 4096 --qemu
 ```
