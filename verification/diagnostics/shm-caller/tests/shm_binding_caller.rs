@@ -373,8 +373,19 @@ impl<const SLOTS: usize> ShmTransport<SLOTS> {
                 .map_err(|c| CommitError::not_exposed(UStatus::from(c.code())))?;
         }
         let payload_offset = env.layout().payload_offset();
-        env.commit_no_prefix()
-            .map_err(|e| CommitError::not_exposed(UStatus::from(e.status())))?;
+        env.commit_no_prefix().map_err(|e| {
+            let exposure = match e.exposure() {
+                up_binding_core::Exposure::NotExposed => up_rust::Exposure::NotExposed,
+                up_binding_core::Exposure::Uncertain => up_rust::Exposure::Uncertain,
+            };
+            match CommitError::try_new(UStatus::from(e.status()), exposure) {
+                Ok(err) => err,
+                Err(_) => match CommitError::try_new(UStatus::from(UCode::Internal), exposure) {
+                    Ok(err) => err,
+                    Err(_) => CommitError::not_exposed(UStatus::from(UCode::Internal)),
+                },
+            }
+        })?;
         drop((tx, _rx));
 
         state

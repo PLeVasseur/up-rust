@@ -106,12 +106,32 @@ def bareStatusOfExposure (s : status.UStatusCode) : lease.CommitExposure → sta
   | .NotExposed => s
   | .Uncertain => codeOf .Unknown
 
+/-- Nonzero status fallback that masks exposure safely: `Uncertain` collapses to
+non-retryable `NonZeroStatusCode::UNKNOWN` (`2`, `FaultClass.Integrity`). -/
+def bareNonZeroOfExposure (nz : status.NonZeroStatusCode) :
+    lease.CommitExposure → status.NonZeroStatusCode
+  | .NotExposed => nz
+  | .Uncertain => ⟨2#i32⟩
+
 theorem unknown_not_retryable :
     status.UStatusCode.impl.is_retryable (codeOf .Unknown) = ok false ∧
     status.UStatusCode.impl.fault_class (codeOf .Unknown) = ok (some .Integrity) := by
   have h := status_code_fault_class_spec (codeOf .Unknown)
   have hfc : statusCodeFaultClass (codeOf .Unknown).raw = some .Integrity := by
     unfold statusCodeFaultClass nonzeroFaultClass codeOf
+    have hu : ({ code := absI32 2#i32 } : UPProtocol.Basics.UStatus).ucode? = some .unknown := by
+      rw [ucode?_absI32]; decide
+    simp [hu, specUCodeFaultClass]
+  refine ⟨?_, ?_⟩
+  · rw [h.2.1, hfc]; rfl
+  · rw [h.1, hfc]
+
+theorem nonzero_unknown_not_retryable :
+    status.NonZeroStatusCode.impl.is_retryable ⟨2#i32⟩ = ok false ∧
+    status.NonZeroStatusCode.impl.fault_class ⟨2#i32⟩ = ok .Integrity := by
+  have h := nonzero_fault_class_spec ⟨2#i32⟩
+  have hfc : nonzeroFaultClass 2#i32 = .Integrity := by
+    unfold nonzeroFaultClass
     have hu : ({ code := absI32 2#i32 } : UPProtocol.Basics.UStatus).ucode? = some .unknown := by
       rw [ucode?_absI32]; decide
     simp [hu, specUCodeFaultClass]
@@ -167,11 +187,38 @@ theorem settled_commit_error_uncertain_spec (code : status.UStatusCode) :
   subst hnz_eq
   exact ⟨by unfold lease.SettledCommitError.impl.uncertain; rw [hnz, bind_ok]; rfl, hne⟩
 
-theorem settled_commit_error_status_spec (e : lease.SettledCommitError) :
-    lease.SettledCommitError.impl.status e = ok ⟨e.status.raw⟩ := rfl
-
+/-- `SettledCommitError::nonzero_status` fails closed to non-retryable `UNKNOWN` whenever
+exposure is `Uncertain`, preserving the stored nonzero status only when `NotExposed`. -/
 theorem settled_commit_error_nonzero_status_spec (e : lease.SettledCommitError) :
-    lease.SettledCommitError.impl.nonzero_status e = ok e.status := rfl
+    lease.SettledCommitError.impl.nonzero_status e =
+      ok (bareNonZeroOfExposure e.status e.exposure) ∧
+    (e.exposure = .Uncertain →
+      lease.SettledCommitError.impl.nonzero_status e = ok ⟨2#i32⟩) := by
+  have hmain : lease.SettledCommitError.impl.nonzero_status e =
+      ok (bareNonZeroOfExposure e.status e.exposure) := by
+    unfold lease.SettledCommitError.impl.nonzero_status bareNonZeroOfExposure
+    cases e.exposure with
+    | NotExposed => rfl
+    | Uncertain => simp [status.NonZeroStatusCode.impl.UNKNOWN]
+  exact ⟨hmain, fun hu => by rw [hmain, hu]; rfl⟩
+
+/-- `SettledCommitError::status` delegates to `nonzero_status().as_status_code()`, failing
+closed to non-retryable `UNKNOWN` whenever exposure is `Uncertain`. -/
+theorem settled_commit_error_status_spec (e : lease.SettledCommitError) :
+    lease.SettledCommitError.impl.status e =
+      ok (bareStatusOfExposure ⟨e.status.raw⟩ e.exposure) ∧
+    (e.exposure = .Uncertain →
+      lease.SettledCommitError.impl.status e = ok (codeOf .Unknown)) := by
+  have hmain : lease.SettledCommitError.impl.status e =
+      ok (bareStatusOfExposure ⟨e.status.raw⟩ e.exposure) := by
+    unfold lease.SettledCommitError.impl.status bareStatusOfExposure
+    rw [(settled_commit_error_nonzero_status_spec e).1, bind_ok]
+    cases e.exposure <;> rfl
+  exact ⟨hmain, fun hu => by rw [hmain, hu]; rfl⟩
+
+/-- Diagnostic-only accessor preserving the underlying transport nonzero status verbatim. -/
+theorem settled_commit_error_raw_status_for_diagnostics_spec (e : lease.SettledCommitError) :
+    lease.SettledCommitError.impl.raw_status_for_diagnostics e = ok e.status := rfl
 
 theorem settled_commit_error_exposure_spec (e : lease.SettledCommitError) :
     lease.SettledCommitError.impl.exposure e = ok e.exposure := rfl
@@ -210,20 +257,8 @@ theorem settled_commit_error_fault_class_spec (e : lease.SettledCommitError) :
   | Uncertain => rfl
   | NotExposed => exact (nonzero_fault_class_spec e.status).1
 
-theorem settled_from_refusal_code_spec (rc : status.RefusalCode) :
-    ∃ e, lease.SettledCommitError.Insts.CoreConvertFromRefusalCode.from rc = ok e ∧
-      lease.SettledCommitError.Insts.CoreConvertFromRefusalCode.1 rc = ok e ∧
-      e.exposure = .NotExposed ∧
-      absI32 e.status.raw = UPProtocol.Basics.ofUCode (absUCode rc.refused_code) := by
-  obtain ⟨nz, hnz, habs⟩ := nonzero_from_refusal_spec rc
-  have hmain : lease.SettledCommitError.Insts.CoreConvertFromRefusalCode.from rc =
-      ok ⟨nz, .NotExposed⟩ := by
-    unfold lease.SettledCommitError.Insts.CoreConvertFromRefusalCode.from
-    simp [status.RefusalCode.impl.to_nonzero, hnz, settled_commit_error_from_nonzero_spec]
-  exact ⟨⟨nz, .NotExposed⟩, hmain, hmain, rfl, habs⟩
-
-/-- Converting `SettledCommitError` to a bare `UStatusCode` fails closed to non-retryable
-`UNKNOWN` whenever exposure is `Uncertain`. -/
+/-- Converting `SettledCommitError` to a bare `UStatusCode` delegates to `status()`, failing
+closed to non-retryable `UNKNOWN` whenever exposure is `Uncertain`. -/
 theorem status_from_settled_commit_error_spec (e : lease.SettledCommitError) :
     status.UStatusCode.Insts.CoreConvertFromSettledCommitError.from e =
       ok (bareStatusOfExposure ⟨e.status.raw⟩ e.exposure) ∧
@@ -232,11 +267,8 @@ theorem status_from_settled_commit_error_spec (e : lease.SettledCommitError) :
     (e.exposure = .Uncertain →
       status.UStatusCode.Insts.CoreConvertFromSettledCommitError.from e = ok (codeOf .Unknown)) := by
   have hmain : status.UStatusCode.Insts.CoreConvertFromSettledCommitError.from e =
-      ok (bareStatusOfExposure ⟨e.status.raw⟩ e.exposure) := by
-    unfold status.UStatusCode.Insts.CoreConvertFromSettledCommitError.from bareStatusOfExposure
-    cases e.exposure with
-    | NotExposed => rfl
-    | Uncertain => simp [status.UStatusCode.impl.UNKNOWN, from_code_eq]
+      ok (bareStatusOfExposure ⟨e.status.raw⟩ e.exposure) :=
+    (settled_commit_error_status_spec e).1
   exact ⟨hmain, hmain, fun hu => by rw [hmain, hu]; rfl⟩
 
 /-- `LeaseError::new` fails closed on `OK` and keeps any optional returned token with `NotExposed`. -/
@@ -267,8 +299,20 @@ theorem lease_error_uncertain_spec (T : Type _) (e : status.UStatusCode) :
   ⟨by simp [lease.LeaseError.impl.uncertain, normalize_refusal_spec, leaseUncertain],
     refusal_nonzero e⟩
 
+/-- `LeaseError::status` fails closed to non-retryable `UNKNOWN` whenever exposure is
+`Uncertain`, preserving the stored status only when `NotExposed`. -/
 theorem lease_error_status_spec {T : Type _} (err : lease.LeaseError T) :
-    lease.LeaseError.impl.status err = ok err.status := rfl
+    lease.LeaseError.impl.status err =
+      ok (bareStatusOfExposure err.status err.exposure) ∧
+    (err.exposure = .Uncertain →
+      lease.LeaseError.impl.status err = ok (codeOf .Unknown)) := by
+  have hmain : lease.LeaseError.impl.status err =
+      ok (bareStatusOfExposure err.status err.exposure) := by
+    unfold lease.LeaseError.impl.status bareStatusOfExposure
+    cases err.exposure with
+    | NotExposed => rfl
+    | Uncertain => simp [status.UStatusCode.impl.UNKNOWN, from_code_eq]
+  exact ⟨hmain, fun hu => by rw [hmain, hu]; rfl⟩
 
 theorem lease_error_exposure_spec {T : Type _} (err : lease.LeaseError T) :
     lease.LeaseError.impl.exposure err = ok err.exposure := rfl
@@ -311,8 +355,8 @@ theorem lease_error_token_spec {T : Type _} (err : lease.LeaseError T) :
 theorem lease_error_into_token_spec {T : Type _} (err : lease.LeaseError T) :
     lease.LeaseError.impl.into_token err = ok err.token := rfl
 
-/-- Converting `LeaseError<T>` to a bare `UStatusCode` fails closed to non-retryable
-`UNKNOWN` whenever exposure is `Uncertain` (never exposing a retryable status). -/
+/-- Converting `LeaseError<T>` to a bare `UStatusCode` delegates to `status()`, failing closed
+to non-retryable `UNKNOWN` whenever exposure is `Uncertain`. -/
 theorem lease_error_from_spec {T : Type _} (err : lease.LeaseError T) :
     status.UStatusCode.Insts.CoreConvertFromLeaseError.from err =
       ok (bareStatusOfExposure err.status err.exposure) ∧
@@ -321,12 +365,25 @@ theorem lease_error_from_spec {T : Type _} (err : lease.LeaseError T) :
     (err.exposure = .Uncertain →
       status.UStatusCode.Insts.CoreConvertFromLeaseError.from err = ok (codeOf .Unknown)) := by
   have hmain : status.UStatusCode.Insts.CoreConvertFromLeaseError.from err =
-      ok (bareStatusOfExposure err.status err.exposure) := by
-    unfold status.UStatusCode.Insts.CoreConvertFromLeaseError.from bareStatusOfExposure
-    cases err.exposure with
-    | NotExposed => rfl
-    | Uncertain => simp [status.UStatusCode.impl.UNKNOWN, from_code_eq]
+      ok (bareStatusOfExposure err.status err.exposure) :=
+    (lease_error_status_spec err).1
   exact ⟨hmain, hmain, fun hu => by rw [hmain, hu]; rfl⟩
+
+/-- No bare-code accessor on `SettledCommitError` or `LeaseError<T>` reports a retryable
+status class under `CommitExposure::Uncertain`. -/
+theorem uncertain_accessors_never_retryable {T : Type _}
+    (e : lease.SettledCommitError) (he : e.exposure = .Uncertain)
+    (err : lease.LeaseError T) (herr : err.exposure = .Uncertain) :
+    (do let s ← lease.SettledCommitError.impl.status e; status.UStatusCode.impl.is_retryable s) =
+      ok false ∧
+    (do let nz ← lease.SettledCommitError.impl.nonzero_status e;
+        status.NonZeroStatusCode.impl.is_retryable nz) = ok false ∧
+    (do let s ← lease.LeaseError.impl.status err; status.UStatusCode.impl.is_retryable s) =
+      ok false := by
+  refine ⟨?_, ?_, ?_⟩
+  · rw [(settled_commit_error_status_spec e).2 he, bind_ok, unknown_not_retryable.1]
+  · rw [(settled_commit_error_nonzero_status_spec e).2 he, bind_ok, nonzero_unknown_not_retryable.1]
+  · rw [(lease_error_status_spec err).2 herr, bind_ok, unknown_not_retryable.1]
 
 theorem origin_eq_eq (a b : frame.TransportOrigin) :
     frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin.eq a b = ok (decide (a = b)) := rfl

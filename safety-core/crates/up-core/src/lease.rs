@@ -52,7 +52,7 @@
 //! ```
 
 use crate::frame::{DrainMark, RouteHandle, TransportOrigin};
-use crate::status::{FaultClass, NonZeroStatusCode, RefusalCode, UCode, UStatusCode};
+use crate::status::{FaultClass, NonZeroStatusCode, UCode, UStatusCode};
 
 const fn normalize_refusal(code: UStatusCode) -> UStatusCode {
     if code.is_ok() {
@@ -129,9 +129,10 @@ impl core::fmt::Display for ReleaseOutcome {
 /// Implements [`core::error::Error`] so callers can propagate settled failures
 /// with `?` without losing [`CommitExposure::Uncertain`].
 ///
-/// Bare [`UStatusCode`] and [`NonZeroStatusCode`] intentionally do **not**
-/// implement `Into<SettledCommitError>`, so a bare status without exposure
-/// provenance can never silently fabricate [`CommitExposure::NotExposed`]:
+/// Bare [`UStatusCode`], [`NonZeroStatusCode`], and [`RefusalCode`](crate::RefusalCode)
+/// intentionally do **not** implement `Into<SettledCommitError>`, so a bare
+/// code without exposure provenance can never silently fabricate
+/// [`CommitExposure::NotExposed`]:
 ///
 /// ```compile_fail,E0277
 /// use up_core::{SettledCommitError, UStatusCode};
@@ -139,9 +140,19 @@ impl core::fmt::Display for ReleaseOutcome {
 /// let _: SettledCommitError = UStatusCode::UNAVAILABLE.into();
 /// ```
 ///
-/// Converting a [`SettledCommitError`] into a bare [`UStatusCode`] fails
-/// closed to non-retryable [`UStatusCode::UNKNOWN`] whenever exposure is
-/// [`CommitExposure::Uncertain`].
+/// ```compile_fail,E0277
+/// use up_core::{RefusalCode, SettledCommitError};
+///
+/// fn lift(code: RefusalCode) -> Result<(), SettledCommitError> {
+///     Err(code)?;
+///     Ok(())
+/// }
+/// ```
+///
+/// [`Self::status`], [`Self::nonzero_status`], and `UStatusCode::from(self)`
+/// all fail closed to non-retryable `UNKNOWN` whenever exposure is
+/// [`CommitExposure::Uncertain`]. Use [`Self::raw_status_for_diagnostics`]
+/// strictly for logging or telemetry, never for retry or scrub decisions.
 #[must_use = "handle the settled commit refusal"]
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
@@ -187,13 +198,39 @@ impl SettledCommitError {
         }
     }
 
-    /// The open nonzero status reported by the transport.
+    /// The actionable open nonzero status for this refusal.
+    ///
+    /// Fails closed to non-retryable [`UStatusCode::UNKNOWN`] whenever
+    /// exposure is [`CommitExposure::Uncertain`], matching
+    /// `UStatusCode::from(self)`. Use [`Self::raw_status_for_diagnostics`]
+    /// only for logging or telemetry.
     pub const fn status(self) -> UStatusCode {
-        self.status.as_status_code()
+        self.nonzero_status().as_status_code()
     }
 
-    /// The proven-nonzero status reported by the transport.
+    /// The actionable proven-nonzero status for this refusal.
+    ///
+    /// Fails closed to non-retryable [`NonZeroStatusCode::UNKNOWN`] whenever
+    /// exposure is [`CommitExposure::Uncertain`], preserving the stored status
+    /// only when exposure is [`CommitExposure::NotExposed`]. Use
+    /// [`Self::raw_status_for_diagnostics`] only for logging or telemetry.
     pub const fn nonzero_status(self) -> NonZeroStatusCode {
+        match self.exposure {
+            CommitExposure::NotExposed => self.status,
+            CommitExposure::Uncertain => NonZeroStatusCode::UNKNOWN,
+        }
+    }
+
+    /// Raw nonzero status reported by the transport before exposure masking.
+    ///
+    /// # Warning
+    ///
+    /// For logging, telemetry, and diagnostics **only**. Never use this value
+    /// for retry, resubmission, or slot-scrub decisions: under
+    /// [`CommitExposure::Uncertain`], the raw transport code may belong to a
+    /// retryable fault class (such as `UNAVAILABLE`) even though a receiver
+    /// may already have observed the frame.
+    pub const fn raw_status_for_diagnostics(self) -> NonZeroStatusCode {
         self.status
     }
 
@@ -234,18 +271,9 @@ impl SettledCommitError {
     }
 }
 
-impl From<RefusalCode> for SettledCommitError {
-    fn from(code: RefusalCode) -> Self {
-        Self::from_nonzero(code.to_nonzero(), CommitExposure::NotExposed)
-    }
-}
-
 impl From<SettledCommitError> for UStatusCode {
     fn from(error: SettledCommitError) -> Self {
-        match error.exposure {
-            CommitExposure::NotExposed => error.status(),
-            CommitExposure::Uncertain => UStatusCode::UNKNOWN,
-        }
+        error.status()
     }
 }
 
@@ -253,12 +281,7 @@ impl From<SettledCommitError> for UStatusCode {
 impl core::fmt::Display for SettledCommitError {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "commit refused with {}: {}",
-            self.status(),
-            self.exposure
-        )
+        write!(f, "commit refused with {}: {}", self.status, self.exposure)
     }
 }
 
@@ -323,9 +346,17 @@ impl<T> LeaseError<T> {
         }
     }
 
-    /// Non-success status explaining why the custody transition was refused.
+    /// Actionable non-success status explaining why the custody transition was refused.
+    ///
+    /// Fails closed to non-retryable [`UStatusCode::UNKNOWN`] whenever exposure is
+    /// [`CommitExposure::Uncertain`], matching `self.settled().status()` and
+    /// `UStatusCode::from(self)`. For logging or telemetry of the underlying
+    /// transport code, use `self.settled().raw_status_for_diagnostics()`.
     pub const fn status(&self) -> UStatusCode {
-        self.status
+        match self.exposure {
+            CommitExposure::NotExposed => self.status,
+            CommitExposure::Uncertain => UStatusCode::UNKNOWN,
+        }
     }
 
     /// Whether a receiver may have observed the frame before this refusal occurred.
@@ -405,10 +436,7 @@ impl<T> From<LeaseError<T>> for SettledCommitError {
 
 impl<T> From<LeaseError<T>> for UStatusCode {
     fn from(error: LeaseError<T>) -> Self {
-        match error.exposure {
-            CommitExposure::NotExposed => error.status,
-            CommitExposure::Uncertain => UStatusCode::UNKNOWN,
-        }
+        error.status()
     }
 }
 

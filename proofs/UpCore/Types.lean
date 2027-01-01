@@ -589,7 +589,7 @@ structure status.NonZeroStatusCode where
   raw : Std.I32
 
 /-- [up_core::lease::SettledCommitError]
-    Source: 'crates/up-core/src/lease.rs', lines 148:0-151:1
+    Source: 'crates/up-core/src/lease.rs', lines 159:0-162:1
     Visibility: public -/
 structure lease.SettledCommitError where
   status : status.NonZeroStatusCode
@@ -608,7 +608,7 @@ inductive status.FaultClass where
 | Integrity : status.FaultClass
 
 /-- [up_core::lease::LeaseError]
-    Source: 'crates/up-core/src/lease.rs', lines 284:0-288:1
+    Source: 'crates/up-core/src/lease.rs', lines 307:0-311:1
     Visibility: public -/
 structure lease.LeaseError (T : Type _) where
   status : status.UStatusCode
@@ -616,7 +616,7 @@ structure lease.LeaseError (T : Type _) where
   token : Option T
 
 /-- [up_core::lease::TxReservation]
-    Source: 'crates/up-core/src/lease.rs', lines 477:0-483:1
+    Source: 'crates/up-core/src/lease.rs', lines 505:0-511:1
     Visibility: public -/
 structure lease.TxReservation where
   is_local : Bool
@@ -626,7 +626,7 @@ structure lease.TxReservation where
   capacity : Std.U32
 
 /-- [up_core::lease::RxLease]
-    Source: 'crates/up-core/src/lease.rs', lines 565:0-570:1
+    Source: 'crates/up-core/src/lease.rs', lines 593:0-598:1
     Visibility: public -/
 structure lease.RxLease where
   is_local : Bool
@@ -635,7 +635,7 @@ structure lease.RxLease where
   generation : Std.U64
 
 /-- [up_core::lease::LeaseState]
-    Source: 'crates/up-core/src/lease.rs', lines 435:0-444:1
+    Source: 'crates/up-core/src/lease.rs', lines 463:0-472:1
     Visibility: public -/
 @[discriminant isize]
 inductive lease.LeaseState where
@@ -645,7 +645,7 @@ inductive lease.LeaseState where
 | Loaned : lease.LeaseState
 
 /-- [up_core::lease::Cell]
-    Source: 'crates/up-core/src/lease.rs', lines 625:0-632:1 -/
+    Source: 'crates/up-core/src/lease.rs', lines 653:0-660:1 -/
 structure lease.Cell where
   state : lease.LeaseState
   generation : Std.U64
@@ -655,7 +655,7 @@ structure lease.Cell where
   sequence : Std.U64
 
 /-- [up_core::lease::LeaseTable]
-    Source: 'crates/up-core/src/lease.rs', lines 662:0-666:1
+    Source: 'crates/up-core/src/lease.rs', lines 690:0-694:1
     Visibility: public -/
 structure lease.LeaseTable (N : Std.Usize) where
   origin : frame.TransportOrigin

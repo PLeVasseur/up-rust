@@ -124,6 +124,7 @@ assert_impl!(
 assert_impl!(
     Result<(), LeaseError<u32>> => ResultCustodyExt<(), SettledCommitError>
 );
+assert_not_impl!(SettledCommitError => From<RefusalCode>);
 assert_not_impl!(SettledCommitError => From<UStatusCode>);
 assert_not_impl!(SettledCommitError => From<up_core::status::NonZeroStatusCode>);
 
@@ -318,7 +319,16 @@ fn spsc_pool_composes_with_up_core_wire_codec_envelope_and_tx_rx_loopback(
         let uncertain: Result<(), LeaseError<up_core::lease::TxReservation>> =
             Err(LeaseError::uncertain(UStatusCode::UNAVAILABLE));
         let settled_unc = uncertain.abandon_err().expect_err("uncertain");
-        assert_eq!(settled_unc.status(), UStatusCode::UNAVAILABLE);
+        assert_eq!(settled_unc.status(), UStatusCode::UNKNOWN);
+        assert!(!settled_unc.status().is_retryable());
+        assert_eq!(
+            settled_unc.nonzero_status(),
+            up_core::status::NonZeroStatusCode::UNKNOWN
+        );
+        assert_eq!(
+            settled_unc.raw_status_for_diagnostics(),
+            up_core::status::NonZeroStatusCode::UNAVAILABLE
+        );
         assert_eq!(settled_unc.exposure(), Exposure::Uncertain);
         assert!(!settled_unc.is_safe_to_retry());
         assert_eq!(UStatusCode::from(settled_unc), UStatusCode::UNKNOWN);
@@ -328,7 +338,64 @@ fn spsc_pool_composes_with_up_core_wire_codec_envelope_and_tx_rx_loopback(
 }
 
 #[test]
-fn ecu_walking_skeleton_pinned_owner_envelope_pin_and_umessage() -> Result<(), SettledCommitError> {
+fn publish_error_masks_uncertain_code_and_preserves_raw_variant_field() {
+    use up_core::status::{FaultClass, NonZeroStatusCode};
+
+    for (raw_refusal, expected_nz, raw_label) in [
+        (
+            RefusalCode::UNAVAILABLE,
+            NonZeroStatusCode::UNAVAILABLE,
+            "UNAVAILABLE",
+        ),
+        (
+            RefusalCode::RESOURCE_EXHAUSTED,
+            NonZeroStatusCode::RESOURCE_EXHAUSTED,
+            "RESOURCE_EXHAUSTED",
+        ),
+        (
+            RefusalCode::DEADLINE_EXCEEDED,
+            NonZeroStatusCode::DEADLINE_EXCEEDED,
+            "DEADLINE_EXCEEDED",
+        ),
+    ] {
+        let err: PublishError<u32> = PublishError::ExposedOrConsumed {
+            code: raw_refusal,
+            exposure: Exposure::Uncertain,
+        };
+        assert_eq!(err.code(), RefusalCode::UNKNOWN);
+        assert!(!err.code().is_retryable());
+        assert_eq!(err.code().fault_class(), FaultClass::Integrity);
+        assert_eq!(err.exposure(), Exposure::Uncertain);
+        assert!(format!("{err}").contains(raw_label));
+        match &err {
+            PublishError::ExposedOrConsumed { code, exposure } => {
+                assert_eq!(*code, raw_refusal);
+                assert_eq!(*exposure, Exposure::Uncertain);
+            }
+            PublishError::NotExposed { .. } => panic!("expected ExposedOrConsumed"),
+        }
+
+        let settled = Err::<(), _>(err).abandon_err().expect_err("settled");
+        assert_eq!(settled.status(), UStatusCode::UNKNOWN);
+        assert!(!settled.status().is_retryable());
+        assert_eq!(settled.nonzero_status(), NonZeroStatusCode::UNKNOWN);
+        assert_eq!(settled.raw_status_for_diagnostics(), expected_nz);
+        assert_eq!(settled.exposure(), Exposure::Uncertain);
+        assert!(!settled.is_safe_to_retry());
+
+        // Pre-exposure control retains retryable refusal code on PublishError::code().
+        let pre: PublishError<u32> = PublishError::NotExposed {
+            code: raw_refusal,
+            backing: 7,
+        };
+        assert_eq!(pre.code(), raw_refusal);
+        assert!(pre.code().is_retryable());
+        assert_eq!(pre.exposure(), Exposure::NotExposed);
+    }
+}
+
+#[test]
+fn ecu_walking_skeleton_pinned_owner_envelope_pin_and_umessage() -> Result<(), Box<dyn Error>> {
     type Pool = SpscSlotPool<4, 256, Align8>;
     static OWNER: PinnedForeignOwner<Pool> = PinnedForeignOwner::new_uninitialized();
 
@@ -340,13 +407,11 @@ fn ecu_walking_skeleton_pinned_owner_envelope_pin_and_umessage() -> Result<(), S
         .issue_next(now, Entropy62::from_u64_masked(42))
         .map_err(|_| RefusalCode::INTERNAL)?;
     let view = UAttributesRef::publish(id, TOPIC)
-        .map_err(|e| SettledCommitError::not_exposed(UStatusCode::from(e)))?
+        .map_err(UStatusCode::from)?
         .with_ttl_ms(TtlMs::MS_500)
         .with_encoding(EncodingId(1));
     let mut attrs = UAttributes::<0, 0>::EMPTY;
-    attrs
-        .init_validated(&view, up_core::attributes::TraceRules::KnownPrefix, true)
-        .map_err(SettledCommitError::not_exposed)?;
+    attrs.init_validated(&view, up_core::attributes::TraceRules::KnownPrefix, true)?;
 
     let owner = Pin::static_ref(&OWNER);
     owner.try_install_default()?;

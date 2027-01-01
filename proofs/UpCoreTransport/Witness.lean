@@ -355,6 +355,10 @@ theorem settled_commit_error_nonzero_status_spec_w :
     type_of% (settled_commit_error_nonzero_status_spec sampleSettledUncertain) :=
   settled_commit_error_nonzero_status_spec sampleSettledUncertain
 
+theorem settled_commit_error_raw_status_for_diagnostics_spec_w :
+    type_of% (settled_commit_error_raw_status_for_diagnostics_spec sampleSettledUncertain) :=
+  settled_commit_error_raw_status_for_diagnostics_spec sampleSettledUncertain
+
 theorem settled_commit_error_exposure_spec_w :
     type_of% (settled_commit_error_exposure_spec sampleSettledUncertain) :=
   settled_commit_error_exposure_spec sampleSettledUncertain
@@ -375,10 +379,6 @@ theorem settled_commit_error_fault_class_spec_w :
     type_of% (settled_commit_error_fault_class_spec sampleSettledUncertain) :=
   settled_commit_error_fault_class_spec sampleSettledUncertain
 
-theorem settled_from_refusal_code_spec_w :
-    type_of% (settled_from_refusal_code_spec ⟨.Unavailable⟩) :=
-  settled_from_refusal_code_spec ⟨.Unavailable⟩
-
 theorem status_from_settled_commit_error_spec_w :
     type_of% (status_from_settled_commit_error_spec sampleSettledUncertain) :=
   status_from_settled_commit_error_spec sampleSettledUncertain
@@ -396,6 +396,15 @@ theorem settled_from_lease_error_spec_w :
   settled_from_lease_error_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))
 
 theorem unknown_not_retryable_w : type_of% unknown_not_retryable := unknown_not_retryable
+
+theorem nonzero_unknown_not_retryable_w : type_of% nonzero_unknown_not_retryable :=
+  nonzero_unknown_not_retryable
+
+theorem uncertain_accessors_never_retryable_w :
+    type_of% (uncertain_accessors_never_retryable sampleSettledUncertain rfl
+      (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable)) rfl) :=
+  uncertain_accessors_never_retryable sampleSettledUncertain rfl
+    (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable)) rfl
 
 theorem loaned_spec_w : type_of% (loaned_spec (tableIn .Loaned) loan) :=
   loaned_spec (tableIn .Loaned) loan

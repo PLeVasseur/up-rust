@@ -273,12 +273,21 @@ mod tests {
 
     #[test]
     fn publish_error_and_lease_error_abandon_preserve_exposure_and_status() {
-        let uncertain: Result<(), PublishError<u32>> = Err(PublishError::ExposedOrConsumed {
+        let uncertain_err: PublishError<u32> = PublishError::ExposedOrConsumed {
             code: RefusalCode::UNAVAILABLE,
             exposure: Exposure::Uncertain,
-        });
+        };
+        assert_eq!(uncertain_err.code(), RefusalCode::UNKNOWN);
+        assert!(!uncertain_err.code().is_retryable());
+        let uncertain: Result<(), PublishError<u32>> = Err(uncertain_err);
         let settled = uncertain.abandon_err().expect_err("settled");
-        assert_eq!(settled.status(), UStatusCode::UNAVAILABLE);
+        assert_eq!(settled.status(), UStatusCode::UNKNOWN);
+        assert!(!settled.status().is_retryable());
+        assert_eq!(settled.nonzero_status(), NonZeroStatusCode::UNKNOWN);
+        assert_eq!(
+            settled.raw_status_for_diagnostics(),
+            NonZeroStatusCode::UNAVAILABLE
+        );
         assert_eq!(settled.exposure(), Exposure::Uncertain);
         assert!(!settled.is_safe_to_retry());
         assert_eq!(settled.fault_class(), FaultClass::Integrity);
@@ -289,6 +298,10 @@ mod tests {
         });
         let settled_pre = pre.abandon_err().expect_err("settled pre");
         assert_eq!(settled_pre.status(), UStatusCode::UNAVAILABLE);
+        assert_eq!(
+            settled_pre.raw_status_for_diagnostics(),
+            NonZeroStatusCode::UNAVAILABLE
+        );
         assert_eq!(settled_pre.exposure(), Exposure::NotExposed);
         assert!(settled_pre.is_safe_to_retry());
         assert_eq!(settled_pre.fault_class(), FaultClass::Transient);
@@ -305,7 +318,13 @@ mod tests {
         let lease_uncertain: Result<(), LeaseError<u32>> =
             Err(LeaseError::uncertain(UStatusCode::UNAVAILABLE));
         let settled_lease = lease_uncertain.abandon_err().expect_err("uncertain lease");
-        assert_eq!(settled_lease.status(), UStatusCode::UNAVAILABLE);
+        assert_eq!(settled_lease.status(), UStatusCode::UNKNOWN);
+        assert!(!settled_lease.status().is_retryable());
+        assert_eq!(settled_lease.nonzero_status(), NonZeroStatusCode::UNKNOWN);
+        assert_eq!(
+            settled_lease.raw_status_for_diagnostics(),
+            NonZeroStatusCode::UNAVAILABLE
+        );
         assert_eq!(settled_lease.exposure(), Exposure::Uncertain);
         assert!(!settled_lease.is_safe_to_retry());
         assert_eq!(settled_lease.fault_class(), FaultClass::Integrity);
@@ -319,14 +338,20 @@ mod tests {
             SettledCommitError::not_exposed(UStatusCode::OK).status(),
             UStatusCode::INTERNAL
         );
+        let unc_ok = SettledCommitError::uncertain(UStatusCode::OK);
+        assert_eq!(unc_ok.status(), UStatusCode::UNKNOWN);
         assert_eq!(
-            SettledCommitError::uncertain(UStatusCode::OK).exposure(),
-            Exposure::Uncertain
+            unc_ok.raw_status_for_diagnostics(),
+            NonZeroStatusCode::INTERNAL
         );
+        assert_eq!(unc_ok.exposure(), Exposure::Uncertain);
+        let pre_aborted = SettledCommitError::not_exposed(RefusalCode::ABORTED.to_status_code());
+        assert_eq!(pre_aborted.status(), UStatusCode::ABORTED);
         assert_eq!(
-            SettledCommitError::from(RefusalCode::ABORTED).exposure(),
-            Exposure::NotExposed
+            pre_aborted.raw_status_for_diagnostics(),
+            NonZeroStatusCode::ABORTED
         );
+        assert_eq!(pre_aborted.exposure(), Exposure::NotExposed);
     }
 
     #[test]

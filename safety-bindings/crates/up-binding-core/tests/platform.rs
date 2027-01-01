@@ -542,7 +542,7 @@ fn seqlock_nocas_snapshot_word_zero_lockfree_counter_and_slot_pool() -> Result<(
 }
 
 #[test]
-fn shared_split_and_failed_envelope_recycling() -> Result<(), up_binding_core::SettledCommitError> {
+fn shared_split_and_failed_envelope_recycling() -> Result<(), RefusalCode> {
     use up_binding_core::Exposure;
     let pool = SpscSlotPool::<1, 32>::new();
     let setup = up_core::route_setup!(DirectTrustedSealed, Bidirectional, 8, 8);

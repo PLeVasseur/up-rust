@@ -839,13 +839,13 @@ mod transport {
         LeaseError<TxReservation>, LeaseError<RxLease>, SettledCommitError => Display + Error
     );
     assert_impl!(
-        SettledCommitError => From<RefusalCode> + From<LeaseError<TxReservation>>
-            + From<LeaseError<RxLease>>
+        SettledCommitError => From<LeaseError<TxReservation>> + From<LeaseError<RxLease>>
     );
     assert_impl!(
         UStatusCode => From<SettledCommitError> + From<LeaseError<TxReservation>>
             + From<LeaseError<RxLease>>
     );
+    assert_not_impl!(SettledCommitError => From<RefusalCode>);
     assert_not_impl!(SettledCommitError => From<UStatusCode>);
     assert_not_impl!(SettledCommitError => From<NonZeroStatusCode>);
     assert_not_impl!(EcuFrame, CompactFrame, FrameMeta<8, 300> => Clone);
@@ -989,7 +989,12 @@ mod transport {
         assert_eq!(NORMALIZED_ERR.exposure(), CommitExposure::NotExposed);
         assert!(!NORMALIZED_ERR.is_uncertain());
         assert_eq!(NORMALIZED_ERR.into_token(), None);
-        assert_eq!(UNCERTAIN_ERR.status(), UCode::Unavailable.into());
+        assert_eq!(UNCERTAIN_ERR.status(), UStatusCode::UNKNOWN);
+        assert!(!UNCERTAIN_ERR.status().is_retryable());
+        assert_eq!(
+            UNCERTAIN_ERR.settled().raw_status_for_diagnostics(),
+            NonZeroStatusCode::UNAVAILABLE
+        );
         assert_eq!(UNCERTAIN_ERR.exposure(), CommitExposure::Uncertain);
         assert!(UNCERTAIN_ERR.is_uncertain());
         assert_eq!(UNCERTAIN_ERR.into_token(), None);
@@ -1092,49 +1097,124 @@ mod transport {
             let converted: UStatusCode = err.into();
             assert!(!converted.is_ok());
         }
-        let unc: LeaseError<TxReservation> = LeaseError::uncertain(UStatusCode::UNAVAILABLE);
-        assert_eq!(
-            unc.to_string(),
-            "lease refused (exposure uncertain): UNAVAILABLE"
-        );
-        assert_eq!(unc.exposure(), CommitExposure::Uncertain);
-        assert!(unc.is_uncertain());
-        let settled_unc = unc.settled();
-        assert_eq!(settled_unc.status(), UStatusCode::UNAVAILABLE);
-        assert_eq!(settled_unc.exposure(), CommitExposure::Uncertain);
-        assert!(settled_unc.is_uncertain());
-        assert!(!settled_unc.is_safe_to_retry());
-        assert_eq!(settled_unc.fault_class(), FaultClass::Integrity);
-        assert_eq!(
-            settled_unc.to_string(),
-            "commit refused with UNAVAILABLE: a receiver may have seen the frame"
-        );
-        // Converting Uncertain to a bare UStatusCode MUST fail closed to non-retryable UNKNOWN.
-        let bare_from_lease = UStatusCode::from(unc);
-        assert_eq!(bare_from_lease, UStatusCode::UNKNOWN);
-        assert!(!bare_from_lease.is_retryable());
-        assert_eq!(bare_from_lease.fault_class(), Some(FaultClass::Integrity));
-        let bare_from_settled = UStatusCode::from(settled_unc);
-        assert_eq!(bare_from_settled, UStatusCode::UNKNOWN);
-        assert!(!bare_from_settled.is_retryable());
+        for (raw_code, raw_nz, raw_label, pre_class) in [
+            (
+                UStatusCode::UNAVAILABLE,
+                NonZeroStatusCode::UNAVAILABLE,
+                "UNAVAILABLE",
+                FaultClass::Transient,
+            ),
+            (
+                UStatusCode::RESOURCE_EXHAUSTED,
+                NonZeroStatusCode::RESOURCE_EXHAUSTED,
+                "RESOURCE_EXHAUSTED",
+                FaultClass::Capacity,
+            ),
+            (
+                UStatusCode::DEADLINE_EXCEEDED,
+                NonZeroStatusCode::DEADLINE_EXCEEDED,
+                "DEADLINE_EXCEEDED",
+                FaultClass::Transient,
+            ),
+        ] {
+            let unc: LeaseError<TxReservation> = LeaseError::uncertain(raw_code);
+            assert_eq!(
+                unc.to_string(),
+                format!("lease refused (exposure uncertain): {raw_label}")
+            );
+            assert_eq!(unc.status(), UStatusCode::UNKNOWN);
+            assert!(!unc.status().is_retryable());
+            assert_eq!(unc.status().fault_class(), Some(FaultClass::Integrity));
+            assert_eq!(unc.exposure(), CommitExposure::Uncertain);
+            assert!(unc.is_uncertain());
 
-        // Pre-exposure retryable status remains safe to retry and converts verbatim.
-        let pre = SettledCommitError::not_exposed(UStatusCode::UNAVAILABLE);
-        assert!(pre.is_safe_to_retry());
-        assert_eq!(pre.fault_class(), FaultClass::Transient);
-        assert_eq!(UStatusCode::from(pre), UStatusCode::UNAVAILABLE);
+            let settled_unc = unc.settled();
+            assert_eq!(settled_unc.status(), UStatusCode::UNKNOWN);
+            assert!(!settled_unc.status().is_retryable());
+            assert_eq!(settled_unc.nonzero_status(), NonZeroStatusCode::UNKNOWN);
+            assert!(!settled_unc.nonzero_status().is_retryable());
+            assert_eq!(settled_unc.raw_status_for_diagnostics(), raw_nz);
+            assert_eq!(settled_unc.exposure(), CommitExposure::Uncertain);
+            assert!(settled_unc.is_uncertain());
+            assert!(!settled_unc.is_safe_to_retry());
+            assert_eq!(settled_unc.fault_class(), FaultClass::Integrity);
+            assert_eq!(
+                settled_unc.to_string(),
+                format!("commit refused with {raw_label}: a receiver may have seen the frame")
+            );
+
+            // Converting Uncertain to a bare UStatusCode MUST fail closed to non-retryable UNKNOWN.
+            let bare_from_lease = UStatusCode::from(unc);
+            assert_eq!(bare_from_lease, UStatusCode::UNKNOWN);
+            assert!(!bare_from_lease.is_retryable());
+            assert_eq!(bare_from_lease.fault_class(), Some(FaultClass::Integrity));
+            let bare_from_settled = UStatusCode::from(settled_unc);
+            assert_eq!(bare_from_settled, UStatusCode::UNKNOWN);
+            assert!(!bare_from_settled.is_retryable());
+
+            // Pre-exposure retryable control remains retryable and preserves the status verbatim.
+            let pre_lease: LeaseError<TxReservation> = LeaseError::consumed(raw_code);
+            assert_eq!(pre_lease.status(), raw_code);
+            assert!(pre_lease.status().is_retryable());
+            let pre = SettledCommitError::not_exposed(raw_code);
+            assert_eq!(pre.status(), raw_code);
+            assert_eq!(pre.nonzero_status(), raw_nz);
+            assert_eq!(pre.raw_status_for_diagnostics(), raw_nz);
+            assert!(pre.status().is_retryable());
+            assert!(pre.nonzero_status().is_retryable());
+            assert!(pre.is_safe_to_retry());
+            assert_eq!(pre.fault_class(), pre_class);
+            assert_eq!(UStatusCode::from(pre), raw_code);
+        }
+
         assert_eq!(
             SettledCommitError::new(UStatusCode::OK, CommitExposure::NotExposed),
             None
         );
 
         let unc_ok: LeaseError<TxReservation> = LeaseError::uncertain(UStatusCode::OK);
-        assert_eq!(unc_ok.status(), UStatusCode::INTERNAL);
+        assert_eq!(unc_ok.status(), UStatusCode::UNKNOWN);
+        assert!(!unc_ok.status().is_retryable());
+        assert_eq!(
+            unc_ok.to_string(),
+            "lease refused (exposure uncertain): INTERNAL"
+        );
         assert_eq!(unc_ok.exposure(), CommitExposure::Uncertain);
         let settled_from_ok: SettledCommitError = unc_ok.into();
-        assert_eq!(settled_from_ok.status(), UStatusCode::INTERNAL);
+        assert_eq!(settled_from_ok.status(), UStatusCode::UNKNOWN);
+        assert_eq!(settled_from_ok.nonzero_status(), NonZeroStatusCode::UNKNOWN);
+        assert_eq!(
+            settled_from_ok.raw_status_for_diagnostics(),
+            NonZeroStatusCode::INTERNAL
+        );
+        assert_eq!(
+            settled_from_ok.to_string(),
+            "commit refused with INTERNAL: a receiver may have seen the frame"
+        );
         assert_eq!(settled_from_ok.exposure(), CommitExposure::Uncertain);
         assert!(!settled_from_ok.is_safe_to_retry());
+
+        // Unknown signed diagnostic under Uncertain still masks status() to UNKNOWN while
+        // preserving the raw signed value for diagnostics, Display, and equality.
+        let raw_neg = UStatusCode::from_raw(-42);
+        let raw_pos = UStatusCode::from_raw(99);
+        let unc_neg: LeaseError<TxReservation> = LeaseError::uncertain(raw_neg);
+        assert_eq!(unc_neg.status(), UStatusCode::UNKNOWN);
+        assert_eq!(
+            unc_neg.to_string(),
+            "lease refused (exposure uncertain): status -42"
+        );
+        let settled_neg = unc_neg.settled();
+        let settled_pos = SettledCommitError::uncertain(raw_pos);
+        assert_eq!(settled_neg.status(), UStatusCode::UNKNOWN);
+        assert_eq!(settled_neg.nonzero_status(), NonZeroStatusCode::UNKNOWN);
+        assert_eq!(settled_neg.raw_status_for_diagnostics().raw_code(), -42);
+        assert_eq!(settled_pos.raw_status_for_diagnostics().raw_code(), 99);
+        assert_ne!(settled_neg, settled_pos);
+        assert_eq!(
+            settled_neg.to_string(),
+            "commit refused with status -42: a receiver may have seen the frame"
+        );
     }
 
     #[test]

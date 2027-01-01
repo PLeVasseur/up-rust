@@ -816,11 +816,22 @@ fn generic_uncertain_commit<B: Tx + Rx>(
         .commit(reservation, Some(written))
         .err()
         .ok_or("armed post-exposure commit fault must return Err")?;
-    assert_eq!(err.status(), expected_status);
+    assert_eq!(err.status(), UStatusCode::UNKNOWN);
+    assert!(!err.status().is_retryable());
     assert_eq!(err.exposure(), CommitExposure::Uncertain);
     assert!(err.is_uncertain());
     let settled = err.settled();
-    assert_eq!(settled.status(), expected_status);
+    assert_eq!(settled.status(), UStatusCode::UNKNOWN);
+    assert!(!settled.status().is_retryable());
+    assert_eq!(
+        settled.nonzero_status(),
+        up_core::status::NonZeroStatusCode::UNKNOWN
+    );
+    assert!(!settled.nonzero_status().is_retryable());
+    assert_eq!(
+        settled.raw_status_for_diagnostics().as_status_code(),
+        expected_status
+    );
     assert_eq!(settled.exposure(), CommitExposure::Uncertain);
     assert!(!settled.is_safe_to_retry());
     assert_eq!(settled.fault_class(), FaultClass::Integrity);
@@ -863,7 +874,16 @@ fn generic_uncertain_send_helpers<B: Tx + Rx>(
         .send(route, msg, format)
         .err()
         .ok_or("armed post-exposure send must return Err")?;
-    assert_eq!(send_err.status(), UStatusCode::UNAVAILABLE);
+    assert_eq!(send_err.status(), UStatusCode::UNKNOWN);
+    assert!(!send_err.status().is_retryable());
+    assert_eq!(
+        send_err.nonzero_status(),
+        up_core::status::NonZeroStatusCode::UNKNOWN
+    );
+    assert_eq!(
+        send_err.raw_status_for_diagnostics(),
+        up_core::status::NonZeroStatusCode::UNAVAILABLE
+    );
     assert_eq!(send_err.exposure(), CommitExposure::Uncertain);
     assert!(send_err.is_uncertain());
     assert!(!send_err.is_safe_to_retry());
@@ -891,7 +911,16 @@ fn generic_uncertain_send_helpers<B: Tx + Rx>(
         })
         .err()
         .ok_or("armed post-exposure send_with must return Err")?;
-    assert_eq!(send_with_err.status(), UStatusCode::UNAVAILABLE);
+    assert_eq!(send_with_err.status(), UStatusCode::UNKNOWN);
+    assert!(!send_with_err.status().is_retryable());
+    assert_eq!(
+        send_with_err.nonzero_status(),
+        up_core::status::NonZeroStatusCode::UNKNOWN
+    );
+    assert_eq!(
+        send_with_err.raw_status_for_diagnostics(),
+        up_core::status::NonZeroStatusCode::UNAVAILABLE
+    );
     assert_eq!(send_with_err.exposure(), CommitExposure::Uncertain);
     assert!(send_with_err.is_uncertain());
     assert!(!send_with_err.is_safe_to_retry());
@@ -1263,5 +1292,184 @@ fn generic_caller_covers_held_source_access_metadata_and_exposure() -> Outcome {
     assert!(ingress.inner.verify_free_slots_wiped());
     assert_eq!(egress.free_slots(), 4);
     assert!(egress.verify_free_slots_wiped());
+    Ok(())
+}
+
+#[test]
+fn uncertain_commit_projections_forbid_retry_and_prevent_duplicate_delivery() -> Outcome {
+    use up_core::status::NonZeroStatusCode;
+
+    enum FaultInjection {
+        None,
+        PostCommitUncertain(UStatusCode),
+        PreCommitNotExposed(UStatusCode),
+    }
+
+    struct FaultInjectedBus {
+        inner: CompactBus<2, 32>,
+        fault: FaultInjection,
+    }
+
+    impl Tx for FaultInjectedBus {
+        fn prepare_tx(
+            &mut self,
+            spec: RouteSpec<'_>,
+            setup: RouteSetup,
+        ) -> Result<RouteHandle, UStatusCode> {
+            self.inner.prepare_tx(spec, setup)
+        }
+        fn retire_tx(&mut self, route: RouteHandle) -> Result<(), UStatusCode> {
+            self.inner.retire_tx(route)
+        }
+        fn reserve(
+            &mut self,
+            route: RouteHandle,
+            meta: &FrameMetaRef<'_>,
+            encoded_meta: Option<&[u8]>,
+        ) -> Result<TxReservation, UStatusCode> {
+            self.inner.reserve(route, meta, encoded_meta)
+        }
+        fn slot_mut(&mut self, reservation: &TxReservation) -> Result<&mut [u8], UStatusCode> {
+            self.inner.slot_mut(reservation)
+        }
+        fn abort(&mut self, reservation: TxReservation) -> Result<(), LeaseError<TxReservation>> {
+            self.inner.abort(reservation)
+        }
+        fn commit(
+            &mut self,
+            reservation: TxReservation,
+            written: Option<u32>,
+        ) -> Result<(), LeaseError<TxReservation>> {
+            match core::mem::replace(&mut self.fault, FaultInjection::None) {
+                FaultInjection::None => self.inner.commit(reservation, written),
+                FaultInjection::PostCommitUncertain(code) => {
+                    self.inner.commit(reservation, written)?;
+                    Err(LeaseError::uncertain(code))
+                }
+                FaultInjection::PreCommitNotExposed(code) => {
+                    let _ = self.inner.abort(reservation);
+                    Err(LeaseError::consumed(code))
+                }
+            }
+        }
+    }
+
+    let topic: UUri = "/10AB/1/1/8001".parse()?;
+    let msg =
+        UMessage::publish(V7_ID, TopicAddress::new(&topic)?)?.with_payload(EncodingId(1), b"x");
+    let format = WireFormatId(1);
+    let setup = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        8,
+        32,
+    )?;
+
+    // Post-commit uncertain refusals MUST mask status(), nonzero_status(), and LeaseError::status()
+    // to non-retryable UNKNOWN so no bare-code decision can trigger duplicate delivery.
+    for (injected, expected_raw) in [
+        (UStatusCode::UNAVAILABLE, NonZeroStatusCode::UNAVAILABLE),
+        (
+            UStatusCode::RESOURCE_EXHAUSTED,
+            NonZeroStatusCode::RESOURCE_EXHAUSTED,
+        ),
+        (
+            UStatusCode::DEADLINE_EXCEEDED,
+            NonZeroStatusCode::DEADLINE_EXCEEDED,
+        ),
+        (UStatusCode::OK, NonZeroStatusCode::INTERNAL),
+        (
+            UStatusCode::from_raw(-42),
+            NonZeroStatusCode::from_raw(-42).ok_or("nonzero -42")?,
+        ),
+    ] {
+        for mode in 0..4usize {
+            let mut bus = FaultInjectedBus {
+                inner: CompactBus::new(TransportOrigin(1)),
+                fault: FaultInjection::PostCommitUncertain(injected),
+            };
+            let route = bus.prepare_tx(RouteSpec::new(&topic, None, format), setup)?;
+            let err = bus
+                .send(route, &msg, format)
+                .err()
+                .ok_or("uncertain send must fail")?;
+            let lease_err = LeaseError::<TxReservation>::uncertain(injected);
+
+            assert_eq!(err.exposure(), CommitExposure::Uncertain);
+            assert!(err.is_uncertain());
+            assert!(!err.is_safe_to_retry());
+            assert_eq!(err.fault_class(), FaultClass::Integrity);
+            assert_eq!(err.status(), UStatusCode::UNKNOWN);
+            assert!(!err.status().is_retryable());
+            assert_eq!(err.status().fault_class(), Some(FaultClass::Integrity));
+            assert_eq!(err.nonzero_status(), NonZeroStatusCode::UNKNOWN);
+            assert!(!err.nonzero_status().is_retryable());
+            assert_eq!(err.raw_status_for_diagnostics(), expected_raw);
+            assert_eq!(UStatusCode::from(err), UStatusCode::UNKNOWN);
+
+            assert_eq!(lease_err.status(), UStatusCode::UNKNOWN);
+            assert!(!lease_err.status().is_retryable());
+            assert_eq!(
+                lease_err.settled().raw_status_for_diagnostics(),
+                expected_raw
+            );
+
+            let retry_decision = match mode {
+                0 => err.is_safe_to_retry(),
+                1 => err.status().is_retryable(),
+                2 => err.nonzero_status().is_retryable(),
+                _ => lease_err.status().is_retryable(),
+            };
+            assert_eq!(UStatusCode::from(lease_err), UStatusCode::UNKNOWN);
+            assert!(!retry_decision);
+            if retry_decision {
+                bus.send(route, &msg, format)?;
+            }
+
+            let mark = bus.inner.drain_mark();
+            let mut delivered = 0usize;
+            while let Some(loan) = bus.inner.poll(route, mark)? {
+                assert_eq!(bus.inner.message(&loan)?.id(), Some(V7_ID));
+                assert_eq!(bus.inner.payload(&loan)?, Some(&b"x"[..]));
+                let _ = bus.inner.release(loan)?;
+                delivered += 1;
+            }
+            assert_eq!(delivered, 1);
+        }
+    }
+
+    // Genuine pre-exposure retryable control still permits retry and delivers once after retry.
+    for retryable in [
+        UStatusCode::UNAVAILABLE,
+        UStatusCode::RESOURCE_EXHAUSTED,
+        UStatusCode::DEADLINE_EXCEEDED,
+    ] {
+        let mut bus = FaultInjectedBus {
+            inner: CompactBus::new(TransportOrigin(2)),
+            fault: FaultInjection::PreCommitNotExposed(retryable),
+        };
+        let route = bus.prepare_tx(RouteSpec::new(&topic, None, format), setup)?;
+        let err = bus
+            .send(route, &msg, format)
+            .err()
+            .ok_or("pre-exposure send must fail")?;
+        assert_eq!(err.exposure(), CommitExposure::NotExposed);
+        assert_eq!(err.status(), retryable);
+        assert!(err.status().is_retryable());
+        assert!(err.nonzero_status().is_retryable());
+        assert!(err.is_safe_to_retry());
+        assert_eq!(err.raw_status_for_diagnostics().as_status_code(), retryable);
+
+        bus.send(route, &msg, format)?;
+        let mark = bus.inner.drain_mark();
+        let mut delivered = 0usize;
+        while let Some(loan) = bus.inner.poll(route, mark)? {
+            assert_eq!(bus.inner.message(&loan)?.id(), Some(V7_ID));
+            assert_eq!(bus.inner.payload(&loan)?, Some(&b"x"[..]));
+            let _ = bus.inner.release(loan)?;
+            delivered += 1;
+        }
+        assert_eq!(delivered, 1);
+    }
     Ok(())
 }

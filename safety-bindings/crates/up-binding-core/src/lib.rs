@@ -33,7 +33,6 @@
 //!
 //! ```
 //! use up_binding_core::platform::SpscSlotPool;
-//! use up_binding_core::SettledCommitError;
 //! use up_core::{route_setup, RefusalCode};
 //!
 //! let pool = SpscSlotPool::<2, 64>::new();
@@ -44,7 +43,7 @@
 //! env.commit_no_prefix()?;
 //! let pin = rx.try_receive().ok_or(RefusalCode::DATA_LOSS)?.pin()?;
 //! assert_eq!(pin.payload(), Some(&b"hi"[..]));
-//! # Ok::<(), SettledCommitError>(())
+//! # Ok::<(), Box<dyn core::error::Error>>(())
 //! ```
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]

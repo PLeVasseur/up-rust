@@ -8144,14 +8144,14 @@ def lease.ReleaseOutcome.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_core::lease::{impl core::clone::Clone for up_core::lease::SettledCommitError}::clone]:
-    Source: 'crates/up-core/src/lease.rs', lines 146:15-146:20
+    Source: 'crates/up-core/src/lease.rs', lines 157:15-157:20
     Visibility: public -/
 def lease.SettledCommitError.Insts.CoreCloneClone.clone
   (self : lease.SettledCommitError) : Result lease.SettledCommitError := do
   ok self
 
 /-- Trait implementation: [up_core::lease::{impl core::clone::Clone for up_core::lease::SettledCommitError}]
-    Source: 'crates/up-core/src/lease.rs', lines 146:15-146:20 -/
+    Source: 'crates/up-core/src/lease.rs', lines 157:15-157:20 -/
 @[reducible]
 def lease.SettledCommitError.Insts.CoreCloneClone : core.clone.Clone
   lease.SettledCommitError := {
@@ -8159,7 +8159,7 @@ def lease.SettledCommitError.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_core::lease::{impl core::marker::Copy for up_core::lease::SettledCommitError}]
-    Source: 'crates/up-core/src/lease.rs', lines 146:9-146:13 -/
+    Source: 'crates/up-core/src/lease.rs', lines 157:9-157:13 -/
 @[reducible]
 def lease.SettledCommitError.Insts.CoreMarkerCopy : core.marker.Copy
   lease.SettledCommitError := {
@@ -8183,7 +8183,7 @@ def status.NonZeroStatusCode.impl.from_status
   status.NonZeroStatusCode.impl.from_raw code.raw
 
 /-- [up_core::lease::{up_core::lease::SettledCommitError}::new]:
-    Source: 'crates/up-core/src/lease.rs', lines 157:4-162:5
+    Source: 'crates/up-core/src/lease.rs', lines 168:4-173:5
     Visibility: public -/
 def lease.SettledCommitError.impl.new
   (code : status.UStatusCode) (exposure : lease.CommitExposure) :
@@ -8195,7 +8195,7 @@ def lease.SettledCommitError.impl.new
   | some status => ok (some { status, exposure })
 
 /-- [up_core::lease::{up_core::lease::SettledCommitError}::from_nonzero]:
-    Source: 'crates/up-core/src/lease.rs', lines 166:4-168:5
+    Source: 'crates/up-core/src/lease.rs', lines 177:4-179:5
     Visibility: public -/
 def lease.SettledCommitError.impl.from_nonzero
   (status : status.NonZeroStatusCode) (exposure : lease.CommitExposure) :
@@ -8221,7 +8221,7 @@ def status.NonZeroStatusCode.impl.from_status_or_internal
   else ok { raw := code.raw }
 
 /-- [up_core::lease::{up_core::lease::SettledCommitError}::not_exposed]:
-    Source: 'crates/up-core/src/lease.rs', lines 173:4-178:5
+    Source: 'crates/up-core/src/lease.rs', lines 184:4-189:5
     Visibility: public -/
 def lease.SettledCommitError.impl.not_exposed
   (code : status.UStatusCode) : Result lease.SettledCommitError := do
@@ -8229,7 +8229,7 @@ def lease.SettledCommitError.impl.not_exposed
   ok { status := nzsc, exposure := lease.CommitExposure.NotExposed }
 
 /-- [up_core::lease::{up_core::lease::SettledCommitError}::uncertain]:
-    Source: 'crates/up-core/src/lease.rs', lines 183:4-188:5
+    Source: 'crates/up-core/src/lease.rs', lines 194:4-199:5
     Visibility: public -/
 def lease.SettledCommitError.impl.uncertain
   (code : status.UStatusCode) : Result lease.SettledCommitError := do
@@ -8250,29 +8250,46 @@ def status.NonZeroStatusCode.impl.as_status_code
   (self : status.NonZeroStatusCode) : Result status.UStatusCode := do
   status.UStatusCode.impl.from_raw self.raw
 
+/-- [up_core::status::{up_core::status::NonZeroStatusCode}::UNKNOWN]
+    Source: 'crates/up-core/src/status.rs', lines 533:4-533:46
+    Visibility: public -/
+@[global_simps, irreducible]
+def status.NonZeroStatusCode.impl.UNKNOWN : status.NonZeroStatusCode :=
+  { raw := 2#i32 }
+
+/-- [up_core::lease::{up_core::lease::SettledCommitError}::nonzero_status]:
+    Source: 'crates/up-core/src/lease.rs', lines 217:4-222:5
+    Visibility: public -/
+def lease.SettledCommitError.impl.nonzero_status
+  (self : lease.SettledCommitError) : Result status.NonZeroStatusCode := do
+  match self.exposure with
+  | lease.CommitExposure.NotExposed => ok self.status
+  | lease.CommitExposure.Uncertain => ok status.NonZeroStatusCode.impl.UNKNOWN
+
 /-- [up_core::lease::{up_core::lease::SettledCommitError}::status]:
-    Source: 'crates/up-core/src/lease.rs', lines 191:4-193:5
+    Source: 'crates/up-core/src/lease.rs', lines 207:4-209:5
     Visibility: public -/
 def lease.SettledCommitError.impl.status
   (self : lease.SettledCommitError) : Result status.UStatusCode := do
-  status.NonZeroStatusCode.impl.as_status_code self.status
+  let nzsc ← lease.SettledCommitError.impl.nonzero_status self
+  status.NonZeroStatusCode.impl.as_status_code nzsc
 
-/-- [up_core::lease::{up_core::lease::SettledCommitError}::nonzero_status]:
-    Source: 'crates/up-core/src/lease.rs', lines 196:4-198:5
+/-- [up_core::lease::{up_core::lease::SettledCommitError}::raw_status_for_diagnostics]:
+    Source: 'crates/up-core/src/lease.rs', lines 233:4-235:5
     Visibility: public -/
-def lease.SettledCommitError.impl.nonzero_status
+def lease.SettledCommitError.impl.raw_status_for_diagnostics
   (self : lease.SettledCommitError) : Result status.NonZeroStatusCode := do
   ok self.status
 
 /-- [up_core::lease::{up_core::lease::SettledCommitError}::exposure]:
-    Source: 'crates/up-core/src/lease.rs', lines 201:4-203:5
+    Source: 'crates/up-core/src/lease.rs', lines 238:4-240:5
     Visibility: public -/
 def lease.SettledCommitError.impl.exposure
   (self : lease.SettledCommitError) : Result lease.CommitExposure := do
   ok self.exposure
 
 /-- [up_core::lease::{up_core::lease::SettledCommitError}::is_uncertain]:
-    Source: 'crates/up-core/src/lease.rs', lines 207:4-212:5
+    Source: 'crates/up-core/src/lease.rs', lines 244:4-249:5
     Visibility: public -/
 def lease.SettledCommitError.impl.is_uncertain
   (self : lease.SettledCommitError) : Result Bool := do
@@ -8367,7 +8384,7 @@ def status.NonZeroStatusCode.impl.is_retryable
   status.FaultClass.impl.is_retryable fc
 
 /-- [up_core::lease::{up_core::lease::SettledCommitError}::is_safe_to_retry]:
-    Source: 'crates/up-core/src/lease.rs', lines 220:4-225:5
+    Source: 'crates/up-core/src/lease.rs', lines 257:4-262:5
     Visibility: public -/
 def lease.SettledCommitError.impl.is_safe_to_retry
   (self : lease.SettledCommitError) : Result Bool := do
@@ -8377,7 +8394,7 @@ def lease.SettledCommitError.impl.is_safe_to_retry
   | lease.CommitExposure.Uncertain => ok false
 
 /-- [up_core::lease::{up_core::lease::SettledCommitError}::fault_class]:
-    Source: 'crates/up-core/src/lease.rs', lines 229:4-234:5
+    Source: 'crates/up-core/src/lease.rs', lines 266:4-271:5
     Visibility: public -/
 def lease.SettledCommitError.impl.fault_class
   (self : lease.SettledCommitError) : Result status.FaultClass := do
@@ -8386,65 +8403,15 @@ def lease.SettledCommitError.impl.fault_class
     status.NonZeroStatusCode.impl.fault_class self.status
   | lease.CommitExposure.Uncertain => ok status.FaultClass.Integrity
 
-/-- [up_core::status::{up_core::status::RefusalCode}::code]:
-    Source: 'crates/up-core/src/status.rs', lines 770:4-772:5
-    Visibility: public -/
-def status.RefusalCode.impl.code
-  (self : status.RefusalCode) : Result status.UCode := do
-  ok self.refused_code
-
-/-- [up_core::status::{up_core::status::NonZeroStatusCode}::from_refusal]:
-    Source: 'crates/up-core/src/status.rs', lines 585:4-589:5
-    Visibility: public -/
-def status.NonZeroStatusCode.impl.from_refusal
-  (code : status.RefusalCode) : Result status.NonZeroStatusCode := do
-  let u ← status.RefusalCode.impl.code code
-  let i ← status.UCode.impl.to_i32 u
-  ok { raw := i }
-
-/-- [up_core::status::{up_core::status::RefusalCode}::to_nonzero]:
-    Source: 'crates/up-core/src/status.rs', lines 781:4-783:5
-    Visibility: public -/
-def status.RefusalCode.impl.to_nonzero
-  (self : status.RefusalCode) : Result status.NonZeroStatusCode := do
-  status.NonZeroStatusCode.impl.from_refusal self
-
-/-- [up_core::lease::{impl core::convert::From<up_core::status::RefusalCode> for up_core::lease::SettledCommitError}::from]:
-    Source: 'crates/up-core/src/lease.rs', lines 238:4-240:5
-    Visibility: public -/
-def lease.SettledCommitError.Insts.CoreConvertFromRefusalCode.from
-  (code : status.RefusalCode) : Result lease.SettledCommitError := do
-  let nzsc ← status.RefusalCode.impl.to_nonzero code
-  lease.SettledCommitError.impl.from_nonzero nzsc
-    lease.CommitExposure.NotExposed
-
-/-- Trait implementation: [up_core::lease::{impl core::convert::From<up_core::status::RefusalCode> for up_core::lease::SettledCommitError}]
-    Source: 'crates/up-core/src/lease.rs', lines 237:0-241:1 -/
-@[reducible]
-def lease.SettledCommitError.Insts.CoreConvertFromRefusalCode :
-  core.convert.From lease.SettledCommitError status.RefusalCode := {
-  «from» := lease.SettledCommitError.Insts.CoreConvertFromRefusalCode.from
-}
-
-/-- [up_core::status::{up_core::status::UStatusCode}::UNKNOWN]
-    Source: 'crates/up-core/src/status.rs', lines 368:4-368:62
-    Visibility: public -/
-@[global_simps, irreducible]
-def status.UStatusCode.impl.UNKNOWN : Result status.UStatusCode :=
-  status.UStatusCode.impl.from_code status.UCode.Unknown
-
 /-- [up_core::lease::{impl core::convert::From<up_core::lease::SettledCommitError> for up_core::status::UStatusCode}::from]:
-    Source: 'crates/up-core/src/lease.rs', lines 244:4-249:5
+    Source: 'crates/up-core/src/lease.rs', lines 275:4-277:5
     Visibility: public -/
 def status.UStatusCode.Insts.CoreConvertFromSettledCommitError.from
   (error : lease.SettledCommitError) : Result status.UStatusCode := do
-  match error.exposure with
-  | lease.CommitExposure.NotExposed =>
-    lease.SettledCommitError.impl.status error
-  | lease.CommitExposure.Uncertain => status.UStatusCode.impl.UNKNOWN
+  lease.SettledCommitError.impl.status error
 
 /-- Trait implementation: [up_core::lease::{impl core::convert::From<up_core::lease::SettledCommitError> for up_core::status::UStatusCode}]
-    Source: 'crates/up-core/src/lease.rs', lines 243:0-250:1 -/
+    Source: 'crates/up-core/src/lease.rs', lines 274:0-278:1 -/
 @[reducible]
 def status.UStatusCode.Insts.CoreConvertFromSettledCommitError :
   core.convert.From status.UStatusCode lease.SettledCommitError := {
@@ -8452,7 +8419,7 @@ def status.UStatusCode.Insts.CoreConvertFromSettledCommitError :
 }
 
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::new]:
-    Source: 'crates/up-core/src/lease.rs', lines 295:4-301:5
+    Source: 'crates/up-core/src/lease.rs', lines 318:4-324:5
     Visibility: public -/
 def lease.LeaseError.impl.new
   {T : Type _} (status : status.UStatusCode) (token : Option T) :
@@ -8462,7 +8429,7 @@ def lease.LeaseError.impl.new
   ok { status := uc, exposure := lease.CommitExposure.NotExposed, token }
 
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::consumed]:
-    Source: 'crates/up-core/src/lease.rs', lines 305:4-307:5
+    Source: 'crates/up-core/src/lease.rs', lines 328:4-330:5
     Visibility: public -/
 def lease.LeaseError.impl.consumed
   (T : Type _) (status : status.UStatusCode) :
@@ -8471,7 +8438,7 @@ def lease.LeaseError.impl.consumed
   lease.LeaseError.impl.new status none
 
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::returned]:
-    Source: 'crates/up-core/src/lease.rs', lines 310:4-312:5
+    Source: 'crates/up-core/src/lease.rs', lines 333:4-335:5
     Visibility: public -/
 def lease.LeaseError.impl.returned
   {T : Type _} (status : status.UStatusCode) (token : T) :
@@ -8480,7 +8447,7 @@ def lease.LeaseError.impl.returned
   lease.LeaseError.impl.new status (some token)
 
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::uncertain]:
-    Source: 'crates/up-core/src/lease.rs', lines 318:4-324:5
+    Source: 'crates/up-core/src/lease.rs', lines 341:4-347:5
     Visibility: public -/
 def lease.LeaseError.impl.uncertain
   (T : Type _) (status : status.UStatusCode) :
@@ -8490,22 +8457,31 @@ def lease.LeaseError.impl.uncertain
   ok
     { status := uc, exposure := lease.CommitExposure.Uncertain, token := none }
 
+/-- [up_core::status::{up_core::status::UStatusCode}::UNKNOWN]
+    Source: 'crates/up-core/src/status.rs', lines 368:4-368:62
+    Visibility: public -/
+@[global_simps, irreducible]
+def status.UStatusCode.impl.UNKNOWN : Result status.UStatusCode :=
+  status.UStatusCode.impl.from_code status.UCode.Unknown
+
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::status]:
-    Source: 'crates/up-core/src/lease.rs', lines 327:4-329:5
+    Source: 'crates/up-core/src/lease.rs', lines 355:4-360:5
     Visibility: public -/
 def lease.LeaseError.impl.status
   {T : Type _} (self : lease.LeaseError T) : Result status.UStatusCode := do
-  ok self.status
+  match self.exposure with
+  | lease.CommitExposure.NotExposed => ok self.status
+  | lease.CommitExposure.Uncertain => status.UStatusCode.impl.UNKNOWN
 
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::exposure]:
-    Source: 'crates/up-core/src/lease.rs', lines 332:4-334:5
+    Source: 'crates/up-core/src/lease.rs', lines 363:4-365:5
     Visibility: public -/
 def lease.LeaseError.impl.exposure
   {T : Type _} (self : lease.LeaseError T) : Result lease.CommitExposure := do
   ok self.exposure
 
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::is_uncertain]:
-    Source: 'crates/up-core/src/lease.rs', lines 338:4-343:5
+    Source: 'crates/up-core/src/lease.rs', lines 369:4-374:5
     Visibility: public -/
 def lease.LeaseError.impl.is_uncertain
   {T : Type _} (self : lease.LeaseError T) : Result Bool := do
@@ -8514,7 +8490,7 @@ def lease.LeaseError.impl.is_uncertain
   | lease.CommitExposure.Uncertain => ok true
 
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::settled]:
-    Source: 'crates/up-core/src/lease.rs', lines 348:4-353:5
+    Source: 'crates/up-core/src/lease.rs', lines 379:4-384:5
     Visibility: public -/
 def lease.LeaseError.impl.settled
   {T : Type _} (self : lease.LeaseError T) :
@@ -8525,7 +8501,7 @@ def lease.LeaseError.impl.settled
   lease.SettledCommitError.impl.from_nonzero nzsc self.exposure
 
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::into_settled]:
-    Source: 'crates/up-core/src/lease.rs', lines 358:4-360:5
+    Source: 'crates/up-core/src/lease.rs', lines 389:4-391:5
     Visibility: public -/
 def lease.LeaseError.impl.into_settled
   {T : Type _} (self : lease.LeaseError T) :
@@ -8534,7 +8510,7 @@ def lease.LeaseError.impl.into_settled
   lease.LeaseError.impl.settled self
 
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::token]:
-    Source: 'crates/up-core/src/lease.rs', lines 364:4-369:5
+    Source: 'crates/up-core/src/lease.rs', lines 395:4-400:5
     Visibility: public -/
 def lease.LeaseError.impl.token
   {T : Type _} (self : lease.LeaseError T) : Result (Option T) := do
@@ -8543,7 +8519,7 @@ def lease.LeaseError.impl.token
   | some _ => ok self.token
 
 /-- [up_core::lease::{up_core::lease::LeaseError<T>}::into_token]:
-    Source: 'crates/up-core/src/lease.rs', lines 373:4-375:5
+    Source: 'crates/up-core/src/lease.rs', lines 404:4-406:5
     Visibility: public -/
 def lease.LeaseError.impl.into_token
   {T : Type _} (self : lease.LeaseError T) : Result (Option T) := do
@@ -8557,14 +8533,14 @@ def status.UStatusCode.impl.FAILED_PRECONDITION : Result status.UStatusCode :=
   status.UStatusCode.impl.from_code status.UCode.FailedPrecondition
 
 /-- [up_core::lease::{up_core::lease::TxReservation}::origin]:
-    Source: 'crates/up-core/src/lease.rs', lines 524:4-526:5
+    Source: 'crates/up-core/src/lease.rs', lines 552:4-554:5
     Visibility: public -/
 def lease.TxReservation.impl.origin
   (self : lease.TxReservation) : Result frame.TransportOrigin := do
   ok self.origin
 
 /-- [up_core::lease::{up_core::lease::LeaseError<up_core::lease::TxReservation>}::rejected_tx]:
-    Source: 'crates/up-core/src/lease.rs', lines 380:4-386:5 -/
+    Source: 'crates/up-core/src/lease.rs', lines 411:4-417:5 -/
 def lease.LeaseErrorTxReservation.impl.rejected_tx
   (local_origin : frame.TransportOrigin) (reservation : lease.TxReservation) :
   Result (lease.LeaseError lease.TxReservation)
@@ -8583,14 +8559,14 @@ def lease.LeaseErrorTxReservation.impl.rejected_tx
     lease.LeaseError.impl.consumed lease.TxReservation uc
 
 /-- [up_core::lease::{up_core::lease::RxLease}::origin]:
-    Source: 'crates/up-core/src/lease.rs', lines 605:4-607:5
+    Source: 'crates/up-core/src/lease.rs', lines 633:4-635:5
     Visibility: public -/
 def lease.RxLease.impl.origin
   (self : lease.RxLease) : Result frame.TransportOrigin := do
   ok self.origin
 
 /-- [up_core::lease::{up_core::lease::LeaseError<up_core::lease::RxLease>}::rejected_rx]:
-    Source: 'crates/up-core/src/lease.rs', lines 391:4-397:5 -/
+    Source: 'crates/up-core/src/lease.rs', lines 422:4-428:5 -/
 def lease.LeaseErrorRxLease.impl.rejected_rx
   (local_origin : frame.TransportOrigin) (loan : lease.RxLease) :
   Result (lease.LeaseError lease.RxLease)
@@ -8609,7 +8585,7 @@ def lease.LeaseErrorRxLease.impl.rejected_rx
     lease.LeaseError.impl.consumed lease.RxLease uc
 
 /-- [up_core::lease::{impl core::convert::From<up_core::lease::LeaseError<T>> for up_core::lease::SettledCommitError}::from]:
-    Source: 'crates/up-core/src/lease.rs', lines 401:4-403:5
+    Source: 'crates/up-core/src/lease.rs', lines 432:4-434:5
     Visibility: public -/
 def lease.SettledCommitError.Insts.CoreConvertFromLeaseError.from
   {T : Type _} (error : lease.LeaseError T) :
@@ -8618,7 +8594,7 @@ def lease.SettledCommitError.Insts.CoreConvertFromLeaseError.from
   lease.LeaseError.impl.settled error
 
 /-- Trait implementation: [up_core::lease::{impl core::convert::From<up_core::lease::LeaseError<T>> for up_core::lease::SettledCommitError}]
-    Source: 'crates/up-core/src/lease.rs', lines 400:0-404:1 -/
+    Source: 'crates/up-core/src/lease.rs', lines 431:0-435:1 -/
 @[reducible]
 def lease.SettledCommitError.Insts.CoreConvertFromLeaseError (T : Type _) :
   core.convert.From lease.SettledCommitError (lease.LeaseError T) := {
@@ -8626,16 +8602,14 @@ def lease.SettledCommitError.Insts.CoreConvertFromLeaseError (T : Type _) :
 }
 
 /-- [up_core::lease::{impl core::convert::From<up_core::lease::LeaseError<T>> for up_core::status::UStatusCode}::from]:
-    Source: 'crates/up-core/src/lease.rs', lines 407:4-412:5
+    Source: 'crates/up-core/src/lease.rs', lines 438:4-440:5
     Visibility: public -/
 def status.UStatusCode.Insts.CoreConvertFromLeaseError.from
   {T : Type _} (error : lease.LeaseError T) : Result status.UStatusCode := do
-  match error.exposure with
-  | lease.CommitExposure.NotExposed => ok error.status
-  | lease.CommitExposure.Uncertain => status.UStatusCode.impl.UNKNOWN
+  lease.LeaseError.impl.status error
 
 /-- Trait implementation: [up_core::lease::{impl core::convert::From<up_core::lease::LeaseError<T>> for up_core::status::UStatusCode}]
-    Source: 'crates/up-core/src/lease.rs', lines 406:0-413:1 -/
+    Source: 'crates/up-core/src/lease.rs', lines 437:0-441:1 -/
 @[reducible]
 def status.UStatusCode.Insts.CoreConvertFromLeaseError (T : Type _) :
   core.convert.From status.UStatusCode (lease.LeaseError T) := {
@@ -8643,14 +8617,14 @@ def status.UStatusCode.Insts.CoreConvertFromLeaseError (T : Type _) :
 }
 
 /-- [up_core::lease::{impl core::clone::Clone for up_core::lease::LeaseState}::clone]:
-    Source: 'crates/up-core/src/lease.rs', lines 433:15-433:20
+    Source: 'crates/up-core/src/lease.rs', lines 461:15-461:20
     Visibility: public -/
 def lease.LeaseState.Insts.CoreCloneClone.clone
   (self : lease.LeaseState) : Result lease.LeaseState := do
   ok self
 
 /-- Trait implementation: [up_core::lease::{impl core::clone::Clone for up_core::lease::LeaseState}]
-    Source: 'crates/up-core/src/lease.rs', lines 433:15-433:20 -/
+    Source: 'crates/up-core/src/lease.rs', lines 461:15-461:20 -/
 @[reducible]
 def lease.LeaseState.Insts.CoreCloneClone : core.clone.Clone lease.LeaseState
   := {
@@ -8658,7 +8632,7 @@ def lease.LeaseState.Insts.CoreCloneClone : core.clone.Clone lease.LeaseState
 }
 
 /-- Trait implementation: [up_core::lease::{impl core::marker::Copy for up_core::lease::LeaseState}]
-    Source: 'crates/up-core/src/lease.rs', lines 433:9-433:13 -/
+    Source: 'crates/up-core/src/lease.rs', lines 461:9-461:13 -/
 @[reducible]
 def lease.LeaseState.Insts.CoreMarkerCopy : core.marker.Copy lease.LeaseState
   := {
@@ -8666,7 +8640,7 @@ def lease.LeaseState.Insts.CoreMarkerCopy : core.marker.Copy lease.LeaseState
 }
 
 /-- [up_core::lease::{impl core::cmp::PartialEq<up_core::lease::LeaseState> for up_core::lease::LeaseState}::eq]:
-    Source: 'crates/up-core/src/lease.rs', lines 447:4-455:5
+    Source: 'crates/up-core/src/lease.rs', lines 475:4-483:5
     Visibility: public -/
 def lease.LeaseState.Insts.CoreCmpPartialEqLeaseState.eq
   (self : lease.LeaseState) (other : lease.LeaseState) : Result Bool := do
@@ -8697,7 +8671,7 @@ def lease.LeaseState.Insts.CoreCmpPartialEqLeaseState.eq
     | lease.LeaseState.Loaned => ok true
 
 /-- Trait implementation: [up_core::lease::{impl core::cmp::PartialEq<up_core::lease::LeaseState> for up_core::lease::LeaseState}]
-    Source: 'crates/up-core/src/lease.rs', lines 446:0-456:1 -/
+    Source: 'crates/up-core/src/lease.rs', lines 474:0-484:1 -/
 @[reducible]
 impl_def lease.LeaseState.Insts.CoreCmpPartialEqLeaseState : core.cmp.PartialEq
   lease.LeaseState lease.LeaseState := {
@@ -8707,14 +8681,14 @@ impl_def lease.LeaseState.Insts.CoreCmpPartialEqLeaseState : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [up_core::lease::{impl core::cmp::Eq for up_core::lease::LeaseState}]
-    Source: 'crates/up-core/src/lease.rs', lines 458:0-458:25 -/
+    Source: 'crates/up-core/src/lease.rs', lines 486:0-486:25 -/
 @[reducible]
 def lease.LeaseState.Insts.CoreCmpEq : core.cmp.Eq lease.LeaseState := {
   partialEqInst := lease.LeaseState.Insts.CoreCmpPartialEqLeaseState
 }
 
 /-- [up_core::lease::{up_core::lease::TxReservation}::issue]:
-    Source: 'crates/up-core/src/lease.rs', lines 507:4-520:5
+    Source: 'crates/up-core/src/lease.rs', lines 535:4-548:5
     Visibility: public -/
 def lease.TxReservation.impl.issue
   (origin : frame.TransportOrigin) (slot : Std.U32) (generation : Std.U64)
@@ -8724,28 +8698,28 @@ def lease.TxReservation.impl.issue
   ok { is_local := false, origin, slot, generation, capacity }
 
 /-- [up_core::lease::{up_core::lease::TxReservation}::slot]:
-    Source: 'crates/up-core/src/lease.rs', lines 530:4-532:5
+    Source: 'crates/up-core/src/lease.rs', lines 558:4-560:5
     Visibility: public -/
 def lease.TxReservation.impl.slot
   (self : lease.TxReservation) : Result Std.U32 := do
   ok self.slot
 
 /-- [up_core::lease::{up_core::lease::TxReservation}::generation]:
-    Source: 'crates/up-core/src/lease.rs', lines 536:4-538:5
+    Source: 'crates/up-core/src/lease.rs', lines 564:4-566:5
     Visibility: public -/
 def lease.TxReservation.impl.generation
   (self : lease.TxReservation) : Result Std.U64 := do
   ok self.generation
 
 /-- [up_core::lease::{up_core::lease::TxReservation}::capacity]:
-    Source: 'crates/up-core/src/lease.rs', lines 542:4-544:5
+    Source: 'crates/up-core/src/lease.rs', lines 570:4-572:5
     Visibility: public -/
 def lease.TxReservation.impl.capacity
   (self : lease.TxReservation) : Result Std.U32 := do
   ok self.capacity
 
 /-- [up_core::lease::{up_core::lease::RxLease}::issue]:
-    Source: 'crates/up-core/src/lease.rs', lines 594:4-601:5
+    Source: 'crates/up-core/src/lease.rs', lines 622:4-629:5
     Visibility: public -/
 def lease.RxLease.impl.issue
   (origin : frame.TransportOrigin) (slot : Std.U32) (generation : Std.U64) :
@@ -8754,46 +8728,46 @@ def lease.RxLease.impl.issue
   ok { is_local := false, origin, slot, generation }
 
 /-- [up_core::lease::{up_core::lease::RxLease}::slot]:
-    Source: 'crates/up-core/src/lease.rs', lines 611:4-613:5
+    Source: 'crates/up-core/src/lease.rs', lines 639:4-641:5
     Visibility: public -/
 def lease.RxLease.impl.slot (self : lease.RxLease) : Result Std.U32 := do
   ok self.slot
 
 /-- [up_core::lease::{up_core::lease::RxLease}::generation]:
-    Source: 'crates/up-core/src/lease.rs', lines 617:4-619:5
+    Source: 'crates/up-core/src/lease.rs', lines 645:4-647:5
     Visibility: public -/
 def lease.RxLease.impl.generation (self : lease.RxLease) : Result Std.U64 := do
   ok self.generation
 
 /-- [up_core::lease::{impl core::clone::Clone for up_core::lease::Cell}::clone]:
-    Source: 'crates/up-core/src/lease.rs', lines 623:15-623:20
+    Source: 'crates/up-core/src/lease.rs', lines 651:15-651:20
     Visibility: public -/
 def lease.Cell.Insts.CoreCloneClone.clone
   (self : lease.Cell) : Result lease.Cell := do
   ok self
 
 /-- Trait implementation: [up_core::lease::{impl core::clone::Clone for up_core::lease::Cell}]
-    Source: 'crates/up-core/src/lease.rs', lines 623:15-623:20 -/
+    Source: 'crates/up-core/src/lease.rs', lines 651:15-651:20 -/
 @[reducible]
 def lease.Cell.Insts.CoreCloneClone : core.clone.Clone lease.Cell := {
   clone := lease.Cell.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [up_core::lease::{impl core::marker::Copy for up_core::lease::Cell}]
-    Source: 'crates/up-core/src/lease.rs', lines 623:9-623:13 -/
+    Source: 'crates/up-core/src/lease.rs', lines 651:9-651:13 -/
 @[reducible]
 def lease.Cell.Insts.CoreMarkerCopy : core.marker.Copy lease.Cell := {
   cloneInst := lease.Cell.Insts.CoreCloneClone
 }
 
 /-- [up_core::lease::NO_ROUTE]
-    Source: 'crates/up-core/src/lease.rs', lines 635:0-635:73 -/
+    Source: 'crates/up-core/src/lease.rs', lines 663:0-663:73 -/
 @[global_simps, irreducible]
 def lease.NO_ROUTE : Result frame.RouteHandle :=
   frame.RouteHandle.impl.new 0#u32 0#u32 0#u32
 
 /-- [up_core::lease::FRESH]
-    Source: 'crates/up-core/src/lease.rs', lines 638:0-645:2 -/
+    Source: 'crates/up-core/src/lease.rs', lines 666:0-673:2 -/
 @[global_simps, irreducible]
 def lease.FRESH : Result lease.Cell := do
   let rh ← lease.NO_ROUTE
@@ -8808,12 +8782,12 @@ def lease.FRESH : Result lease.Cell := do
     }
 
 /-- [up_core::lease::refused]:
-    Source: 'crates/up-core/src/lease.rs', lines 668:0-670:1 -/
+    Source: 'crates/up-core/src/lease.rs', lines 696:0-698:1 -/
 def lease.refused : Result status.UStatusCode := do
   status.UStatusCode.impl.from_code status.UCode.FailedPrecondition
 
 /-- [up_core::lease::recycled]:
-    Source: 'crates/up-core/src/lease.rs', lines 673:0-682:1 -/
+    Source: 'crates/up-core/src/lease.rs', lines 701:0-710:1 -/
 def lease.recycled (cell : lease.Cell) : Result lease.Cell := do
   let i ← lift (core.num.U64.wrapping_add cell.generation 1#u64)
   let rh ← lease.NO_ROUTE
@@ -8828,12 +8802,12 @@ def lease.recycled (cell : lease.Cell) : Result lease.Cell := do
     }
 
 /-- [up_core::lease::NONE_READY]
-    Source: 'crates/up-core/src/lease.rs', lines 685:0-685:46 -/
+    Source: 'crates/up-core/src/lease.rs', lines 713:0-713:46 -/
 @[global_simps, irreducible]
 def lease.NONE_READY : Std.U64 := 18446744073709551615#u64
 
 /-- [up_core::lease::ready_sequence]:
-    Source: 'crates/up-core/src/lease.rs', lines 689:0-694:1 -/
+    Source: 'crates/up-core/src/lease.rs', lines 717:0-722:1 -/
 def lease.ready_sequence
   (cell : lease.Cell) (route : frame.RouteHandle) (mark : Std.U64) :
   Result Std.U64
@@ -8856,7 +8830,7 @@ def lease.ready_sequence
       else ok cell.sequence
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::new]:
-    Source: 'crates/up-core/src/lease.rs', lines 705:4-711:5
+    Source: 'crates/up-core/src/lease.rs', lines 733:4-739:5
     Visibility: public -/
 def lease.LeaseTable.impl.new
   (N : Std.Usize) (origin : frame.TransportOrigin) :
@@ -8867,7 +8841,7 @@ def lease.LeaseTable.impl.new
   ok { origin, cells := a, next_sequence := 0#u64 }
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::EMPTY]
-    Source: 'crates/up-core/src/lease.rs', lines 700:4-700:58
+    Source: 'crates/up-core/src/lease.rs', lines 728:4-728:58
     Visibility: public -/
 @[global_simps, irreducible]
 def lease.LeaseTable.impl.EMPTY (N : Std.Usize)
@@ -8875,7 +8849,7 @@ def lease.LeaseTable.impl.EMPTY (N : Std.Usize)
   lease.LeaseTable.impl.new N 0#u32
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::is_pristine]: loop body 0:
-    Source: 'crates/up-core/src/lease.rs', lines 721:8-734:5
+    Source: 'crates/up-core/src/lease.rs', lines 749:8-762:5
     Visibility: public -/
 @[rust_loop_body]
 def lease.LeaseTable.impl.is_pristine_loop.body
@@ -8906,7 +8880,7 @@ def lease.LeaseTable.impl.is_pristine_loop.body
   else ok (done true)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::is_pristine]: loop 0:
-    Source: 'crates/up-core/src/lease.rs', lines 721:8-734:5
+    Source: 'crates/up-core/src/lease.rs', lines 749:8-762:5
     Visibility: public -/
 @[rust_loop]
 def lease.LeaseTable.impl.is_pristine_loop
@@ -8918,7 +8892,7 @@ def lease.LeaseTable.impl.is_pristine_loop
     index
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::is_pristine]:
-    Source: 'crates/up-core/src/lease.rs', lines 716:4-734:5
+    Source: 'crates/up-core/src/lease.rs', lines 744:4-762:5
     Visibility: public -/
 def lease.LeaseTable.impl.is_pristine
   {N : Std.Usize} (self : lease.LeaseTable N) : Result Bool := do
@@ -8934,7 +8908,7 @@ def lease.LeaseTable.impl.is_pristine
     else lease.LeaseTable.impl.is_pristine_loop self.cells 0#usize
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::bind_origin_pristine]:
-    Source: 'crates/up-core/src/lease.rs', lines 743:4-749:5
+    Source: 'crates/up-core/src/lease.rs', lines 771:4-777:5
     Visibility: public -/
 def lease.LeaseTable.impl.bind_origin_pristine
   {N : Std.Usize} (self : lease.LeaseTable N) (origin : frame.TransportOrigin)
@@ -8948,7 +8922,7 @@ def lease.LeaseTable.impl.bind_origin_pristine
        ok (core.result.Result.Err uc, self)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::state]:
-    Source: 'crates/up-core/src/lease.rs', lines 753:4-758:5
+    Source: 'crates/up-core/src/lease.rs', lines 781:4-786:5
     Visibility: public -/
 def lease.LeaseTable.impl.state
   {N : Std.Usize} (self : lease.LeaseTable N) (slot : Std.Usize) :
@@ -8963,7 +8937,7 @@ def lease.LeaseTable.impl.state
   | some cell => ok (some cell.state)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::origin]:
-    Source: 'crates/up-core/src/lease.rs', lines 762:4-764:5
+    Source: 'crates/up-core/src/lease.rs', lines 790:4-792:5
     Visibility: public -/
 def lease.LeaseTable.impl.origin
   {N : Std.Usize} (self : lease.LeaseTable N) :
@@ -8972,14 +8946,14 @@ def lease.LeaseTable.impl.origin
   ok self.origin
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::drain_mark]:
-    Source: 'crates/up-core/src/lease.rs', lines 768:4-770:5
+    Source: 'crates/up-core/src/lease.rs', lines 796:4-798:5
     Visibility: public -/
 def lease.LeaseTable.impl.drain_mark
   {N : Std.Usize} (self : lease.LeaseTable N) : Result frame.DrainMark := do
   ok self.next_sequence
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::free_slots]: loop body 0:
-    Source: 'crates/up-core/src/lease.rs', lines 777:8-792:5
+    Source: 'crates/up-core/src/lease.rs', lines 805:8-820:5
     Visibility: public -/
 @[rust_loop_body]
 def lease.LeaseTable.impl.free_slots_loop.body
@@ -9021,7 +8995,7 @@ def lease.LeaseTable.impl.free_slots_loop.body
   else ok (done count)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::free_slots]: loop 0:
-    Source: 'crates/up-core/src/lease.rs', lines 777:8-792:5
+    Source: 'crates/up-core/src/lease.rs', lines 805:8-820:5
     Visibility: public -/
 @[rust_loop]
 def lease.LeaseTable.impl.free_slots_loop
@@ -9035,7 +9009,7 @@ def lease.LeaseTable.impl.free_slots_loop
     (count, index)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::free_slots]:
-    Source: 'crates/up-core/src/lease.rs', lines 774:4-792:5
+    Source: 'crates/up-core/src/lease.rs', lines 802:4-820:5
     Visibility: public -/
 @[reducible]
 def lease.LeaseTable.impl.free_slots
@@ -9043,7 +9017,7 @@ def lease.LeaseTable.impl.free_slots
   lease.LeaseTable.impl.free_slots_loop self 0#usize 0#usize
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::first_free]: loop body 0:
-    Source: 'crates/up-core/src/lease.rs', lines 797:8-812:5 -/
+    Source: 'crates/up-core/src/lease.rs', lines 825:8-840:5 -/
 @[rust_loop_body]
 def lease.LeaseTable.impl.first_free_loop.body
   {N : Std.Usize} (self : lease.LeaseTable N) (index : Std.Usize) :
@@ -9071,7 +9045,7 @@ def lease.LeaseTable.impl.first_free_loop.body
   else ok (done none)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::first_free]: loop 0:
-    Source: 'crates/up-core/src/lease.rs', lines 797:8-812:5 -/
+    Source: 'crates/up-core/src/lease.rs', lines 825:8-840:5 -/
 @[rust_loop]
 def lease.LeaseTable.impl.first_free_loop
   {N : Std.Usize} (self : lease.LeaseTable N) (index : Std.Usize) :
@@ -9082,14 +9056,14 @@ def lease.LeaseTable.impl.first_free_loop
     index
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::first_free]:
-    Source: 'crates/up-core/src/lease.rs', lines 795:4-812:5 -/
+    Source: 'crates/up-core/src/lease.rs', lines 823:4-840:5 -/
 @[reducible]
 def lease.LeaseTable.impl.first_free
   {N : Std.Usize} (self : lease.LeaseTable N) : Result (Option Std.Usize) := do
   lease.LeaseTable.impl.first_free_loop self 0#usize
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::store]:
-    Source: 'crates/up-core/src/lease.rs', lines 901:4-905:5 -/
+    Source: 'crates/up-core/src/lease.rs', lines 929:4-933:5 -/
 def lease.LeaseTable.impl.store
   {N : Std.Usize} (self : lease.LeaseTable N) (slot : Std.U32)
   (cell : lease.Cell) :
@@ -9111,7 +9085,7 @@ def lease.LeaseTable.impl.store
     ok { self with cells := a }
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::reserve]:
-    Source: 'crates/up-core/src/lease.rs', lines 823:4-858:5
+    Source: 'crates/up-core/src/lease.rs', lines 851:4-886:5
     Visibility: public -/
 def lease.LeaseTable.impl.reserve
   {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
@@ -9162,7 +9136,7 @@ def lease.LeaseTable.impl.reserve
           }, self1)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::live]:
-    Source: 'crates/up-core/src/lease.rs', lines 862:4-883:5 -/
+    Source: 'crates/up-core/src/lease.rs', lines 890:4-911:5 -/
 def lease.LeaseTable.impl.live
   {N : Std.Usize} (self : lease.LeaseTable N) (is_local : Bool)
   (origin : frame.TransportOrigin) (slot : Std.U32) (generation : Std.U64)
@@ -9197,7 +9171,7 @@ def lease.LeaseTable.impl.live
   else ok none
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::live_tx]:
-    Source: 'crates/up-core/src/lease.rs', lines 887:4-898:5 -/
+    Source: 'crates/up-core/src/lease.rs', lines 915:4-926:5 -/
 def lease.LeaseTable.impl.live_tx
   {N : Std.Usize} (self : lease.LeaseTable N)
   (reservation : lease.TxReservation) :
@@ -9213,7 +9187,7 @@ def lease.LeaseTable.impl.live_tx
                  else ok none
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::reserved]:
-    Source: 'crates/up-core/src/lease.rs', lines 913:4-918:5
+    Source: 'crates/up-core/src/lease.rs', lines 941:4-946:5
     Visibility: public -/
 def lease.LeaseTable.impl.reserved
   {N : Std.Usize} (self : lease.LeaseTable N)
@@ -9227,7 +9201,7 @@ def lease.LeaseTable.impl.reserved
   | some cell => ok (core.result.Result.Ok (cell.route, cell.capacity))
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::commit]:
-    Source: 'crates/up-core/src/lease.rs', lines 930:4-967:5
+    Source: 'crates/up-core/src/lease.rs', lines 958:4-995:5
     Visibility: public -/
 def lease.LeaseTable.impl.commit
   {N : Std.Usize} (self : lease.LeaseTable N)
@@ -9272,7 +9246,7 @@ def lease.LeaseTable.impl.commit
         ok (core.result.Result.Ok (), { self1 with next_sequence := next })
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::abort]:
-    Source: 'crates/up-core/src/lease.rs', lines 976:4-984:5
+    Source: 'crates/up-core/src/lease.rs', lines 1004:4-1012:5
     Visibility: public -/
 def lease.LeaseTable.impl.abort
   {N : Std.Usize} (self : lease.LeaseTable N)
@@ -9292,7 +9266,7 @@ def lease.LeaseTable.impl.abort
     ok (core.result.Result.Ok (), self1)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::oldest_ready]: loop body 0:
-    Source: 'crates/up-core/src/lease.rs', lines 991:8-1001:9 -/
+    Source: 'crates/up-core/src/lease.rs', lines 1019:8-1029:9 -/
 @[rust_loop_body]
 def lease.LeaseTable.impl.oldest_ready_loop.body
   {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
@@ -9321,7 +9295,7 @@ def lease.LeaseTable.impl.oldest_ready_loop.body
   else ok (done best_idx)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::oldest_ready]: loop 0:
-    Source: 'crates/up-core/src/lease.rs', lines 991:8-1001:9 -/
+    Source: 'crates/up-core/src/lease.rs', lines 1019:8-1029:9 -/
 @[rust_loop]
 def lease.LeaseTable.impl.oldest_ready_loop
   {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
@@ -9336,7 +9310,7 @@ def lease.LeaseTable.impl.oldest_ready_loop
     (best_seq, best_idx, index)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::oldest_ready]:
-    Source: 'crates/up-core/src/lease.rs', lines 987:4-1003:5 -/
+    Source: 'crates/up-core/src/lease.rs', lines 1015:4-1031:5 -/
 @[reducible]
 def lease.LeaseTable.impl.oldest_ready
   {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
@@ -9347,7 +9321,7 @@ def lease.LeaseTable.impl.oldest_ready
     0#usize
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::take_ready]:
-    Source: 'crates/up-core/src/lease.rs', lines 1008:4-1038:5
+    Source: 'crates/up-core/src/lease.rs', lines 1036:4-1066:5
     Visibility: public -/
 def lease.LeaseTable.impl.take_ready
   {N : Std.Usize} (self : lease.LeaseTable N) (route : frame.RouteHandle)
@@ -9381,7 +9355,7 @@ def lease.LeaseTable.impl.take_ready
           }, self1)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::ready_len]:
-    Source: 'crates/up-core/src/lease.rs', lines 1046:4-1057:5
+    Source: 'crates/up-core/src/lease.rs', lines 1074:4-1085:5
     Visibility: public -/
 def lease.LeaseTable.impl.ready_len
   {N : Std.Usize} (self : lease.LeaseTable N) (loan : lease.RxLease) :
@@ -9396,7 +9370,7 @@ def lease.LeaseTable.impl.ready_len
   | some cell => ok (core.result.Result.Ok cell.len)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::loaned]:
-    Source: 'crates/up-core/src/lease.rs', lines 1065:4-1076:5
+    Source: 'crates/up-core/src/lease.rs', lines 1093:4-1104:5
     Visibility: public -/
 def lease.LeaseTable.impl.loaned
   {N : Std.Usize} (self : lease.LeaseTable N) (loan : lease.RxLease) :
@@ -9413,7 +9387,7 @@ def lease.LeaseTable.impl.loaned
     ok (core.result.Result.Ok (cell.route, cell.capacity, cell.len))
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::unloan]:
-    Source: 'crates/up-core/src/lease.rs', lines 1086:4-1110:5
+    Source: 'crates/up-core/src/lease.rs', lines 1114:4-1138:5
     Visibility: public -/
 def lease.LeaseTable.impl.unloan
   {N : Std.Usize} (self : lease.LeaseTable N) (loan : lease.RxLease) :
@@ -9434,7 +9408,7 @@ def lease.LeaseTable.impl.unloan
     ok (core.result.Result.Ok (), self1)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::release]:
-    Source: 'crates/up-core/src/lease.rs', lines 1119:4-1133:5
+    Source: 'crates/up-core/src/lease.rs', lines 1147:4-1161:5
     Visibility: public -/
 def lease.LeaseTable.impl.release
   {N : Std.Usize} (self : lease.LeaseTable N) (loan : lease.RxLease) :
@@ -9454,7 +9428,7 @@ def lease.LeaseTable.impl.release
     ok (core.result.Result.Ok (), self1)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::discard]:
-    Source: 'crates/up-core/src/lease.rs', lines 1137:4-1147:5
+    Source: 'crates/up-core/src/lease.rs', lines 1165:4-1175:5
     Visibility: public -/
 def lease.LeaseTable.impl.discard
   {N : Std.Usize} (self : lease.LeaseTable N) (slot : Std.U32)
@@ -9484,7 +9458,7 @@ def lease.LeaseTable.impl.discard
     else ok (queued, self)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::clear_all]: loop body 0:
-    Source: 'crates/up-core/src/lease.rs', lines 1153:8-1159:9
+    Source: 'crates/up-core/src/lease.rs', lines 1181:8-1187:9
     Visibility: public -/
 @[rust_loop_body]
 def lease.LeaseTable.impl.clear_all_loop.body
@@ -9511,7 +9485,7 @@ def lease.LeaseTable.impl.clear_all_loop.body
   else ok (done self)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::clear_all]: loop 0:
-    Source: 'crates/up-core/src/lease.rs', lines 1153:8-1159:9
+    Source: 'crates/up-core/src/lease.rs', lines 1181:8-1187:9
     Visibility: public -/
 @[rust_loop]
 def lease.LeaseTable.impl.clear_all_loop
@@ -9524,7 +9498,7 @@ def lease.LeaseTable.impl.clear_all_loop
     (self, index)
 
 /-- [up_core::lease::{up_core::lease::LeaseTable<N>}::clear_all]:
-    Source: 'crates/up-core/src/lease.rs', lines 1151:4-1160:5
+    Source: 'crates/up-core/src/lease.rs', lines 1179:4-1188:5
     Visibility: public -/
 @[reducible]
 def lease.LeaseTable.impl.clear_all
@@ -13966,13 +13940,6 @@ def status.NonZeroStatusCode.Insts.CoreMarkerCopy : core.marker.Copy
 def status.NonZeroStatusCode.impl.CANCELLED : status.NonZeroStatusCode :=
   { raw := 1#i32 }
 
-/-- [up_core::status::{up_core::status::NonZeroStatusCode}::UNKNOWN]
-    Source: 'crates/up-core/src/status.rs', lines 533:4-533:46
-    Visibility: public -/
-@[global_simps, irreducible]
-def status.NonZeroStatusCode.impl.UNKNOWN : status.NonZeroStatusCode :=
-  { raw := 2#i32 }
-
 /-- [up_core::status::{up_core::status::NonZeroStatusCode}::INVALID_ARGUMENT]
     Source: 'crates/up-core/src/status.rs', lines 535:4-535:55
     Visibility: public -/
@@ -14079,6 +14046,22 @@ def status.NonZeroStatusCode.impl.from_code
   then ok none
   else let i ← status.UCode.impl.to_i32 code
        ok (some { raw := i })
+
+/-- [up_core::status::{up_core::status::RefusalCode}::code]:
+    Source: 'crates/up-core/src/status.rs', lines 770:4-772:5
+    Visibility: public -/
+def status.RefusalCode.impl.code
+  (self : status.RefusalCode) : Result status.UCode := do
+  ok self.refused_code
+
+/-- [up_core::status::{up_core::status::NonZeroStatusCode}::from_refusal]:
+    Source: 'crates/up-core/src/status.rs', lines 585:4-589:5
+    Visibility: public -/
+def status.NonZeroStatusCode.impl.from_refusal
+  (code : status.RefusalCode) : Result status.NonZeroStatusCode := do
+  let u ← status.RefusalCode.impl.code code
+  let i ← status.UCode.impl.to_i32 u
+  ok { raw := i }
 
 /-- [up_core::status::{up_core::status::NonZeroStatusCode}::raw_code]:
     Source: 'crates/up-core/src/status.rs', lines 609:4-611:5
@@ -14249,6 +14232,13 @@ def status.RefusalCode.impl.DATA_LOSS : status.RefusalCode :=
 @[global_simps, irreducible]
 def status.RefusalCode.impl.UNAUTHENTICATED : status.RefusalCode :=
   { refused_code := status.UCode.Unauthenticated }
+
+/-- [up_core::status::{up_core::status::RefusalCode}::to_nonzero]:
+    Source: 'crates/up-core/src/status.rs', lines 781:4-783:5
+    Visibility: public -/
+def status.RefusalCode.impl.to_nonzero
+  (self : status.RefusalCode) : Result status.NonZeroStatusCode := do
+  status.NonZeroStatusCode.impl.from_refusal self
 
 /-- [up_core::status::{up_core::status::RefusalCode}::fault_class]:
     Source: 'crates/up-core/src/status.rs', lines 786:4-791:5

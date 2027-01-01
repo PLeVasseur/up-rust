@@ -31,8 +31,14 @@ pub enum PublishError<H> {
         backing: H,
     },
     /// Middleware exposed or consumed the slot handle; MUST NOT read or wipe slot memory.
+    ///
+    /// The `code` field retains the raw transport refusal code right next to `exposure` for
+    /// logging and diagnostics; [`Self::code`] fails closed to [`RefusalCode::UNKNOWN`]
+    /// whenever `exposure` is [`Exposure::Uncertain`]. Never use the raw `code` field for
+    /// retry or slot-scrub decisions when `exposure` is [`Exposure::Uncertain`].
     ExposedOrConsumed {
-        /// Non-success refusal code reported by middleware.
+        /// Raw non-success refusal code reported by middleware (diagnostics only under
+        /// [`Exposure::Uncertain`]).
         code: RefusalCode,
         /// Whether peers may have observed the frame.
         exposure: Exposure,
@@ -40,10 +46,24 @@ pub enum PublishError<H> {
 }
 
 impl<H> PublishError<H> {
-    /// Non-success refusal code reported by publication.
+    /// Actionable non-success refusal code reported by publication.
+    ///
+    /// Fails closed to non-retryable [`RefusalCode::UNKNOWN`] whenever exposure is
+    /// [`Exposure::Uncertain`], so callers checking `err.code().is_retryable()` can
+    /// never treat an uncertain handoff as retryable. To inspect the raw middleware
+    /// diagnostic code alongside `exposure` for logging or telemetry, match on the
+    /// [`Self::ExposedOrConsumed`] fields directly.
     pub const fn code(&self) -> RefusalCode {
         match self {
-            Self::NotExposed { code, .. } | Self::ExposedOrConsumed { code, .. } => *code,
+            Self::NotExposed { code, .. }
+            | Self::ExposedOrConsumed {
+                code,
+                exposure: Exposure::NotExposed,
+            } => *code,
+            Self::ExposedOrConsumed {
+                exposure: Exposure::Uncertain,
+                ..
+            } => RefusalCode::UNKNOWN,
         }
     }
 
@@ -67,12 +87,10 @@ impl<H> PublishError<H> {
 
 impl<H> fmt::Display for PublishError<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "publish refused with {}: {}",
-            self.code(),
-            self.exposure()
-        )
+        let raw_code = match self {
+            Self::NotExposed { code, .. } | Self::ExposedOrConsumed { code, .. } => *code,
+        };
+        write!(f, "publish refused with {}: {}", raw_code, self.exposure())
     }
 }
 
@@ -1287,11 +1305,31 @@ mod tests {
         assert!(!std::format!("{pe_not}").contains("99"));
         assert_eq!(pe_not.into_backing(), Some(99));
         let pe_exp: PublishError<u32> = PublishError::ExposedOrConsumed {
-            code: REFUSAL_FAILED_PRECONDITION,
+            code: RefusalCode::UNAVAILABLE,
             exposure: Exposure::Uncertain,
         };
+        assert_eq!(pe_exp.code(), RefusalCode::UNKNOWN);
+        assert!(!pe_exp.code().is_retryable());
         assert_eq!(pe_exp.exposure(), Exposure::Uncertain);
-        assert!(std::format!("{pe_exp}").contains("may have seen"));
+        assert!(matches!(
+            pe_exp,
+            PublishError::ExposedOrConsumed {
+                code,
+                exposure: Exposure::Uncertain,
+            } if code == RefusalCode::UNAVAILABLE
+        ));
+        let pe_exp_display = std::format!("{pe_exp}");
+        assert!(pe_exp_display.contains("UNAVAILABLE"));
+        assert!(pe_exp_display.contains("may have seen"));
         assert_eq!(pe_exp.into_backing(), None);
+
+        let pe_consumed_pre: PublishError<u32> = PublishError::ExposedOrConsumed {
+            code: RefusalCode::UNAVAILABLE,
+            exposure: Exposure::NotExposed,
+        };
+        assert_eq!(pe_consumed_pre.code(), RefusalCode::UNAVAILABLE);
+        assert!(pe_consumed_pre.code().is_retryable());
+        assert_eq!(pe_consumed_pre.exposure(), Exposure::NotExposed);
+        assert_eq!(pe_consumed_pre.into_backing(), None);
     }
 }
