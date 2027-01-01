@@ -27,6 +27,7 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: "never"
   RUST_MAIN: "1.100.1"
+  RUST_MSRV: "1.89.0"
   RUST_NIGHTLY: "nightly-2026-12-01"
   CARGO_DENY_VERSION: "0.22.3"
   CARGO_MUTANTS_VERSION: "27.1.0"
@@ -157,6 +158,64 @@ jobs:
         shell: bash
         run: |
           printf '### ci (rust-stock)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  rust-msrv:
+    name: MSRV floor test (+1.89.0)
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust MSRV toolchain (+1.89.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_MSRV}" --profile minimal
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: >-
+            rust-msrv-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_MSRV }}-${{
+            hashFiles('**/Cargo.lock') }}
+          restore-keys: >-
+            rust-msrv-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_MSRV }}-
+
+      - name: Test safety-core, safety-bindings, qm, and diagnostic lanes (+1.89.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ws in safety-core safety-bindings; do
+            cargo "+${RUST_MSRV}" test --manifest-path "${ws}/Cargo.toml" --locked
+          done
+          cargo "+${RUST_MSRV}" test --manifest-path qm/Cargo.toml --locked
+          cargo "+${RUST_MSRV}" test --manifest-path qm/Cargo.toml --locked --all-features
+          cargo "+${RUST_MSRV}" test --manifest-path qm/Cargo.toml --locked --release \
+            --package up-rust --test zeroize_probe -- --nocapture
+          for lane in drt shm-caller walking-skeleton; do
+            cargo "+${RUST_MSRV}" test \
+              --manifest-path "verification/diagnostics/${lane}/Cargo.toml" \
+              --locked -- --nocapture
+          done
+          # ui-tests stderr snapshots and binding-loom clippy-driver harness are pinned to RUST_MAIN;
+          # verify both compile cleanly on MSRV +1.89.0.
+          for lane in ui-tests binding-loom; do
+            cargo "+${RUST_MSRV}" check \
+              --manifest-path "verification/diagnostics/${lane}/Cargo.toml" \
+              --locked --all-targets
+          done
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (rust-msrv)\n> %s\n' "$UP_DISCLOSURES" \
             >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
   deny:
@@ -415,6 +474,8 @@ jobs:
           set -euo pipefail
           out="$(mktemp -d)"
           trap 'rm -rf -- "$out"' EXIT
+          # jq filter uses literal $variables, not shell expansions.
+          # shellcheck disable=SC2016
           jq_api='
             . as $doc |
             [

@@ -6,7 +6,7 @@
 name = "up-rust-diag-binding-loom"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "Apache-2.0"
 publish = false
 description = "Exhaustive Loom 0.7.3 concurrency models (31 models) linked against real up-binding-core"

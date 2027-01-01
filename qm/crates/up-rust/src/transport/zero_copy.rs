@@ -917,6 +917,8 @@ pub enum RxLoanPoll<'a> {
 
 /// The zero-copy byte capability: write a frame in place, read a frame in place.
 ///
+/// Status: no shipping implementor yet.
+///
 /// A transport prepares routes in a setup method of its own, usually from a
 /// [`RouteSetup`](up_core::RouteSetup). `NOT_FOUND` means that a route handle is unknown to the
 /// transport or closed, and `FAILED_PRECONDITION` that the route does not work in this direction.

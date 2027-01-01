@@ -7,7 +7,7 @@
 name = "up-rust-diag-shm-caller"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "Apache-2.0"
 publish = false
 description = "Shared-memory transport tests using up-core, up-binding-core, and up-rust"

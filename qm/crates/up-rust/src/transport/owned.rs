@@ -819,6 +819,8 @@ impl Drop for OwnedReservation<'_> {
 
 /// The owned transport capability: wait for room, then hand the frame over in one synchronous step.
 ///
+/// Status: no shipping implementor yet.
+///
 /// A transport prepares routes in a setup method of its own, usually from an
 /// [`OwnedRouteConfig`](super::OwnedRouteConfig). `NOT_FOUND` means that a route handle is unknown to
 /// the transport, and `FAILED_PRECONDITION` that the route does not work in this direction.

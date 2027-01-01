@@ -22,6 +22,8 @@ use crate::{
 
 /// Static host layout contract for a native zero-copy payload type.
 ///
+/// Status: no shipping implementor yet.
+///
 /// Implementers declare the layout identifier, generation, endianness, byte size, power-of-two
 /// alignment (at most `64`), and initialized prefix checked against [`NativeAbiDescriptor`] when
 /// binding a [`TypedRoute`].
@@ -430,6 +432,8 @@ impl<'a, B: UZeroCopyByteTransport + ?Sized> TypedRoute<'a, B> {
 }
 
 /// Static-only typed zero-copy transmit capability.
+///
+/// Status: no shipping implementor yet.
 ///
 /// This trait is intentionally not `dyn`-compatible so generic native types stay in application
 /// code and never enter dynamic streamer traits:
