@@ -12,8 +12,9 @@
 //!
 //! | Surface | Target / Configuration Gate | Notes |
 //! |---|---|---|
-//! | Core custody, layouts, scrubbing | All `#![no_std]` targets (`0 B .data`, `0` heap) | [`FrameLayout`], [`TxEnvelope`], [`RxPin`], [`SlotWriter`], [`CustodyRefused`], [`ScrubRef`] |
-//! | Atomic operations and SPSC pools | `target_has_atomic = "32"` | [`platform::atomic`], [`platform::spsc_pool`] |
+//! | Core custody, layouts, scrubbing | All `#![no_std]` targets (`0 B .data`, `0` heap) | [`FrameLayout`], [`TxEnvelope`], [`RxPin`], [`SlotWriter`], [`CustodyRefused`], [`ScrubRef`], [`ZeroizeOnDrop`] |
+//! | Atomic shared-memory snapshots | `target_has_atomic = "8"` | `AtomicMappedArena`, `SharedAtomicMemory` |
+//! | Atomic rings, seqlocks, SPSC pools, teardown | `target_has_atomic = "32"` | `platform::atomic`, `platform::spsc_pool`, `platform::teardown`, `StaticOnce` |
 //!
 //! # Core Modules
 //!
@@ -21,70 +22,34 @@
 //! |---|---|
 //! | [`frame`] | Base-relative [`FrameLayout`], [`FrameExtents`], checked [`frame::FrameSlices`] / [`frame::FrameSlicesUninit`] |
 //! | [`tx`] | 2-method [`TxBacking`], [`PublishError`], RAII auto-scrubbing [`TxEnvelope`], [`SlotWriter`], [`WriteError`], word-wide [`tx::volatile_zero`] / [`tx::volatile_zero_uninit`] / [`tx::zero_init_uninit`] |
-//! | [`rx`] | Immutable [`RxBacking`], `Send + Sync` [`RxPin`], [`rx::MappingAccess`], [`rx::MappedMemory`], [`rx::MappedRange`], and unified [`MappedArena`] |
-//! | [`custody`] | Uniform `#![no_std]` move-only [`CustodyRefused`] (`!Copy`, `!Clone`, `!Error`) and [`ResultCustodyExt`] |
-//! | [`scrub`] | `#![forbid(unsafe_code)]` [`Clearable`], [`ScrubRef`], and bounded-stack [`Scrubbing`] |
-//! | [`local`] | Writable-RAM [`local::SlotCustody`] (scoped `write_slot`/`read_next`, `O(1)` `grant`), [`local::AlignedSlots`], [`local::SlotStorage`], [`local::header`] |
+//! | [`rx`] | Immutable [`RxBacking`], `Send + Sync` [`RxPin`], [`rx::MappingAccess`], [`rx::MappedMemory`], [`rx::MappedRange`], [`MappedArena`], and interior-mutable `AtomicMappedArena` |
+//! | [`custody`] | Uniform `#![no_std]` move-only [`CustodyRefused`] (`!Copy`, `!Clone`, `!Error`), [`Exposure`], [`SettledCommitError`], and [`ResultCustodyExt`] |
+//! | [`scrub`] | `#![forbid(unsafe_code)]` [`Clearable`], [`ScrubRef`], [`ZeroizeOnDrop`], and bounded-stack [`Scrubbing`] |
 //! | [`copy_route`] | Private [`Snapshot`] of an untrusted payload |
 //! | [`trust`] | [`WriterTrust`], from which the admission path follows |
-//! | [`platform`] | Alignment, [`RegionDescriptor`], [`StaticOnce`], atomic snapshots, SPSC queues, cache maintenance, [`PinnedForeignOwner`], [`TeardownBarriers`] and [`platform::ports`] |
+//! | [`platform`] | Alignment, [`RegionDescriptor`], `StaticOnce`, atomic snapshots, SPSC queues, cache maintenance, `PinnedForeignOwner`, `TeardownBarriers`, and [`platform::ports`] |
 //!
-//! # Quickstart — Zero-`unsafe` Transport TX With Automatic Volatile Scrubbing
+//! # Quickstart — Zero-`unsafe` Transport TX/RX With Automatic Volatile Scrubbing
 //!
 //! ```
-//! use core::mem::MaybeUninit;
-//! use up_binding_core::{FrameLayout, PublishError, SlotWriter, TxBacking, TxEnvelope};
-//! use up_core::frame::AdmissionPath;
-//! use up_core::{RouteDirection, RouteSetup};
+//! use up_binding_core::platform::SpscSlotPool;
+//! use up_binding_core::SettledCommitError;
+//! use up_core::{route_setup, RefusalCode};
 //!
-//! struct LocalLoan<'a>(&'a mut [MaybeUninit<u8>], &'a mut bool);
-//! // SAFETY: Exclusive writable slice; `publish` flips the sent flag once initialized.
-//! unsafe impl TxBacking for LocalLoan<'_> {
-//!     type CommitCtx<'a> = ();
-//!     fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>] { self.0 }
-//!     unsafe fn publish(self, _: &FrameLayout, (): ()) -> Result<(), PublishError<Self>> {
-//!         *self.1 = true;
-//!         Ok(())
-//!     }
-//! }
-//!
-//! let setup = RouteSetup::new(
-//!     AdmissionPath::DirectTrustedSealed,
-//!     RouteDirection::Bidirectional,
-//!     8,
-//!     64,
-//! )
-//! .expect("valid route setup");
-//! let mut buf = [MaybeUninit::new(0xEE); 64];
-//! let mut sent = false;
-//! let mut env = TxEnvelope::open(LocalLoan(&mut buf, &mut sent), &setup, 4, 3, Some(8))
-//!     .expect("slot fits");
-//! env.write_prefix(|prefix, meta| {
-//!     prefix.put_zeros(4)?;
-//!     meta.put_slice(b"hdr")
-//! })
-//! .expect("prefix written");
-//! env.fill_payload_writer(|w: &mut SlotWriter<'_>| {
-//!     w.put_zeros(2)?;
-//!     w.put_slice(b"hi")?;
-//!     w.backfill_prefix(2, |tag, body| {
-//!         tag.copy_from_slice(&[0xE2, body.len() as u8]);
-//!         Ok(())
-//!     })
-//! })
-//! .expect("payload written");
-//! env.commit_payload(
-//!     |prefix, layout| {
-//!         prefix.copy_from_slice(&(layout.payload_offset() as u32).to_le_bytes());
-//!     },
-//!     (),
-//! )
-//! .expect("published");
-//! assert!(sent);
+//! let pool = SpscSlotPool::<2, 64>::new();
+//! let (mut tx, mut rx) = pool.try_split()?;
+//! let setup = route_setup!(DirectTrustedSealed, Bidirectional, 8, 64);
+//! let mut env = tx.try_claim()?.envelope(&setup, 0, Some(2))?;
+//! env.fill_payload_writer(|w| w.put_slice(b"hi"))?;
+//! env.commit_no_prefix()?;
+//! let pin = rx.try_receive().ok_or(RefusalCode::DATA_LOSS)?.pin()?;
+//! assert_eq!(pin.payload(), Some(&b"hi"[..]));
+//! # Ok::<(), SettledCommitError>(())
 //! ```
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(target_has_atomic = "32")]
 #[macro_use]
 #[path = "platform/sync.rs"]
 mod sync;
@@ -92,14 +57,15 @@ mod sync;
 pub mod copy_route;
 pub mod custody;
 pub mod frame;
-pub mod local;
 pub mod platform;
 pub mod scrub;
 pub mod trust;
 
-/// Audited transmit custody: 2-method [`TxBacking`], [`PublishError`], RAII [`TxEnvelope`],
-/// [`SlotWriter`], [`tx::WriteError`], and word-wide volatile erasure helpers.
+/// Audited transmit custody: 2-method [`TxBacking`], [`PublishError`], [`Exposure`],
+/// [`SettledCommitError`], RAII [`TxEnvelope`], [`SlotWriter`], [`WriteError`], and word-wide
+/// volatile erasure helpers.
 pub mod tx {
+    pub use crate::custody::{Exposure, SettledCommitError};
     pub use crate::tx_envelope::{PublishError, TxBacking, TxEnvelope};
     pub use crate::uninit::{
         volatile_zero, volatile_zero_uninit, zero_init_uninit, SlotWriter, WriteError,
@@ -107,12 +73,16 @@ pub mod tx {
 }
 
 /// Audited immutable receive custody: [`RxBacking`], `Send + Sync` [`RxPin`],
-/// [`rx::MappingAccess`], [`rx::MappedMemory`], [`rx::MappedRange`], and unified [`MappedArena`].
+/// [`rx::MappingAccess`], [`rx::MappedMemory`], [`rx::MappedRange`], [`MappedArena`], and
+/// interior-mutable atomic shared-memory arenas (`AtomicMappedArena`, `SharedAtomicMemory`).
 pub mod rx {
+    #[cfg(target_has_atomic = "8")]
+    pub use crate::region::{AtomicMappedArena, SharedAtomicMemory};
     pub use crate::region::{MappedArena, MappedMemory, MappedRange, MappingAccess};
     pub use crate::rx_impl::{RxBacking, RxPin};
 }
 
+#[cfg(target_has_atomic = "32")]
 #[path = "platform/atomic.rs"]
 mod atomic;
 #[path = "platform/barrier.rs"]
@@ -120,9 +90,10 @@ mod barrier;
 #[path = "platform/region.rs"]
 mod region;
 mod rx_impl;
-mod slot;
+#[cfg(target_has_atomic = "32")]
 #[path = "platform/spsc_pool.rs"]
 mod spsc_pool;
+#[cfg(target_has_atomic = "32")]
 #[path = "platform/teardown.rs"]
 mod teardown;
 mod tx_envelope;
@@ -130,13 +101,15 @@ mod tx_envelope;
 mod uninit;
 
 pub use copy_route::Snapshot;
-pub use custody::{CustodyRefused, ResultCustodyExt};
+pub use custody::{CustodyRefused, Exposure, ResultCustodyExt, SettledCommitError};
 pub use frame::{FrameExtents, FrameLayout};
-pub use platform::{
-    PinnedForeignOwner, RegionDescriptor, RevokeFence, StaticOnce, TeardownBarriers,
-};
+pub use platform::RegionDescriptor;
+#[cfg(target_has_atomic = "32")]
+pub use platform::{PinnedForeignOwner, RevokeFence, StaticOnce, TeardownBarriers};
+#[cfg(target_has_atomic = "8")]
+pub use rx::{AtomicMappedArena, SharedAtomicMemory};
 pub use rx::{MappedArena, RxBacking, RxPin};
-pub use scrub::{Clearable, ScrubRef, Scrubbing};
+pub use scrub::{Clearable, ScrubRef, Scrubbing, ZeroizeOnDrop};
 pub use trust::WriterTrust;
 pub use tx::{PublishError, SlotWriter, TxBacking, TxEnvelope, WriteError};
 

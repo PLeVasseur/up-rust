@@ -11,6 +11,8 @@ use up_core::platform::PowerOfTwoAlign;
 pub const ALIGN_1: PowerOfTwoAlign = PowerOfTwoAlign::ONE;
 /// Validated 4-byte [`PowerOfTwoAlign`] constant (32-bit word alignment).
 pub const ALIGN_4: PowerOfTwoAlign = PowerOfTwoAlign::new(4).unwrap();
+/// Validated 8-byte [`PowerOfTwoAlign`] constant (64-bit / doubleword payload alignment).
+pub const ALIGN_8: PowerOfTwoAlign = PowerOfTwoAlign::new(8).unwrap();
 /// Validated 16-byte [`PowerOfTwoAlign`] constant (128-bit bus / SIMD / LoLa base alignment).
 pub const ALIGN_16: PowerOfTwoAlign = PowerOfTwoAlign::new(16).unwrap();
 /// Validated 32-byte [`PowerOfTwoAlign`] constant (Cortex-M7 D-cache / ARMv8-M & PMSAv8 MPU granule).
@@ -26,14 +28,14 @@ mod sealed {
 
 /// Sealed trait for validated power-of-two hardware/cache-line alignment markers.
 ///
-/// Implemented only for [`Align1`], [`Align4`], [`Align16`], [`Align32`], [`Align64`], and
-/// [`Align128`].
+/// Implemented only for [`Align1`], [`Align4`], [`Align8`], [`Align16`], [`Align32`], [`Align64`],
+/// and [`Align128`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a valid `Alignment` marker",
-    note = "use one of the sealed power-of-two markers: `Align1`, `Align4`, `Align16`, `Align32`, `Align64`, or `Align128`"
+    note = "use one of the sealed power-of-two markers: `Align1`, `Align4`, `Align8`, `Align16`, `Align32`, `Align64`, or `Align128`"
 )]
 pub trait Alignment: sealed::Sealed + Copy + Default + fmt::Debug + Send + Sync + 'static {
-    /// Alignment in bytes (`1`, `4`, `16`, `32`, `64`, or `128`).
+    /// Alignment in bytes (`1`, `4`, `8`, `16`, `32`, `64`, or `128`).
     const BYTES: usize;
 
     /// Validated [`PowerOfTwoAlign`] matching [`Self::BYTES`].
@@ -75,6 +77,8 @@ define_align_markers! {
     Align1 => 1, ALIGN_1, u8;
     /// Zero-sized 4-byte alignment marker (minimal 32-bit word alignment without cache-line padding).
     Align4 => 4, ALIGN_4, u32;
+    /// Zero-sized 8-byte alignment marker (64-bit / doubleword payload alignment).
+    Align8 => 8, ALIGN_8, u64;
     /// Zero-sized 16-byte alignment marker (128-bit bus / SIMD / LoLa base alignment).
     Align16 => 16, ALIGN_16, u32;
     /// Zero-sized 32-byte alignment marker (Cortex-M7 D-cache line / ARMv8-M & PMSAv8 MPU granule).
@@ -196,6 +200,8 @@ mod tests {
         assert_eq!(align_of::<Align1>(), 1);
         assert_eq!(size_of::<Align4>(), 0);
         assert_eq!(align_of::<Align4>(), 4);
+        assert_eq!(size_of::<Align8>(), 0);
+        assert_eq!(align_of::<Align8>(), 8);
         assert_eq!(size_of::<Align16>(), 0);
         assert_eq!(align_of::<Align16>(), 16);
         assert_eq!(size_of::<Align32>(), 0);

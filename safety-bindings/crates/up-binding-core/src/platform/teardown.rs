@@ -3,34 +3,23 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::custody::CustodyRefused;
-#[cfg(not(target_has_atomic = "32"))]
-use crate::platform::REFUSAL_UNIMPLEMENTED;
-#[cfg(target_has_atomic = "32")]
 use crate::platform::{REFUSAL_ABORTED, REFUSAL_FAILED_PRECONDITION, REFUSAL_RESOURCE_EXHAUSTED};
-use crate::sync::SyncCell;
-#[cfg(target_has_atomic = "32")]
-use crate::sync::{AtomicU32, Ordering};
+use crate::sync::{AtomicU32, Ordering, SyncCell, SyncReadPtr};
 use core::fmt;
 use core::marker::{PhantomData, PhantomPinned};
 use core::mem::MaybeUninit;
-use core::ops::{BitOr, BitOrAssign};
+use core::ops::{BitOr, BitOrAssign, Deref};
 use core::pin::Pin;
-#[cfg(not(loom))]
-use core::{ops::Deref, ptr::NonNull};
 use up_core::RefusalCode;
 
-#[cfg(target_has_atomic = "32")]
 const REVOKED_BIT: u32 = 1u32 << 31;
-#[cfg(target_has_atomic = "32")]
 const COUNT_MASK: u32 = REVOKED_BIT - 1;
 
 /// Non-blocking lock-free `AtomicU32` revocation and quiescence fence (`UPProtocol.Platform.RevokeFence`).
 /// Revocation never waits for active callbacks. A supervisor drains them separately.
 #[must_use]
 pub struct RevokeFence {
-    #[cfg(target_has_atomic = "32")]
     state: AtomicU32,
-    #[cfg(target_has_atomic = "32")]
     wake_debt: AtomicU32,
 }
 
@@ -43,25 +32,13 @@ pub struct Active<'a> {
 }
 
 impl RevokeFence {
-    /// Construct an open, idle fence (`state == 0`, `wake_debt == 0`).
-    #[cfg(not(loom))]
-    pub const fn new() -> Self {
-        Self {
-            #[cfg(target_has_atomic = "32")]
-            state: AtomicU32::new(0),
-            #[cfg(target_has_atomic = "32")]
-            wake_debt: AtomicU32::new(0),
-        }
-    }
-
-    /// Construct an open, idle fence under `--cfg loom` model checking.
-    #[cfg(loom)]
-    pub fn new() -> Self {
-        Self {
-            #[cfg(target_has_atomic = "32")]
-            state: AtomicU32::new(0),
-            #[cfg(target_has_atomic = "32")]
-            wake_debt: AtomicU32::new(0),
+    maybe_const! {
+        /// Construct an open, idle fence (`state == 0`, `wake_debt == 0`).
+        pub fn new() -> Self {
+            Self {
+                state: AtomicU32::new(0),
+                wake_debt: AtomicU32::new(0),
+            }
         }
     }
 
@@ -69,36 +46,28 @@ impl RevokeFence {
     ///
     /// # Errors
     /// [`RefusalCode`] (`FailedPrecondition` if revoked, `ResourceExhausted` at saturation,
-    /// `Aborted` on failed CAS, `Unimplemented` without 32-bit atomics).
+    /// `Aborted` on failed CAS).
     pub fn try_enter(&self) -> Result<Active<'_>, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            Err(REFUSAL_UNIMPLEMENTED)
+        let state = self.state.load(Ordering::Relaxed);
+        if state & REVOKED_BIT != 0 {
+            return Err(REFUSAL_FAILED_PRECONDITION);
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let state = self.state.load(Ordering::Relaxed);
-            if state & REVOKED_BIT != 0 {
-                return Err(REFUSAL_FAILED_PRECONDITION);
-            }
-            if state == COUNT_MASK {
-                return Err(REFUSAL_RESOURCE_EXHAUSTED);
-            }
-            self.state
-                .compare_exchange(
-                    state,
-                    state.wrapping_add(1),
-                    Ordering::Acquire,
-                    Ordering::Relaxed,
-                )
-                .map_err(|_| REFUSAL_ABORTED)?;
-            Ok(Active { fence: self })
+        if state == COUNT_MASK {
+            return Err(REFUSAL_RESOURCE_EXHAUSTED);
         }
+        self.state
+            .compare_exchange(
+                state,
+                state.wrapping_add(1),
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .map_err(|_| REFUSAL_ABORTED)?;
+        Ok(Active { fence: self })
     }
 
     /// Permanently close admission (`AcqRel` `fetch_or(REVOKED_BIT)`). Idempotent and non-blocking.
     pub fn revoke(&self) {
-        #[cfg(target_has_atomic = "32")]
         self.state.fetch_or(REVOKED_BIT, Ordering::AcqRel);
     }
 
@@ -108,63 +77,19 @@ impl RevokeFence {
     /// The last guard decrements the count before it publishes the wake.
     #[must_use]
     pub fn is_quiescent(&self) -> bool {
-        #[cfg(target_has_atomic = "32")]
-        {
-            self.state.load(Ordering::Acquire) == REVOKED_BIT
-        }
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            false
-        }
+        self.state.load(Ordering::Acquire) == REVOKED_BIT
     }
 
     /// Consume latched wake debt (`AcqRel` swap `0`), reporting whether a last-leave wake is pending.
     #[must_use]
     pub fn take_wake_debt(&self) -> bool {
-        #[cfg(target_has_atomic = "32")]
-        {
-            self.wake_debt.swap(0, Ordering::AcqRel) != 0
-        }
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            false
-        }
+        self.wake_debt.swap(0, Ordering::AcqRel) != 0
     }
 
-    #[cfg(target_has_atomic = "32")]
     fn leave(&self) {
         if self.state.fetch_sub(1, Ordering::Release) == (REVOKED_BIT | 1) {
             let _ = self.wake_debt.swap(1, Ordering::Release);
         }
-    }
-
-    /// Loom-only `'static` active guard backed by `loom::sync::Arc` that enters via
-    /// [`Self::try_enter`] and leaves via the production `Release` decrement on drop.
-    ///
-    /// # Errors
-    /// As for [`Self::try_enter`].
-    #[cfg(loom)]
-    pub fn loom_try_enter(this: &crate::sync::Arc<Self>) -> Result<LoomActive, RefusalCode> {
-        let guard = this.try_enter()?;
-        core::mem::forget(guard);
-        Ok(LoomActive {
-            fence: crate::sync::Arc::clone(this),
-        })
-    }
-}
-
-/// Loom-only `'static` RAII active guard returned by [`RevokeFence::loom_try_enter`].
-#[cfg(loom)]
-#[must_use]
-pub struct LoomActive {
-    fence: crate::sync::Arc<RevokeFence>,
-}
-
-#[cfg(loom)]
-impl Drop for LoomActive {
-    fn drop(&mut self) {
-        #[cfg(target_has_atomic = "32")]
-        self.fence.leave();
     }
 }
 
@@ -176,7 +101,6 @@ impl Default for RevokeFence {
 
 impl Drop for Active<'_> {
     fn drop(&mut self) {
-        #[cfg(target_has_atomic = "32")]
         self.fence.leave();
     }
 }
@@ -187,11 +111,8 @@ const FLAG_SAMPLES_RETURNED: u32 = 1 << 2;
 const FLAG_DEVICE_COMPLETED: u32 = 1 << 3;
 const ALL_BARRIERS_CONFIRMED: u32 =
     FLAG_FOREIGN_DISABLED | FLAG_CALLBACKS_JOINED | FLAG_SAMPLES_RETURNED | FLAG_DEVICE_COMPLETED;
-#[cfg(target_has_atomic = "32")]
 const FLAG_DESTROYED: u32 = 1 << 4;
-#[cfg(target_has_atomic = "32")]
 const FLAG_INSTALLING: u32 = 1 << 5;
-#[cfg(target_has_atomic = "32")]
 const FLAG_INSTALLED: u32 = 1 << 6;
 
 /// Bitmask of teardown completion barriers observed by the supervisor for [`PinnedForeignOwner`].
@@ -258,14 +179,11 @@ impl BitOrAssign for TeardownBarriers {
 ///
 /// Dereferences to `&T` while holding an active [`RevokeFence`] guard so
 /// [`PinnedForeignOwner::try_destroy`] cannot destroy `T` until every `ActiveRef` has dropped.
-/// Uses raw `NonNull<T>` rather than `&'a T` internally so dropping the guard carries no `noalias`
+/// Uses a raw pointer rather than `&'a T` internally so dropping the guard carries no `noalias`
 /// protector across the `Release` decrement.
 #[must_use]
 pub struct ActiveRef<'a, T> {
-    #[cfg(not(loom))]
-    storage: NonNull<T>,
-    #[cfg(loom)]
-    storage: &'a SyncCell<MaybeUninit<T>>,
+    storage: SyncReadPtr<MaybeUninit<T>>,
     _guard: Active<'a>,
     _marker: PhantomData<&'a T>,
 }
@@ -276,30 +194,20 @@ unsafe impl<T: Sync> Send for ActiveRef<'_, T> {}
 // SAFETY: Sharing `&ActiveRef<'a, T>` yields `&T`, which is sound across threads iff `T: Sync`.
 unsafe impl<T: Sync> Sync for ActiveRef<'_, T> {}
 
-#[cfg(not(loom))]
 impl<T> ActiveRef<'_, T> {
-    /// Borrow the pinned foreign handle while this active guard prevents destruction.
-    #[must_use]
-    pub const fn get(&self) -> &T {
-        // SAFETY: `_guard` holds a live `RevokeFence` entry acquired after `FLAG_INSTALLED`
-        // (`Acquire`), so `storage` is initialized and cannot be destroyed or mutably borrowed
-        // until `_guard` drops.
-        unsafe { self.storage.as_ref() }
+    maybe_const! {
+        /// Borrow the pinned foreign handle while this active guard prevents destruction.
+        #[must_use]
+        pub fn get(&self) -> &T {
+            let ptr = self.storage.as_ptr().cast::<T>();
+            // SAFETY: `_guard` holds a live `RevokeFence` entry acquired after `FLAG_INSTALLED`
+            // (`Acquire`), so `storage` is initialized and cannot be destroyed or mutably
+            // borrowed until `_guard` drops.
+            unsafe { &*ptr }
+        }
     }
 }
 
-#[cfg(loom)]
-impl<T> ActiveRef<'_, T> {
-    /// Borrow `T` inside `SyncCell::with` so Loom holds its read guard across `f`.
-    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        self.storage.with(|raw| {
-            // SAFETY: Live `_guard` acquired after `FLAG_INSTALLED` prevents drop until `self` drops.
-            f(unsafe { &*raw.cast::<T>() })
-        })
-    }
-}
-
-#[cfg(not(loom))]
 impl<T> Deref for ActiveRef<'_, T> {
     type Target = T;
 
@@ -308,7 +216,6 @@ impl<T> Deref for ActiveRef<'_, T> {
     }
 }
 
-#[cfg(not(loom))]
 impl<T> AsRef<T> for ActiveRef<'_, T> {
     fn as_ref(&self) -> &T {
         self.get()
@@ -333,7 +240,7 @@ impl<T> AsRef<T> for ActiveRef<'_, T> {
 ///   generation (for example after DMA bus-off or ECU sleep/wake recovery).
 /// * `Drop` NEVER blocks and NEVER destroys an unconfirmed `T`: it invokes `fence.revoke()` and
 ///   suppresses the destructor. Keep pinned storage alive externally while any foreign pointer or
-///   callback could refer to it. Do not register on targets without 32-bit CAS.
+///   callback could refer to it.
 ///
 /// ```compile_fail,E0502
 /// use up_binding_core::platform::PinnedForeignOwner;
@@ -344,16 +251,8 @@ impl<T> AsRef<T> for ActiveRef<'_, T> {
 /// ```
 #[must_use]
 pub struct PinnedForeignOwner<T> {
-    #[cfg_attr(
-        not(target_has_atomic = "32"),
-        allow(
-            dead_code,
-            reason = "32-bit atomics are required to install and destroy"
-        )
-    )]
     storage: SyncCell<MaybeUninit<T>>,
     fence: RevokeFence,
-    #[cfg(target_has_atomic = "32")]
     flags: AtomicU32,
     _pin: PhantomPinned,
 }
@@ -365,52 +264,28 @@ unsafe impl<T: Send> Send for PinnedForeignOwner<T> {}
 unsafe impl<T: Send + Sync> Sync for PinnedForeignOwner<T> {}
 
 impl<T> PinnedForeignOwner<T> {
-    /// Construct uninitialized all-zero `.bss` pinned storage (`0 B .data`, `0 B` boot stack)
-    /// for runtime HAL / driver installation via [`Self::try_install`].
-    #[cfg(not(loom))]
-    pub const fn new_uninitialized() -> Self {
-        Self {
-            storage: SyncCell::new(MaybeUninit::uninit()),
-            fence: RevokeFence::new(),
-            #[cfg(target_has_atomic = "32")]
-            flags: AtomicU32::new(0),
-            _pin: PhantomPinned,
+    maybe_const! {
+        /// Construct uninitialized all-zero `.bss` pinned storage (`0 B .data`, `0 B` boot stack)
+        /// for runtime HAL / driver installation via [`Self::try_install`].
+        pub fn new_uninitialized() -> Self {
+            Self {
+                storage: SyncCell::new(MaybeUninit::uninit()),
+                fence: RevokeFence::new(),
+                flags: AtomicU32::new(0),
+                _pin: PhantomPinned,
+            }
         }
     }
 
-    /// Construct uninitialized pinned storage under `--cfg loom` model checking.
-    #[cfg(loom)]
-    pub fn new_uninitialized() -> Self {
-        Self {
-            storage: SyncCell::new(MaybeUninit::uninit()),
-            fence: RevokeFence::new(),
-            #[cfg(target_has_atomic = "32")]
-            flags: AtomicU32::new(0),
-            _pin: PhantomPinned,
-        }
-    }
-
-    /// Construct inert pinned storage already containing `value` before foreign registration.
-    #[cfg(not(loom))]
-    pub const fn new_unregistered(value: T) -> Self {
-        Self {
-            storage: SyncCell::new(MaybeUninit::new(value)),
-            fence: RevokeFence::new(),
-            #[cfg(target_has_atomic = "32")]
-            flags: AtomicU32::new(FLAG_INSTALLED),
-            _pin: PhantomPinned,
-        }
-    }
-
-    /// Construct inert pinned storage under `--cfg loom` model checking.
-    #[cfg(loom)]
-    pub fn new_unregistered(value: T) -> Self {
-        Self {
-            storage: SyncCell::new(MaybeUninit::new(value)),
-            fence: RevokeFence::new(),
-            #[cfg(target_has_atomic = "32")]
-            flags: AtomicU32::new(FLAG_INSTALLED),
-            _pin: PhantomPinned,
+    maybe_const! {
+        /// Construct inert pinned storage already containing `value` before foreign registration.
+        pub fn new_unregistered(value: T) -> Self {
+            Self {
+                storage: SyncCell::new(MaybeUninit::new(value)),
+                fence: RevokeFence::new(),
+                flags: AtomicU32::new(FLAG_INSTALLED),
+                _pin: PhantomPinned,
+            }
         }
     }
 
@@ -420,49 +295,54 @@ impl<T> PinnedForeignOwner<T> {
     ///
     /// # Errors
     /// [`CustodyRefused`] returning `value` (`FailedPrecondition` if installed/installing/revoked/
-    /// destroyed; `ResourceExhausted`/`Aborted` on fence; `Unimplemented` without 32-bit CAS).
+    /// destroyed; `ResourceExhausted`/`Aborted` on fence).
     pub fn try_install(self: Pin<&Self>, value: T) -> Result<(), CustodyRefused<RefusalCode, T>> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            Err(CustodyRefused::from_refusal(REFUSAL_UNIMPLEMENTED, value))
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let this = self.get_ref();
-            let guard = match this.fence.try_enter() {
-                Ok(guard) => guard,
-                Err(c) => {
-                    let rev = this.fence.state.load(Ordering::Acquire) & REVOKED_BIT != 0;
-                    let e = if c == REFUSAL_ABORTED && rev {
-                        REFUSAL_FAILED_PRECONDITION
-                    } else {
-                        c
-                    };
-                    return Err(CustodyRefused::from_refusal(e, value));
-                }
-            };
-            if this
-                .flags
-                .compare_exchange(0, FLAG_INSTALLING, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                return Err(CustodyRefused::from_refusal(
-                    REFUSAL_FAILED_PRECONDITION,
-                    value,
-                ));
+        let this = self.get_ref();
+        let guard = match this.fence.try_enter() {
+            Ok(guard) => guard,
+            Err(c) => {
+                let rev = this.fence.state.load(Ordering::Acquire) & REVOKED_BIT != 0;
+                let e = if c == REFUSAL_ABORTED && rev {
+                    REFUSAL_FAILED_PRECONDITION
+                } else {
+                    c
+                };
+                return Err(CustodyRefused::from_refusal(e, value));
             }
-            this.storage.with_mut(|raw| {
-                let ptr = raw.cast::<T>();
-                // SAFETY: Unique `FLAG_INSTALLING` claim and live `guard` prevent any concurrent
-                // `enter`, `try_install`, or `try_destroy` from accessing `storage`; `storage`
-                // stays pinned in place and is never moved.
-                unsafe { core::ptr::write(ptr, value) };
-            });
-            this.flags
-                .fetch_xor(FLAG_INSTALLING | FLAG_INSTALLED, Ordering::Release);
-            drop(guard);
-            Ok(())
+        };
+        if this
+            .flags
+            .compare_exchange(0, FLAG_INSTALLING, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(CustodyRefused::from_refusal(
+                REFUSAL_FAILED_PRECONDITION,
+                value,
+            ));
         }
+        this.storage.with_mut(|raw| {
+            let ptr = raw.cast::<T>();
+            // SAFETY: Unique `FLAG_INSTALLING` claim and live `guard` prevent any concurrent
+            // `enter`, `try_install`, or `try_destroy` from accessing `storage`; `storage`
+            // stays pinned in place and is never moved.
+            unsafe { core::ptr::write(ptr, value) };
+        });
+        this.flags
+            .fetch_xor(FLAG_INSTALLING | FLAG_INSTALLED, Ordering::Release);
+        drop(guard);
+        Ok(())
+    }
+
+    /// Install a fresh default resource, discarding the unused default on refusal.
+    ///
+    /// # Errors
+    /// As for [`Self::try_install`].
+    pub fn try_install_default(self: Pin<&Self>) -> Result<(), RefusalCode>
+    where
+        T: Default,
+    {
+        self.try_install(T::default())
+            .map_err(CustodyRefused::abandon)
     }
 
     /// Reinitialize a destroyed owner with a fresh `value` for a new generation (for example after
@@ -470,40 +350,32 @@ impl<T> PinnedForeignOwner<T> {
     ///
     /// # Errors
     /// [`CustodyRefused`] returning `value` untouched (`FailedPrecondition` unless the previous
-    /// generation is quiescent and destroyed; `Unimplemented` without 32-bit CAS).
+    /// generation is quiescent and destroyed).
     pub fn try_reinit(
         self: Pin<&mut Self>,
         value: T,
     ) -> Result<(), CustodyRefused<RefusalCode, T>> {
-        #[cfg(not(target_has_atomic = "32"))]
+        let this = self.as_ref().get_ref();
+        if !this.fence.is_quiescent() || (this.flags.load(Ordering::Acquire) & FLAG_DESTROYED) == 0
         {
-            Err(CustodyRefused::from_refusal(REFUSAL_UNIMPLEMENTED, value))
+            return Err(CustodyRefused::from_refusal(
+                REFUSAL_FAILED_PRECONDITION,
+                value,
+            ));
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let this = self.as_ref().get_ref();
-            if !this.fence.is_quiescent()
-                || (this.flags.load(Ordering::Acquire) & FLAG_DESTROYED) == 0
-            {
-                return Err(CustodyRefused::from_refusal(
-                    REFUSAL_FAILED_PRECONDITION,
-                    value,
-                ));
-            }
-            // SAFETY: Exclusive `Pin<&mut Self>` guarantees zero active borrows or concurrent
-            // accesses; `this` and `this.storage` are never moved out of their pinned location,
-            // only overwritten in place after prior `T` was destroyed (`FLAG_DESTROYED`).
-            let this = unsafe { self.get_unchecked_mut() };
-            this.storage.with_mut(|raw| {
-                let ptr = raw.cast::<T>();
-                // SAFETY: Prior `T` was destroyed (`FLAG_DESTROYED`) and `self` is uniquely borrowed.
-                unsafe { core::ptr::write(ptr, value) };
-            });
-            this.fence.state.store(0, Ordering::Relaxed);
-            this.fence.wake_debt.store(0, Ordering::Relaxed);
-            this.flags.store(FLAG_INSTALLED, Ordering::Release);
-            Ok(())
-        }
+        // SAFETY: Exclusive `Pin<&mut Self>` guarantees zero active borrows or concurrent
+        // accesses; `this` and `this.storage` are never moved out of their pinned location,
+        // only overwritten in place after prior `T` was destroyed (`FLAG_DESTROYED`).
+        let this = unsafe { self.get_unchecked_mut() };
+        this.storage.with_mut(|raw| {
+            let ptr = raw.cast::<T>();
+            // SAFETY: Prior `T` was destroyed (`FLAG_DESTROYED`) and `self` is uniquely borrowed.
+            unsafe { core::ptr::write(ptr, value) };
+        });
+        this.fence.state.store(0, Ordering::Relaxed);
+        this.fence.wake_debt.store(0, Ordering::Relaxed);
+        this.flags.store(FLAG_INSTALLED, Ordering::Release);
+        Ok(())
     }
 
     /// Acquire a move-only [`ActiveRef`] guard borrowing the installed `T` while keeping this
@@ -511,37 +383,20 @@ impl<T> PinnedForeignOwner<T> {
     ///
     /// # Errors
     /// [`RefusalCode`] (`FailedPrecondition` if uninitialized, installing, revoked, or destroyed;
-    /// `ResourceExhausted` on fence saturation; `Aborted` on CAS contention; `Unimplemented`
-    /// without 32-bit atomics).
+    /// `ResourceExhausted` on fence saturation; `Aborted` on CAS contention).
     pub fn enter(self: Pin<&Self>) -> Result<ActiveRef<'_, T>, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
+        let this = self.get_ref();
+        if this.flags.load(Ordering::Acquire) & (FLAG_INSTALLED | FLAG_DESTROYED) != FLAG_INSTALLED
         {
-            Err(REFUSAL_UNIMPLEMENTED)
+            return Err(REFUSAL_FAILED_PRECONDITION);
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let this = self.get_ref();
-            if this.flags.load(Ordering::Acquire) & (FLAG_INSTALLED | FLAG_DESTROYED)
-                != FLAG_INSTALLED
-            {
-                return Err(REFUSAL_FAILED_PRECONDITION);
-            }
-            let guard = this.fence.try_enter()?;
-            #[cfg(not(loom))]
-            let Some(storage) = this
-                .storage
-                .with(|raw| NonNull::new(raw.cast_mut().cast::<T>()))
-            else {
-                return Err(REFUSAL_FAILED_PRECONDITION);
-            };
-            #[cfg(loom)]
-            let storage = &this.storage;
-            Ok(ActiveRef {
-                storage,
-                _guard: guard,
-                _marker: PhantomData,
-            })
-        }
+        let guard = this.fence.try_enter()?;
+        let storage = this.storage.read_ptr();
+        Ok(ActiveRef {
+            storage,
+            _guard: guard,
+            _marker: PhantomData,
+        })
     }
 
     /// Acquire a non-`Clone` active guard against this owner's [`RevokeFence`].
@@ -552,20 +407,6 @@ impl<T> PinnedForeignOwner<T> {
         self.get_ref().fence.try_enter()
     }
 
-    /// Loom-only `'static` active borrow guard backed by `Pin<loom::sync::Arc<Self>>` that
-    /// enters via [`Self::enter`] and leaves via the production `Release` decrement on drop.
-    ///
-    /// # Errors
-    /// As for [`Self::enter`].
-    #[cfg(loom)]
-    pub fn loom_enter(this: &Pin<crate::sync::Arc<Self>>) -> Result<LoomActiveRef<T>, RefusalCode> {
-        let guard = this.as_ref().enter()?;
-        core::mem::forget(guard);
-        Ok(LoomActiveRef {
-            owner: this.clone(),
-        })
-    }
-
     /// Non-blocking revocation from any thread or callback (never blocks or awaits).
     pub fn revoke(self: Pin<&Self>) {
         self.get_ref().fence.revoke();
@@ -574,15 +415,8 @@ impl<T> PinnedForeignOwner<T> {
     /// True iff `T` is currently installed and has not been destroyed.
     #[must_use]
     pub fn is_installed(self: Pin<&Self>) -> bool {
-        #[cfg(target_has_atomic = "32")]
-        {
-            self.get_ref().flags.load(Ordering::Acquire) & (FLAG_INSTALLED | FLAG_DESTROYED)
-                == FLAG_INSTALLED
-        }
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            false
-        }
+        self.get_ref().flags.load(Ordering::Acquire) & (FLAG_INSTALLED | FLAG_DESTROYED)
+            == FLAG_INSTALLED
     }
 
     /// True iff the owner's [`RevokeFence`] is revoked and all active entries have drained.
@@ -594,14 +428,7 @@ impl<T> PinnedForeignOwner<T> {
     /// True iff [`Self::try_destroy`] has claimed and begun (or completed) dropping `T`.
     #[must_use]
     pub fn is_destroyed(self: Pin<&Self>) -> bool {
-        #[cfg(target_has_atomic = "32")]
-        {
-            (self.get_ref().flags.load(Ordering::Acquire) & FLAG_DESTROYED) != 0
-        }
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            false
-        }
+        (self.get_ref().flags.load(Ordering::Acquire) & FLAG_DESTROYED) != 0
     }
 
     /// Consume latched last-leave wake debt from this owner's [`RevokeFence`].
@@ -610,7 +437,6 @@ impl<T> PinnedForeignOwner<T> {
         self.get_ref().fence.take_wake_debt()
     }
 
-    #[cfg(target_has_atomic = "32")]
     fn confirm_bits(&self, bits: u32) {
         if self.fence.state.load(Ordering::Acquire) & REVOKED_BIT != 0 {
             self.flags
@@ -620,10 +446,7 @@ impl<T> PinnedForeignOwner<T> {
 
     /// After revocation, confirm one or more [`TeardownBarriers`] completion conditions.
     pub fn confirm(self: Pin<&Self>, barriers: TeardownBarriers) {
-        #[cfg(target_has_atomic = "32")]
         self.get_ref().confirm_bits(barriers.0);
-        #[cfg(not(target_has_atomic = "32"))]
-        let _ = barriers;
     }
 
     /// After revocation, confirm all foreign event sources are disabled.
@@ -663,41 +486,34 @@ impl<T> PinnedForeignOwner<T> {
     ///
     /// # Errors
     /// [`RefusalCode`] (`FailedPrecondition` if uninitialized, installing, not quiescent, missing
-    /// barrier confirmation, or already destroyed; `Unimplemented` without 32-bit CAS).
+    /// barrier confirmation, or already destroyed).
     pub fn try_destroy(self: Pin<&Self>) -> Result<(), RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            Err(REFUSAL_UNIMPLEMENTED)
+        let this = self.get_ref();
+        if !this.fence.is_quiescent() {
+            return Err(REFUSAL_FAILED_PRECONDITION);
         }
-        #[cfg(target_has_atomic = "32")]
+        let expected = FLAG_INSTALLED | ALL_BARRIERS_CONFIRMED;
+        if this
+            .flags
+            .compare_exchange(
+                expected,
+                expected | FLAG_DESTROYED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
         {
-            let this = self.get_ref();
-            if !this.fence.is_quiescent() {
-                return Err(REFUSAL_FAILED_PRECONDITION);
-            }
-            let expected = FLAG_INSTALLED | ALL_BARRIERS_CONFIRMED;
-            if this
-                .flags
-                .compare_exchange(
-                    expected,
-                    expected | FLAG_DESTROYED,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_err()
-            {
-                return Err(REFUSAL_FAILED_PRECONDITION);
-            }
-            this.storage.with_mut(|raw| {
-                let ptr = raw.cast::<T>();
-                // SAFETY: Admission is closed and drained (`fence.is_quiescent()` Acquire synchronizes
-                // with every `Active::drop` Release), installation published (`Acquire`), all four
-                // teardown barriers were confirmed, `FLAG_DESTROYED` was uniquely latched before drop,
-                // and `Pin` non-movement is upheld because `storage` is only dropped in place.
-                unsafe { core::ptr::drop_in_place(ptr) };
-            });
-            Ok(())
+            return Err(REFUSAL_FAILED_PRECONDITION);
         }
+        this.storage.with_mut(|raw| {
+            let ptr = raw.cast::<T>();
+            // SAFETY: Admission is closed and drained (`fence.is_quiescent()` Acquire synchronizes
+            // with every `Active::drop` Release), installation published (`Acquire`), all four
+            // teardown barriers were confirmed, `FLAG_DESTROYED` was uniquely latched before drop,
+            // and `Pin` non-movement is upheld because `storage` is only dropped in place.
+            unsafe { core::ptr::drop_in_place(ptr) };
+        });
+        Ok(())
     }
 }
 
@@ -707,56 +523,12 @@ impl<T> fmt::Debug for ActiveRef<'_, T> {
     }
 }
 
-/// Loom-only `'static` RAII borrow guard returned by [`PinnedForeignOwner::loom_enter`].
-#[cfg(loom)]
-#[must_use]
-pub struct LoomActiveRef<T> {
-    owner: Pin<crate::sync::Arc<PinnedForeignOwner<T>>>,
-}
-
-#[cfg(loom)]
-impl<T> LoomActiveRef<T> {
-    /// Borrow the installed `T` through `loom::cell::UnsafeCell` while this active guard prevents
-    /// destruction.
-    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        self.owner.as_ref().get_ref().storage.with(|raw| {
-            // SAFETY: This guard holds a live `RevokeFence` entry acquired after `FLAG_INSTALLED`
-            // (`Acquire`), so `storage` is initialized and cannot be destroyed until `self` drops.
-            let val = unsafe { &*raw.cast::<T>() };
-            f(val)
-        })
-    }
-}
-
-#[cfg(loom)]
-impl<T> Drop for LoomActiveRef<T> {
-    fn drop(&mut self) {
-        #[cfg(target_has_atomic = "32")]
-        self.owner.as_ref().get_ref().fence.leave();
-    }
-}
-
-#[cfg(loom)]
-impl fmt::Debug for LoomActive {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LoomActive").finish_non_exhaustive()
-    }
-}
-
-#[cfg(loom)]
-impl<T> fmt::Debug for LoomActiveRef<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LoomActiveRef").finish_non_exhaustive()
-    }
-}
-
 impl fmt::Debug for RevokeFence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut d = f.debug_struct("RevokeFence");
-        #[cfg(target_has_atomic = "32")]
-        d.field("state", &self.state)
-            .field("wake_debt", &self.wake_debt);
-        d.finish()
+        f.debug_struct("RevokeFence")
+            .field("state", &self.state)
+            .field("wake_debt", &self.wake_debt)
+            .finish()
     }
 }
 
@@ -770,11 +542,10 @@ impl fmt::Debug for Active<'_> {
 
 impl<T> fmt::Debug for PinnedForeignOwner<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut d = f.debug_struct("PinnedForeignOwner");
-        d.field("fence", &self.fence);
-        #[cfg(target_has_atomic = "32")]
-        d.field("flags", &self.flags);
-        d.finish_non_exhaustive()
+        f.debug_struct("PinnedForeignOwner")
+            .field("fence", &self.fence)
+            .field("flags", &self.flags)
+            .finish_non_exhaustive()
     }
 }
 
@@ -784,7 +555,7 @@ impl<T> Drop for PinnedForeignOwner<T> {
     }
 }
 
-#[cfg(all(target_has_atomic = "32", any(test, kani)))]
+#[cfg(any(test, kani))]
 mod checks {
     use super::*;
     use core::cell::Cell;
@@ -1106,6 +877,32 @@ mod checks {
             }
             assert_eq!(drops.load(Ordering::Acquire), 1);
         }
+    }
+
+    #[test]
+    fn pinned_owner_supports_zst_and_interior_mutable_values() -> Result<(), RefusalCode> {
+        let zst_owner = core::pin::pin!(PinnedForeignOwner::new_unregistered(()));
+        {
+            let active = zst_owner.as_ref().enter()?;
+            let (): () = *active;
+        }
+        zst_owner.as_ref().revoke();
+        zst_owner
+            .as_ref()
+            .confirm_and_destroy(TeardownBarriers::ALL)?;
+
+        let atomic_owner = core::pin::pin!(PinnedForeignOwner::new_uninitialized());
+        atomic_owner.as_ref().try_install_default()?;
+        let active: ActiveRef<'_, AtomicU32> = atomic_owner.as_ref().enter()?;
+        active.store(77, Ordering::Release);
+        assert_eq!(active.get().load(Ordering::Acquire), 77);
+        assert_eq!(active.as_ref().load(Ordering::Acquire), 77);
+        drop(active);
+        atomic_owner.as_ref().revoke();
+        atomic_owner
+            .as_ref()
+            .confirm_and_destroy(TeardownBarriers::ALL)?;
+        Ok(())
     }
 
     #[cfg(kani)]

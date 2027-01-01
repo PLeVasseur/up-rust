@@ -18,6 +18,7 @@ up-core = { path = "../../../safety-core/crates/up-core", default-features = fal
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
+dead_code = "deny"
 missing_docs = "deny"
 missing_debug_implementations = "deny"
 unused_must_use = "deny"
@@ -35,6 +36,7 @@ invalid_rust_codeblocks = "deny"
 disallowed_methods = "forbid"
 disallowed_types = "forbid"
 disallowed_macros = "forbid"
+ignore_without_reason = "deny"
 # Each audited operation needs an adjacent rationale.
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"

@@ -536,6 +536,51 @@ fn seqlock_nocas_snapshot_word_zero_lockfree_counter_and_slot_pool() -> Result<(
             slot.release();
         }
     });
+    drop(rx);
     assert_eq!(pool.ready_len(), 0);
+    Ok(())
+}
+
+#[test]
+fn shared_split_and_failed_envelope_recycling() -> Result<(), up_binding_core::SettledCommitError> {
+    use up_binding_core::Exposure;
+    let pool = SpscSlotPool::<1, 32>::new();
+    let setup = up_core::route_setup!(DirectTrustedSealed, Bidirectional, 8, 8);
+    let (mut tx, rx) = pool.try_split()?;
+    assert_eq!(
+        pool.try_split().err(),
+        Some(RefusalCode::FAILED_PRECONDITION)
+    );
+    drop(rx);
+    assert_eq!(
+        pool.try_split().err(),
+        Some(RefusalCode::FAILED_PRECONDITION)
+    );
+    let claim = tx.try_claim()?;
+    let base = claim.base_addr();
+    let mut env = claim.envelope(&setup, 8, Some(4))?;
+    env.write_metadata(b"password")?;
+    let err = env
+        .commit_no_prefix()
+        .expect_err("required payload omitted");
+    assert_eq!(err.exposure(), Exposure::NotExposed);
+    assert_eq!(pool.ready_len(), 0);
+    let mut slot = tx.try_claim()?;
+    assert_eq!(slot.base_addr(), base);
+    assert_eq!(slot.as_mut_slice(), &[0; 32]);
+    slot.write_and_commit(b"wheel")?;
+    drop(tx);
+    let (tx, mut rx) = pool.try_split()?;
+    drop(tx);
+    assert_eq!(
+        pool.try_split().err(),
+        Some(RefusalCode::FAILED_PRECONDITION)
+    );
+    let read = rx.try_receive().ok_or(RefusalCode::DATA_LOSS)?;
+    assert_eq!(read.as_bytes(), b"wheel");
+    read.release();
+    drop(rx);
+    let (mut tx, _) = pool.try_split()?;
+    assert_eq!(tx.try_claim()?.as_mut_slice(), &[0; 32]);
     Ok(())
 }

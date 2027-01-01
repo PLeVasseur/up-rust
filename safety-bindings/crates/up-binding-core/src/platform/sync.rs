@@ -9,14 +9,12 @@
 #[cfg(loom)]
 extern crate loom;
 
-#[cfg(all(target_has_atomic = "32", not(loom)))]
+#[cfg(not(loom))]
 pub(crate) use core::sync::atomic::{fence, AtomicU32, Ordering};
-#[cfg(all(target_has_atomic = "32", loom))]
-pub(crate) use loom::sync::atomic::{fence, AtomicU32, Ordering};
 #[cfg(loom)]
-pub(crate) use loom::sync::Arc;
+pub(crate) use loom::sync::atomic::{fence, AtomicU32, Ordering};
 
-/// Declare a constructor that is `const fn` outside `--cfg loom` and runtime `fn` under Loom.
+/// Declare a function that is `const fn` outside `--cfg loom` and runtime `fn` under Loom.
 macro_rules! maybe_const {
     ($(#[$meta:meta])* $vis:vis fn $name:ident($($arg:tt)*) -> $ret:ty $body:block) => {
         $(#[$meta])*
@@ -29,32 +27,17 @@ macro_rules! maybe_const {
 }
 
 /// Initialize a fixed-size array of atomic/sync cells as `const` normally or via `from_fn` under Loom.
-#[cfg(all(target_has_atomic = "32", not(loom)))]
+#[cfg(not(loom))]
 macro_rules! sync_array {
     ($init:expr; $n:expr) => {
         [const { $init }; $n]
     };
 }
 
-#[cfg(all(target_has_atomic = "32", loom))]
+#[cfg(loom)]
 macro_rules! sync_array {
     ($init:expr; $n:expr) => {
         core::array::from_fn(|_| $init)
-    };
-}
-
-/// Evaluate `$body` when 32-bit atomics are available, or `$fallback` otherwise.
-#[cfg(target_has_atomic = "32")]
-macro_rules! atomic32_or {
-    ($fallback:expr, $body:block) => {
-        $body
-    };
-}
-
-#[cfg(not(target_has_atomic = "32"))]
-macro_rules! atomic32_or {
-    ($fallback:expr, $body:block) => {
-        $fallback
     };
 }
 
@@ -106,7 +89,7 @@ impl<T> SyncCell<T> {
         Self(loom::cell::UnsafeCell::new(value))
     }
 
-    #[cfg(all(target_has_atomic = "32", not(loom)))]
+    #[cfg(not(loom))]
     #[inline(always)]
     pub(crate) fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R {
         f(self.0.get().cast_const())
@@ -130,9 +113,38 @@ impl<T> SyncCell<T> {
         self.0.with_mut(f)
     }
 
-    #[cfg(all(target_has_atomic = "32", not(loom)))]
+    #[cfg(not(loom))]
     #[inline(always)]
-    pub(crate) fn get_mut(&mut self) -> &mut T {
-        self.0.get_mut()
+    pub(crate) fn read_ptr(&self) -> SyncReadPtr<T> {
+        SyncReadPtr(core::ptr::NonNull::from(&self.0).cast::<T>())
+    }
+
+    #[cfg(loom)]
+    #[inline(always)]
+    pub(crate) fn read_ptr(&self) -> SyncReadPtr<T> {
+        SyncReadPtr(self.0.get())
+    }
+}
+
+/// Checked immutable raw pointer into a [`SyncCell<T>`]: zero-cost `NonNull<T>` outside
+/// `--cfg loom`, and a live `loom::cell::ConstPtr<T>` read guard under `--cfg loom`.
+#[cfg(not(loom))]
+#[repr(transparent)]
+pub(crate) struct SyncReadPtr<T>(core::ptr::NonNull<T>);
+
+#[cfg(loom)]
+pub(crate) struct SyncReadPtr<T>(loom::cell::ConstPtr<T>);
+
+impl<T> SyncReadPtr<T> {
+    #[cfg(not(loom))]
+    #[inline(always)]
+    pub(crate) const fn as_ptr(&self) -> *const T {
+        self.0.as_ptr().cast_const()
+    }
+
+    #[cfg(loom)]
+    #[inline(always)]
+    pub(crate) fn as_ptr(&self) -> *const T {
+        self.0.with(|ptr| ptr)
     }
 }

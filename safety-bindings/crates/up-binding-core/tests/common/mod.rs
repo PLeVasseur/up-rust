@@ -4,23 +4,12 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
-use core::cell::Cell;
 use core::error::Error;
-use up_binding_core::local::SlotStorage;
 use up_binding_core::WriterTrust;
-use up_core::wire::{USerializedWireCore, USerializedWireOwned};
-use up_core::{
-    EncodingId, FrameMeta, RouteDirection, RouteSetup, TopicAddress, UAttributes, UAttributesRef,
-    UCode, UStatusCode, UUri, WireFormatId, UUID,
-};
-
-pub(crate) type TestResult = Result<(), Box<dyn Error>>;
-pub(crate) type CompactHeader = UAttributes<0, 0>;
-pub(crate) type CompactFrame = FrameMeta<0, 0>;
+use up_core::wire::{WireCodec, WireEnvelope};
+use up_core::{RouteDirection, RouteSetup, UCode, UStatusCode, UUri, WireFormatId};
 
 const TOPIC_STR: &str = "//vehicle-1/10AB/1/1/8001";
-const V7_ID: UUID = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
-const DMA_FORMAT: WireFormatId = WireFormatId(0x7002);
 
 #[allow(unused_macros)]
 macro_rules! assert_impl {
@@ -49,203 +38,83 @@ pub(crate) fn topic() -> Result<UUri, Box<dyn Error>> {
     Ok(TOPIC_STR.parse()?)
 }
 
-pub(crate) fn publish_frame(len: Option<usize>) -> Result<CompactFrame, Box<dyn Error>> {
-    let t = topic()?;
-    let mut header = UAttributesRef::publish(V7_ID, TopicAddress::new(&t)?)?;
-    header.encoding = len.map(|_| EncodingId(1));
-    Ok(FrameMeta::for_len(&header, len, DMA_FORMAT)?)
-}
-
 pub(crate) fn trusted_setup(align: u32, max_payload_len: u32) -> Result<RouteSetup, UStatusCode> {
     let path = WriterTrust::TrustedSealed.admission_path()?;
     RouteSetup::new(path, RouteDirection::Bidirectional, align, max_payload_len)
 }
 
-/// Non-owning borrowed byte slice implementing `SlotStorage` for alignment/wiping tests.
-pub(crate) struct BorrowedSlots<'m, const SLOT_LEN: usize> {
-    bytes: &'m mut [u8],
-    advertised_align: usize,
-}
+/// Minimal `up_core::WireCodec` encoding a `u32` in big-endian bytes.
+pub(crate) struct U32BeCodec;
 
-impl<'m, const SLOT_LEN: usize> BorrowedSlots<'m, SLOT_LEN> {
-    pub(crate) fn new(bytes: &'m mut [u8], advertised_align: usize) -> Self {
-        Self {
-            bytes,
-            advertised_align,
-        }
-    }
-}
-
-impl<const SLOT_LEN: usize> SlotStorage for BorrowedSlots<'_, SLOT_LEN> {
-    fn slot_len(&self) -> usize {
-        SLOT_LEN
-    }
-
-    fn align(&self) -> usize {
-        self.advertised_align
-    }
-
-    fn slot(&self, index: u32) -> Option<&[u8]> {
-        let start = usize::try_from(index).ok()?.checked_mul(SLOT_LEN)?;
-        self.bytes.get(start..start.checked_add(SLOT_LEN)?)
-    }
-
-    fn slot_mut(&mut self, index: u32) -> Option<&mut [u8]> {
-        let start = usize::try_from(index).ok()?.checked_mul(SLOT_LEN)?;
-        self.bytes.get_mut(start..start.checked_add(SLOT_LEN)?)
-    }
-}
-
-/// Configurable behavior for [`FixedTopicWire`] encoding and decoding fault injection.
-#[derive(Clone, Copy)]
-pub(crate) enum WireFaultMode {
-    Normal,
-    UnwindOnEncode,
-    ScribbleOneByte(u8, u8),
-    DecodeInvalidId(UUID),
-}
-
-/// Shared `USerializedWireCore` + `USerializedWireOwned` test codec for DMA/slot custody tests.
-pub(crate) struct FixedTopicWire {
-    pub(crate) topic: UUri,
-    pub(crate) format: WireFormatId,
-    pub(crate) mode: WireFaultMode,
-    pub(crate) decode_calls: Cell<usize>,
-}
-
-impl FixedTopicWire {
-    pub(crate) fn new(topic: UUri) -> Self {
-        Self {
-            topic,
-            format: DMA_FORMAT,
-            mode: WireFaultMode::Normal,
-            decode_calls: Cell::new(0),
-        }
-    }
-
-    pub(crate) fn with_format(mut self, format: WireFormatId) -> Self {
-        self.format = format;
-        self
-    }
-
-    pub(crate) fn with_mode(mut self, mode: WireFaultMode) -> Self {
-        self.mode = mode;
-        self
-    }
-}
-
-impl USerializedWireCore for FixedTopicWire {
-    type Message = CompactHeader;
+impl WireCodec for U32BeCodec {
+    type Message = u32;
 
     fn wire_format(&self) -> WireFormatId {
-        self.format
+        WireFormatId(0x7002)
     }
 
-    fn encode(&self, header: &CompactHeader, out: &mut [u8]) -> Result<usize, UStatusCode> {
-        match self.mode {
-            WireFaultMode::UnwindOnEncode => {
-                out.fill(0xCC);
-                std::panic::resume_unwind(Box::new("host codec panic"));
-            }
-            WireFaultMode::ScribbleOneByte(fill, first) => {
-                out.fill(fill);
-                if let Some(slot) = out.first_mut() {
-                    *slot = first;
-                }
-                Ok(1)
-            }
-            WireFaultMode::DecodeInvalidId(_) => Err(UCode::Unimplemented.into()),
-            WireFaultMode::Normal => {
-                if header.source() != Some(&self.topic) {
-                    return Err(UCode::InvalidArgument.into());
-                }
-                let encoding = header
-                    .encoding()
-                    .map_or(0u32, |id| id.to_u32().saturating_add(1));
-                let id = header.id().ok_or(UCode::InvalidArgument)?;
-                let room = out.get_mut(..20).ok_or(UCode::ResourceExhausted)?;
-                let (id_out, enc_out) = room.split_at_mut(16);
-                id_out.copy_from_slice(&id.to_be_bytes());
-                enc_out.copy_from_slice(&encoding.to_be_bytes());
-                Ok(20)
-            }
+    fn encode(&self, msg: &u32, out: &mut [u8]) -> Result<usize, UStatusCode> {
+        let dst = out.get_mut(..4).ok_or(UCode::ResourceExhausted)?;
+        dst.copy_from_slice(&msg.to_be_bytes());
+        Ok(4)
+    }
+
+    fn decode_into(&self, bytes: &[u8], out: &mut u32) -> Result<(), UStatusCode> {
+        let raw: [u8; 4] = bytes
+            .try_into()
+            .map_err(|_| UStatusCode::INVALID_ARGUMENT)?;
+        *out = u32::from_be_bytes(raw);
+        Ok(())
+    }
+}
+
+/// Minimal `up_core::WireEnvelope` framing payloads with a 2-byte length header and 1-byte XOR tag.
+pub(crate) struct XorTagEnvelope;
+
+impl WireEnvelope for XorTagEnvelope {
+    fn header_len(&self) -> usize {
+        2
+    }
+
+    fn trailer_len(&self) -> usize {
+        1
+    }
+
+    fn seal(
+        &self,
+        header: &mut [u8],
+        payload: &[u8],
+        trailer: &mut [u8],
+    ) -> Result<(), UStatusCode> {
+        let len = u16::try_from(payload.len()).map_err(|_| UCode::OutOfRange)?;
+        let hdr = header.get_mut(..2).ok_or(UCode::InvalidArgument)?;
+        hdr.copy_from_slice(&len.to_be_bytes());
+        let tag = payload.iter().fold(0xA5u8, |acc, &b| acc ^ b);
+        let trl = trailer.first_mut().ok_or(UCode::InvalidArgument)?;
+        *trl = tag;
+        Ok(())
+    }
+
+    fn verify<'a>(&self, frame: &'a [u8]) -> Result<&'a [u8], UStatusCode> {
+        if frame.len() < 3 {
+            return Err(UStatusCode::INVALID_ARGUMENT);
         }
-    }
-
-    fn decode_into(&self, bytes: &[u8], out: &mut CompactHeader) -> Result<(), UStatusCode> {
-        self.decode_calls
-            .set(self.decode_calls.get().saturating_add(1));
-        let bad = UStatusCode::from(UCode::InvalidArgument);
-        match self.mode {
-            WireFaultMode::UnwindOnEncode | WireFaultMode::ScribbleOneByte(_, _) => {
-                Err(UCode::Unimplemented.into())
-            }
-            WireFaultMode::DecodeInvalidId(bad_id) => {
-                let topic = TopicAddress::new(&self.topic).map_err(|_| bad)?;
-                let mut raw = UAttributesRef::publish(V7_ID, topic).map_err(|_| bad)?;
-                raw.id = Some(bad_id);
-                raw.encoding = Some(EncodingId(1));
-                out.copy_from_raw_ref(&raw)
-                    .map_err(|_| UCode::ResourceExhausted.into())
-            }
-            WireFaultMode::Normal => {
-                let raw: &[u8; 20] = bytes.try_into().map_err(|_| bad)?;
-                let (id_b, enc_b) = raw.split_at(16);
-                let id: [u8; 16] = id_b.try_into().map_err(|_| bad)?;
-                let enc: [u8; 4] = enc_b.try_into().map_err(|_| bad)?;
-                let topic = TopicAddress::new(&self.topic).map_err(|_| bad)?;
-                let mut hdr =
-                    UAttributesRef::publish(UUID::from_be_bytes(id), topic).map_err(|_| bad)?;
-                hdr.encoding = u32::from_be_bytes(enc)
-                    .checked_sub(1)
-                    .map(|n| {
-                        EncodingId::from_u32(n).map_err(|_| UStatusCode::from(UCode::OutOfRange))
-                    })
-                    .transpose()?;
-                out.copy_from_raw_ref(&hdr)
-                    .map_err(|_| UCode::ResourceExhausted.into())
-            }
+        let len_bytes: [u8; 2] = frame
+            .get(..2)
+            .and_then(|s| s.try_into().ok())
+            .ok_or(UStatusCode::INVALID_ARGUMENT)?;
+        let expected_len = usize::from(u16::from_be_bytes(len_bytes));
+        let payload_end = frame.len().saturating_sub(1);
+        let payload = frame
+            .get(2..payload_end)
+            .ok_or(UStatusCode::INVALID_ARGUMENT)?;
+        if payload.len() != expected_len {
+            return Err(UStatusCode::DATA_LOSS);
         }
-    }
-}
-
-impl USerializedWireOwned for FixedTopicWire {
-    fn decode(&self, bytes: &[u8]) -> Result<CompactHeader, UStatusCode> {
-        let mut out = CompactHeader::empty_raw();
-        self.decode_into(bytes, &mut out)?;
-        Ok(out)
-    }
-}
-
-/// Minimal configurable `USerializedWireCore` + `USerializedWireOwned` probe for raw-zero and
-/// error-scrubbing tests across arbitrary `<T, R>` capacities.
-pub(crate) struct ProbeStatusWire<const T: usize, const R: usize> {
-    pub(crate) decode_err: UStatusCode,
-}
-
-impl<const T: usize, const R: usize> USerializedWireCore for ProbeStatusWire<T, R> {
-    type Message = UAttributes<T, R>;
-
-    fn wire_format(&self) -> WireFormatId {
-        WireFormatId(7)
-    }
-
-    fn encode(&self, _: &Self::Message, out: &mut [u8]) -> Result<usize, UStatusCode> {
-        let Some(first) = out.first_mut() else {
-            return Err(UStatusCode::from_code(UCode::ResourceExhausted));
-        };
-        *first = 0x5A;
-        Ok(1)
-    }
-
-    fn decode_into(&self, _: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode> {
-        let _ = out.copy_from_raw_ref(&UAttributesRef::empty().with_token(b"partial-secret"));
-        Err(self.decode_err)
-    }
-}
-
-impl<const T: usize, const R: usize> USerializedWireOwned for ProbeStatusWire<T, R> {
-    fn decode(&self, _: &[u8]) -> Result<Self::Message, UStatusCode> {
-        Err(self.decode_err)
+        let expected_tag = payload.iter().fold(0xA5u8, |acc, &b| acc ^ b);
+        if frame.last().copied() != Some(expected_tag) {
+            return Err(UStatusCode::DATA_LOSS);
+        }
+        Ok(payload)
     }
 }

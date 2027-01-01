@@ -2,15 +2,17 @@
 #![forbid(unsafe_code)]
 
 //! Standalone diagnostic Loom 0.7.3 runner linked directly against real `up-binding-core`
-//! compiled under `--cfg loom` (zero shadow-model clones; zero external dependencies in
-//! `safety-bindings/Cargo.toml` or `safety-bindings/Cargo.lock`).
+//! compiled under `--cfg loom` (zero shadow-model clones; zero `#[cfg(loom)] pub` items;
+//! zero external dependencies in `safety-bindings/Cargo.toml` or `safety-bindings/Cargo.lock`).
 //!
-//! The runner uses `jq` to select the libraries emitted by Cargo.
+//! The runner uses `jq` to select the libraries emitted by Cargo and runs `clippy-driver`
+//! against `up-binding-core` under `--cfg loom` with the workspace lint table before running
+//! the Loom test binary.
 //!
-//! Covers 30 exhaustive Loom models across all 7 concurrent primitives of `up-binding-core`:
+//! Covers 31 exhaustive Loom models across all 7 concurrent primitives of `up-binding-core`:
 //! * `counter` (5 models): `PortableCounter64`
 //! * `ring` (3 models): `SpscRing`
-//! * `slot_pool` (4 models): `SpscSlotPool`, `SlotTx`, `SlotRx`, `SlotWrite`, `SlotRead`
+//! * `slot_pool` (5 models): `SpscSlotPool`, `SlotTx`, `SlotRx`, `SlotWrite`, `SlotRead`
 //! * `snapshot` (5 models): `SeqLockCopy`, `SeqLockWriter`, `SeqLockReader`, `SeqStamp`
 //! * `teardown` (10 models): `RevokeFence`, `Active`, `PinnedForeignOwner`, `ActiveRef`, `TeardownBarriers`
 //! * `static_once` (3 models): `StaticOnce<T>`, `StaticOnce<MaybeUninit<T>>`
@@ -118,6 +120,118 @@ mod driver {
         )
     }
 
+    fn resolve_clippy_driver(rustc: &Path) -> PathBuf {
+        let out = Command::new(rustc)
+            .args(["--print", "sysroot"])
+            .output()
+            .expect("query rustc sysroot");
+        assert!(out.status.success(), "rustc --print sysroot failed");
+        let sysroot = String::from_utf8(out.stdout).expect("UTF-8 sysroot path");
+        let bin = if cfg!(windows) {
+            "clippy-driver.exe"
+        } else {
+            "clippy-driver"
+        };
+        let driver = PathBuf::from(sysroot.trim()).join("bin").join(bin);
+        assert!(
+            driver.is_file(),
+            "missing clippy-driver at {}",
+            driver.display()
+        );
+        driver
+    }
+
+    const LOOM_CLIPPY_LINTS: &[&str] = &[
+        "-Dunsafe_code",
+        "-Dunsafe_op_in_unsafe_fn",
+        "-Ddead_code",
+        "-Dmissing_docs",
+        "-Dmissing_debug_implementations",
+        "-Dunused_must_use",
+        "-Dunreachable_pub",
+        "-Delided_lifetimes_in_paths",
+        "-Dunexpected_cfgs",
+        "-Fclippy::disallowed_methods",
+        "-Fclippy::disallowed_types",
+        "-Fclippy::disallowed_macros",
+        "-Dclippy::ignore_without_reason",
+        "-Dclippy::undocumented_unsafe_blocks",
+        "-Dclippy::multiple_unsafe_ops_per_block",
+        "-Dclippy::missing_safety_doc",
+        "-Dclippy::arithmetic_side_effects",
+        "-Dclippy::indexing_slicing",
+        "-Dclippy::unwrap_used",
+        "-Dclippy::expect_used",
+        "-Dclippy::panic",
+        "-Dclippy::todo",
+        "-Dclippy::unimplemented",
+        "-Dclippy::unreachable",
+        "-Dclippy::std_instead_of_core",
+        "-Dclippy::alloc_instead_of_core",
+        "-Dclippy::must_use_candidate",
+        "-Dclippy::missing_errors_doc",
+        "-Dclippy::return_self_not_must_use",
+        "-Dclippy::should_implement_trait",
+        "-Dclippy::wrong_self_convention",
+        "-Dclippy::new_ret_no_self",
+        "-Dclippy::self_named_constructors",
+        "-Dclippy::unnecessary_wraps",
+        "-Dclippy::fn_params_excessive_bools",
+        "-Dclippy::struct_excessive_bools",
+        "-Dclippy::too_many_arguments",
+        "-Dclippy::large_types_passed_by_value",
+        "-Dclippy::result_large_err",
+        "-Dclippy::large_enum_variant",
+        "-Dwarnings",
+    ];
+
+    fn run_clippy_cfg_loom(
+        rustc: &Path,
+        clippy_conf_dir: &Path,
+        dep_dirs: &BTreeSet<PathBuf>,
+        loom_rlib: &Path,
+        core_rlib: &Path,
+        out_dir: &Path,
+        binding_lib: &Path,
+    ) {
+        let clippy_driver = resolve_clippy_driver(rustc);
+        let rmeta = out_dir.join("libup_binding_core.rmeta");
+        let mut cmd = Command::new(&clippy_driver);
+        cmd.env("CLIPPY_CONF_DIR", clippy_conf_dir);
+        for dir in dep_dirs {
+            cmd.arg(format!("-Ldependency={}", dir.display()));
+        }
+        let output = cmd
+            .args([
+                "--emit=metadata",
+                "--crate-name=up_binding_core",
+                "--crate-type=rlib",
+                "--edition=2021",
+                "--cfg=loom",
+                "--check-cfg=cfg(docsrs,test)",
+                "--check-cfg=cfg(kani)",
+                "--check-cfg=cfg(charon)",
+                "--check-cfg=cfg(loom)",
+                &format!("--extern=loom={}", loom_rlib.display()),
+                &format!("--extern=up_core={}", core_rlib.display()),
+            ])
+            .args(LOOM_CLIPPY_LINTS)
+            .arg("-o")
+            .arg(&rmeta)
+            .arg(binding_lib)
+            .output()
+            .unwrap_or_else(|e| panic!("invoke {}: {e}", clippy_driver.display()));
+        if !output.status.success() {
+            let _ = fs::remove_dir_all(out_dir);
+            panic!(
+                "clippy-driver --cfg=loom failed for {}:\n{}\n{}",
+                binding_lib.display(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+    }
+
     #[test]
     fn exhaustive_loom_models_against_real_up_binding_core() {
         let _ = (
@@ -127,8 +241,8 @@ mod driver {
         );
 
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let binding_lib =
-            manifest_dir.join("../../../safety-bindings/crates/up-binding-core/src/lib.rs");
+        let safety_bindings_dir = manifest_dir.join("../../../safety-bindings");
+        let binding_lib = safety_bindings_dir.join("crates/up-binding-core/src/lib.rs");
         let suite_lib = manifest_dir.join("loom_suite/lib.rs");
         assert!(binding_lib.is_file());
         assert!(suite_lib.is_file());
@@ -142,6 +256,16 @@ mod driver {
         fs::create_dir_all(&out_dir).expect("create binding-loom rustc scratch dir");
 
         let rustc = resolve_rustc();
+        run_clippy_cfg_loom(
+            &rustc,
+            &safety_bindings_dir,
+            &dep_dirs,
+            &loom_rlib,
+            &core_rlib,
+            &out_dir,
+            &binding_lib,
+        );
+
         let compile =
             |dirs: &BTreeSet<PathBuf>, extra: &[String], flags: &str, out: &Path, src: &Path| {
                 let mut cmd = Command::new(&rustc);
@@ -227,7 +351,7 @@ mod driver {
                 n.parse().ok()
             })
             .expect("missing test result summary");
-        assert_eq!(metric_count, 30);
+        assert_eq!(metric_count, 31);
         assert_eq!(passed, metric_count);
     }
 }

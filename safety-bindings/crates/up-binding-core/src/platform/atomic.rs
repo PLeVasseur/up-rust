@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Bounded operations with 32-bit atomic words. Without CAS the constructors or operations refuse.
+//! Bounded operations with 32-bit atomic words for a single Inner Shareable (ISH) coherency domain.
+//!
+//! All primitives in this module rely on Rust `core::sync::atomic` (`Ordering::Acquire`,
+//! `Ordering::Release`, `fence`), which compile to Inner Shareable (`DMB ISH` / `LDAR` / `STLR`)
+//! barriers on ARM/AArch64. They are sound for single-core ISR-to-task and multi-core peers
+//! sharing one Inner Shareable coherency domain, and MUST NOT be used across disjoint non-ISH
+//! clusters by wrapping calls in external barriers.
+
 use crate::custody::CustodyRefused;
-#[cfg(target_has_atomic = "32")]
 use crate::platform::align::CacheAligned;
 use crate::platform::align::{Align4, Align64, Alignment};
-#[cfg(not(target_has_atomic = "32"))]
-use crate::platform::REFUSAL_UNIMPLEMENTED;
-#[cfg(target_has_atomic = "32")]
 use crate::platform::{
     REFUSAL_ABORTED, REFUSAL_DATA_LOSS, REFUSAL_FAILED_PRECONDITION, REFUSAL_INVALID_ARGUMENT,
     REFUSAL_OUT_OF_RANGE, REFUSAL_RESOURCE_EXHAUSTED,
 };
-#[cfg(target_has_atomic = "32")]
 use crate::sync::{fence, AtomicU32, Ordering};
 use core::cell::Cell;
 use core::fmt;
@@ -21,29 +23,39 @@ use core::marker::PhantomData;
 use core::ptr::NonNull;
 use up_core::RefusalCode;
 
-#[cfg(target_has_atomic = "32")]
+#[cfg(not(loom))]
+const RING_INIT_CURSOR: u32 = 0;
+#[cfg(loom)]
+const RING_INIT_CURSOR: u32 = u32::MAX;
+#[cfg(not(loom))]
 const MAX_VALID_EVEN_VERSION: u32 = 0xFFFF_FFFC;
-#[cfg(target_has_atomic = "32")]
+#[cfg(loom)]
+const MAX_VALID_EVEN_VERSION: u32 = 4;
+#[cfg(not(loom))]
+const MAX_EPOCH: u32 = u32::MAX;
+#[cfg(loom)]
+const MAX_EPOCH: u32 = 1;
 const COUNTER_BUSY_BIT: u32 = 1;
-#[cfg(target_has_atomic = "32")]
 const COUNTER_EXHAUSTED_BIT: u32 = 2;
-#[cfg(target_has_atomic = "32")]
+#[cfg(not(loom))]
 const COUNTER_SEQ_STEP: u32 = 4;
+#[cfg(loom)]
+const COUNTER_SEQ_STEP: u32 = 1u32 << 31;
 
 /// Wait-free bounded single-producer / single-consumer ring of `u32` ledger keys
 /// (NEVER raw pointers!). Power-of-two `0 < N < 2^31`; wrapping `u32` `head`/`tail`
 /// with occupancy `tail.wrapping_sub(head) <= N` and index mask `N - 1`.
 ///
-/// On targets with 32-bit atomics, the native `#[repr(C)]` layout uses a stride of
-/// `size_of::<CacheAligned<AtomicU32, A>>()`, equal to `max(A::BYTES, align_of::<AtomicU32>())`.
-/// For `Align1` this is four bytes. The layout guarantees
+/// The native `#[repr(C)]` layout uses a stride of `size_of::<CacheAligned<AtomicU32, A>>()`,
+/// equal to `max(A::BYTES, align_of::<AtomicU32>())`. For `Align1` this is four bytes. The layout
+/// guarantees:
 /// * `offset_of!(Self, head) == 0`
 /// * `offset_of!(Self, tail) == stride`
 /// * `offset_of!(Self, cells) == 2 * stride`
-/// * Bit-for-bit identical layout across 32-bit (e.g. Cortex-R52) and 64-bit (e.g. Cortex-A55) cores
+/// * Bit-for-bit identical layout across 32-bit and 64-bit cores sharing one Inner Shareable domain
 /// * All-zero `const fn new()` residing cleanly in `.bss` (`0 B .data`).
 ///
-/// Ordering:
+/// Ordering (Inner Shareable domain ONLY):
 /// * `try_push_notify` / `try_push`: load `tail` (`Relaxed`), load `head` (`Acquire`), check
 ///   `tail.wrapping_sub(head) < N`, store cell (`Relaxed`), store `tail.wrapping_add(1)` (`Release`).
 /// * `try_pop_notify` / `try_pop`: load `head` (`Relaxed`), load `tail` (`Acquire`), check
@@ -51,14 +63,9 @@ const COUNTER_SEQ_STEP: u32 = 4;
 #[must_use]
 #[repr(C)]
 pub struct SpscRing<const N: usize, A: Alignment = Align64> {
-    #[cfg(target_has_atomic = "32")]
     head: CacheAligned<AtomicU32, A>,
-    #[cfg(target_has_atomic = "32")]
     tail: CacheAligned<AtomicU32, A>,
-    #[cfg(target_has_atomic = "32")]
     cells: CacheAligned<[AtomicU32; N], A>,
-    #[cfg(not(target_has_atomic = "32"))]
-    _align: [A; 0],
 }
 
 /// Unique non-`Clone` producer endpoint borrowing [`SpscRing`].
@@ -79,87 +86,38 @@ impl<const N: usize, A: Alignment> SpscRing<N, A> {
         "SpscRing capacity N must be a power of two in 1..2^31",
     );
 
-    /// Construct an empty, all-zero ring at compile time (resides in `.bss` with `0 B .data`).
-    ///
-    /// Fails to compile if `N == 0`, `!N.is_power_of_two()`, or `N >= 2^31`.
-    ///
-    /// ```compile_fail,E0080
-    /// use up_binding_core::platform::SpscRing;
-    /// let _bad: SpscRing<3> = SpscRing::new();
-    /// ```
-    #[cfg(not(loom))]
-    pub const fn new() -> Self {
-        let () = Self::VALID_CAPACITY;
-        Self {
-            #[cfg(target_has_atomic = "32")]
-            head: CacheAligned::new(AtomicU32::new(0)),
-            #[cfg(target_has_atomic = "32")]
-            tail: CacheAligned::new(AtomicU32::new(0)),
-            #[cfg(target_has_atomic = "32")]
-            cells: CacheAligned::new([const { AtomicU32::new(0) }; N]),
-            #[cfg(not(target_has_atomic = "32"))]
-            _align: [],
+    maybe_const! {
+        /// Construct an empty, all-zero ring at compile time (resides in `.bss` with `0 B .data`).
+        ///
+        /// Fails to compile if `N == 0`, `!N.is_power_of_two()`, or `N >= 2^31`.
+        ///
+        /// ```compile_fail,E0080
+        /// use up_binding_core::platform::SpscRing;
+        /// let _bad: SpscRing<3> = SpscRing::new();
+        /// ```
+        pub fn new() -> Self {
+            let () = Self::VALID_CAPACITY;
+            Self {
+                head: CacheAligned::new(AtomicU32::new(RING_INIT_CURSOR)),
+                tail: CacheAligned::new(AtomicU32::new(RING_INIT_CURSOR)),
+                cells: CacheAligned::new(sync_array!(AtomicU32::new(0); N)),
+            }
         }
     }
 
-    /// Construct an empty ring under `--cfg loom` model checking.
-    #[cfg(loom)]
-    pub fn new() -> Self {
-        let () = Self::VALID_CAPACITY;
-        Self {
-            #[cfg(target_has_atomic = "32")]
-            head: CacheAligned::new(AtomicU32::new(0)),
-            #[cfg(target_has_atomic = "32")]
-            tail: CacheAligned::new(AtomicU32::new(0)),
-            #[cfg(target_has_atomic = "32")]
-            cells: CacheAligned::new(core::array::from_fn(|_| AtomicU32::new(0))),
-            #[cfg(not(target_has_atomic = "32"))]
-            _align: [],
-        }
-    }
-
-    /// Construct a ring iff `N > 0`, `N.is_power_of_two()`, `N < (1usize << 31)`, and 32-bit atomics exist.
-    ///
-    /// # Errors
-    /// [`RefusalCode`] (`InvalidArgument` on bad `N`; `Unimplemented` without `target_has_atomic = "32"`).
-    #[cfg(not(loom))]
-    pub const fn try_new() -> Result<Self, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            Err(REFUSAL_UNIMPLEMENTED)
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
+    maybe_const! {
+        /// Construct a ring iff `N > 0`, `N.is_power_of_two()`, and `N < (1usize << 31)`.
+        ///
+        /// # Errors
+        /// [`RefusalCode`] (`InvalidArgument` on bad `N`).
+        pub fn try_new() -> Result<Self, RefusalCode> {
             if !N.is_power_of_two() || N >= 1usize << 31 {
                 return Err(REFUSAL_INVALID_ARGUMENT);
             }
             Ok(Self {
-                head: CacheAligned::new(AtomicU32::new(0)),
-                tail: CacheAligned::new(AtomicU32::new(0)),
-                cells: CacheAligned::new([const { AtomicU32::new(0) }; N]),
-            })
-        }
-    }
-
-    /// Construct a ring under `--cfg loom` model checking.
-    ///
-    /// # Errors
-    /// [`RefusalCode`] (`InvalidArgument` on bad `N`; `Unimplemented` without `target_has_atomic = "32"`).
-    #[cfg(loom)]
-    pub fn try_new() -> Result<Self, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            Err(REFUSAL_UNIMPLEMENTED)
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            if !N.is_power_of_two() || N >= 1usize << 31 {
-                return Err(REFUSAL_INVALID_ARGUMENT);
-            }
-            Ok(Self {
-                head: CacheAligned::new(AtomicU32::new(0)),
-                tail: CacheAligned::new(AtomicU32::new(0)),
-                cells: CacheAligned::new(core::array::from_fn(|_| AtomicU32::new(0))),
+                head: CacheAligned::new(AtomicU32::new(RING_INIT_CURSOR)),
+                tail: CacheAligned::new(AtomicU32::new(RING_INIT_CURSOR)),
+                cells: CacheAligned::new(sync_array!(AtomicU32::new(0); N)),
             })
         }
     }
@@ -179,62 +137,20 @@ impl<const N: usize, A: Alignment> SpscRing<N, A> {
     /// Approximate queued item count (`<= N`).
     #[must_use]
     pub fn len(&self) -> usize {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            0
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let head = self.head.load(Ordering::Acquire);
-            let tail = self.tail.load(Ordering::Acquire);
-            let count = tail.wrapping_sub(head) as usize;
-            if count > N {
-                N
-            } else {
-                count
-            }
+        let head = self.head.load(Ordering::Acquire);
+        let tail = self.tail.load(Ordering::Acquire);
+        let count = tail.wrapping_sub(head) as usize;
+        if count > N {
+            N
+        } else {
+            count
         }
     }
 
-    #[cfg(all(target_has_atomic = "32", kani, not(loom)))]
+    #[cfg(kani)]
     pub(crate) fn seed_cursor_for_wrap_check(&self, start: u32) {
         self.head.store(start, Ordering::Relaxed);
         self.tail.store(start, Ordering::Relaxed);
-    }
-
-    /// Seed initial `head`/`tail` cursor before spawning Loom threads to test `u32::MAX` wrap.
-    #[cfg(all(target_has_atomic = "32", loom))]
-    pub fn seed_cursor_for_wrap_check(&self, start: u32) {
-        self.head.store(start, Ordering::Relaxed);
-        self.tail.store(start, Ordering::Relaxed);
-    }
-
-    /// Loom-only single-producer push delegating directly to [`Producer::try_push`].
-    ///
-    /// # Errors
-    /// As for [`Producer::try_push`].
-    #[cfg(loom)]
-    pub fn loom_try_push(&self, key: u32) -> Result<(), CustodyRefused<RefusalCode, u32>> {
-        let mut tx = Producer { ring: self };
-        tx.try_push(key)
-    }
-
-    /// Loom-only single-consumer pop delegating directly to [`Consumer::try_pop`].
-    #[cfg(loom)]
-    #[must_use]
-    pub fn loom_try_pop(&self) -> Option<u32> {
-        let mut rx = Consumer { ring: self };
-        rx.try_pop()
-    }
-
-    /// Loom-only relaxed cursor inspection after threads join.
-    #[cfg(all(target_has_atomic = "32", loom))]
-    #[must_use]
-    pub fn loom_cursors(&self) -> (u32, u32) {
-        (
-            self.head.load(Ordering::Relaxed),
-            self.tail.load(Ordering::Relaxed),
-        )
     }
 
     /// True iff no items are currently observed in the ring.
@@ -251,83 +167,80 @@ impl<const N: usize, A: Alignment> SpscRing<N, A> {
 
     /// Split `&mut self` into unique non-`Clone` producer and consumer handles (zero `unsafe`).
     pub fn split(&mut self) -> (Producer<'_, N, A>, Consumer<'_, N, A>) {
+        self.endpoints()
+    }
+
+    /// Crate-private endpoint construction used once ownership of both ring roles is proven.
+    pub(crate) fn endpoints(&self) -> (Producer<'_, N, A>, Consumer<'_, N, A>) {
         (Producer { ring: self }, Consumer { ring: self })
     }
 
-    /// Attach a unique [`Producer`] endpoint to an existing shared-memory [`SpscRing`] (for example
-    /// fixed-address linker-placed SRAM shared across asymmetric 32-bit Cortex-R52 and 64-bit
-    /// Cortex-A55 cores).
+    /// Attach a unique [`Producer`] endpoint to an existing shared-memory [`SpscRing`] within
+    /// a single hardware Inner Shareable coherency domain (for example, same-cluster SMP cores
+    /// or single-core ISR-to-task linker-placed SRAM).
     ///
     /// # Safety
-    /// * `ptr` MUST point to a live, initialized, properly aligned `SpscRing<N, A>` valid for the
-    ///   entire lifetime `'a`.
-    /// * At most ONE [`Producer`] may exist for that ring across all cores/processes during `'a`,
-    ///   and no `&mut SpscRing<N, A>` may coexist with it.
-    /// * Peer cores MUST agree on `N`, `A::BYTES`, and the `#[repr(C)]` `AtomicU32` layout, and
-    ///   issue any required cross-cluster [`HardwareBarrier`](crate::platform::HardwareBarrier) /
-    ///   [`CacheMaintenance`](crate::platform::CacheMaintenance) operations outside the Inner
-    ///   Shareable domain.
+    /// Invalid `N` or misaligned `ptr` are rejected with `Err(InvalidArgument)` before any
+    /// dereference. Whenever `N.is_power_of_two() && N < (1usize << 31)` and `ptr` is aligned
+    /// for `SpscRing<N, A>`:
+    /// * `ptr` MUST point to a live, initialized `SpscRing<N, A>` valid for the entire lifetime `'a`.
+    /// * At most ONE [`Producer`] may exist for that ring across all peers during `'a`, and no
+    ///   `&mut SpscRing<N, A>` may coexist with it.
+    /// * All participating cores MUST share one Inner Shareable coherency domain (standard Rust
+    ///   `Acquire`/`Release` atomics emit `DMB ISH`/`LDAR`/`STLR` on ARM/AArch64; wrapping calls
+    ///   in external `HardwareBarrier` instructions does NOT order internal `cells` against `tail`
+    ///   or `head` across disjoint non-ISH clusters) and agree on `N`, `A::BYTES`, and the
+    ///   `#[repr(C)]` `AtomicU32` layout.
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument` if `N` is invalid or `ptr` is misaligned for
-    /// `SpscRing<N, A>`; `Unimplemented` without `target_has_atomic = "32"`).
+    /// `SpscRing<N, A>`).
     #[allow(unsafe_code)]
     pub unsafe fn attach_producer<'a>(
         ptr: NonNull<Self>,
     ) -> Result<Producer<'a, N, A>, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = ptr;
-            Err(REFUSAL_UNIMPLEMENTED)
+        if !N.is_power_of_two() || N >= (1usize << 31) || !ptr.as_ptr().is_aligned() {
+            return Err(REFUSAL_INVALID_ARGUMENT);
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            if !N.is_power_of_two() || N >= (1usize << 31) || !ptr.as_ptr().is_aligned() {
-                return Err(REFUSAL_INVALID_ARGUMENT);
-            }
-            // SAFETY: Caller guarantees `ptr` references a live, initialized, aligned `SpscRing<N, A>`
-            // for `'a` with unique producer exclusivity and no conflicting `&mut` borrow.
-            let ring = unsafe { ptr.as_ref() };
-            Ok(Producer { ring })
-        }
+        // SAFETY: Pre-checks verified valid `N` and alignment; caller guarantees `ptr` references
+        // a live, initialized `SpscRing<N, A>` for `'a` within one ISH domain with unique producer
+        // exclusivity and no conflicting `&mut` borrow.
+        let ring = unsafe { ptr.as_ref() };
+        Ok(Producer { ring })
     }
 
-    /// Attach a unique [`Consumer`] endpoint to an existing shared-memory [`SpscRing`] (for example
-    /// fixed-address linker-placed SRAM shared across asymmetric 32-bit Cortex-R52 and 64-bit
-    /// Cortex-A55 cores).
+    /// Attach a unique [`Consumer`] endpoint to an existing shared-memory [`SpscRing`] within
+    /// a single hardware Inner Shareable coherency domain (for example, same-cluster SMP cores
+    /// or single-core ISR-to-task linker-placed SRAM).
     ///
     /// # Safety
-    /// * `ptr` MUST point to a live, initialized, properly aligned `SpscRing<N, A>` valid for the
-    ///   entire lifetime `'a`.
-    /// * At most ONE [`Consumer`] may exist for that ring across all cores/processes during `'a`,
-    ///   and no `&mut SpscRing<N, A>` may coexist with it.
-    /// * Peer cores MUST agree on `N`, `A::BYTES`, and the `#[repr(C)]` `AtomicU32` layout, and
-    ///   issue any required cross-cluster [`HardwareBarrier`](crate::platform::HardwareBarrier) /
-    ///   [`CacheMaintenance`](crate::platform::CacheMaintenance) operations outside the Inner
-    ///   Shareable domain.
+    /// Invalid `N` or misaligned `ptr` are rejected with `Err(InvalidArgument)` before any
+    /// dereference. Whenever `N.is_power_of_two() && N < (1usize << 31)` and `ptr` is aligned
+    /// for `SpscRing<N, A>`:
+    /// * `ptr` MUST point to a live, initialized `SpscRing<N, A>` valid for the entire lifetime `'a`.
+    /// * At most ONE [`Consumer`] may exist for that ring across all peers during `'a`, and no
+    ///   `&mut SpscRing<N, A>` may coexist with it.
+    /// * All participating cores MUST share one Inner Shareable coherency domain (standard Rust
+    ///   `Acquire`/`Release` atomics emit `DMB ISH`/`LDAR`/`STLR` on ARM/AArch64; wrapping calls
+    ///   in external `HardwareBarrier` instructions does NOT order internal `cells` against `tail`
+    ///   or `head` across disjoint non-ISH clusters) and agree on `N`, `A::BYTES`, and the
+    ///   `#[repr(C)]` `AtomicU32` layout.
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument` if `N` is invalid or `ptr` is misaligned for
-    /// `SpscRing<N, A>`; `Unimplemented` without `target_has_atomic = "32"`).
+    /// `SpscRing<N, A>`).
     #[allow(unsafe_code)]
     pub unsafe fn attach_consumer<'a>(
         ptr: NonNull<Self>,
     ) -> Result<Consumer<'a, N, A>, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = ptr;
-            Err(REFUSAL_UNIMPLEMENTED)
+        if !N.is_power_of_two() || N >= (1usize << 31) || !ptr.as_ptr().is_aligned() {
+            return Err(REFUSAL_INVALID_ARGUMENT);
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            if !N.is_power_of_two() || N >= (1usize << 31) || !ptr.as_ptr().is_aligned() {
-                return Err(REFUSAL_INVALID_ARGUMENT);
-            }
-            // SAFETY: Caller guarantees `ptr` references a live, initialized, aligned `SpscRing<N, A>`
-            // for `'a` with unique consumer exclusivity and no conflicting `&mut` borrow.
-            let ring = unsafe { ptr.as_ref() };
-            Ok(Consumer { ring })
-        }
+        // SAFETY: Pre-checks verified valid `N` and alignment; caller guarantees `ptr` references
+        // a live, initialized `SpscRing<N, A>` for `'a` within one ISH domain with unique consumer
+        // exclusivity and no conflicting `&mut` borrow.
+        let ring = unsafe { ptr.as_ref() };
+        Ok(Consumer { ring })
     }
 }
 
@@ -347,16 +260,9 @@ impl<const N: usize, A: Alignment> Producer<'_, N, A> {
     /// Current occupancy observed from the producer side (`<= N`).
     #[must_use]
     pub fn len(&self) -> usize {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            0
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let tail = self.ring.tail.load(Ordering::Relaxed);
-            let head = self.ring.head.load(Ordering::Acquire);
-            tail.wrapping_sub(head) as usize
-        }
+        let tail = self.ring.tail.load(Ordering::Relaxed);
+        let head = self.ring.head.load(Ordering::Acquire);
+        tail.wrapping_sub(head) as usize
     }
 
     /// True iff the ring is observed empty from the producer side.
@@ -382,40 +288,32 @@ impl<const N: usize, A: Alignment> Producer<'_, N, A> {
     ///
     /// # Errors
     /// [`CustodyRefused`] carrying the original `key` (`ResourceExhausted` when full, preserving
-    /// unread cells; `Unimplemented` without `target_has_atomic = "32"`).
+    /// unread cells).
     pub fn try_push_notify(&mut self, key: u32) -> Result<bool, CustodyRefused<RefusalCode, u32>> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = self.ring;
-            Err(CustodyRefused::from_refusal(REFUSAL_UNIMPLEMENTED, key))
+        let tail = self.ring.tail.load(Ordering::Relaxed);
+        let head = self.ring.head.load(Ordering::Acquire);
+        if tail.wrapping_sub(head) as usize >= N {
+            return Err(CustodyRefused::from_refusal(
+                REFUSAL_RESOURCE_EXHAUSTED,
+                key,
+            ));
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let tail = self.ring.tail.load(Ordering::Relaxed);
-            let head = self.ring.head.load(Ordering::Acquire);
-            if tail.wrapping_sub(head) as usize >= N {
-                return Err(CustodyRefused::from_refusal(
-                    REFUSAL_RESOURCE_EXHAUSTED,
-                    key,
-                ));
-            }
-            let was_empty = tail == head;
-            let Some(cell) = self.ring.cells.get(tail as usize & N.wrapping_sub(1)) else {
-                return Err(CustodyRefused::from_refusal(REFUSAL_INVALID_ARGUMENT, key));
-            };
-            cell.store(key, Ordering::Relaxed);
-            self.ring
-                .tail
-                .store(tail.wrapping_add(1), Ordering::Release);
-            Ok(was_empty)
-        }
+        let was_empty = tail == head;
+        let Some(cell) = self.ring.cells.get(tail as usize & N.wrapping_sub(1)) else {
+            return Err(CustodyRefused::from_refusal(REFUSAL_INVALID_ARGUMENT, key));
+        };
+        cell.store(key, Ordering::Relaxed);
+        self.ring
+            .tail
+            .store(tail.wrapping_add(1), Ordering::Release);
+        Ok(was_empty)
     }
 
     /// Push a ledger key.
     ///
     /// # Errors
     /// [`CustodyRefused`] carrying the original `key` (`ResourceExhausted` when full, preserving
-    /// unread cells; `Unimplemented` without `target_has_atomic = "32"`).
+    /// unread cells).
     pub fn try_push(&mut self, key: u32) -> Result<(), CustodyRefused<RefusalCode, u32>> {
         self.try_push_notify(key).map(|_| ())
     }
@@ -431,16 +329,9 @@ impl<const N: usize, A: Alignment> Consumer<'_, N, A> {
     /// Current occupancy observed from the consumer side (`<= N`).
     #[must_use]
     pub fn len(&self) -> usize {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            0
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let head = self.ring.head.load(Ordering::Relaxed);
-            let tail = self.ring.tail.load(Ordering::Acquire);
-            tail.wrapping_sub(head) as usize
-        }
+        let head = self.ring.head.load(Ordering::Relaxed);
+        let tail = self.ring.tail.load(Ordering::Acquire);
+        tail.wrapping_sub(head) as usize
     }
 
     /// True iff the ring is observed empty from the consumer side.
@@ -458,20 +349,12 @@ impl<const N: usize, A: Alignment> Consumer<'_, N, A> {
     /// Inspect the oldest queued key without consuming it, or `None` if empty.
     #[must_use]
     pub fn try_peek(&self) -> Option<u32> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = self.ring;
-            None
+        let head = self.ring.head.load(Ordering::Relaxed);
+        if head == self.ring.tail.load(Ordering::Acquire) {
+            return None;
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let head = self.ring.head.load(Ordering::Relaxed);
-            if head == self.ring.tail.load(Ordering::Acquire) {
-                return None;
-            }
-            let cell = self.ring.cells.get(head as usize & N.wrapping_sub(1))?;
-            Some(cell.load(Ordering::Relaxed))
-        }
+        let cell = self.ring.cells.get(head as usize & N.wrapping_sub(1))?;
+        Some(cell.load(Ordering::Relaxed))
     }
 
     /// Pop the oldest key. `was_full` is an advisory pre-publication observation for telemetry.
@@ -483,26 +366,18 @@ impl<const N: usize, A: Alignment> Consumer<'_, N, A> {
     /// ordering described in [`Producer::try_push_notify`].
     #[must_use]
     pub fn try_pop_notify(&mut self) -> Option<(u32, bool)> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = self.ring;
-            None
+        let head = self.ring.head.load(Ordering::Relaxed);
+        let tail = self.ring.tail.load(Ordering::Acquire);
+        if head == tail {
+            return None;
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let head = self.ring.head.load(Ordering::Relaxed);
-            let tail = self.ring.tail.load(Ordering::Acquire);
-            if head == tail {
-                return None;
-            }
-            let was_full = tail.wrapping_sub(head) as usize == N;
-            let cell = self.ring.cells.get(head as usize & N.wrapping_sub(1))?;
-            let key = cell.load(Ordering::Relaxed);
-            self.ring
-                .head
-                .store(head.wrapping_add(1), Ordering::Release);
-            Some((key, was_full))
-        }
+        let was_full = tail.wrapping_sub(head) as usize == N;
+        let cell = self.ring.cells.get(head as usize & N.wrapping_sub(1))?;
+        let key = cell.load(Ordering::Relaxed);
+        self.ring
+            .head
+            .store(head.wrapping_add(1), Ordering::Release);
+        Some((key, was_full))
     }
 
     /// Pop oldest `key`, or `None` if empty.
@@ -512,7 +387,7 @@ impl<const N: usize, A: Alignment> Consumer<'_, N, A> {
     }
 }
 
-#[cfg(all(target_has_atomic = "32", not(loom)))]
+#[cfg(not(loom))]
 const _: () = {
     use crate::platform::align::{Align1, Align128, Align16, Align32};
     use core::mem::{align_of, offset_of, size_of};
@@ -560,7 +435,8 @@ const _: () = {
     assert!(size_of::<SpscRing<4, Align128>>() == 384);
 };
 
-/// Opaque published-generation stamp returned by [`SeqLockCopy::try_snapshot_if_newer`] to skip redundant payload copies when unchanged.
+/// Opaque published-generation stamp returned by [`SeqLockCopy::try_snapshot_if_newer`] to skip
+/// redundant payload copies when unchanged.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[must_use]
 pub struct SeqStamp {
@@ -585,8 +461,8 @@ impl SeqStamp {
 /// Atomic-only seqlock snapshot channel (`WORDS >= 1`; word 0 = byte length, words
 /// `1..WORDS` = zero-padded LE 32-bit payload chunks; max payload `min(4 * (WORDS - 1), u32::MAX)`).
 ///
-/// `#[repr(C)]` with `AtomicU32`-only fields guarantees bit-for-bit ABI parity across 32-bit
-/// (e.g. Cortex-R52) and 64-bit (e.g. Cortex-A55) cores:
+/// `#[repr(C)]` with `AtomicU32`-only fields guarantees bit-for-bit ABI parity across 32-bit and
+/// 64-bit peers within one Inner Shareable coherency domain:
 /// * `offset_of!(Self, epoch) == 0`
 /// * `offset_of!(Self, version) == 4`
 /// * `offset_of!(Self, words) == 8` (`words[0]` = byte length, `words[1..]` = payload words)
@@ -594,14 +470,18 @@ impl SeqStamp {
 ///   (default [`Align4`]; use [`Align64`] or [`Align128`](crate::platform::Align128) for adjacent
 ///   channels).
 ///
-/// Memory ordering:
+/// Memory ordering (Inner Shareable domain ONLY):
 /// * **Writer:** claim `odd` version (CAS in [`SeqLockWriter::try_publish`], or monitor-free
-///   `store(Relaxed)` in [`SeqLockWriter::try_publish_single_writer_nocas`] for cross-cluster ARM
-///   Non-Cacheable SRAM lacking a Global Exclusive Monitor), `fence(Release)`, relaxed `epoch` /
-///   `length` / `payload` `AtomicU32` stores, then `version.store(next_even, Release)`.
+///   `store(Relaxed)` in [`SeqLockWriter::try_publish_single_writer_nocas`] for single-writer
+///   Inner Shareable Normal Non-Cacheable SRAM lacking a Global Exclusive Monitor),
+///   `fence(Release)`, relaxed `epoch` / `length` / `payload` `AtomicU32` stores, then
+///   `version.store(next_even, Release)`.
 /// * **Reader:** acquire epoch and version, recheck the epoch, then load the length and payload
 ///   with relaxed ordering. An acquire fence precedes the final acquire version load and relaxed
 ///   epoch load. Both stamp words must still match.
+/// * All internal fences and acquire/release operations compile to ARM Inner Shareable (`DMB ISH`
+///   / `LDAR` / `STLR`). External barriers around calls CANNOT make this channel sound across
+///   disjoint non-ISH ARM clusters.
 ///
 /// * `(0, 0)` = empty/unpublished (`try_snapshot` fast-fails with `FailedPrecondition`).
 /// * Odd `version` = writer active (or dead/interrupted writer quarantining the channel).
@@ -615,11 +495,8 @@ impl SeqStamp {
 #[repr(C)]
 pub struct SeqLockCopy<const WORDS: usize, A: Alignment = Align4> {
     _align: [A; 0],
-    #[cfg(target_has_atomic = "32")]
     epoch: AtomicU32,
-    #[cfg(target_has_atomic = "32")]
     version: AtomicU32,
-    #[cfg(target_has_atomic = "32")]
     words: [AtomicU32; WORDS],
 }
 
@@ -652,55 +529,32 @@ impl<const WORDS: usize, A: Alignment> SeqLockCopy<WORDS, A> {
         "SeqLockCopy requires WORDS >= 1 and 4 * (WORDS - 1) <= u32::MAX",
     );
 
-    /// Construct an empty, all-zero seqlock channel at compile time (resides in `.bss` with `0 B .data`).
-    ///
-    /// Fails to compile if `WORDS == 0` or `4 * (WORDS - 1) > u32::MAX`.
-    ///
-    /// ```compile_fail,E0080
-    /// use up_binding_core::platform::SeqLockCopy;
-    /// let _bad: SeqLockCopy<0> = SeqLockCopy::new();
-    /// ```
-    #[cfg(not(loom))]
-    pub const fn new() -> Self {
-        let () = Self::VALID_WORDS;
-        Self {
-            _align: [],
-            #[cfg(target_has_atomic = "32")]
-            epoch: AtomicU32::new(0),
-            #[cfg(target_has_atomic = "32")]
-            version: AtomicU32::new(0),
-            #[cfg(target_has_atomic = "32")]
-            words: [const { AtomicU32::new(0) }; WORDS],
+    maybe_const! {
+        /// Construct an empty, all-zero seqlock channel at compile time (resides in `.bss` with `0 B .data`).
+        ///
+        /// Fails to compile if `WORDS == 0` or `4 * (WORDS - 1) > u32::MAX`.
+        ///
+        /// ```compile_fail,E0080
+        /// use up_binding_core::platform::SeqLockCopy;
+        /// let _bad: SeqLockCopy<0> = SeqLockCopy::new();
+        /// ```
+        pub fn new() -> Self {
+            let () = Self::VALID_WORDS;
+            Self {
+                _align: [],
+                epoch: AtomicU32::new(0),
+                version: AtomicU32::new(0),
+                words: sync_array!(AtomicU32::new(0); WORDS),
+            }
         }
     }
 
-    /// Construct an empty seqlock channel under `--cfg loom` model checking.
-    #[cfg(loom)]
-    pub fn new() -> Self {
-        let () = Self::VALID_WORDS;
-        Self {
-            _align: [],
-            #[cfg(target_has_atomic = "32")]
-            epoch: AtomicU32::new(0),
-            #[cfg(target_has_atomic = "32")]
-            version: AtomicU32::new(0),
-            #[cfg(target_has_atomic = "32")]
-            words: core::array::from_fn(|_| AtomicU32::new(0)),
-        }
-    }
-
-    /// Construct iff `WORDS >= 1`, `4 * (WORDS - 1)` fits `usize`/`u32`, and 32-bit atomics exist.
-    ///
-    /// # Errors
-    /// [`RefusalCode`] (`InvalidArgument` or `Unimplemented`).
-    #[cfg(not(loom))]
-    pub const fn try_new() -> Result<Self, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            Err(REFUSAL_UNIMPLEMENTED)
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
+    maybe_const! {
+        /// Construct iff `WORDS >= 1` and `4 * (WORDS - 1)` fits `usize`/`u32`.
+        ///
+        /// # Errors
+        /// [`RefusalCode`] (`InvalidArgument`).
+        pub fn try_new() -> Result<Self, RefusalCode> {
             if WORDS == 0 || WORDS > (u32::MAX as usize / 4).wrapping_add(1) {
                 return Err(REFUSAL_INVALID_ARGUMENT);
             }
@@ -708,77 +562,9 @@ impl<const WORDS: usize, A: Alignment> SeqLockCopy<WORDS, A> {
                 _align: [],
                 epoch: AtomicU32::new(0),
                 version: AtomicU32::new(0),
-                words: [const { AtomicU32::new(0) }; WORDS],
+                words: sync_array!(AtomicU32::new(0); WORDS),
             })
         }
-    }
-
-    /// Construct a seqlock channel under `--cfg loom` model checking.
-    ///
-    /// # Errors
-    /// [`RefusalCode`] (`InvalidArgument` or `Unimplemented`).
-    #[cfg(loom)]
-    pub fn try_new() -> Result<Self, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            Err(REFUSAL_UNIMPLEMENTED)
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            if WORDS == 0 || WORDS > (u32::MAX as usize / 4).wrapping_add(1) {
-                return Err(REFUSAL_INVALID_ARGUMENT);
-            }
-            Ok(Self {
-                _align: [],
-                epoch: AtomicU32::new(0),
-                version: AtomicU32::new(0),
-                words: core::array::from_fn(|_| AtomicU32::new(0)),
-            })
-        }
-    }
-
-    /// Loom-only pre-thread stamp setup to test epoch rollover and terminal exhaustion.
-    #[cfg(all(target_has_atomic = "32", loom))]
-    pub fn loom_seed_stamp(&self, epoch: u32, version: u32) {
-        self.epoch.store(epoch, Ordering::Relaxed);
-        self.version.store(version, Ordering::Relaxed);
-    }
-
-    /// Loom-only post-join stamp inspection.
-    #[cfg(all(target_has_atomic = "32", loom))]
-    #[must_use]
-    pub fn loom_stamp(&self) -> (u32, u32) {
-        (
-            self.epoch.load(Ordering::SeqCst),
-            self.version.load(Ordering::SeqCst),
-        )
-    }
-
-    /// Loom-only single-writer CAS publish delegating directly to [`SeqLockWriter::try_publish`].
-    ///
-    /// # Errors
-    /// As for [`SeqLockWriter::try_publish`].
-    #[cfg(loom)]
-    pub fn loom_try_publish(&self, image: &[u8]) -> Result<(), RefusalCode> {
-        let mut w = SeqLockWriter {
-            channel: self,
-            _not_sync: PhantomData,
-        };
-        w.try_publish(image)
-    }
-
-    /// Loom-only single-writer non-CAS publish delegating directly to
-    /// [`SeqLockWriter::try_publish_single_writer_nocas`].
-    ///
-    /// # Errors
-    /// As for [`SeqLockWriter::try_publish_single_writer_nocas`].
-    #[cfg(loom)]
-    pub fn loom_try_publish_nocas(&self, image: &[u8]) -> Result<(), RefusalCode> {
-        let mut w = SeqLockWriter {
-            channel: self,
-            _not_sync: PhantomData,
-        };
-        w.try_publish_single_writer_nocas(image)
     }
 
     /// Maximum payload byte length stored by this channel (`4 * (WORDS - 1)`).
@@ -811,15 +597,8 @@ impl<const WORDS: usize, A: Alignment> SeqLockCopy<WORDS, A> {
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument` if `attempts == 0`, `FailedPrecondition` if empty,
     /// `Aborted` if retries exhausted or writer active/corrupt, `DataLoss` if stable length
-    /// exceeds channel capacity, `OutOfRange` if `private` is shorter than stable published length,
-    /// `Unimplemented` without 32-bit atomics).
+    /// exceeds channel capacity, `OutOfRange` if `private` is shorter than stable published length).
     pub fn try_snapshot(&self, private: &mut [u8], attempts: u32) -> Result<usize, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        let result = {
-            let _ = attempts;
-            Err(REFUSAL_UNIMPLEMENTED)
-        };
-        #[cfg(target_has_atomic = "32")]
         let result = match self.read_snapshot_inner(None, private, attempts) {
             Ok(Some((len, _))) => Ok(len),
             Ok(None) => Err(REFUSAL_ABORTED),
@@ -846,12 +625,6 @@ impl<const WORDS: usize, A: Alignment> SeqLockCopy<WORDS, A> {
         private: &mut [u8],
         attempts: u32,
     ) -> Result<Option<usize>, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        let result = {
-            let _ = (last, attempts);
-            Err(REFUSAL_UNIMPLEMENTED)
-        };
-        #[cfg(target_has_atomic = "32")]
         let result = match self.read_snapshot_inner(*last, private, attempts) {
             Ok(Some((len, stamp))) => {
                 *last = Some(stamp);
@@ -866,7 +639,6 @@ impl<const WORDS: usize, A: Alignment> SeqLockCopy<WORDS, A> {
         result
     }
 
-    #[cfg(target_has_atomic = "32")]
     fn read_snapshot_inner(
         &self,
         last: Option<SeqStamp>,
@@ -951,45 +723,41 @@ impl<const WORDS: usize, A: Alignment> Default for SeqLockCopy<WORDS, A> {
 
 impl<'a, const WORDS: usize, A: Alignment> SeqLockWriter<'a, WORDS, A> {
     /// Attach a unique [`SeqLockWriter`] handle to an existing shared-memory [`SeqLockCopy`]
-    /// (for example fixed-address linker-placed `.ipc_sram` shared across 32-bit Cortex-R52 and
-    /// 64-bit Cortex-A55 cores).
+    /// within a single hardware Inner Shareable coherency domain (for example, same-cluster SMP
+    /// cores or single-core ISR-to-task linker-placed SRAM).
     ///
     /// # Safety
-    /// * `ptr` MUST point to a live, initialized, properly aligned `SeqLockCopy<WORDS, A>` valid
-    ///   for the entire lifetime `'a`.
-    /// * At most ONE [`SeqLockWriter`] may exist for that channel across all cores/processes
-    ///   during `'a`, and no `&mut SeqLockCopy<WORDS, A>` may coexist with it.
-    /// * Peer cores MUST agree on `WORDS`, `A::BYTES`, and the `#[repr(C)]` `AtomicU32` layout,
-    ///   and issue any required cross-cluster [`HardwareBarrier`](crate::platform::HardwareBarrier)
-    ///   / [`CacheMaintenance`](crate::platform::CacheMaintenance) barriers outside the Inner
-    ///   Shareable domain.
+    /// Invalid `WORDS` or misaligned `ptr` are rejected with `Err(InvalidArgument)` before any
+    /// dereference. Whenever `WORDS >= 1 && 4 * (WORDS - 1) <= u32::MAX` and `ptr` is aligned
+    /// for `SeqLockCopy<WORDS, A>`:
+    /// * `ptr` MUST point to a live, initialized `SeqLockCopy<WORDS, A>` valid for `'a`.
+    /// * At most ONE [`SeqLockWriter`] may exist for that channel across all peers during `'a`,
+    ///   and no `&mut SeqLockCopy<WORDS, A>` may coexist with it.
+    /// * All participating peers MUST share one Inner Shareable coherency domain (standard Rust
+    ///   `fence(Release)`/`Ordering::Release`/`Ordering::Acquire` compile to `DMB ISH`/`STLR`/
+    ///   `LDAR` on ARM/AArch64; external `HardwareBarrier` calls outside publish/snapshot cannot
+    ///   order internal payload words against `version`/`epoch` across non-ISH clusters) and agree
+    ///   on `WORDS`, `A::BYTES`, and the `#[repr(C)]` `AtomicU32` layout.
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument` if `WORDS == 0`, `4 * (WORDS - 1) > u32::MAX`, or `ptr`
-    /// is misaligned for `SeqLockCopy<WORDS, A>`; `Unimplemented` without `target_has_atomic = "32"`).
+    /// is misaligned for `SeqLockCopy<WORDS, A>`).
     #[allow(unsafe_code)]
     pub unsafe fn attach(ptr: NonNull<SeqLockCopy<WORDS, A>>) -> Result<Self, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
+        if WORDS == 0
+            || WORDS > (u32::MAX as usize / 4).wrapping_add(1)
+            || !ptr.as_ptr().is_aligned()
         {
-            let _ = ptr;
-            Err(REFUSAL_UNIMPLEMENTED)
+            return Err(REFUSAL_INVALID_ARGUMENT);
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            if WORDS == 0
-                || WORDS > (u32::MAX as usize / 4).wrapping_add(1)
-                || !ptr.as_ptr().is_aligned()
-            {
-                return Err(REFUSAL_INVALID_ARGUMENT);
-            }
-            // SAFETY: Caller guarantees `ptr` references a live, initialized, aligned
-            // `SeqLockCopy<WORDS, A>` for `'a` with single-writer exclusivity.
-            let channel = unsafe { ptr.as_ref() };
-            Ok(Self {
-                channel,
-                _not_sync: PhantomData,
-            })
-        }
+        // SAFETY: Pre-checks verified valid `WORDS` and alignment; caller guarantees `ptr`
+        // references a live, initialized `SeqLockCopy<WORDS, A>` for `'a` within one ISH domain
+        // with single-writer exclusivity.
+        let channel = unsafe { ptr.as_ref() };
+        Ok(Self {
+            channel,
+            _not_sync: PhantomData,
+        })
     }
 
     /// Publish `image` atomically via CAS `even -> odd`, `fence(Release)`, relaxed word writes,
@@ -1001,49 +769,30 @@ impl<'a, const WORDS: usize, A: Alignment> SeqLockWriter<'a, WORDS, A> {
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument` if `image` exceeds capacity, `Aborted` if odd version
     /// is observed or CAS fails, `DataLoss` if an impossible stamp is observed,
-    /// `ResourceExhausted` at terminal `(u32::MAX, 0xFFFF_FFFC)`, `Unimplemented` without 32-bit
-    /// atomics).
+    /// `ResourceExhausted` at terminal `(u32::MAX, 0xFFFF_FFFC)`).
     pub fn try_publish(&mut self, image: &[u8]) -> Result<(), RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = (self.channel, image);
-            Err(REFUSAL_UNIMPLEMENTED)
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            self.publish_impl::<true>(image)
-        }
+        self.publish_impl::<true>(image)
     }
 
     /// Publish `image` without `compare_exchange` (`LDREX`/`STREX`/`LDAXR`/`STXR`) for single-writer
-    /// cross-cluster ARM Non-Cacheable SRAM (e.g. Cortex-R52 <-> Cortex-A55) lacking a Global
-    /// Exclusive Monitor.
+    /// Inner Shareable memory lacking a Global Exclusive Monitor (for example, same-cluster Normal
+    /// Non-Cacheable SRAM or single-core ISR-to-task mailboxes).
     ///
-    /// Relies on the single-writer exclusivity invariant already enforced by `&mut self` (and
-    /// [`Self::attach`]'s `# Safety` contract): uses `version.store(odd, Relaxed)` + `fence(Release)`
-    /// + relaxed `epoch`/`length`/`payload` stores + `version.store(next_even, Release)`.
+    /// Relies on single-writer exclusivity enforced by `&mut self` (and [`Self::attach`]'s
+    /// `# Safety` contract): uses `version.store(odd, Relaxed)` + `fence(Release)` + relaxed
+    /// `epoch`/`length`/`payload` stores + `version.store(next_even, Release)`.
     ///
-    /// Cross-cluster callers outside one ARM Inner Shareable domain MUST pair publication and
-    /// doorbell notifications with [`HardwareBarrier`](crate::platform::HardwareBarrier) (`DSB SY` /
-    /// Outer Shareable barrier).
+    /// Sound ONLY within one Inner Shareable coherency domain; do NOT use across disjoint non-ISH
+    /// ARM clusters because internal `fence(Release)`/`store(Release)` emit ISH-only ordering.
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument` if `image` exceeds capacity, `Aborted` if odd version
     /// is observed, `DataLoss` if an impossible stamp is observed, `ResourceExhausted` at terminal
-    /// `(u32::MAX, 0xFFFF_FFFC)`, `Unimplemented` without 32-bit atomics).
+    /// `(u32::MAX, 0xFFFF_FFFC)`).
     pub fn try_publish_single_writer_nocas(&mut self, image: &[u8]) -> Result<(), RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = (self.channel, image);
-            Err(REFUSAL_UNIMPLEMENTED)
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            self.publish_impl::<false>(image)
-        }
+        self.publish_impl::<false>(image)
     }
 
-    #[cfg(target_has_atomic = "32")]
     #[inline(always)]
     fn publish_impl<const USE_CAS: bool>(&mut self, image: &[u8]) -> Result<(), RefusalCode> {
         let (length, payload) = self
@@ -1062,7 +811,7 @@ impl<'a, const WORDS: usize, A: Alignment> SeqLockWriter<'a, WORDS, A> {
         if version > MAX_VALID_EVEN_VERSION || (epoch > 0 && version == 0) {
             return Err(REFUSAL_DATA_LOSS);
         }
-        if epoch == u32::MAX && version == MAX_VALID_EVEN_VERSION {
+        if epoch == MAX_EPOCH && version == MAX_VALID_EVEN_VERSION {
             return Err(REFUSAL_RESOURCE_EXHAUSTED);
         }
         let odd_version = version.wrapping_add(1);
@@ -1112,40 +861,36 @@ impl<'a, const WORDS: usize, A: Alignment> SeqLockWriter<'a, WORDS, A> {
 
 impl<'a, const WORDS: usize, A: Alignment> SeqLockReader<'a, WORDS, A> {
     /// Attach a shareable [`SeqLockReader`] handle to an existing shared-memory [`SeqLockCopy`]
-    /// (for example fixed-address linker-placed `.ipc_sram` shared across 32-bit Cortex-R52 and
-    /// 64-bit Cortex-A55 cores).
+    /// within a single hardware Inner Shareable coherency domain (for example, same-cluster SMP
+    /// cores or single-core ISR-to-task linker-placed SRAM).
     ///
     /// # Safety
-    /// * `ptr` MUST point to a live, initialized, properly aligned `SeqLockCopy<WORDS, A>` valid
-    ///   for the entire lifetime `'a`, with no conflicting `&mut SeqLockCopy<WORDS, A>` borrow.
-    /// * Peer cores MUST agree on `WORDS`, `A::BYTES`, and the `#[repr(C)]` `AtomicU32` layout,
-    ///   and issue any required cross-cluster [`HardwareBarrier`](crate::platform::HardwareBarrier)
-    ///   / [`CacheMaintenance`](crate::platform::CacheMaintenance) barriers outside the Inner
-    ///   Shareable domain.
+    /// Invalid `WORDS` or misaligned `ptr` are rejected with `Err(InvalidArgument)` before any
+    /// dereference. Whenever `WORDS >= 1 && 4 * (WORDS - 1) <= u32::MAX` and `ptr` is aligned
+    /// for `SeqLockCopy<WORDS, A>`:
+    /// * `ptr` MUST point to a live, initialized `SeqLockCopy<WORDS, A>` valid for `'a`, with no
+    ///   conflicting `&mut SeqLockCopy<WORDS, A>` borrow.
+    /// * All participating peers MUST share one Inner Shareable coherency domain (standard Rust
+    ///   `Acquire`/`Release` atomics emit ISH-only ordering on ARM/AArch64 and cannot be upgraded
+    ///   across non-ISH clusters via external barriers) and agree on `WORDS`, `A::BYTES`, and the
+    ///   `#[repr(C)]` `AtomicU32` layout.
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument` if `WORDS == 0`, `4 * (WORDS - 1) > u32::MAX`, or `ptr`
-    /// is misaligned for `SeqLockCopy<WORDS, A>`; `Unimplemented` without `target_has_atomic = "32"`).
+    /// is misaligned for `SeqLockCopy<WORDS, A>`).
     #[allow(unsafe_code)]
     pub unsafe fn attach(ptr: NonNull<SeqLockCopy<WORDS, A>>) -> Result<Self, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
+        if WORDS == 0
+            || WORDS > (u32::MAX as usize / 4).wrapping_add(1)
+            || !ptr.as_ptr().is_aligned()
         {
-            let _ = ptr;
-            Err(REFUSAL_UNIMPLEMENTED)
+            return Err(REFUSAL_INVALID_ARGUMENT);
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            if WORDS == 0
-                || WORDS > (u32::MAX as usize / 4).wrapping_add(1)
-                || !ptr.as_ptr().is_aligned()
-            {
-                return Err(REFUSAL_INVALID_ARGUMENT);
-            }
-            // SAFETY: Caller guarantees `ptr` references a live, initialized, aligned
-            // `SeqLockCopy<WORDS, A>` for `'a` with no conflicting `&mut` borrow.
-            let channel = unsafe { ptr.as_ref() };
-            Ok(Self { channel })
-        }
+        // SAFETY: Pre-checks verified valid `WORDS` and alignment; caller guarantees `ptr`
+        // references a live, initialized `SeqLockCopy<WORDS, A>` for `'a` within one ISH domain
+        // with no conflicting `&mut` borrow.
+        let channel = unsafe { ptr.as_ref() };
+        Ok(Self { channel })
     }
 
     /// Copy one coherent snapshot into disjoint `private` scratch within `attempts` budget.
@@ -1170,7 +915,7 @@ impl<'a, const WORDS: usize, A: Alignment> SeqLockReader<'a, WORDS, A> {
     }
 }
 
-#[cfg(all(target_has_atomic = "32", not(loom)))]
+#[cfg(not(loom))]
 const _: () = {
     use crate::platform::align::{Align128, Align32};
     use core::mem::{align_of, offset_of, size_of};
@@ -1213,55 +958,22 @@ const _: () = {
 ///   `try_issue_nonzero` calls with `ResourceExhausted` (never wraps!).
 #[must_use]
 pub struct PortableCounter64 {
-    #[cfg(target_has_atomic = "32")]
     gate: AtomicU32,
-    #[cfg(target_has_atomic = "32")]
     low: AtomicU32,
-    #[cfg(target_has_atomic = "32")]
     high: AtomicU32,
 }
 
 impl PortableCounter64 {
-    /// Construct starting at `next` (`0` skips straight to `1` on first `try_issue_nonzero`;
-    /// `new(0)` is all-zero and resides in `.bss` with `0 B .data`).
-    #[cfg(not(loom))]
-    pub const fn new(next: u64) -> Self {
-        #[cfg(not(target_has_atomic = "32"))]
-        let _ = next;
-        Self {
-            #[cfg(target_has_atomic = "32")]
-            gate: AtomicU32::new(0),
-            #[cfg(target_has_atomic = "32")]
-            low: AtomicU32::new(next as u32),
-            #[cfg(target_has_atomic = "32")]
-            high: AtomicU32::new((next >> 32) as u32),
+    maybe_const! {
+        /// Construct starting at `next` (`0` skips straight to `1` on first `try_issue_nonzero`;
+        /// `new(0)` is all-zero and resides in `.bss` with `0 B .data`).
+        pub fn new(next: u64) -> Self {
+            Self {
+                gate: AtomicU32::new(0),
+                low: AtomicU32::new(next as u32),
+                high: AtomicU32::new((next >> 32) as u32),
+            }
         }
-    }
-
-    /// Construct starting at `next` under `--cfg loom` model checking.
-    #[cfg(loom)]
-    pub fn new(next: u64) -> Self {
-        #[cfg(not(target_has_atomic = "32"))]
-        let _ = next;
-        Self {
-            #[cfg(target_has_atomic = "32")]
-            gate: AtomicU32::new(0),
-            #[cfg(target_has_atomic = "32")]
-            low: AtomicU32::new(next as u32),
-            #[cfg(target_has_atomic = "32")]
-            high: AtomicU32::new((next >> 32) as u32),
-        }
-    }
-
-    /// Loom-only writer step modeling a 30-bit `gate` wrap across a 32-bit carry.
-    #[cfg(all(target_has_atomic = "32", loom))]
-    pub fn loom_advance_to(&self, next_gate: u32, val: u64) {
-        let g = self.gate.load(Ordering::Relaxed);
-        self.gate.store(g | COUNTER_BUSY_BIT, Ordering::Relaxed);
-        fence(Ordering::Release);
-        self.low.store(val as u32, Ordering::Relaxed);
-        self.high.store((val >> 32) as u32, Ordering::Relaxed);
-        self.gate.store(next_gate, Ordering::Release);
     }
 
     /// Lock-free, ISR-safe snapshot of the current 64-bit value (zero CAS, zero `gate` writes).
@@ -1271,76 +983,60 @@ impl PortableCounter64 {
     /// is mid-update or completes concurrently during the read.
     ///
     /// # Errors
-    /// [`RefusalCode`] (`Aborted` if a writer is concurrently mutating `(low, high)`,
-    /// `Unimplemented` without 32-bit atomics).
+    /// [`RefusalCode`] (`Aborted` if a writer is concurrently mutating `(low, high)`).
     pub fn try_load(&self) -> Result<u64, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            Err(REFUSAL_UNIMPLEMENTED)
+        let hi = self.high.load(Ordering::Acquire);
+        let g1 = self.gate.load(Ordering::Acquire);
+        if g1 & COUNTER_EXHAUSTED_BIT != 0 {
+            return Ok(u64::MAX);
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let hi = self.high.load(Ordering::Acquire);
-            let g1 = self.gate.load(Ordering::Acquire);
-            if g1 & COUNTER_EXHAUSTED_BIT != 0 {
-                return Ok(u64::MAX);
-            }
-            if g1 & COUNTER_BUSY_BIT != 0 {
-                return Err(REFUSAL_ABORTED);
-            }
-            let lo = self.low.load(Ordering::Relaxed);
-            fence(Ordering::Acquire);
-            let g2 = self.gate.load(Ordering::Acquire);
-            let hi2 = self.high.load(Ordering::Relaxed);
-            if g1 != g2 || hi != hi2 {
-                return Err(REFUSAL_ABORTED);
-            }
-            Ok((u64::from(hi) << 32) | u64::from(lo))
+        if g1 & COUNTER_BUSY_BIT != 0 {
+            return Err(REFUSAL_ABORTED);
         }
+        let lo = self.low.load(Ordering::Relaxed);
+        fence(Ordering::Acquire);
+        let g2 = self.gate.load(Ordering::Acquire);
+        let hi2 = self.high.load(Ordering::Relaxed);
+        if g1 != g2 || hi != hi2 {
+            return Err(REFUSAL_ABORTED);
+        }
+        Ok((u64::from(hi) << 32) | u64::from(lo))
     }
 
     /// Issue the next strictly positive non-wrapping `u64`; issues `u64::MAX` once then latches exhausted.
     ///
     /// # Errors
-    /// [`RefusalCode`] (`Aborted` on writer contention, `ResourceExhausted` once exhausted,
-    /// `Unimplemented` without 32-bit atomics).
+    /// [`RefusalCode`] (`Aborted` on writer contention, `ResourceExhausted` once exhausted).
     pub fn try_issue_nonzero(&self) -> Result<u64, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            Err(REFUSAL_UNIMPLEMENTED)
+        let g = self.gate.load(Ordering::Relaxed);
+        if g & COUNTER_EXHAUSTED_BIT != 0 {
+            return Err(REFUSAL_RESOURCE_EXHAUSTED);
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let g = self.gate.load(Ordering::Relaxed);
-            if g & COUNTER_EXHAUSTED_BIT != 0 {
-                return Err(REFUSAL_RESOURCE_EXHAUSTED);
-            }
-            if g & COUNTER_BUSY_BIT != 0 {
-                return Err(REFUSAL_ABORTED);
-            }
+        if g & COUNTER_BUSY_BIT != 0 {
+            return Err(REFUSAL_ABORTED);
+        }
+        self.gate
+            .compare_exchange(
+                g,
+                g | COUNTER_BUSY_BIT,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .map_err(|_| REFUSAL_ABORTED)?;
+        let value = (u64::from(self.high.load(Ordering::Relaxed)) << 32)
+            | u64::from(self.low.load(Ordering::Relaxed));
+        let next = value.max(1);
+        fence(Ordering::Release);
+        let next_seq = g.wrapping_add(COUNTER_SEQ_STEP);
+        if let Some(successor) = next.checked_add(1) {
+            self.low.store(successor as u32, Ordering::Relaxed);
+            self.high.store((successor >> 32) as u32, Ordering::Relaxed);
+            self.gate.store(next_seq, Ordering::Release);
+        } else {
             self.gate
-                .compare_exchange(
-                    g,
-                    g | COUNTER_BUSY_BIT,
-                    Ordering::Acquire,
-                    Ordering::Relaxed,
-                )
-                .map_err(|_| REFUSAL_ABORTED)?;
-            let value = (u64::from(self.high.load(Ordering::Relaxed)) << 32)
-                | u64::from(self.low.load(Ordering::Relaxed));
-            let next = value.max(1);
-            fence(Ordering::Release);
-            let next_seq = g.wrapping_add(COUNTER_SEQ_STEP);
-            if let Some(successor) = next.checked_add(1) {
-                self.low.store(successor as u32, Ordering::Relaxed);
-                self.high.store((successor >> 32) as u32, Ordering::Relaxed);
-                self.gate.store(next_seq, Ordering::Release);
-            } else {
-                self.gate
-                    .store(next_seq | COUNTER_EXHAUSTED_BIT, Ordering::Release);
-            }
-            Ok(next)
+                .store(next_seq | COUNTER_EXHAUSTED_BIT, Ordering::Release);
         }
+        Ok(next)
     }
 }
 
@@ -1404,7 +1100,7 @@ impl fmt::Debug for PortableCounter64 {
     }
 }
 
-#[cfg(all(target_has_atomic = "32", any(test, kani)))]
+#[cfg(any(test, kani))]
 mod checks {
     use super::*;
 
@@ -1506,10 +1202,10 @@ mod checks {
         struct Oversized([u8; 256]);
         let buf = Oversized([0u8; 256]);
         let unaligned_ptr = NonNull::from(&buf.0[4]).cast::<SpscRing<4, Align64>>();
-        // SAFETY: Alignment check rejects unaligned_ptr before any dereference.
+        // SAFETY: Alignment pre-check rejects unaligned_ptr before any dereference.
         let bad_align_tx = unsafe { SpscRing::<4, Align64>::attach_producer(unaligned_ptr) };
         assert_eq!(bad_align_tx.err(), Some(REFUSAL_INVALID_ARGUMENT));
-        // SAFETY: Alignment check rejects unaligned_ptr before any dereference.
+        // SAFETY: Alignment pre-check rejects unaligned_ptr before any dereference.
         let bad_align_rx = unsafe { SpscRing::<4, Align64>::attach_consumer(unaligned_ptr) };
         assert_eq!(bad_align_rx.err(), Some(REFUSAL_INVALID_ARGUMENT));
 
@@ -1524,7 +1220,7 @@ mod checks {
         static SHARED_SRAM_RING: SpscRing<4, Align64> = SpscRing::new();
         let ring_ptr = NonNull::from(&SHARED_SRAM_RING);
         // SAFETY: `SHARED_SRAM_RING` is a `'static` initialized aligned `SpscRing<4, Align64>`
-        // with exactly one attached producer and one attached consumer.
+        // in one ISH domain with exactly one attached producer and one attached consumer.
         let mut tx = unsafe { SpscRing::attach_producer(ring_ptr) }?;
         // SAFETY: Unique consumer endpoint attached to the same `'static` initialized ring.
         let mut rx = unsafe { SpscRing::attach_consumer(ring_ptr) }?;
@@ -1709,24 +1405,24 @@ mod checks {
         struct RawArea([u8; 128]);
         let raw = RawArea([0u8; 128]);
         let unaligned = NonNull::from(&raw.0[4]).cast::<SeqLockCopy<9, Align64>>();
-        // SAFETY: Alignment check rejects misaligned pointer before dereference.
+        // SAFETY: Alignment pre-check rejects misaligned pointer before dereference.
         let bad_w = unsafe { SeqLockWriter::attach(unaligned) };
         assert_eq!(bad_w.err(), Some(REFUSAL_INVALID_ARGUMENT));
-        // SAFETY: Alignment check rejects misaligned pointer before dereference.
+        // SAFETY: Alignment pre-check rejects misaligned pointer before dereference.
         let bad_r = unsafe { SeqLockReader::attach(unaligned) };
         assert_eq!(bad_r.err(), Some(REFUSAL_INVALID_ARGUMENT));
         let zero_words = NonNull::from(&raw.0[0]).cast::<SeqLockCopy<0, Align64>>();
-        // SAFETY: Zero-word check rejects before dereference.
+        // SAFETY: Zero-word pre-check rejects before dereference.
         let bad_zw = unsafe { SeqLockWriter::attach(zero_words) };
         assert_eq!(bad_zw.err(), Some(REFUSAL_INVALID_ARGUMENT));
-        // SAFETY: Zero-word check rejects before dereference.
+        // SAFETY: Zero-word pre-check rejects before dereference.
         let bad_zr = unsafe { SeqLockReader::attach(zero_words) };
         assert_eq!(bad_zr.err(), Some(REFUSAL_INVALID_ARGUMENT));
 
         static SHARED_MAILBOX: SeqLockCopy<9, Align64> = SeqLockCopy::new();
         let ptr = NonNull::from(&SHARED_MAILBOX);
         // SAFETY: `SHARED_MAILBOX` is a `'static` aligned initialized `SeqLockCopy<9, Align64>`
-        // with one writer and shareable readers.
+        // in one ISH domain with one writer and shareable readers.
         let mut writer = unsafe { SeqLockWriter::attach(ptr) }?;
         // SAFETY: Same `'static` initialized aligned `SeqLockCopy<9, Align64>`.
         let reader = unsafe { SeqLockReader::attach(ptr) }?;

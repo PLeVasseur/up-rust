@@ -4,7 +4,7 @@
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use crate::custody::CustodyRefused;
+use crate::custody::{CustodyRefused, Exposure, SettledCommitError};
 use crate::frame::FrameLayout;
 use crate::platform::{
     REFUSAL_FAILED_PRECONDITION, REFUSAL_INTERNAL, REFUSAL_INVALID_ARGUMENT, REFUSAL_OUT_OF_RANGE,
@@ -13,7 +13,6 @@ use crate::uninit::{volatile_zero_uninit, zero_init_uninit, SlotWriter, WriteErr
 use core::fmt;
 use core::mem::MaybeUninit;
 use up_core::frame::PayloadSizing;
-use up_core::transport::{Exposure, SettledCommitError};
 use up_core::{RefusalCode, RouteSetup, UCode, UStatusCode};
 
 /// Failure returned by [`TxBacking::publish`], preserving the soundness boundary between
@@ -117,7 +116,7 @@ impl<H> fmt::Debug for PublishError<H> {
 ///    [`Self::publish`], the implementation assumes the unwind obligations below.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not implement `TxBacking`",
-    note = "implement `unsafe trait TxBacking` on the exclusive transmit loan handle, or use `local::SlotCustody` for writable local RAM"
+    note = "implement `unsafe trait TxBacking` on the exclusive transmit loan handle, or use `platform::SlotWrite` from `SpscSlotPool`"
 )]
 pub unsafe trait TxBacking: Sized {
     /// Borrowed context supplied only at publication time (e.g., `()` for `iceoryx2::SampleMut::send`,
@@ -125,7 +124,12 @@ pub unsafe trait TxBacking: Sized {
     type CommitCtx<'a>;
 
     /// Exclusive uninitialized byte view of the physical transmit slot.
-    fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>];
+    ///
+    /// # Safety
+    /// Callers MUST NOT write uninitialized bytes (`MaybeUninit::uninit()`) into any byte of the
+    /// returned slice, even temporarily, because a backing such as `SlotWrite` may also expose
+    /// safe initialized `&[u8]`/`&mut [u8]` views after this borrow ends or during unwinding.
+    unsafe fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>];
 
     /// Finalize any out-of-band header from `layout` and hand the initialized slot to middleware.
     ///
@@ -212,7 +216,8 @@ impl<H: TxBacking> TxEnvelope<H> {
         payload_len: Option<usize>,
     ) -> Result<Self, CustodyRefused<RefusalCode, H>> {
         let (base_addr, slot_len) = {
-            let raw = backing.as_uninit_mut();
+            // SAFETY: Used only to inspect base address and length; zero uninitialized bytes written.
+            let raw = unsafe { backing.as_uninit_mut() };
             (raw.as_ptr().addr(), raw.len())
         };
         let layout = match FrameLayout::open(
@@ -229,7 +234,8 @@ impl<H: TxBacking> TxEnvelope<H> {
         let (phase, dirty_end) = if prefix_len == 0 && metadata_len == 0 {
             let pad_end = layout.payload_offset();
             if pad_end > 0 {
-                let raw = backing.as_uninit_mut();
+                // SAFETY: Only initialized zero bytes are written into `0..pad_end`.
+                let raw = unsafe { backing.as_uninit_mut() };
                 if let Some(pad) = raw.get_mut(..pad_end) {
                     pad.fill(MaybeUninit::new(0));
                 }
@@ -279,7 +285,9 @@ impl<H: TxBacking> TxEnvelope<H> {
         let Some(backing) = self.backing.as_mut() else {
             return Err(REFUSAL_INTERNAL);
         };
-        let slices = self.layout.split_uninit_mut(backing.as_uninit_mut())?;
+        // SAFETY: `SlotWriter` and padding zeroing write only initialized bytes.
+        let raw = unsafe { backing.as_uninit_mut() };
+        let slices = self.layout.split_uninit_mut(raw)?;
         let mut prefix_w = SlotWriter::new(slices.prefix);
         let mut meta_w = SlotWriter::new(slices.meta);
         let result = fill(&mut prefix_w, &mut meta_w);
@@ -289,7 +297,9 @@ impl<H: TxBacking> TxEnvelope<H> {
         result?;
         if let Err(err) = prefix_w.finish().and_then(|_| meta_w.finish()) {
             let dirty_len = self.layout.payload_offset();
-            if let Some(dirty) = backing.as_uninit_mut().get_mut(..dirty_len) {
+            // SAFETY: Volatile scrubbing writes only initialized zero bytes.
+            let raw = unsafe { backing.as_uninit_mut() };
+            if let Some(dirty) = raw.get_mut(..dirty_len) {
                 volatile_zero_uninit(dirty);
             }
             return Err(err);
@@ -326,7 +336,10 @@ impl<H: TxBacking> TxEnvelope<H> {
         let Some(backing) = self.backing.as_mut() else {
             return Err(REFUSAL_INTERNAL);
         };
-        let slices = self.layout.split_uninit_mut(backing.as_uninit_mut())?;
+        // SAFETY: Returned payload slice is populated only via `SlotWriter` or `zero_init_uninit`,
+        // writing strictly initialized bytes.
+        let raw = unsafe { backing.as_uninit_mut() };
+        let slices = self.layout.split_uninit_mut(raw)?;
         let Some(payload) = slices.payload else {
             return Err(REFUSAL_INTERNAL);
         };
@@ -484,7 +497,8 @@ impl<H: TxBacking> TxEnvelope<H> {
             let Some(backing) = self.backing.as_mut() else {
                 return Err(pre_err(REFUSAL_INTERNAL));
             };
-            let raw = backing.as_uninit_mut();
+            // SAFETY: Only volatile zeroing and initialized prefix updates are performed.
+            let raw = unsafe { backing.as_uninit_mut() };
             let Some(active) = raw.get_mut(..final_layout.slot_len()) else {
                 return Err(pre_err(REFUSAL_INTERNAL));
             };
@@ -500,8 +514,10 @@ impl<H: TxBacking> TxEnvelope<H> {
                 return Err(pre_err(REFUSAL_INTERNAL));
             };
             let prefix_len = prefix_raw.len();
-            // SAFETY: The phase proves prefix initialization. TxBacking preserves those
-            // writes and the same exclusive slot across every move and reborrow.
+            // SAFETY: `prefix_raw` is non-null, aligned for `u8` (align 1), uniquely borrowed
+            // within one live allocation, `prefix_len <= final_layout.slot_len() <= isize::MAX`,
+            // and `self.phase != TxPhase::Opened` proves every byte in `0..prefix_len` was
+            // initialized and preserved across moves by `TxBacking`.
             let prefix_init = unsafe {
                 core::slice::from_raw_parts_mut(prefix_raw.as_mut_ptr().cast::<u8>(), prefix_len)
             };
@@ -549,7 +565,8 @@ impl<H: TxBacking> Drop for TxEnvelope<H> {
     fn drop(&mut self) {
         if let Some(ref mut backing) = self.backing {
             if self.dirty_end > 0 {
-                let raw = backing.as_uninit_mut();
+                // SAFETY: Drop scrub writes only initialized zero bytes.
+                let raw = unsafe { backing.as_uninit_mut() };
                 let len = self.dirty_end.min(raw.len());
                 if let Some(dirty) = raw.get_mut(..len) {
                     volatile_zero_uninit(dirty);
@@ -590,7 +607,7 @@ mod publication {
     unsafe impl<const N: usize> TxBacking for KaniTx<'_, N> {
         type CommitCtx<'a> = (u8, &'a mut bool, &'a mut [u8; N]);
 
-        fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+        unsafe fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>] {
             self.0
         }
 
@@ -873,7 +890,8 @@ mod tests {
     impl Drop for MockTx {
         fn drop(&mut self) {
             if self.publishing && self.cell.is_some() {
-                volatile_zero_uninit(self.as_uninit_mut());
+                // SAFETY: Scrubbing writes only initialized zero bytes.
+                volatile_zero_uninit(unsafe { self.as_uninit_mut() });
             }
             if let Some(cell) = self.cell.take() {
                 cell.aborted.store(true, Ordering::SeqCst);
@@ -886,7 +904,7 @@ mod tests {
     unsafe impl TxBacking for MockTx {
         type CommitCtx<'a> = &'a RevokeFence;
 
-        fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+        unsafe fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>] {
             let cell = self.cell.as_ref().expect("live cell");
             // SAFETY: Exclusive TX ownership prior to publication.
             let raw = unsafe { &mut (*cell.buf.get()).0 };
@@ -1225,7 +1243,7 @@ mod tests {
         // SAFETY: Moves preserve the exclusive slice. Publication only sets a disjoint flag.
         unsafe impl TxBacking for UnitTx<'_> {
             type CommitCtx<'a> = ();
-            fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+            unsafe fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>] {
                 self.0
             }
             unsafe fn publish(self, _: &FrameLayout, (): ()) -> Result<(), PublishError<Self>> {

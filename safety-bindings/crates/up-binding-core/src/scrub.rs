@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `#![forbid(unsafe_code)]` RAII scrubbing guards for bare-metal buffers and `up-core` headers.
+//! `#![forbid(unsafe_code)]` RAII volatile scrubbing guards for bare-metal buffers and `up-core`
+//! headers.
 //!
-//! `up-core` stays free of `Drop` implementations so formal extraction remains drop-free. This
-//! module supplies zero-allocation RAII scrubbers in `up-binding-core`:
+//! `up-core` stays `#![forbid(unsafe_code)]` and drop-free for formal extraction. This module
+//! supplies zero-allocation RAII volatile scrubbers in `up-binding-core`:
 //!
-//! * [`ScrubRef<'a, T>`] wraps an in-place `&'a mut T` (for example, `.bss` [`crate::StaticOnce`]
-//!   storage) with `0 B` stack copy of `T` and scrubs on normal return, `?` early return, or
-//!   unwind unless explicitly disarmed with [`ScrubRef::disarm`].
+//! * [`ZeroizeOnDrop<'a, T>`] wraps an in-place `&'a mut T` with `0 B` wrapper overhead and
+//!   unconditionally executes volatile erasure on normal return, `?` early return, or unwind.
+//! * [`ScrubRef<'a, T>`] wraps an in-place `&'a mut T` (for example, `.bss` `StaticOnce` storage)
+//!   with `0 B` stack copy of `T` and scrubs on drop unless explicitly disarmed with
+//!   [`ScrubRef::disarm`].
 //! * [`Scrubbing<T>`] owns a small value (`size_of::<T>() <= MAX_STACK_SCRUB_BYTES`, enforced at
 //!   compile time) and unconditionally scrubs it on [`Drop`].
 #![forbid(unsafe_code)]
@@ -14,21 +17,22 @@
 use core::fmt;
 use core::mem::size_of;
 use core::ops::{Deref, DerefMut};
-use up_core::attributes::TokenBuf;
+use up_core::attributes::{TokenBuf, TraceParent};
 use up_core::loopback::Loopback;
+use up_core::time::EpochMs;
 use up_core::uuid::{SafetyIdIssuer, SafetySeed74};
 use up_core::{FrameMeta, UAttributes};
 
 /// Maximum owned value size (`512 B`) permitted in by-value [`Scrubbing<T>`].
 ///
 /// Larger profiles (`EcuFrame`, `StandardFrame`, `LargeTokenFrame`) must be held in stationary
-/// storage (such as `.bss` [`crate::StaticOnce`]) and guarded with [`ScrubRef`] to stay well
-/// within bare-metal stack budgets.
+/// storage (such as `.bss` `StaticOnce`) and guarded with [`ScrubRef`] or [`ZeroizeOnDrop`] to
+/// stay well within bare-metal stack budgets.
 pub const MAX_STACK_SCRUB_BYTES: usize = 512;
 
 /// Value whose sensitive bytes can be scrubbed in place without allocation.
 pub trait Clearable {
-    /// Overwrite sensitive contents in place.
+    /// Overwrite sensitive contents in place (via volatile stores for secret-bearing values).
     fn clear_scrub(&mut self);
 }
 
@@ -55,21 +59,35 @@ impl<const N: usize> Clearable for [u8; N] {
 impl<const N: usize> Clearable for TokenBuf<N> {
     #[inline]
     fn clear_scrub(&mut self) {
-        self.clear();
+        crate::uninit::volatile_overwrite(self, Self::EMPTY);
+    }
+}
+
+impl<const N: usize> Clearable for TraceParent<N> {
+    #[inline]
+    fn clear_scrub(&mut self) {
+        crate::uninit::volatile_overwrite(self, Self::EMPTY);
     }
 }
 
 impl Clearable for SafetySeed74 {
     #[inline]
     fn clear_scrub(&mut self) {
-        self.clear();
+        crate::uninit::volatile_overwrite(self, Self::from_be_bytes([0u8; 10]));
     }
 }
 
 impl Clearable for SafetyIdIssuer {
     #[inline]
     fn clear_scrub(&mut self) {
-        self.clear();
+        if let Ok(mut cleared) =
+            Self::seed(0, SafetySeed74::from_be_bytes([0u8; 10]), EpochMs::ZERO)
+        {
+            cleared.clear();
+            crate::uninit::volatile_overwrite(self, cleared);
+        } else {
+            self.clear();
+        }
     }
 }
 
@@ -78,14 +96,14 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> Clearable
 {
     #[inline]
     fn clear_scrub(&mut self) {
-        self.clear();
+        crate::uninit::volatile_overwrite(self, Self::EMPTY);
     }
 }
 
 impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> Clearable for FrameMeta<TOKEN_CAP, TRACE_CAP> {
     #[inline]
     fn clear_scrub(&mut self) {
-        self.clear();
+        crate::uninit::volatile_overwrite(self, Self::EMPTY);
     }
 }
 
@@ -95,6 +113,88 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     #[inline]
     fn clear_scrub(&mut self) {
         self.clear_all();
+    }
+}
+
+/// Zero-overhead, non-disarmable RAII guard that unconditionally volatile-zeroizes `&'a mut T`
+/// on [`Drop`] (normal return, `?` early return, or unwind).
+///
+/// Designed for `up-core`'s `#![forbid(unsafe_code)]`, drop-free secret types (`TokenBuf`,
+/// `SafetySeed74`, `SafetyIdIssuer`, `UAttributes`, `FrameMeta`) and raw byte buffers without
+/// adding `unsafe` or external dependencies to `up-core`.
+///
+/// ```
+/// use up_binding_core::ZeroizeOnDrop;
+/// use up_core::attributes::TokenBuf;
+/// use up_core::uuid::SafetySeed74;
+///
+/// let mut token = TokenBuf::<16>::from_bytes(b"0123456789abcdef")?;
+/// let mut seed = SafetySeed74::from_be_bytes([0xFF; 10]);
+/// {
+///     let tok_guard = ZeroizeOnDrop::new(&mut token);
+///     let seed_guard = ZeroizeOnDrop::new(&mut seed);
+///     assert_eq!(tok_guard.expose_secret(), b"0123456789abcdef");
+///     assert_ne!(seed_guard.low_bits(), 0);
+/// }
+/// assert!(token.is_empty());
+/// assert_eq!(seed.to_be_bytes(), [0u8; 10]);
+/// # Ok::<(), up_core::attributes::UAttributesError>(())
+/// ```
+#[must_use = "dropping ZeroizeOnDrop immediately volatile-zeroizes the borrowed value"]
+#[repr(transparent)]
+pub struct ZeroizeOnDrop<'a, T: ?Sized + Clearable> {
+    target: &'a mut T,
+}
+
+impl<'a, T: ?Sized + Clearable> ZeroizeOnDrop<'a, T> {
+    /// Wrap `target` so it is unconditionally volatile-scrubbed when this guard drops.
+    #[inline]
+    pub fn new(target: &'a mut T) -> Self {
+        Self { target }
+    }
+}
+
+impl<T: ?Sized + Clearable> Deref for ZeroizeOnDrop<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.target
+    }
+}
+
+impl<T: ?Sized + Clearable> DerefMut for ZeroizeOnDrop<'_, T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.target
+    }
+}
+
+impl<T: ?Sized + Clearable> AsRef<T> for ZeroizeOnDrop<'_, T> {
+    #[inline]
+    fn as_ref(&self) -> &T {
+        self.target
+    }
+}
+
+impl<T: ?Sized + Clearable> AsMut<T> for ZeroizeOnDrop<'_, T> {
+    #[inline]
+    fn as_mut(&mut self) -> &mut T {
+        self.target
+    }
+}
+
+impl<T: ?Sized + Clearable> Drop for ZeroizeOnDrop<'_, T> {
+    #[inline]
+    fn drop(&mut self) {
+        self.target.clear_scrub();
+    }
+}
+
+impl<T: ?Sized + Clearable> fmt::Debug for ZeroizeOnDrop<'_, T> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ZeroizeOnDrop").finish_non_exhaustive()
     }
 }
 
@@ -214,7 +314,7 @@ impl<T: ?Sized + Clearable> fmt::Debug for ScrubRef<'_, T> {
 /// values placed in `static` stay in `.bss` with `0 B .data`). For larger types such as
 /// [`up_core::profiles::EcuFrame`], [`up_core::profiles::StandardFrame`], or
 /// [`up_core::profiles::LargeTokenFrame`], place the value in stationary storage (e.g.,
-/// [`crate::StaticOnce`]) and guard borrows with [`ScrubRef`].
+/// `StaticOnce`) and guard borrows with [`ScrubRef`] or [`ZeroizeOnDrop`].
 ///
 /// ```
 /// use up_binding_core::Scrubbing;
@@ -248,7 +348,7 @@ pub struct Scrubbing<T: Clearable> {
 impl<T: Clearable> Scrubbing<T> {
     const STACK_BOUND_OK: () = assert!(
         size_of::<T>() <= MAX_STACK_SCRUB_BYTES,
-        "Scrubbing<T> is limited to types <= 512 bytes; use ScrubRef over static storage for larger types"
+        "Scrubbing<T> is limited to types <= 512 bytes; use ScrubRef or ZeroizeOnDrop over static storage for larger types"
     );
 
     /// Take ownership of `value` and guarantee scrubbing on drop.
@@ -319,6 +419,52 @@ mod tests {
     use core::panic::AssertUnwindSafe;
     use up_core::profiles::{EcuAttributes, EcuFrame};
     use up_core::{EncodingId, TopicAddress, UAttributesRef, UCode, UUri, WireFormatId, UUID};
+
+    #[test]
+    fn zeroize_on_drop_wipes_on_normal_early_return_and_unwind() {
+        fn early_err(
+            token: &mut TokenBuf<16>,
+            seed: &mut SafetySeed74,
+            trace: &mut TraceParent<64>,
+        ) -> Result<(), UCode> {
+            let tok_g = ZeroizeOnDrop::new(token);
+            let seed_g = ZeroizeOnDrop::new(seed);
+            let trace_g = ZeroizeOnDrop::new(trace);
+            assert_eq!(tok_g.expose_secret(), b"0123456789abcdef");
+            assert_ne!(seed_g.low_bits(), 0);
+            assert!(!trace_g.is_empty());
+            assert!(!std::format!("{tok_g:?}").contains("01234567"));
+            Err(UCode::PermissionDenied)?;
+            Ok(())
+        }
+
+        assert_eq!(
+            size_of::<ZeroizeOnDrop<'_, TokenBuf<16>>>(),
+            size_of::<&mut TokenBuf<16>>()
+        );
+        let mut token = TokenBuf::<16>::from_bytes(b"0123456789abcdef").expect("fits");
+        let mut seed = SafetySeed74::from_be_bytes([0xFF; 10]);
+        let mut trace = TraceParent::<64>::from_bytes(
+            b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .expect("trace");
+        assert_eq!(
+            early_err(&mut token, &mut seed, &mut trace),
+            Err(UCode::PermissionDenied)
+        );
+        assert!(token.is_empty());
+        assert_eq!(seed.to_be_bytes(), [0u8; 10]);
+        assert!(trace.is_empty());
+
+        let mut buf = *b"volatile-secret!";
+        let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut guard = ZeroizeOnDrop::new(&mut buf[..]);
+            guard[0] = b'Z';
+            std::panic::resume_unwind(std::boxed::Box::new(()));
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(buf, [0u8; 16]);
+    }
 
     #[test]
     fn scrub_ref_wipes_on_normal_early_return_and_unwind_and_skips_when_disarmed() {
@@ -429,8 +575,6 @@ mod tests {
 
     #[test]
     fn scrub_guards_clear_safety_seed_and_issuer_on_drop_and_unwind() {
-        use up_core::time::EpochMs;
-
         let raw_seed = [0x02, 0xA5, 0xF0, 0x0D, 0x11, 0x22, 0x33, 0x44, 0x55, 0xF1];
         let mut seed = SafetySeed74::from_be_bytes(raw_seed);
         {

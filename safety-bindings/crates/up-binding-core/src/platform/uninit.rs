@@ -102,9 +102,29 @@ pub fn volatile_zero_uninit(bytes: &mut [MaybeUninit<u8>]) {
 pub fn zero_init_uninit(bytes: &mut [MaybeUninit<u8>]) -> &mut [u8] {
     volatile_zero_uninit(bytes);
     let len = bytes.len();
-    // SAFETY: Every byte in `0..len` was initialized to `0u8` by `volatile_zero_uninit`, and
-    // `bytes` is uniquely borrowed for the returned lifetime.
+    // SAFETY: `bytes` is non-null, aligned for `u8` (align 1), uniquely borrowed within one live
+    // allocation with `len <= isize::MAX`, and every byte in `0..len` was initialized to `0u8` by
+    // `volatile_zero_uninit`.
     unsafe { core::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u8>(), len) }
+}
+
+/// Overwrite `*dst` with `replacement` using `core::ptr::write_volatile` followed by
+/// `compiler_fence(Ordering::SeqCst)` so dead-store elimination cannot elide secret erasure.
+///
+/// Enforces `!core::mem::needs_drop::<T>()` at compile time so overwriting never skips a
+/// destructor.
+#[inline(never)]
+pub(crate) fn volatile_overwrite<T>(dst: &mut T, replacement: T) {
+    const {
+        assert!(
+            !core::mem::needs_drop::<T>(),
+            "volatile_overwrite requires a drop-free type",
+        );
+    }
+    // SAFETY: `dst` is a live, aligned, uniquely borrowed mutable reference to `T`, `replacement`
+    // is a valid initialized `T`, and the compile-time assertion guarantees `T` has no drop glue.
+    unsafe { core::ptr::write_volatile(dst, replacement) };
+    compiler_fence(Ordering::SeqCst);
 }
 
 /// Error returned by typed [`SlotWriter`] initialization or prefix-backfill closures.

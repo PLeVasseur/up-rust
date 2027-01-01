@@ -90,9 +90,12 @@ impl CoherentCacheToken {
     /// TX and RX cache coherency (or uncached attributes) with `descriptor.line()` granule.
     ///
     /// # Safety
-    /// Caller MUST establish at system integration time that the device and memory attributes
+    /// Whenever `descriptor.is_geometry_valid()` holds and `descriptor.line()` is `Some(_)`,
+    /// caller MUST establish at system integration time that the device and memory attributes
     /// for `descriptor` require zero software cache-line clean or invalidate operations for
     /// either TX or RX, and that byte-slice payload buffers use Normal (never ARM Device) memory.
+    /// Invalid descriptors or missing `line()` are rejected with `Err(InvalidArgument)` without
+    /// constructing a token.
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument`) if `descriptor.is_geometry_valid()` is false or
@@ -112,9 +115,11 @@ impl CoherentCacheToken {
     /// (`UPProtocol.Platform.Dma`, coherent/uncached granule `1` when `descriptor.line()` is `None`).
     ///
     /// # Safety
-    /// Caller MUST establish at system integration time that `descriptor` refers to uncached
-    /// Normal Non-Cacheable or hardware-coherent RAM (never ARM Device memory `nGnRnE`/`nGnRE`
-    /// for byte-slice payload buffers) requiring zero software cache clean/invalidate operations.
+    /// Whenever `descriptor.is_geometry_valid()` holds, caller MUST establish at system
+    /// integration time that `descriptor` refers to uncached Normal Non-Cacheable or
+    /// hardware-coherent RAM (never ARM Device memory `nGnRnE`/`nGnRE` for byte-slice payload
+    /// buffers) requiring zero software cache clean/invalidate operations. Invalid descriptors are
+    /// rejected with `Err(InvalidArgument)` without constructing a token.
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument`) if `descriptor.is_geometry_valid()` is false.

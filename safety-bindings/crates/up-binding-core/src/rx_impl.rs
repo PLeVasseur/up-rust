@@ -149,8 +149,9 @@ impl<H: RxBacking> RxPin<H> {
     #[must_use]
     pub fn metadata(&self) -> &[u8] {
         let (ptr, len) = self.metadata;
-        // SAFETY: The cached, length-checked metadata slice retains original read provenance and
-        // the live loan excludes all writers.
+        // SAFETY: `ptr` is non-null, aligned for `u8` (align 1), retains original read provenance
+        // within one live allocation, `len <= isize::MAX` was verified in `try_new`, and the live
+        // `RxBacking` loan keeps all `len` bytes initialized and immutable for the returned borrow.
         unsafe { core::slice::from_raw_parts(ptr.as_ptr(), len) }
     }
 
@@ -158,8 +159,10 @@ impl<H: RxBacking> RxPin<H> {
     #[must_use]
     pub fn payload(&self) -> Option<&[u8]> {
         self.payload.map(|(ptr, len)| {
-            // SAFETY: The cached, length- and alignment-checked payload slice retains original
-            // read provenance and the live loan excludes all writers.
+            // SAFETY: `ptr` is non-null, aligned for `u8` (and verified aligned to `payload_align`
+            // in `try_new`), retains original read provenance within one live allocation,
+            // `len <= isize::MAX`, and the live `RxBacking` loan keeps all `len` bytes initialized
+            // and immutable for the returned borrow.
             unsafe { core::slice::from_raw_parts(ptr.as_ptr(), len) }
         })
     }

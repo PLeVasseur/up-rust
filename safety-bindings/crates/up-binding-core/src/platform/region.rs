@@ -1,27 +1,85 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Audited slot-arena geometry descriptors, read-only mapped arenas, and one-shot `.bss` statics.
+//! Audited slot-arena geometry descriptors, provenance-separated read-only and atomic mapped
+//! arenas, and one-shot `.bss` statics.
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::custody::CustodyRefused;
 use crate::platform::REFUSAL_FAILED_PRECONDITION;
 use crate::platform::REFUSAL_INVALID_ARGUMENT as INVALID;
-#[cfg(not(target_has_atomic = "32"))]
-use crate::platform::REFUSAL_UNIMPLEMENTED;
-use crate::sync::SyncCell;
 #[cfg(target_has_atomic = "32")]
-use crate::sync::{AtomicU32, Ordering};
+use crate::sync::{AtomicU32, Ordering, SyncCell};
+#[cfg(target_has_atomic = "8")]
+use core::cell::UnsafeCell;
 use core::fmt;
+#[cfg(target_has_atomic = "32")]
 use core::mem::MaybeUninit;
 use core::num::NonZeroU32;
 use core::ptr::NonNull;
 #[cfg(target_has_atomic = "8")]
-use core::sync::atomic::AtomicU8;
+use core::sync::atomic::{AtomicU8, Ordering as AtomicOrdering};
 use up_core::platform::PowerOfTwoAlign;
 use up_core::RefusalCode;
 
 fn aligned(ptr: *const u8, align: PowerOfTwoAlign) -> bool {
     ptr.addr() & (align.bytes() as usize).wrapping_sub(1) == 0
+}
+
+fn validate_arena_base(
+    descriptor: &RegionDescriptor,
+    base: *const u8,
+    mapping_len: usize,
+) -> Result<(), RefusalCode> {
+    if !descriptor.is_geometry_valid() || mapping_len > isize::MAX as usize {
+        return Err(INVALID);
+    }
+    if base.addr().checked_add(mapping_len).is_none() {
+        return Err(INVALID);
+    }
+    let Some(total) = descriptor.stride.checked_mul(descriptor.slots as usize) else {
+        return Err(INVALID);
+    };
+    if total > mapping_len || !aligned(base, descriptor.align) {
+        return Err(INVALID);
+    }
+    if let Some(line) = descriptor.line() {
+        if !aligned(base, line) {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
+fn checked_slot_offset(
+    descriptor: &RegionDescriptor,
+    range: MappedRange,
+    slot: u32,
+    within: usize,
+    len: usize,
+    required_align: PowerOfTwoAlign,
+) -> Result<usize, RefusalCode> {
+    if slot >= descriptor.slots || len > isize::MAX as usize {
+        return Err(INVALID);
+    }
+    match within.checked_add(len) {
+        Some(end) if end <= descriptor.slot_len => {}
+        _ => return Err(INVALID),
+    }
+    let Some(slot_offset) = (slot as usize).checked_mul(descriptor.stride) else {
+        return Err(INVALID);
+    };
+    let Some(start) = slot_offset.checked_add(within) else {
+        return Err(INVALID);
+    };
+    match start.checked_add(len) {
+        Some(end) if end <= range.len => {}
+        _ => return Err(INVALID),
+    }
+    let expected = range.base.as_ptr().cast_const().wrapping_add(start);
+    if !aligned(expected, required_align) {
+        return Err(INVALID);
+    }
+    Ok(start)
 }
 
 /// Immutable physical slot-arena geometry attested at setup (`UPProtocol.Platform.Region`).
@@ -273,7 +331,12 @@ pub enum MappingAccess {
     ReadWrite = 2,
 }
 
-/// Setup-attested, non-moving physical or shared-memory backing (`UPProtocol.Platform.Region`).
+/// Setup-attested, non-moving immutable or exclusive physical/shared-memory backing
+/// (`UPProtocol.Platform.Region`) for [`MappedArena`].
+///
+/// Strictly separated from interior-mutable atomic shared memory (`SharedAtomicMemory` /
+/// `AtomicMappedArena`): `base_ptr()` carries read-only (`Freeze`) provenance for immutable
+/// `&[u8]` views and MUST NEVER be cast to `*const AtomicU8` (`!Freeze`).
 ///
 /// # Safety
 /// Implementers MUST uphold:
@@ -281,7 +344,7 @@ pub enum MappingAccess {
 ///    allocation (`mapping_len() <= isize::MAX`) that never relocates or retags when `self`
 ///    moves, remaining valid until `self` drops.
 /// 2. `descriptor().is_geometry_valid()` holds, `slots * stride <= mapping_len()`, and
-///    `base_ptr()` satisfies `descriptor().align` (and `descriptor().line()` if present).
+///    `base_ptr()` satisfies `descriptor().align` and `descriptor().line()` (when `Some`).
 /// 3. `base_mut_ptr()` returns `Some(ptr)` ONLY when `access() == MappingAccess::ReadWrite`
 ///    and exclusive write custody is held.
 /// 4. `is_truncation_immune() == true` ONLY when backing extent cannot shrink under the
@@ -312,7 +375,40 @@ pub unsafe trait MappedMemory: Sized {
     fn is_truncation_immune(&self) -> bool;
 }
 
-/// Validated virtual address span derived strictly from an attested [`MappedMemory`] backing.
+/// Setup-attested, non-moving interior-mutable shared-memory backing for [`AtomicMappedArena`]
+/// (`AdmissionPath::SnapshotUntrustedWriter`).
+///
+/// Requires `!Freeze` (`UnsafeCell` / `[AtomicU8]` / OS `MAP_SHARED`) provenance rather than
+/// `SharedReadOnly` `&[u8]` provenance so atomic byte loads never violate Stacked Borrows or
+/// Tree Borrows.
+///
+/// # Safety
+/// Implementers MUST uphold:
+/// 1. `atomic_base_ptr()` carries valid interior-mutable (`!Freeze`, e.g. `UnsafeCell` /
+///    `[AtomicU8]` / OS `MAP_SHARED`) read provenance for `[base, base + mapping_len())` of one
+///    live allocation (`mapping_len() <= isize::MAX`) that never relocates or retags when `self`
+///    moves, remaining valid until `self` drops. Never derive it from `&[u8]` or any `Freeze`
+///    shared reference.
+/// 2. `descriptor().is_geometry_valid()` holds, `slots * stride <= mapping_len()`, and
+///    `atomic_base_ptr()` satisfies `descriptor().align` and `descriptor().line()` (when `Some`).
+/// 3. `is_truncation_immune() == true` ONLY when backing extent cannot shrink under the mapping
+///    and every byte in `[0..mapping_len())` is initialized for concurrent atomic byte reads.
+#[cfg(target_has_atomic = "8")]
+pub unsafe trait SharedAtomicMemory: Sized {
+    /// Attested slot-arena geometry.
+    fn descriptor(&self) -> &RegionDescriptor;
+
+    /// Total mapped byte extent (`>= slots * stride`, `<= isize::MAX`).
+    fn mapping_len(&self) -> usize;
+
+    /// Stable base pointer carrying `!Freeze` interior-mutable provenance for `[0..mapping_len())`.
+    fn atomic_base_ptr(&self) -> NonNull<UnsafeCell<u8>>;
+
+    /// True iff peer truncation or sparse-hole `SIGBUS` is structurally impossible.
+    fn is_truncation_immune(&self) -> bool;
+}
+
+/// Validated virtual address span derived strictly from an attested mapping backing.
 #[must_use]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MappedRange {
@@ -321,10 +417,19 @@ pub struct MappedRange {
 }
 
 impl MappedRange {
-    /// Capture the validated `[base, base + len)` span of `backing`.
+    /// Capture the validated `[base, base + len)` span of an immutable [`MappedMemory`] backing.
     pub fn from_mapped<M: MappedMemory>(backing: &M) -> Self {
         Self {
             base: backing.base_ptr(),
+            len: backing.mapping_len(),
+        }
+    }
+
+    /// Capture the validated `[base, base + len)` span of a [`SharedAtomicMemory`] backing.
+    #[cfg(target_has_atomic = "8")]
+    pub fn from_shared_atomic<M: SharedAtomicMemory>(backing: &M) -> Self {
+        Self {
+            base: backing.atomic_base_ptr().cast::<u8>(),
             len: backing.mapping_len(),
         }
     }
@@ -348,16 +453,16 @@ impl MappedRange {
     }
 }
 
-/// Owns a read-only mapped slot arena alongside its attested geometry and base pointer,
-/// verifying bounded, aligned immutable slices or atomic byte-load pointers without `'static` leaks.
+/// Owns a read-only immutable mapped slot arena alongside its attested geometry and base pointer,
+/// verifying bounded, aligned `&[u8]` slices without `'static` leaks.
 ///
 /// * `Send` when `O: Send`, `Sync` when `O: Send + Sync` (usable inside `Arc`).
 /// * [`Self::verify_slice`] validates foreign `(ptr, len)` pairs against `base + slot * stride + within`
 ///   and returns `&[u8]` derived strictly from the attested mapping's provenance (use ONLY when
 ///   concurrent writes to that specific slot are excluded, e.g., `WriterTrust::TrustedSealed`).
-/// * `slot_atomic_ptr` validates `(slot, within, len, required_align)` and returns
-///   `*const AtomicU8` for atomic byte-by-byte snapshots over live untrusted cross-process writers
-///   without materializing `&[u8]`.
+/// * For live untrusted concurrent writers (`AdmissionPath::SnapshotUntrustedWriter`), use
+///   `AtomicMappedArena` over `SharedAtomicMemory` instead so `!Freeze` atomic provenance is
+///   enforced by the type system.
 #[must_use]
 pub struct MappedArena<O> {
     descriptor: RegionDescriptor,
@@ -369,45 +474,40 @@ pub struct MappedArena<O> {
 // SAFETY: The attested read-only mapping `[base, base + mapping_len)` stays stable and immutable
 // for the lifetime of `owner`; moving `MappedArena<O>` across threads requires only `O: Send`.
 unsafe impl<O: Send> Send for MappedArena<O> {}
-// SAFETY: Shared methods perform only read-only bounds checks and derive immutable slices or
-// atomic read pointers from the attested mapping without mutating `owner`.
+// SAFETY: Shared methods perform only read-only bounds checks and derive immutable slices from
+// the attested mapping without mutating `owner`.
 unsafe impl<O: Send + Sync> Sync for MappedArena<O> {}
 
 impl<O> MappedArena<O> {
-    /// Pair mapping owner `owner` with an attested read-only arena over `[base, base + mapping_len)`.
+    /// Pair mapping owner `owner` with an attested read-only immutable arena over
+    /// `[base, base + mapping_len)`.
+    ///
+    /// Validates descriptor geometry, extent fit, `descriptor.align`, and `descriptor.line()`
+    /// (when present) before storing `base`.
     ///
     /// # Safety
-    /// Caller MUST keep a live read-only mapping `[base, base + mapping_len)` of one allocated
-    /// object (`mapping_len <= isize::MAX`), aligned to `descriptor.align`, with
+    /// Whenever geometry, extent, and alignment pre-checks pass, caller MUST keep a live
+    /// read-only immutable mapping `[base, base + mapping_len)` of one allocated object
+    /// (`mapping_len <= isize::MAX`), aligned to `descriptor.align` and `descriptor.line()`, with
     /// `slots * stride <= mapping_len` and initialized backing pages until `owner` drops.
     /// * For [`Self::verify_slice`], all CPU/DMA writers to a verified slot MUST be excluded for
     ///   the duration of each returned `&[u8]` borrow.
-    /// * For `slot_atomic_ptr`, `base` MUST carry valid atomic-read provenance (such as a
-    ///   POSIX `MAP_SHARED` `PROT_READ` mapping or an `[AtomicU8]` buffer).
     /// * `owner` MUST NOT relocate or retag `base`'s read provenance when `MappedArena<O>` moves
     ///   (use an OS/FFI mapping guard or `Arc<T>`, never a `noalias` unique pointer like `Box<T>`).
     ///   Never reconstruct `base` from a bus integer.
     ///
     /// # Errors
     /// Returns [`CustodyRefused`] carrying `owner` intact on invalid descriptor geometry,
-    /// oversized or wrapping extent, insufficient `mapping_len`, or misaligned `base`.
+    /// oversized or wrapping extent, insufficient `mapping_len`, or `base` misalignment against
+    /// `descriptor.align` or `descriptor.line()`.
     pub unsafe fn new_attested(
         owner: O,
         descriptor: RegionDescriptor,
         base: NonNull<u8>,
         mapping_len: usize,
     ) -> Result<Self, CustodyRefused<RefusalCode, O>> {
-        if !descriptor.is_geometry_valid() || mapping_len > isize::MAX as usize {
-            return Err(CustodyRefused::from_refusal(INVALID, owner));
-        }
-        if base.as_ptr().addr().checked_add(mapping_len).is_none() {
-            return Err(CustodyRefused::from_refusal(INVALID, owner));
-        }
-        let Some(total) = descriptor.stride.checked_mul(descriptor.slots as usize) else {
-            return Err(CustodyRefused::from_refusal(INVALID, owner));
-        };
-        if total > mapping_len || !aligned(base.as_ptr(), descriptor.align) {
-            return Err(CustodyRefused::from_refusal(INVALID, owner));
+        if let Err(code) = validate_arena_base(&descriptor, base.as_ptr(), mapping_len) {
+            return Err(CustodyRefused::from_refusal(code, owner));
         }
         Ok(Self {
             descriptor,
@@ -438,9 +538,9 @@ impl<O> MappedArena<O> {
         let descriptor = *backing.descriptor();
         let base = backing.base_ptr();
         let mapping_len = backing.mapping_len();
-        // SAFETY: `O: MappedMemory` attests non-moving read provenance, initialization, and
-        // writer exclusion for `ReadOnly && is_truncation_immune()` mappings; `new_attested`
-        // re-validates descriptor geometry, extent bounds, and base alignment.
+        // SAFETY: `O: MappedMemory` attests non-moving immutable read provenance, initialization,
+        // and writer exclusion for `ReadOnly && is_truncation_immune()` mappings; `new_attested`
+        // re-validates descriptor geometry, extent bounds, `align`, and `line`.
         unsafe { Self::new_attested(backing, descriptor, base, mapping_len) }
     }
 
@@ -464,39 +564,6 @@ impl<O> MappedArena<O> {
         }
     }
 
-    /// Validate `(slot, within, len, required_align)` and compute the attested offset pointer.
-    fn checked_slot_ptr(
-        &self,
-        slot: u32,
-        within: usize,
-        len: usize,
-        required_align: PowerOfTwoAlign,
-    ) -> Result<*const u8, RefusalCode> {
-        let d = &self.descriptor;
-        if slot >= d.slots || len > isize::MAX as usize {
-            return Err(INVALID);
-        }
-        match within.checked_add(len) {
-            Some(end) if end <= d.slot_len => {}
-            _ => return Err(INVALID),
-        }
-        let Some(slot_offset) = (slot as usize).checked_mul(d.stride) else {
-            return Err(INVALID);
-        };
-        let Some(start) = slot_offset.checked_add(within) else {
-            return Err(INVALID);
-        };
-        match start.checked_add(len) {
-            Some(end) if end <= self.mapping_len => {}
-            _ => return Err(INVALID),
-        }
-        let expected = self.base.as_ptr().cast_const().wrapping_add(start);
-        if !aligned(expected, required_align) {
-            return Err(INVALID);
-        }
-        Ok(expected)
-    }
-
     /// Validate a foreign read-only `(ptr, len)` pair against `(slot, within, required_align)`
     /// and return a checked immutable slice derived strictly from this arena's provenance.
     ///
@@ -506,9 +573,10 @@ impl<O> MappedArena<O> {
     /// `base + slot * stride + within`, or alignment failure against `required_align`.
     ///
     /// # Safety
-    /// For accepted nonempty spans the caller must attest that `ptr` refers to the exact
-    /// mapped allocation owned by `self` at `slot * stride + within`, and that all `len` bytes
-    /// are initialized with no concurrent writes for the returned borrow.
+    /// Whenever bounds, alignment, and pointer checks succeed for a nonempty span, the caller
+    /// must attest that `ptr` refers to the exact mapped allocation owned by `self` at
+    /// `slot * stride + within`, and that all `len` bytes are initialized with no concurrent
+    /// writes for the returned borrow.
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument`) on any null-nonzero, bounds, overflow, alignment,
@@ -521,7 +589,15 @@ impl<O> MappedArena<O> {
         within: usize,
         required_align: PowerOfTwoAlign,
     ) -> Result<&[u8], RefusalCode> {
-        let expected = self.checked_slot_ptr(slot, within, len, required_align)?;
+        let start = checked_slot_offset(
+            &self.descriptor,
+            self.mapped_range(),
+            slot,
+            within,
+            len,
+            required_align,
+        )?;
+        let expected = self.base.as_ptr().cast_const().wrapping_add(start);
         if ptr.is_null() {
             if len != 0 {
                 return Err(INVALID);
@@ -529,33 +605,11 @@ impl<O> MappedArena<O> {
         } else if ptr != expected {
             return Err(INVALID);
         }
-        // SAFETY: `self.base` carries valid read provenance preserved by `wrapping_add`, and
-        // checked bounds keep the aligned range within one initialized immutable allocation
-        // of at most `isize::MAX` bytes.
+        // SAFETY: `expected` is non-null, aligned for `u8` (align 1) and `required_align`,
+        // retains original read provenance from `self.base` via `wrapping_add` within one live
+        // allocation, `start + len <= self.mapping_len <= isize::MAX`, and the attested mapping
+        // guarantees all `len` bytes are initialized and immutable for the returned borrow.
         Ok(unsafe { core::slice::from_raw_parts(expected, len) })
-    }
-
-    /// Validate `(slot, within, len, required_align)` against this arena's attested geometry and
-    /// return an aligned `*const AtomicU8` pointer derived strictly from this arena's provenance.
-    ///
-    /// Designed for live untrusted cross-process shared memory
-    /// (`AdmissionPath::SnapshotUntrustedWriter`): callers read bytes via atomic loads without
-    /// ever materializing an `&[u8]` reference over concurrently mutating memory.
-    ///
-    /// # Errors
-    /// [`RefusalCode`] (`InvalidArgument`) when `slot >= slots`, `len > isize::MAX`,
-    /// `within + len > slot_len`, `slot * stride + within + len > mapping_len`, or the computed
-    /// address is not aligned to `required_align`.
-    #[cfg(target_has_atomic = "8")]
-    pub fn slot_atomic_ptr(
-        &self,
-        slot: u32,
-        within: usize,
-        len: usize,
-        required_align: PowerOfTwoAlign,
-    ) -> Result<*const AtomicU8, RefusalCode> {
-        let expected = self.checked_slot_ptr(slot, within, len, required_align)?;
-        Ok(expected.cast::<AtomicU8>())
     }
 
     /// Release the arena grant and recover the underlying mapping owner `O`.
@@ -575,31 +629,208 @@ impl<O> fmt::Debug for MappedArena<O> {
     }
 }
 
-/// Irreversible one-shot static storage for all-zero `const`-initializable backing pools (such as
-/// [`AlignedSlots`](crate::local::AlignedSlots)), placed cleanly in `.bss` (`0 B .data`).
+/// Owns an interior-mutable (`!Freeze`) mapped shared-memory slot arena alongside its attested
+/// geometry and `UnsafeCell` base pointer for racing atomic byte snapshots
+/// (`AdmissionPath::SnapshotUntrustedWriter`).
 ///
-/// Fails closed on any second take or on targets lacking 32-bit atomic CAS.
+/// Never materializes `&[u8]` over concurrently mutating memory and never accepts `SharedReadOnly`
+/// `&[u8]` provenance, ensuring Stacked Borrows and Tree Borrows soundness under Miri.
+#[cfg(target_has_atomic = "8")]
+#[must_use]
+pub struct AtomicMappedArena<O> {
+    descriptor: RegionDescriptor,
+    base: NonNull<UnsafeCell<u8>>,
+    mapping_len: usize,
+    owner: O,
+}
+
+#[cfg(target_has_atomic = "8")]
+// SAFETY: The attested shared-memory mapping `[base, base + mapping_len)` stays stable for the
+// lifetime of `owner`; moving `AtomicMappedArena<O>` across threads requires only `O: Send`.
+unsafe impl<O: Send> Send for AtomicMappedArena<O> {}
+
+#[cfg(target_has_atomic = "8")]
+// SAFETY: Shared methods perform only bounds checks and atomic byte loads through interior-mutable
+// `!Freeze` provenance without mutating `owner`.
+unsafe impl<O: Send + Sync> Sync for AtomicMappedArena<O> {}
+
+#[cfg(target_has_atomic = "8")]
+impl<O> AtomicMappedArena<O> {
+    /// Pair mapping owner `owner` with an attested interior-mutable atomic arena over
+    /// `[base, base + mapping_len)`.
+    ///
+    /// Validates descriptor geometry, extent fit, `descriptor.align`, and `descriptor.line()`
+    /// (when present) before storing `base`.
+    ///
+    /// # Safety
+    /// Whenever geometry, extent, and alignment pre-checks pass, caller MUST keep a live mapping
+    /// `[base, base + mapping_len)` of one allocated object (`mapping_len <= isize::MAX`),
+    /// aligned to `descriptor.align` and `descriptor.line()`, with `slots * stride <= mapping_len`,
+    /// initialized backing pages, and valid `!Freeze` (`UnsafeCell` / `[AtomicU8]` / OS
+    /// `MAP_SHARED`) provenance until `owner` drops.
+    /// * Never pass a pointer derived from `&[u8]` or any `Freeze` shared reference.
+    /// * `owner` MUST NOT relocate or retag `base`'s provenance when `AtomicMappedArena<O>` moves
+    ///   (use an OS/FFI mapping guard or `Arc<T>`, never a `noalias` unique pointer like `Box<T>`).
+    ///
+    /// # Errors
+    /// Returns [`CustodyRefused`] carrying `owner` intact on invalid descriptor geometry,
+    /// oversized or wrapping extent, insufficient `mapping_len`, or `base` misalignment against
+    /// `descriptor.align` or `descriptor.line()`.
+    pub unsafe fn new_attested(
+        owner: O,
+        descriptor: RegionDescriptor,
+        base: NonNull<UnsafeCell<u8>>,
+        mapping_len: usize,
+    ) -> Result<Self, CustodyRefused<RefusalCode, O>> {
+        if let Err(code) = validate_arena_base(&descriptor, base.as_ptr().cast::<u8>(), mapping_len)
+        {
+            return Err(CustodyRefused::from_refusal(code, owner));
+        }
+        Ok(Self {
+            descriptor,
+            base,
+            mapping_len,
+            owner,
+        })
+    }
+
+    /// Safe zero-`unsafe` admission constructor enforcing `backing.is_truncation_immune()`.
+    ///
+    /// # Errors
+    /// Returns [`CustodyRefused`] carrying `backing` intact (`FailedPrecondition` if not
+    /// truncation-immune; `InvalidArgument` on geometry or alignment failure).
+    pub fn from_shared_atomic(backing: O) -> Result<Self, CustodyRefused<RefusalCode, O>>
+    where
+        O: SharedAtomicMemory,
+    {
+        if !backing.is_truncation_immune() {
+            return Err(CustodyRefused::from_refusal(
+                REFUSAL_FAILED_PRECONDITION,
+                backing,
+            ));
+        }
+        let descriptor = *backing.descriptor();
+        let base = backing.atomic_base_ptr();
+        let mapping_len = backing.mapping_len();
+        // SAFETY: `O: SharedAtomicMemory` attests non-moving `!Freeze` interior-mutable
+        // provenance and initialized truncation-immune pages; `new_attested` re-validates
+        // descriptor geometry, extent bounds, `align`, and `line`.
+        unsafe { Self::new_attested(backing, descriptor, base, mapping_len) }
+    }
+
+    /// Attested arena geometry descriptor.
+    #[must_use = "use the attested mapping geometry"]
+    pub const fn descriptor(&self) -> &RegionDescriptor {
+        &self.descriptor
+    }
+
+    /// Attested byte length of the shared atomic mapping.
+    #[must_use]
+    pub const fn mapping_len(&self) -> usize {
+        self.mapping_len
+    }
+
+    /// Validated virtual address span of this arena.
+    pub const fn mapped_range(&self) -> MappedRange {
+        MappedRange {
+            base: self.base.cast::<u8>(),
+            len: self.mapping_len,
+        }
+    }
+
+    /// Validate `(slot, within, len, required_align)` against this arena's attested geometry and
+    /// return an aligned `*const AtomicU8` pointer preserving `!Freeze` interior-mutable
+    /// provenance for `len` contiguous atomic bytes.
+    ///
+    /// # Errors
+    /// [`RefusalCode`] (`InvalidArgument`) when `slot >= slots`, `len > isize::MAX`,
+    /// `within + len > slot_len`, `slot * stride + within + len > mapping_len`, or the computed
+    /// address is not aligned to `required_align`.
+    pub fn slot_atomic_ptr(
+        &self,
+        slot: u32,
+        within: usize,
+        len: usize,
+        required_align: PowerOfTwoAlign,
+    ) -> Result<*const AtomicU8, RefusalCode> {
+        let start = checked_slot_offset(
+            &self.descriptor,
+            self.mapped_range(),
+            slot,
+            within,
+            len,
+            required_align,
+        )?;
+        Ok(self.base.as_ptr().wrapping_add(start).cast::<AtomicU8>())
+    }
+
+    /// Copy `dst.len()` bytes from `(slot, within)` into private scratch `dst` using relaxed
+    /// `AtomicU8::load` without ever materializing an `&[u8]` slice over live shared memory.
+    ///
+    /// Callers using this for untrusted peers MUST verify framing/generation coherence (e.g. via
+    /// seqlock or integrity tag) on the copied private buffer before parsing.
+    ///
+    /// # Errors
+    /// As for [`Self::slot_atomic_ptr`].
+    pub fn copy_slot_atomic(
+        &self,
+        slot: u32,
+        within: usize,
+        dst: &mut [u8],
+        required_align: PowerOfTwoAlign,
+    ) -> Result<(), RefusalCode> {
+        let ptr = self.slot_atomic_ptr(slot, within, dst.len(), required_align)?;
+        for (i, byte) in dst.iter_mut().enumerate() {
+            // SAFETY: `slot_atomic_ptr` proved `i < dst.len()` stays within the live attested
+            // `!Freeze` allocation starting at `ptr`.
+            let cell = unsafe { ptr.add(i) };
+            // SAFETY: `cell` points to one live initialized byte with interior-mutable `!Freeze`
+            // provenance and alignment 1 matching `AtomicU8`.
+            *byte = unsafe { &*cell }.load(AtomicOrdering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Release the arena grant and recover the underlying mapping owner `O`.
+    #[must_use]
+    pub fn into_owner(self) -> O {
+        self.owner
+    }
+}
+
+#[cfg(target_has_atomic = "8")]
+impl<O> fmt::Debug for AtomicMappedArena<O> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AtomicMappedArena")
+            .field("descriptor", &self.descriptor)
+            .field("mapping_len", &self.mapping_len)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Irreversible one-shot static storage for all-zero `const`-initializable backing pools (such as
+/// `SpscSlotPool` or `SeqLockCopy`), placed cleanly in `.bss` (`0 B .data`).
+///
+/// Fails closed on any second take.
+#[cfg(target_has_atomic = "32")]
 #[must_use]
 pub struct StaticOnce<T> {
-    #[cfg(target_has_atomic = "32")]
     claimed: AtomicU32,
-    #[cfg_attr(
-        not(target_has_atomic = "32"),
-        allow(dead_code, reason = "32-bit atomics are required for one-shot claim")
-    )]
     value: SyncCell<T>,
 }
 
+#[cfg(target_has_atomic = "32")]
 // SAFETY: At most one caller wins the 0 -> 1 atomic CAS and receives `&'static mut T`; transferring
 // ownership across threads requires only `T: Send`.
 unsafe impl<T: Send> Sync for StaticOnce<T> {}
 
+#[cfg(target_has_atomic = "32")]
 impl<T> StaticOnce<T> {
     maybe_const! {
         /// Construct unclaimed static storage containing `value` (all-zero values reside in `.bss`).
         pub fn new(value: T) -> Self {
             Self {
-                #[cfg(target_has_atomic = "32")]
                 claimed: AtomicU32::new(0),
                 value: SyncCell::new(value),
             }
@@ -607,23 +838,20 @@ impl<T> StaticOnce<T> {
     }
 
     fn claim_once(&self) -> Result<(), RefusalCode> {
-        atomic32_or!(Err(REFUSAL_UNIMPLEMENTED), {
-            if self
-                .claimed
-                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                return Err(REFUSAL_FAILED_PRECONDITION);
-            }
-            Ok(())
-        })
+        if self
+            .claimed
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(REFUSAL_FAILED_PRECONDITION);
+        }
+        Ok(())
     }
 
     /// Permanently claim exclusive `&'static mut T` at most once.
     ///
     /// # Errors
-    /// [`RefusalCode`] (`FailedPrecondition` if already claimed; `Unimplemented` without 32-bit
-    /// atomic CAS).
+    /// [`RefusalCode`] (`FailedPrecondition` if already claimed).
     #[allow(
         clippy::mut_from_ref,
         reason = "irreversible atomic 0 -> 1 CAS yields exclusive &'static mut T at most once"
@@ -636,24 +864,9 @@ impl<T> StaticOnce<T> {
             Ok(unsafe { &mut *ptr })
         })
     }
-
-    /// Loom-only scoped one-shot claim exercising the production atomic CAS and
-    /// `loom::cell::UnsafeCell` causal mutation check on non-`'static` `Arc<StaticOnce<T>>`.
-    ///
-    /// # Errors
-    /// As for [`Self::try_take`].
-    #[cfg(loom)]
-    pub fn loom_try_take<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, RefusalCode> {
-        self.claim_once()?;
-        Ok(self.value.with_mut(|ptr| {
-            // SAFETY: Unique one-shot claim won the 0 -> 1 CAS; no other reference to `self.value`
-            // can ever be created.
-            let slot = unsafe { &mut *ptr };
-            f(slot)
-        }))
-    }
 }
 
+#[cfg(target_has_atomic = "32")]
 impl<T> StaticOnce<MaybeUninit<T>> {
     maybe_const! {
         /// Construct unclaimed, uninitialized static storage guaranteed to reside in `.bss`
@@ -670,8 +883,7 @@ impl<T> StaticOnce<MaybeUninit<T>> {
     /// Permanently claim and initialize static storage with `value` at most once.
     ///
     /// # Errors
-    /// [`CustodyRefused`] carrying back `value` (`FailedPrecondition` if already claimed;
-    /// `Unimplemented` without 32-bit atomic CAS).
+    /// [`CustodyRefused`] carrying back `value` (`FailedPrecondition` if already claimed).
     #[inline]
     pub fn try_init(
         &'static self,
@@ -690,8 +902,7 @@ impl<T> StaticOnce<MaybeUninit<T>> {
     /// slot remains permanently claimed so no later caller can observe uninitialized memory.
     ///
     /// # Errors
-    /// [`RefusalCode`] (`FailedPrecondition` if already claimed; `Unimplemented` without 32-bit
-    /// atomic CAS).
+    /// [`RefusalCode`] (`FailedPrecondition` if already claimed).
     #[inline]
     pub fn try_init_with<F>(&'static self, init: F) -> Result<&'static mut T, RefusalCode>
     where
@@ -700,53 +911,9 @@ impl<T> StaticOnce<MaybeUninit<T>> {
         let slot = self.try_take()?;
         Ok(slot.write(init()))
     }
-
-    /// Loom-only scoped one-shot initialization exercising the production CAS and causal cell.
-    ///
-    /// # Errors
-    /// As for [`Self::try_init`].
-    #[cfg(loom)]
-    pub fn loom_try_init<R>(
-        &self,
-        value: T,
-        use_val: impl FnOnce(&mut T) -> R,
-    ) -> Result<R, CustodyRefused<RefusalCode, T>> {
-        match self.claim_once() {
-            Ok(()) => Ok(self.value.with_mut(|ptr| {
-                // SAFETY: Unique one-shot claim won the 0 -> 1 CAS; no other reference to
-                // `self.value` can ever be created.
-                let slot = unsafe { &mut *ptr };
-                use_val(slot.write(value))
-            })),
-            Err(code) => Err(CustodyRefused::from_refusal(code, value)),
-        }
-    }
-
-    /// Loom-only scoped one-shot closure initialization exercising the production CAS and
-    /// causal cell (preserving permanent claim if `init` panics).
-    ///
-    /// # Errors
-    /// As for [`Self::try_init_with`].
-    #[cfg(loom)]
-    pub fn loom_try_init_with<F, R>(
-        &self,
-        init: F,
-        use_val: impl FnOnce(&mut T) -> R,
-    ) -> Result<R, RefusalCode>
-    where
-        F: FnOnce() -> T,
-    {
-        self.claim_once()?;
-        let value = init();
-        Ok(self.value.with_mut(|ptr| {
-            // SAFETY: Unique one-shot claim won the 0 -> 1 CAS; no other reference to
-            // `self.value` can ever be created.
-            let slot = unsafe { &mut *ptr };
-            use_val(slot.write(value))
-        }))
-    }
 }
 
+#[cfg(target_has_atomic = "32")]
 impl<T> fmt::Debug for StaticOnce<T> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -802,11 +969,12 @@ mod checks {
     }
 
     #[test]
-    fn mapped_arena_rejects_bad_geometry_and_verifies_slices_across_threads(
+    fn mapped_arena_rejects_bad_geometry_line_misalignment_and_verifies_slices(
     ) -> Result<(), RefusalCode> {
         let other = [1u8; 16];
         let align1 = PowerOfTwoAlign::new(1).ok_or(INVALID)?;
         let align8 = PowerOfTwoAlign::new(8).ok_or(INVALID)?;
+        let align64 = PowerOfTwoAlign::new(64).ok_or(INVALID)?;
         let mutate = |f: fn(&mut RegionDescriptor)| {
             let mut d = REGION;
             f(&mut d);
@@ -832,6 +1000,25 @@ mod checks {
         assert!(arena(REGION, 0, 15).is_err());
         assert!(arena(REGION, 0, usize::MAX).is_err());
         assert!(arena(REGION, 1, 16).is_err());
+
+        // Base aligned to `descriptor.align` (8) but NOT `descriptor.line()` (64) must fail.
+        #[repr(C, align(64))]
+        struct WideRo([u8; 192]);
+        let wide = WideRo([0x22; 192]);
+        let dma_desc = RegionDescriptor::try_dma_aligned(2, 32, align8, align64)?;
+        let misaligned_line = NonNull::from(&wide.0[8]).cast::<u8>();
+        let misaligned_res =
+            // SAFETY: Alignment pre-check rejects base misaligned to `line()` before storing.
+            unsafe { MappedArena::new_attested((), dma_desc, misaligned_line, 128) };
+        assert_eq!(
+            misaligned_res.err().map(CustodyRefused::abandon),
+            Some(INVALID)
+        );
+        let aligned_line = NonNull::from(&wide.0[0]).cast::<u8>();
+        // SAFETY: `wide.0` is 64-byte aligned immutable live storage of 192 bytes.
+        let dma_ok = unsafe { MappedArena::new_attested((), dma_desc, aligned_line, 128) }
+            .map_err(CustodyRefused::abandon)?;
+        assert_eq!(dma_ok.descriptor().line(), Some(align64));
 
         let m = arena(REGION, 0, 16)?;
         assert_eq!(m.descriptor(), &REGION);
@@ -949,25 +1136,86 @@ mod checks {
 
     #[cfg(all(test, target_has_atomic = "8"))]
     #[test]
-    fn mapped_arena_slot_atomic_ptr_bounds_and_racing_atomic_reads() -> Result<(), RefusalCode> {
-        use core::sync::atomic::Ordering;
-
+    fn atomic_mapped_arena_sound_provenance_line_alignment_and_racing_reads(
+    ) -> Result<(), RefusalCode> {
         #[repr(C, align(64))]
-        struct AtomicArena([AtomicU8; 128]);
+        struct AtomicArena([AtomicU8; 192]);
+
+        struct SharedAtomicBacking {
+            desc: RegionDescriptor,
+            shared: std::sync::Arc<AtomicArena>,
+            base_offset: usize,
+            len: usize,
+            truncation_immune: bool,
+        }
+
+        // SAFETY: `shared` is an `Arc<AtomicArena>` containing `[AtomicU8; 192]` (`!Freeze`
+        // interior-mutable provenance) at a stable non-moving address.
+        unsafe impl SharedAtomicMemory for SharedAtomicBacking {
+            fn descriptor(&self) -> &RegionDescriptor {
+                &self.desc
+            }
+            fn mapping_len(&self) -> usize {
+                self.len
+            }
+            fn atomic_base_ptr(&self) -> NonNull<UnsafeCell<u8>> {
+                let ptr = self
+                    .shared
+                    .0
+                    .as_ptr()
+                    .wrapping_add(self.base_offset)
+                    .cast::<UnsafeCell<u8>>()
+                    .cast_mut();
+                NonNull::new(ptr).expect("non-null Arc slice")
+            }
+            fn is_truncation_immune(&self) -> bool {
+                self.truncation_immune
+            }
+        }
 
         let shared = std::sync::Arc::new(AtomicArena(core::array::from_fn(|i| {
             AtomicU8::new((i & 0xFF) as u8)
         })));
         let align64 = PowerOfTwoAlign::new(64).ok_or(INVALID)?;
         let align8 = PowerOfTwoAlign::new(8).ok_or(INVALID)?;
-        let desc = RegionDescriptor::try_local_aligned(2, 64, align64)?;
-        let base_ptr = shared.0.as_ptr().cast::<u8>().cast_mut();
-        let base = NonNull::new(base_ptr).ok_or(INVALID)?;
-        // SAFETY: `Arc<AtomicArena>` keeps 128 aligned atomic bytes at a stable address with
-        // interior-mutable atomic provenance for the lifetime of `arena`.
+        let dma_desc = RegionDescriptor::try_dma_aligned(2, 64, align8, align64)?;
+
+        // Rejects non-truncation-immune backing.
+        let unsealed = AtomicMappedArena::from_shared_atomic(SharedAtomicBacking {
+            desc: dma_desc,
+            shared: std::sync::Arc::clone(&shared),
+            base_offset: 0,
+            len: 128,
+            truncation_immune: false,
+        });
+        assert_eq!(
+            unsealed.err().map(CustodyRefused::abandon),
+            Some(REFUSAL_FAILED_PRECONDITION)
+        );
+
+        // Rejects base aligned to `align` (8) but not `line()` (64).
+        let bad_line = AtomicMappedArena::from_shared_atomic(SharedAtomicBacking {
+            desc: dma_desc,
+            shared: std::sync::Arc::clone(&shared),
+            base_offset: 8,
+            len: 128,
+            truncation_immune: true,
+        });
+        assert_eq!(bad_line.err().map(CustodyRefused::abandon), Some(INVALID));
+
+        let backing = SharedAtomicBacking {
+            desc: dma_desc,
+            shared: std::sync::Arc::clone(&shared),
+            base_offset: 0,
+            len: 128,
+            truncation_immune: true,
+        };
+        let pre_range = MappedRange::from_shared_atomic(&backing);
         let arena =
-            unsafe { MappedArena::new_attested(std::sync::Arc::clone(&shared), desc, base, 128) }
-                .map_err(CustodyRefused::abandon)?;
+            AtomicMappedArena::from_shared_atomic(backing).map_err(CustodyRefused::abandon)?;
+        assert_eq!(arena.mapped_range(), pre_range);
+        assert_eq!(arena.mapping_len(), 128);
+        assert_eq!(arena.descriptor(), &dma_desc);
 
         assert_eq!(arena.slot_atomic_ptr(2, 0, 8, align8), Err(INVALID));
         assert_eq!(arena.slot_atomic_ptr(0, 60, 8, align8), Err(INVALID));
@@ -988,28 +1236,13 @@ mod checks {
             let writer = std::sync::Arc::clone(&shared);
             s.spawn(move || {
                 for cell in &writer.0[..16] {
-                    cell.store(0xA5, Ordering::Relaxed);
+                    cell.store(0xA5, AtomicOrdering::Relaxed);
                 }
             });
-            let p0 = arena
-                .slot_atomic_ptr(0, 0, 64, align64)
-                .expect("slot 0 valid");
-            for (i, dst) in slot0_copy.iter_mut().enumerate() {
-                // SAFETY: `p0` points to 64 live atomic bytes owned by `arena`.
-                let cell = unsafe { p0.add(i) };
-                // SAFETY: `cell` points to one live initialized `AtomicU8`.
-                *dst = unsafe { &*cell }.load(Ordering::Relaxed);
-            }
-            let p1 = arena
-                .slot_atomic_ptr(1, 8, 24, align8)
-                .expect("slot 1 subspan valid");
-            for (i, dst) in slot1_copy.iter_mut().enumerate() {
-                // SAFETY: `p1` points to 24 live atomic bytes owned by `arena`.
-                let cell = unsafe { p1.add(i) };
-                // SAFETY: `cell` points to one live initialized `AtomicU8`.
-                *dst = unsafe { &*cell }.load(Ordering::Relaxed);
-            }
-        });
+            arena.copy_slot_atomic(0, 0, &mut slot0_copy, align64)?;
+            arena.copy_slot_atomic(1, 8, &mut slot1_copy, align8)?;
+            Ok::<(), RefusalCode>(())
+        })?;
 
         for (i, &b) in slot0_copy[16..].iter().enumerate() {
             assert_eq!(b, (16usize.wrapping_add(i) & 0xFF) as u8);
@@ -1017,6 +1250,32 @@ mod checks {
         for (i, &b) in slot1_copy.iter().enumerate() {
             assert_eq!(b, (72usize.wrapping_add(i) & 0xFF) as u8);
         }
+        let _owner = arena.into_owner();
+
+        // Also verify `UnsafeCell<[u8; 128]>` backing directly under Miri SB + TB.
+        #[repr(C, align(64))]
+        struct CellArena(UnsafeCell<[u8; 128]>);
+        // SAFETY: Test synchronizes all accesses via `AtomicU8` operations only.
+        unsafe impl Sync for CellArena {}
+        let cell_shared =
+            std::sync::Arc::new(CellArena(UnsafeCell::new(core::array::from_fn(|i| {
+                (i & 0xFF) as u8
+            }))));
+        let cell_base =
+            NonNull::new(cell_shared.0.get().cast::<UnsafeCell<u8>>()).ok_or(INVALID)?;
+        // SAFETY: `Arc<CellArena>` holds 128 64-byte-aligned initialized bytes inside `UnsafeCell`.
+        let cell_arena = unsafe {
+            AtomicMappedArena::new_attested(
+                std::sync::Arc::clone(&cell_shared),
+                dma_desc,
+                cell_base,
+                128,
+            )
+        }
+        .map_err(CustodyRefused::abandon)?;
+        let mut cell_copy = [0u8; 16];
+        cell_arena.copy_slot_atomic(0, 0, &mut cell_copy, align64)?;
+        assert_eq!(cell_copy, core::array::from_fn(|i| i as u8));
         Ok(())
     }
 
@@ -1269,14 +1528,6 @@ mod checks {
             Err(_) => false,
         };
         assert_eq!(accepted, valid_slice);
-        #[cfg(target_has_atomic = "8")]
-        {
-            let atomic_res = m.slot_atomic_ptr(slot, within, len, req);
-            assert_eq!(atomic_res.is_ok(), valid_geometry);
-            if let Ok(ptr) = atomic_res {
-                assert_eq!(ptr.addr() % align_bytes, 0);
-            }
-        }
     }
 
     #[cfg(kani)]
@@ -1301,8 +1552,6 @@ mod checks {
             assert_eq!(view.len(), len);
             assert_eq!(view.as_ptr(), ptr);
         }
-        #[cfg(target_has_atomic = "8")]
-        assert_eq!(mapped.slot_atomic_ptr(0, within, len, align).is_ok(), fits);
     }
 
     #[cfg(kani)]
@@ -1397,8 +1646,6 @@ mod checks {
                 assert_eq!(first, 0x3C);
             }
         }
-        #[cfg(target_has_atomic = "8")]
-        assert_eq!(m.slot_atomic_ptr(slot, within, len, req).is_ok(), geom_ok);
     }
 
     #[cfg(all(kani, target_has_atomic = "32"))]

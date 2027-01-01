@@ -93,19 +93,25 @@ fn racing_issuers_straddle_the_low_word_boundary() {
 
 #[test]
 fn gate_wrap_across_carry_never_tears() {
-    explore("counter_gate_aba", &["before", "after", "aborted"], || {
-        let (start, end) = (0x0000_0000_FFFF_FFFEu64, 0x0000_0001_3FFF_FFFEu64);
-        let c = Arc::new(PortableCounter64::new(start));
-        let reader = c.clone();
-        let task = thread::spawn(move || reader.try_load());
-        c.loom_advance_to(0, end);
-        let snapshot = task.join().unwrap();
-        assert_eq!(c.try_load(), Ok(end));
-        match snapshot {
-            Ok(v) if v == start => 0,
-            Ok(v) if v == end => 1,
-            Err(code) if code == ABORTED => 2,
-            bad => panic!("torn read across 30-bit gate wrap: {bad:?}"),
-        }
-    });
+    explore(
+        "counter_gate_aba",
+        &["before", "mid", "after", "aborted"],
+        || {
+            let start = u64::from(u32::MAX);
+            let c = Arc::new(PortableCounter64::new(start));
+            let reader = c.clone();
+            let task = thread::spawn(move || reader.try_load());
+            assert_eq!(c.try_issue_nonzero(), Ok(start));
+            assert_eq!(c.try_issue_nonzero(), Ok(start + 1));
+            let snapshot = task.join().unwrap();
+            assert_eq!(c.try_load(), Ok(start + 2));
+            match snapshot {
+                Ok(v) if v == start => 0,
+                Ok(v) if v == start + 1 => 1,
+                Ok(v) if v == start + 2 => 2,
+                Err(code) if code == ABORTED => 3,
+                bad => panic!("torn read across gate wrap: {bad:?}"),
+            }
+        },
+    );
 }

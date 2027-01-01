@@ -4,41 +4,36 @@
 //! Wait-free `.bss`-native single-producer / single-consumer aligned slot pool (`SpscSlotPool`).
 //!
 //! Splits into unique [`SlotTx`] (e.g., high-priority ISR) and [`SlotRx`] (e.g., low-priority
-//! processing task) endpoints with zero locks, zero CAS, and zero `O(SLOT_LEN)` wipes on the
-//! producer commit path. Consumer-side drop/release executes word-wide volatile erasure outside
-//! any ISR or critical section before returning the slot index to the free ring.
+//! processing task) endpoints with zero locks, zero CAS on the packet path, and zero
+//! `O(SLOT_LEN)` wipes on the producer commit path. Consumer-side drop/release executes word-wide
+//! volatile erasure outside any ISR or critical section before returning the slot index to the
+//! free ring.
 
-#[cfg(target_has_atomic = "32")]
-use crate::platform::align::CacheAligned;
-use crate::platform::align::{Align64, Alignment};
-#[cfg(target_has_atomic = "32")]
+use crate::platform::align::{Align64, Alignment, CacheAligned};
 use crate::platform::atomic::{Consumer, Producer, SpscRing};
-use crate::platform::REFUSAL_RESOURCE_EXHAUSTED;
-#[cfg(not(target_has_atomic = "32"))]
-use crate::platform::REFUSAL_UNIMPLEMENTED;
-#[cfg(target_has_atomic = "32")]
-use crate::platform::{REFUSAL_INTERNAL, REFUSAL_INVALID_ARGUMENT};
+use crate::platform::{
+    REFUSAL_FAILED_PRECONDITION, REFUSAL_INTERNAL, REFUSAL_INVALID_ARGUMENT,
+    REFUSAL_RESOURCE_EXHAUSTED,
+};
 use crate::rx_impl::RxBacking;
-#[cfg(target_has_atomic = "32")]
 use crate::sync::{AtomicU32, Ordering, SyncCell};
 use crate::uninit::{SlotWriter, WriteError};
+use crate::{FrameLayout, PublishError, TxBacking, TxEnvelope};
 use core::cell::Cell;
 use core::fmt;
 use core::marker::PhantomData;
-#[cfg(target_has_atomic = "32")]
 use core::mem::MaybeUninit;
 use core::ops::Deref;
 use up_core::platform::PowerOfTwoAlign;
-use up_core::RefusalCode;
+use up_core::wire::{decode_framed, encode_framed, WireCodec, WireEnvelope};
+use up_core::{RefusalCode, RouteSetup, UStatusCode};
 
-#[cfg(target_has_atomic = "32")]
 #[repr(C)]
 struct AlignedSlot<const SLOT_LEN: usize, A: Alignment> {
     _align: A,
     bytes: SyncCell<[u8; SLOT_LEN]>,
 }
 
-#[cfg(target_has_atomic = "32")]
 impl<const SLOT_LEN: usize, A: Alignment> AlignedSlot<SLOT_LEN, A> {
     maybe_const! {
         fn new() -> Self {
@@ -52,27 +47,26 @@ impl<const SLOT_LEN: usize, A: Alignment> AlignedSlot<SLOT_LEN, A> {
 
 #[repr(C)]
 struct PoolCore<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> {
+    /// Active endpoint count (`0`, `1`, or `2`) enforcing unique `SlotTx`/`SlotRx` claims
+    /// across shared [`SpscSlotPool::try_split`] calls (`0` in `.bss`).
+    endpoints: AtomicU32,
     /// Number of initial `.bss`-zeroed slots handed out by `SlotTx` so far (`0..=SLOTS`).
     /// Only accessed by the unique `SlotTx` endpoint (all-zero in `.bss`).
-    #[cfg(target_has_atomic = "32")]
     seeded: CacheAligned<AtomicU32, A>,
     /// Optional aborted slot index (`idx + 1`, `0` = none) retained locally by `SlotTx` so
     /// `free_ring` stays strictly single-producer (`SlotRx` only).
-    #[cfg(target_has_atomic = "32")]
     stashed_free: CacheAligned<AtomicU32, A>,
     /// Published byte length (`0..=SLOT_LEN`) for each slot, written by `SlotTx` before
     /// `ready_ring` Release store and read by `SlotRx` after `ready_ring` Acquire load.
-    #[cfg(target_has_atomic = "32")]
     lens: CacheAligned<[AtomicU32; SLOTS], A>,
-    #[cfg(target_has_atomic = "32")]
     slots: [AlignedSlot<SLOT_LEN, A>; SLOTS],
-    #[cfg(not(target_has_atomic = "32"))]
-    _align: [A; 0],
 }
 
 #[allow(unsafe_code)]
-// SAFETY: Concurrent access to `slots` is strictly partitioned by slot index through the
-// SPSC `free_ring` / `ready_ring` Release/Acquire edges and unique `&mut self` `split()`.
+// SAFETY: Concurrent access to `slots` is strictly partitioned by slot index through the SPSC
+// `free_ring` / `ready_ring` Release/Acquire edges. Exclusive `&mut self` `split()` or an atomic
+// `0 -> 2` `try_split()` claim guarantees unique `SlotTx` and `SlotRx` roles, and the `AcqRel`
+// endpoint drops synchronize both endpoints' writes with any subsequent `try_split()` `Acquire`.
 unsafe impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> Sync
     for PoolCore<SLOTS, SLOT_LEN, A>
 {
@@ -82,26 +76,21 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> PoolCore<SLOTS, SL
     maybe_const! {
         fn new() -> Self {
             Self {
-                #[cfg(target_has_atomic = "32")]
+                endpoints: AtomicU32::new(0),
                 seeded: CacheAligned::new(AtomicU32::new(0)),
-                #[cfg(target_has_atomic = "32")]
                 stashed_free: CacheAligned::new(AtomicU32::new(0)),
-                #[cfg(target_has_atomic = "32")]
                 lens: CacheAligned::new(sync_array!(AtomicU32::new(0); SLOTS)),
-                #[cfg(target_has_atomic = "32")]
                 slots: sync_array!(AlignedSlot::new(); SLOTS),
-                #[cfg(not(target_has_atomic = "32"))]
-                _align: [],
             }
         }
     }
 
-    #[cfg(all(target_has_atomic = "32", not(kani)))]
+    #[cfg(not(kani))]
     fn slot_cell(&self, idx: u32) -> Option<&SyncCell<[u8; SLOT_LEN]>> {
         self.slots.get(idx as usize).map(|slot| &slot.bytes)
     }
 
-    #[cfg(all(target_has_atomic = "32", kani))]
+    #[cfg(kani)]
     fn slot_cell(&self, idx: u32) -> Option<&SyncCell<[u8; SLOT_LEN]>> {
         let target = idx as usize;
         let mut i = 0usize;
@@ -120,8 +109,12 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> PoolCore<SLOTS, SL
 /// * `SLOTS` must be a power of two in `1..2^31` (enforced at compile time in [`Self::new`]).
 /// * [`Self::new`] is completely all-zero (`0 B .data` when placed in a `static` or
 ///   [`StaticOnce`](crate::StaticOnce)).
-/// * [`Self::split`] hands out unique non-`Clone` [`SlotTx`] and [`SlotRx`] endpoints without
-///   locks or CAS.
+/// * [`Self::split`] (exclusive) and [`Self::try_split`] (shared, e.g., through
+///   [`ActiveRef`](crate::platform::ActiveRef)) hand out unique non-`Clone` [`SlotTx`] and
+///   [`SlotRx`] endpoints.
+/// * [`SlotWrite`] implements [`TxBacking`] directly for zero-`unsafe` [`TxEnvelope`] framing and
+///   also composes directly with `up_core::wire::{WireCodec, WireEnvelope}` via
+///   [`SlotWrite::write_framed`] and [`SlotRead::decode_framed`].
 /// * On normal commit, [`SlotTx`] never executes an `O(SLOT_LEN)` wipe; [`SlotRx`] performs
 ///   word-wide [`volatile_zero`](crate::platform::uninit::volatile_zero) on the consumer thread
 ///   before returning the slot index to `free_ring`.
@@ -129,9 +122,7 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> PoolCore<SLOTS, SL
 #[must_use]
 #[repr(C)]
 pub struct SpscSlotPool<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment = Align64> {
-    #[cfg(target_has_atomic = "32")]
     free_ring: SpscRing<SLOTS, A>,
-    #[cfg(target_has_atomic = "32")]
     ready_ring: SpscRing<SLOTS, A>,
     core: PoolCore<SLOTS, SLOT_LEN, A>,
 }
@@ -140,9 +131,7 @@ pub struct SpscSlotPool<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment 
 #[must_use]
 pub struct SlotTx<'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment = Align64> {
     core: &'a PoolCore<SLOTS, SLOT_LEN, A>,
-    #[cfg(target_has_atomic = "32")]
     free_rx: Consumer<'a, SLOTS, A>,
-    #[cfg(target_has_atomic = "32")]
     ready_tx: Producer<'a, SLOTS, A>,
     _not_sync: PhantomData<Cell<()>>,
 }
@@ -151,39 +140,34 @@ pub struct SlotTx<'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment = 
 #[must_use]
 pub struct SlotRx<'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment = Align64> {
     core: &'a PoolCore<SLOTS, SLOT_LEN, A>,
-    #[cfg(target_has_atomic = "32")]
     ready_rx: Consumer<'a, SLOTS, A>,
-    #[cfg(target_has_atomic = "32")]
     free_tx: Producer<'a, SLOTS, A>,
     _not_sync: PhantomData<Cell<()>>,
 }
 
 /// Exclusive write guard for one claimed slot from [`SlotTx::try_claim`].
 ///
-/// Call [`Self::commit_notify`] or [`Self::commit`] to publish the frame to [`SlotRx`].
-/// Dropping without committing volatile-zeroes the slot and stashes it for the next `try_claim`.
+/// Implements [`TxBacking`] directly (call [`Self::envelope`] to open an auto-scrubbing
+/// [`TxEnvelope`]), supports direct framed serialization via [`Self::write_framed`], or call
+/// [`Self::commit_notify`] / [`Self::commit`] to publish bytes to [`SlotRx`]. Dropping without
+/// committing volatile-zeroes the slot and stashes it for the next `try_claim`.
 #[must_use = "commit or explicitly abort the claimed slot"]
 pub struct SlotWrite<'tx, 'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment = Align64> {
-    #[cfg(target_has_atomic = "32")]
     tx: &'tx mut SlotTx<'a, SLOTS, SLOT_LEN, A>,
-    #[cfg(not(target_has_atomic = "32"))]
-    _tx: PhantomData<&'tx mut SlotTx<'a, SLOTS, SLOT_LEN, A>>,
     slot_idx: u32,
-    #[cfg(target_has_atomic = "32")]
     settled: bool,
 }
 
 /// Exclusive read guard for one published slot from [`SlotRx::try_receive`] /
 /// [`SlotRx::try_receive_notify`].
 ///
-/// Dropping (or calling [`Self::release`] / [`Self::release_notify`]) wipes the entire slot with
-/// word-wide volatile stores on the consumer thread and returns the slot index to `free_ring`.
+/// Implements [`RxBacking`] directly (call [`Self::pin`] for a `Send + Sync` [`crate::RxPin`])
+/// and supports zero-copy framed decoding via [`Self::decode_framed`]. Dropping (or calling
+/// [`Self::release`] / [`Self::release_notify`]) wipes the entire slot with word-wide volatile
+/// stores on the consumer thread and returns the slot index to `free_ring`.
 #[must_use = "inspect and release the received slot"]
 pub struct SlotRead<'rx, 'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment = Align64> {
-    #[cfg(target_has_atomic = "32")]
     rx: &'rx mut SlotRx<'a, SLOTS, SLOT_LEN, A>,
-    #[cfg(not(target_has_atomic = "32"))]
-    _rx: PhantomData<&'rx mut SlotRx<'a, SLOTS, SLOT_LEN, A>>,
     slot_idx: u32,
     len: usize,
     released: bool,
@@ -208,9 +192,7 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> SpscSlotPool<SLOTS
         pub fn new() -> Self {
             let () = Self::VALID_GEOMETRY;
             Self {
-                #[cfg(target_has_atomic = "32")]
                 free_ring: SpscRing::new(),
-                #[cfg(target_has_atomic = "32")]
                 ready_ring: SpscRing::new(),
                 core: PoolCore::new(),
             }
@@ -238,7 +220,7 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> SpscSlotPool<SLOTS
     /// Approximate number of published frames currently queued for [`SlotRx`].
     #[must_use]
     pub fn ready_len(&self) -> usize {
-        atomic32_or!(0, { self.ready_ring.len() })
+        self.ready_ring.len()
     }
 
     /// Split `&mut self` into unique wait-free [`SlotTx`] and [`SlotRx`] endpoints.
@@ -251,67 +233,74 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> SpscSlotPool<SLOTS
         SlotTx<'_, SLOTS, SLOT_LEN, A>,
         SlotRx<'_, SLOTS, SLOT_LEN, A>,
     ) {
-        #[cfg(target_has_atomic = "32")]
-        let (free_tx, free_rx) = self.free_ring.split();
-        #[cfg(target_has_atomic = "32")]
-        let (ready_tx, ready_rx) = self.ready_ring.split();
+        self.core.endpoints.store(2, Ordering::Relaxed);
+        self.endpoints()
+    }
+
+    /// Atomically claim unique [`SlotTx`] and [`SlotRx`] endpoints from a shared `&self` pool
+    /// (for example through [`ActiveRef`](crate::platform::ActiveRef) on a static
+    /// [`PinnedForeignOwner`](crate::PinnedForeignOwner)).
+    ///
+    /// Both endpoints MUST drop before another [`Self::try_split`] call can succeed. Forgetting
+    /// an endpoint permanently keeps the pool claimed.
+    ///
+    /// # Errors
+    /// [`RefusalCode`] (`FailedPrecondition`) if either endpoint is currently claimed.
+    pub fn try_split(
+        &self,
+    ) -> Result<
+        (
+            SlotTx<'_, SLOTS, SLOT_LEN, A>,
+            SlotRx<'_, SLOTS, SLOT_LEN, A>,
+        ),
+        RefusalCode,
+    > {
+        self.core
+            .endpoints
+            .compare_exchange(0, 2, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| REFUSAL_FAILED_PRECONDITION)?;
+        Ok(self.endpoints())
+    }
+
+    fn endpoints(
+        &self,
+    ) -> (
+        SlotTx<'_, SLOTS, SLOT_LEN, A>,
+        SlotRx<'_, SLOTS, SLOT_LEN, A>,
+    ) {
+        let (free_tx, free_rx) = self.free_ring.endpoints();
+        let (ready_tx, ready_rx) = self.ready_ring.endpoints();
         let core: &PoolCore<SLOTS, SLOT_LEN, A> = &self.core;
         (
             SlotTx {
                 core,
-                #[cfg(target_has_atomic = "32")]
                 free_rx,
-                #[cfg(target_has_atomic = "32")]
                 ready_tx,
                 _not_sync: PhantomData,
             },
             SlotRx {
                 core,
-                #[cfg(target_has_atomic = "32")]
                 ready_rx,
-                #[cfg(target_has_atomic = "32")]
                 free_tx,
                 _not_sync: PhantomData,
             },
         )
     }
+}
 
-    /// Loom-only single-producer operation executing on the real [`SlotTx`] state machine.
-    #[cfg(all(target_has_atomic = "32", loom))]
-    #[allow(unsafe_code)]
-    pub fn loom_with_tx<R>(&self, f: impl FnOnce(&mut SlotTx<'_, SLOTS, SLOT_LEN, A>) -> R) -> R {
-        let free_ptr = core::ptr::NonNull::from(&self.free_ring);
-        let ready_ptr = core::ptr::NonNull::from(&self.ready_ring);
-        // SAFETY: Loom tests enforce SPSC single-producer ownership over `&self`.
-        let free_rx = unsafe { SpscRing::attach_consumer(free_ptr) }.expect("valid ring");
-        // SAFETY: Loom tests enforce SPSC single-producer ownership over `&self`.
-        let ready_tx = unsafe { SpscRing::attach_producer(ready_ptr) }.expect("valid ring");
-        let mut tx = SlotTx {
-            core: &self.core,
-            free_rx,
-            ready_tx,
-            _not_sync: PhantomData,
-        };
-        f(&mut tx)
+impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> Drop
+    for SlotTx<'_, SLOTS, SLOT_LEN, A>
+{
+    fn drop(&mut self) {
+        self.core.endpoints.fetch_sub(1, Ordering::AcqRel);
     }
+}
 
-    /// Loom-only single-consumer operation executing on the real [`SlotRx`] state machine.
-    #[cfg(all(target_has_atomic = "32", loom))]
-    #[allow(unsafe_code)]
-    pub fn loom_with_rx<R>(&self, f: impl FnOnce(&mut SlotRx<'_, SLOTS, SLOT_LEN, A>) -> R) -> R {
-        let ready_ptr = core::ptr::NonNull::from(&self.ready_ring);
-        let free_ptr = core::ptr::NonNull::from(&self.free_ring);
-        // SAFETY: Loom tests enforce SPSC single-consumer ownership over `&self`.
-        let ready_rx = unsafe { SpscRing::attach_consumer(ready_ptr) }.expect("valid ring");
-        // SAFETY: Loom tests enforce SPSC single-consumer ownership over `&self`.
-        let free_tx = unsafe { SpscRing::attach_producer(free_ptr) }.expect("valid ring");
-        let mut rx = SlotRx {
-            core: &self.core,
-            ready_rx,
-            free_tx,
-            _not_sync: PhantomData,
-        };
-        f(&mut rx)
+impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> Drop
+    for SlotRx<'_, SLOTS, SLOT_LEN, A>
+{
+    fn drop(&mut self) {
+        self.core.endpoints.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -328,16 +317,10 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> Drop
 {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
-        #[cfg(all(target_has_atomic = "32", not(loom)))]
-        for slot in &mut self.core.slots {
-            crate::uninit::volatile_zero(slot.bytes.get_mut());
-        }
-        #[cfg(all(target_has_atomic = "32", loom))]
         for slot in &mut self.core.slots {
             slot.bytes.with_mut(|ptr| {
                 // SAFETY: `&mut self` in `Drop` guarantees exclusive access to each slot buffer.
-                let buf = unsafe { &mut *ptr };
-                crate::uninit::volatile_zero(buf);
+                crate::uninit::volatile_zero(unsafe { &mut *ptr });
             });
         }
     }
@@ -359,42 +342,33 @@ impl<'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> SlotTx<'a, SLO
     /// Claim one pre-zeroed, `A::BYTES`-aligned slot in `O(1)` wait-free time (zero locks, zero CAS).
     ///
     /// # Errors
-    /// [`RefusalCode`] (`ResourceExhausted` when all `SLOTS` are queued or held by [`SlotRx`];
-    /// `Unimplemented` without `target_has_atomic = "32"`).
+    /// [`RefusalCode`] (`ResourceExhausted` when all `SLOTS` are queued or held by [`SlotRx`]).
     pub fn try_claim(&mut self) -> Result<SlotWrite<'_, 'a, SLOTS, SLOT_LEN, A>, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = self.core;
-            Err(REFUSAL_UNIMPLEMENTED)
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let stashed = self.core.stashed_free.load(Ordering::Relaxed);
-            let slot_idx = if stashed != 0 {
-                self.core.stashed_free.store(0, Ordering::Relaxed);
-                stashed.wrapping_sub(1)
-            } else if let Some(idx) = self.free_rx.try_pop() {
-                idx
+        let stashed = self.core.stashed_free.load(Ordering::Relaxed);
+        let slot_idx = if stashed != 0 {
+            self.core.stashed_free.store(0, Ordering::Relaxed);
+            stashed.wrapping_sub(1)
+        } else if let Some(idx) = self.free_rx.try_pop() {
+            idx
+        } else {
+            let seeded = self.core.seeded.load(Ordering::Relaxed);
+            if (seeded as usize) < SLOTS {
+                self.core
+                    .seeded
+                    .store(seeded.wrapping_add(1), Ordering::Relaxed);
+                seeded
             } else {
-                let seeded = self.core.seeded.load(Ordering::Relaxed);
-                if (seeded as usize) < SLOTS {
-                    self.core
-                        .seeded
-                        .store(seeded.wrapping_add(1), Ordering::Relaxed);
-                    seeded
-                } else {
-                    return Err(REFUSAL_RESOURCE_EXHAUSTED);
-                }
-            };
-            if (slot_idx as usize) >= SLOTS {
-                return Err(REFUSAL_INTERNAL);
+                return Err(REFUSAL_RESOURCE_EXHAUSTED);
             }
-            Ok(SlotWrite {
-                tx: self,
-                slot_idx,
-                settled: false,
-            })
+        };
+        if (slot_idx as usize) >= SLOTS {
+            return Err(REFUSAL_INTERNAL);
         }
+        Ok(SlotWrite {
+            tx: self,
+            slot_idx,
+            settled: false,
+        })
     }
 }
 
@@ -417,33 +391,24 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment>
     #[must_use]
     #[allow(unsafe_code)]
     pub fn base_addr(&self) -> usize {
-        atomic32_or!(0, {
-            let Some(cell) = self.tx.core.slot_cell(self.slot_idx) else {
-                return 0;
-            };
-            cell.with(|ptr| ptr.cast::<u8>().addr())
-        })
+        let Some(cell) = self.tx.core.slot_cell(self.slot_idx) else {
+            return 0;
+        };
+        cell.with(|ptr| ptr.cast::<u8>().addr())
     }
 
     /// Borrow the claimed slot's pre-zeroed `A::BYTES`-aligned bytes exclusively.
     #[must_use]
     #[allow(unsafe_code)]
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            &mut []
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let Some(cell) = self.tx.core.slot_cell(self.slot_idx) else {
-                return &mut [];
-            };
-            cell.with_mut(|ptr| {
-                // SAFETY: `self` holds exclusive ownership of `slot_idx` (removed from `free_ring` /
-                // `stashed_free` / `seeded` and not yet pushed to `ready_ring`) and borrows `self` mutably.
-                unsafe { &mut *ptr }
-            })
-        }
+        let Some(cell) = self.tx.core.slot_cell(self.slot_idx) else {
+            return &mut [];
+        };
+        cell.with_mut(|ptr| {
+            // SAFETY: `self` holds exclusive ownership of `slot_idx` (removed from `free_ring` /
+            // `stashed_free` / `seeded` and not yet pushed to `ready_ring`) and borrows `self` mutably.
+            unsafe { &mut *ptr }
+        })
     }
 
     /// Write into this claimed slot through a typed [`SlotWriter`] closure returning
@@ -454,66 +419,87 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment>
     /// immediately before returning.
     ///
     /// # Errors
-    /// [`WriteError::Refusal`] (`OutOfRange` on overrun, `Internal` on slot mismatch,
-    /// `Unimplemented` without 32-bit atomics) or [`WriteError::Closure`] if `fill` returns `Err`.
+    /// [`WriteError::Refusal`] (`OutOfRange` on overrun, `Internal` on slot mismatch) or
+    /// [`WriteError::Closure`] if `fill` returns `Err`.
     #[allow(unsafe_code)]
     pub fn write_with<R, E, F>(&mut self, fill: F) -> Result<(usize, R), WriteError<E>>
     where
         F: for<'w> FnOnce(&mut SlotWriter<'w>) -> Result<R, E>,
     {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = fill;
-            Err(WriteError::Refusal(REFUSAL_UNIMPLEMENTED))
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let Some(cell) = self.tx.core.slot_cell(self.slot_idx) else {
-                return Err(WriteError::Refusal(REFUSAL_INTERNAL));
-            };
-            cell.with_mut(|ptr| {
-                // SAFETY: `self` exclusively owns `slot_idx` and `MaybeUninit<u8>` has identical
-                // layout to `u8`. `SlotWriter` writes only initialized bytes (including `0u8` on
-                // tail-zero and drop-scrub), preserving `[u8; SLOT_LEN]` initialization.
-                let raw = unsafe {
-                    core::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u8>>(), SLOT_LEN)
-                };
-                SlotWriter::write_into_uninit(raw, fill)
-            })
-        }
+        let Some(cell) = self.tx.core.slot_cell(self.slot_idx) else {
+            return Err(WriteError::Refusal(REFUSAL_INTERNAL));
+        };
+        cell.with_mut(|ptr| {
+            // SAFETY: `self` exclusively owns `slot_idx` and `MaybeUninit<u8>` has identical
+            // layout to `u8`. `SlotWriter` writes only initialized bytes (including `0u8` on
+            // tail-zero and drop-scrub), preserving `[u8; SLOT_LEN]` initialization.
+            let raw =
+                unsafe { core::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u8>>(), SLOT_LEN) };
+            SlotWriter::write_into_uninit(raw, fill)
+        })
     }
 
-    /// Loom-only scoped mutable access holding Loom's active-write cell guard across `f`.
-    #[cfg(all(target_has_atomic = "32", loom))]
-    #[allow(unsafe_code)]
-    pub fn with_mut_slice<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> R {
-        let Some(cell) = self.tx.core.slot_cell(self.slot_idx) else {
-            return f(&mut []);
-        };
-        // SAFETY: `self` holds exclusive ownership of `slot_idx` and borrows `self` mutably.
-        cell.with_mut(|ptr| f(unsafe { &mut *ptr }))
+    /// Open a prefixless auto-scrubbing [`TxEnvelope`] over this claimed slot.
+    ///
+    /// A layout refusal aborts, volatile-zeroes, and recycles this claim automatically.
+    ///
+    /// # Errors
+    /// [`RefusalCode`] (`InvalidArgument`) when the requested metadata or payload cannot satisfy
+    /// `setup` inside this slot.
+    pub fn envelope(
+        self,
+        setup: &RouteSetup,
+        metadata: usize,
+        payload: Option<usize>,
+    ) -> Result<TxEnvelope<Self>, RefusalCode> {
+        TxEnvelope::open(self, setup, 0, metadata, payload).map_err(crate::CustodyRefused::abandon)
+    }
+
+    /// Encode `msg` directly into this slot using `up_core::wire::encode_framed` (`codec` +
+    /// `envelope`) with zero intermediate copies, returning the total framed byte count.
+    ///
+    /// On any encoding or sealing refusal, volatile-zeroes the entire slot before returning.
+    ///
+    /// # Errors
+    /// As for [`up_core::wire::encode_framed`].
+    pub fn write_framed<C, E>(
+        &mut self,
+        codec: &C,
+        envelope: &E,
+        msg: &C::Message,
+    ) -> Result<usize, UStatusCode>
+    where
+        C: WireCodec,
+        E: WireEnvelope,
+    {
+        let buf = self.as_mut_slice();
+        match encode_framed(codec, envelope, msg, buf) {
+            Ok(written) => Ok(written),
+            Err(status) => {
+                crate::uninit::volatile_zero(buf);
+                Err(status)
+            }
+        }
     }
 
     /// Copy `data` into the start of the claimed slot and return `data.len()`.
     ///
     /// # Errors
     /// [`RefusalCode`] (`ResourceExhausted`) when `data.len() > SLOT_LEN`.
+    #[allow(unsafe_code)]
     pub fn write_bytes(&mut self, data: &[u8]) -> Result<usize, RefusalCode> {
-        let copy = |buf: &mut [u8]| {
+        let Some(cell) = self.tx.core.slot_cell(self.slot_idx) else {
+            return Err(REFUSAL_RESOURCE_EXHAUSTED);
+        };
+        cell.with_mut(|ptr| {
+            // SAFETY: `self` holds exclusive ownership of `slot_idx` and borrows `self` mutably.
+            let buf = unsafe { &mut *ptr };
             let Some(dst) = buf.get_mut(..data.len()) else {
                 return Err(REFUSAL_RESOURCE_EXHAUSTED);
             };
             dst.copy_from_slice(data);
             Ok(data.len())
-        };
-        #[cfg(all(target_has_atomic = "32", loom))]
-        {
-            self.with_mut_slice(copy)
-        }
-        #[cfg(not(all(target_has_atomic = "32", loom)))]
-        {
-            copy(self.as_mut_slice())
-        }
+        })
     }
 
     /// Copy `data` into the claimed slot and publish it to [`SlotRx`] in one step.
@@ -540,32 +526,28 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment>
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument` if `written > SLOT_LEN`, wiping and stashing the slot on
-    /// drop; `Internal` on ring anomaly; `Unimplemented` without `target_has_atomic = "32"`).
+    /// drop; `Internal` on ring anomaly).
     pub fn commit_notify(self, written: usize) -> Result<bool, RefusalCode> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = written;
-            Err(REFUSAL_UNIMPLEMENTED)
+        self.publish_len(written).map_err(|(code, _)| code)
+    }
+
+    fn publish_len(self, written: usize) -> Result<bool, (RefusalCode, Self)> {
+        if written > SLOT_LEN {
+            return Err((REFUSAL_INVALID_ARGUMENT, self));
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            if written > SLOT_LEN {
-                return Err(REFUSAL_INVALID_ARGUMENT);
+        let mut claim = self;
+        let Some(len_slot) = claim.tx.core.lens.get(claim.slot_idx as usize) else {
+            return Err((REFUSAL_INTERNAL, claim));
+        };
+        len_slot.store(written as u32, Ordering::Relaxed);
+        match claim.tx.ready_tx.try_push_notify(claim.slot_idx) {
+            Ok(was_empty) => {
+                claim.settled = true;
+                Ok(was_empty)
             }
-            let mut claim = self;
-            let Some(len_slot) = claim.tx.core.lens.get(claim.slot_idx as usize) else {
-                return Err(REFUSAL_INTERNAL);
-            };
-            len_slot.store(written as u32, Ordering::Relaxed);
-            match claim.tx.ready_tx.try_push_notify(claim.slot_idx) {
-                Ok(was_empty) => {
-                    claim.settled = true;
-                    Ok(was_empty)
-                }
-                Err(refused) => {
-                    let _ = refused.abandon();
-                    Err(REFUSAL_INTERNAL)
-                }
+            Err(refused) => {
+                let _ = refused.abandon();
+                Err((REFUSAL_INTERNAL, claim))
             }
         }
     }
@@ -584,12 +566,44 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment>
     }
 }
 
+#[allow(unsafe_code)]
+// SAFETY: A `SlotWrite` owns one stable, exclusive, initialized slot inside `&'a PoolCore` until
+// `publish_len` succeeds via the `ready_ring` Release store. Any failed publication retains
+// exclusive custody for `TxEnvelope` scrubbing and `SlotWrite::drop` recycling.
+unsafe impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> TxBacking
+    for SlotWrite<'_, '_, SLOTS, SLOT_LEN, A>
+{
+    type CommitCtx<'a> = ();
+
+    unsafe fn as_uninit_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+        let bytes = self.as_mut_slice();
+        // SAFETY: `bytes` is non-null, uniquely borrowed, aligned for `MaybeUninit<u8>` (align 1),
+        // within one live allocation with `bytes.len() == SLOT_LEN <= isize::MAX`, and the
+        // `TxBacking::as_uninit_mut` safety contract forbids de-initializing any byte.
+        unsafe { core::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast(), bytes.len()) }
+    }
+
+    unsafe fn publish(self, layout: &FrameLayout, (): ()) -> Result<(), PublishError<Self>> {
+        let Some(len) = layout
+            .payload_offset()
+            .checked_add(layout.payload_len().unwrap_or(0))
+        else {
+            return Err(PublishError::NotExposed {
+                code: REFUSAL_INVALID_ARGUMENT,
+                backing: self,
+            });
+        };
+        self.publish_len(len)
+            .map(|_| ())
+            .map_err(|(code, backing)| PublishError::NotExposed { code, backing })
+    }
+}
+
 impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> Drop
     for SlotWrite<'_, '_, SLOTS, SLOT_LEN, A>
 {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
-        #[cfg(target_has_atomic = "32")]
         if !self.settled {
             if let Some(cell) = self.tx.core.slot_cell(self.slot_idx) {
                 cell.with_mut(|ptr| {
@@ -632,26 +646,18 @@ impl<'a, const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> SlotRx<'a, SLO
     /// arming then rechecking for free slots before sleeping (`SeqCst` or equivalent ordering).
     #[must_use]
     pub fn try_receive_notify(&mut self) -> Option<(SlotRead<'_, 'a, SLOTS, SLOT_LEN, A>, bool)> {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            let _ = self.core;
-            None
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let (slot_idx, was_full) = self.ready_rx.try_pop_notify()?;
-            let len_slot = self.core.lens.get(slot_idx as usize)?;
-            let len = (len_slot.load(Ordering::Relaxed) as usize).min(SLOT_LEN);
-            Some((
-                SlotRead {
-                    rx: self,
-                    slot_idx,
-                    len,
-                    released: false,
-                },
-                was_full,
-            ))
-        }
+        let (slot_idx, was_full) = self.ready_rx.try_pop_notify()?;
+        let len_slot = self.core.lens.get(slot_idx as usize)?;
+        let len = (len_slot.load(Ordering::Relaxed) as usize).min(SLOT_LEN);
+        Some((
+            SlotRead {
+                rx: self,
+                slot_idx,
+                len,
+                released: false,
+            },
+            was_full,
+        ))
     }
 
     /// Pop the oldest published frame in `O(1)` wait-free time, or `None` if empty.
@@ -684,45 +690,51 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> SlotRead<'_, '_, S
     #[must_use]
     #[allow(unsafe_code)]
     pub fn base_addr(&self) -> usize {
-        atomic32_or!(0, {
-            let Some(cell) = self.rx.core.slot_cell(self.slot_idx) else {
-                return 0;
-            };
-            cell.with(|ptr| ptr.cast::<u8>().addr())
-        })
+        let Some(cell) = self.rx.core.slot_cell(self.slot_idx) else {
+            return 0;
+        };
+        cell.with(|ptr| ptr.cast::<u8>().addr())
     }
 
     /// Borrow the published frame bytes in place (zero copy, `A::BYTES`-aligned base).
     #[must_use]
     #[allow(unsafe_code)]
     pub fn as_bytes(&self) -> &[u8] {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            &[]
-        }
-        #[cfg(target_has_atomic = "32")]
-        {
-            let Some(cell) = self.rx.core.slot_cell(self.slot_idx) else {
-                return &[];
-            };
-            let buf = cell.with(|ptr| {
-                // SAFETY: `self` exclusively owns `slot_idx` after `ready_rx.try_pop_notify()` Acquire
-                // synchronization until `release_inner()` pushes `slot_idx` back to `free_ring`.
-                unsafe { &*ptr }
-            });
-            buf.get(..self.len).unwrap_or(&[])
-        }
+        let Some(cell) = self.rx.core.slot_cell(self.slot_idx) else {
+            return &[];
+        };
+        let buf = cell.with(|ptr| {
+            // SAFETY: `self` exclusively owns `slot_idx` after `ready_rx.try_pop_notify()` Acquire
+            // synchronization until `release_inner()` pushes `slot_idx` back to `free_ring`.
+            unsafe { &*ptr }
+        });
+        buf.get(..self.len).unwrap_or(&[])
     }
 
-    /// Loom-only scoped read access holding Loom's active-read cell guard across `f`.
-    #[cfg(all(target_has_atomic = "32", loom))]
-    #[allow(unsafe_code)]
-    pub fn with_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
-        let Some(cell) = self.rx.core.slot_cell(self.slot_idx) else {
-            return f(&[]);
-        };
-        // SAFETY: `self` exclusively owns `slot_idx` after `ready_rx` Acquire until `release_inner()`.
-        cell.with(|ptr| f(unsafe { &*ptr }.get(..self.len).unwrap_or(&[])))
+    /// Pin this received slot into a `Send + Sync` [`crate::RxPin`], recycling the slot on refusal.
+    ///
+    /// # Errors
+    /// [`RefusalCode`] (`InvalidArgument`) on geometry or alignment validation refusal.
+    pub fn pin(self) -> Result<crate::RxPin<Self>, RefusalCode> {
+        crate::RxPin::try_new(self).map_err(crate::CustodyRefused::abandon)
+    }
+
+    /// Verify and decode the received bytes in place using `up_core::wire::decode_framed`
+    /// (`envelope` + `codec`) with zero copies.
+    ///
+    /// # Errors
+    /// As for [`up_core::wire::decode_framed`].
+    pub fn decode_framed<C, E>(
+        &self,
+        codec: &C,
+        envelope: &E,
+        out: &mut C::Message,
+    ) -> Result<(), UStatusCode>
+    where
+        C: WireCodec,
+        E: WireEnvelope,
+    {
+        decode_framed(codec, envelope, self.as_bytes(), out)
     }
 
     /// Wipe the entire slot with word-wide volatile stores and return it to [`SlotTx`]. The free
@@ -745,33 +757,25 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> SlotRead<'_, '_, S
 
     #[allow(unsafe_code)]
     fn release_inner(&mut self) -> bool {
-        #[cfg(not(target_has_atomic = "32"))]
-        {
-            self.released = true;
-            false
+        if self.released {
+            return false;
         }
-        #[cfg(target_has_atomic = "32")]
-        {
-            if self.released {
-                return false;
-            }
-            self.released = true;
-            if let Some(cell) = self.rx.core.slot_cell(self.slot_idx) {
-                cell.with_mut(|ptr| {
-                    // SAFETY: `self` holds `&mut self` (no `&[u8]` view alive) and owns `slot_idx`
-                    // exclusively until the `free_tx` Release store below.
-                    let buf = unsafe { &mut *ptr };
-                    crate::uninit::volatile_zero(buf);
-                });
-            }
-            if let Some(len_slot) = self.rx.core.lens.get(self.slot_idx as usize) {
-                len_slot.store(0, Ordering::Relaxed);
-            }
-            self.rx
-                .free_tx
-                .try_push_notify(self.slot_idx)
-                .unwrap_or(false)
+        self.released = true;
+        if let Some(cell) = self.rx.core.slot_cell(self.slot_idx) {
+            cell.with_mut(|ptr| {
+                // SAFETY: `self` holds `&mut self` (no `&[u8]` view alive) and owns `slot_idx`
+                // exclusively until the `free_tx` Release store below.
+                let buf = unsafe { &mut *ptr };
+                crate::uninit::volatile_zero(buf);
+            });
         }
+        if let Some(len_slot) = self.rx.core.lens.get(self.slot_idx as usize) {
+            len_slot.store(0, Ordering::Relaxed);
+        }
+        self.rx
+            .free_tx
+            .try_push_notify(self.slot_idx)
+            .unwrap_or(false)
     }
 }
 
@@ -870,7 +874,7 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> fmt::Debug
     }
 }
 
-#[cfg(all(target_has_atomic = "32", any(test, kani)))]
+#[cfg(any(test, kani))]
 mod checks {
     use super::*;
     #[cfg(test)]
@@ -884,7 +888,7 @@ mod checks {
         write.as_mut_slice().fill(0xA5);
         write.commit(3)?;
         let read = rx.try_receive().ok_or(REFUSAL_INTERNAL)?;
-        let pin = crate::RxPin::try_new(read).map_err(crate::CustodyRefused::abandon)?;
+        let pin = read.pin()?;
         assert_eq!(tx.try_claim().err(), Some(REFUSAL_RESOURCE_EXHAUSTED));
         assert_eq!(pin.payload(), Some([0xA5; 3].as_slice()));
         drop(pin);
@@ -956,8 +960,7 @@ mod checks {
         let Some(r2) = rx.try_receive() else {
             return Err(REFUSAL_INTERNAL);
         };
-        let pin =
-            crate::rx_impl::RxPin::try_new(r2).map_err(crate::custody::CustodyRefused::abandon)?;
+        let pin = r2.pin()?;
         assert_eq!(pin.payload(), Some(b"ok".as_slice()));
         assert_eq!(pin.payload_align(), A::POWER_OF_TWO);
         drop(pin);
@@ -1076,6 +1079,7 @@ mod checks {
                 wake_edges = edges;
             }
         });
+        drop(rx);
         assert!(wake_edges >= 1);
         assert_eq!(pool.ready_len(), 0);
     }

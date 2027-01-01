@@ -1,47 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Public API contract: traits, sizes, custody, and redaction across all `up-binding-core` modules.
+//! Public API contract: traits, sizes, custody, redaction, and `up-core` composition across all
+//! `up-binding-core` modules.
 #![forbid(unsafe_code)]
 
 mod common;
 
-use common::{assert_impl, assert_not_impl, trusted_setup};
+use common::{assert_impl, assert_not_impl, trusted_setup, U32BeCodec, XorTagEnvelope};
 use core::error::Error;
 use core::fmt::{Debug, Display};
 use core::hash::Hash;
 use core::mem::size_of;
+use core::pin::Pin;
 use up_binding_core::frame::{FrameSlices, FrameSlicesUninit};
-use up_binding_core::local::{
-    read_frame_into, read_header, read_header_into, write_header, AdmissionError, AlignedSlots,
-    SlotCustody, SlotStorage,
-};
 use up_binding_core::platform::{
-    Active, ActiveRef, Align1, Align128, Align16, Align32, Align4, Align64, Alignment,
-    CacheAligned, ClockDomain, ClockProvider, CoherentCacheToken, Consumer, DrawFault, EntropyUse,
-    MappedRange, MappingAccess, PinnedForeignOwner, PortableCounter64, Producer, ReadFault,
-    RegionDescriptor, RevokeFence, SeqLockCopy, SeqLockReader, SeqLockWriter, SeqStamp, SlotRead,
-    SlotRx, SlotTx, SlotWrite, SpscRing, SpscSlotPool, StaticOnce, TeardownBarriers, WriteError,
-    ALIGN_1, ALIGN_128, ALIGN_16, ALIGN_32, ALIGN_4, ALIGN_64,
+    Active, ActiveRef, Align1, Align128, Align16, Align32, Align4, Align64, Align8, Alignment,
+    AtomicMappedArena, CacheAligned, ClockDomain, ClockProvider, CoherentCacheToken, Consumer,
+    DrawFault, EntropyUse, MappedRange, MappingAccess, PinnedForeignOwner, PortableCounter64,
+    Producer, ReadFault, RegionDescriptor, RevokeFence, SeqLockCopy, SeqLockReader, SeqLockWriter,
+    SeqStamp, SlotRead, SlotRx, SlotTx, SlotWrite, SpscRing, SpscSlotPool, StaticOnce,
+    TeardownBarriers, WriteError, ALIGN_1, ALIGN_128, ALIGN_16, ALIGN_32, ALIGN_4, ALIGN_64,
+    ALIGN_8,
 };
 use up_binding_core::{
-    Clearable, CustodyRefused, FrameExtents, FrameLayout, MappedArena,
-    PinnedForeignOwner as RootPinnedForeignOwner, PublishError,
+    AtomicMappedArena as RootAtomicMappedArena, Clearable, CustodyRefused, Exposure, FrameExtents,
+    FrameLayout, MappedArena, PinnedForeignOwner as RootPinnedForeignOwner, PublishError,
     RegionDescriptor as RootRegionDescriptor, ResultCustodyExt, RevokeFence as RootRevokeFence,
-    RxBacking as RootRxBacking, RxPin as RootRxPin, ScrubRef, Scrubbing, SlotWriter, Snapshot,
+    RxBacking as RootRxBacking, RxPin as RootRxPin, ScrubRef, Scrubbing, SettledCommitError,
+    SharedAtomicMemory as RootSharedAtomicMemory, SlotWriter, Snapshot,
     StaticOnce as RootStaticOnce, TeardownBarriers as RootTeardownBarriers,
     TxBacking as RootTxBacking, TxEnvelope as RootTxEnvelope, WriteError as RootWriteError,
-    WriterTrust,
+    WriterTrust, ZeroizeOnDrop,
 };
 use up_core::frame::TransportOrigin;
-use up_core::transport::{CommitRefused, DeliveryError, HandoffRefused, ReturnRefused};
-use up_core::wire::USerializedWireCore;
-use up_core::{RefusalCode, UAttributes, UAttributesRef, UCode, UStatusCode, WireFormatId};
-
-type Custody = SlotCustody<AlignedSlots<2, 64>, 2>;
+use up_core::profiles::CompactBus;
+use up_core::time::{Entropy62, EpochMs, TtlMs};
+use up_core::wire::NoEnvelope;
+use up_core::{
+    local_topic, local_uuri, route_setup, EncodingId, LeaseError, RefusalCode, RouteSpec, Rx,
+    TopicAddress, Tx, UAttributes, UAttributesRef, UCode, UMessage, UStatusCode, UUri, UuidIssuer,
+    WireFormatId,
+};
 
 assert_impl!(
     WriterTrust, FrameLayout, FrameExtents, RegionDescriptor, CoherentCacheToken,
-    AdmissionError, ClockDomain, ReadFault, DrawFault, EntropyUse, TeardownBarriers, SeqStamp,
-    MappingAccess, Align1, Align4, Align16, Align32, Align64, Align128
+    ClockDomain, ReadFault, DrawFault, EntropyUse, TeardownBarriers, SeqStamp,
+    MappingAccess, Exposure, SettledCommitError,
+    Align1, Align4, Align8, Align16, Align32, Align64, Align128
     => Copy + PartialEq + Eq + Hash + Send + Sync + Debug
 );
 const _: () = {
@@ -51,44 +55,49 @@ const _: () = {
     let _ = core::mem::size_of::<RootRevokeFence>();
     let _ = core::mem::size_of::<RootStaticOnce<u32>>();
     let _ = core::mem::size_of::<RootTeardownBarriers>();
-    fn _check_traits<A: ResultCustodyExt<(), RefusalCode>, B: RootRxBacking, C: RootTxBacking>() {
+    let _ = core::mem::size_of::<RootAtomicMappedArena<()>>();
+    fn _check_traits<
+        A: ResultCustodyExt<(), RefusalCode>,
+        B: RootRxBacking,
+        C: RootTxBacking,
+        D: RootSharedAtomicMemory,
+    >() {
         let _ = (
             core::marker::PhantomData::<A>,
             core::marker::PhantomData::<RootRxPin<B>>,
             core::marker::PhantomData::<RootTxEnvelope<C>>,
+            core::marker::PhantomData::<D>,
         );
     }
 };
 assert_impl!(TeardownBarriers => Default);
 assert_impl!(MappedRange => Copy + PartialEq + Eq + Hash + Debug);
 assert_impl!(WriteError<u32>, WriteError<RefusalCode> => Copy + PartialEq + Eq + Hash + Send + Sync + Debug);
-assert_impl!(WriteError<RefusalCode> => Error);
-assert_impl!(Align1, Align4, Align16, Align32, Align64, Align128 => Alignment + Default);
+assert_impl!(WriteError<RefusalCode>, ReadFault, DrawFault, SettledCommitError => Display + Error);
+assert_impl!(Align1, Align4, Align8, Align16, Align32, Align64, Align128 => Alignment + Default);
 assert_impl!(CacheAligned<u32>, CacheAligned<u32, Align32> => Send + Sync + Debug + Default + PartialEq + Eq);
 assert_impl!(
     Snapshot<64>,
-    AlignedSlots<2, 64>, AlignedSlots<2, 32, Align32>, AlignedSlots<2, 128, Align128>,
-    Custody, SpscRing<2>, SpscRing<4, Align4>, SpscRing<4, Align32>, SpscRing<4, Align128>,
+    SpscRing<2>, SpscRing<4, Align4>, SpscRing<4, Align32>, SpscRing<4, Align128>,
     Producer<'static, 2>, Consumer<'static, 2>,
     Producer<'static, 4, Align32>, Consumer<'static, 4, Align32>,
     SeqLockCopy<3>, SeqLockCopy<65, Align64>,
     SeqLockReader<'static, 3>, SeqLockReader<'static, 65, Align64>,
-    SpscSlotPool<4, 64>, SpscSlotPool<2, 32, Align32>,
+    SpscSlotPool<4, 64>, SpscSlotPool<2, 32, Align32>, SpscSlotPool<2, 64, Align8>,
     PortableCounter64, RevokeFence, Active<'static>, ActiveRef<'static, u32>,
-    PinnedForeignOwner<u32>, StaticOnce<AlignedSlots<2, 64>>,
+    PinnedForeignOwner<u32>, StaticOnce<SpscSlotPool<2, 64>>,
     StaticOnce<core::mem::MaybeUninit<u32>>,
-    MappedArena<()>, CustodyRefused<RefusalCode, u32>, PublishError<u32>,
-    ScrubRef<'static, [u8; 32]>, Scrubbing<[u8; 64]>
+    MappedArena<()>, AtomicMappedArena<()>, CustodyRefused<RefusalCode, u32>, PublishError<u32>,
+    ScrubRef<'static, [u8; 32]>, Scrubbing<[u8; 64]>, ZeroizeOnDrop<'static, [u8; 32]>
     => Send + Sync + Debug
 );
 assert_impl!(FrameSlices<'static>, FrameSlicesUninit<'static> => Debug);
-assert_impl!(AdmissionError, ReadFault, DrawFault => Display + Error);
-assert_impl!(CustodyRefused<RefusalCode, u32>, PublishError<u32>, WriteError<RefusalCode> => Display);
+assert_impl!(CustodyRefused<RefusalCode, u32>, PublishError<u32>, Exposure => Display);
 assert_impl!(CustodyRefused<RefusalCode, u32> => PartialEq + Eq);
+assert_impl!(SlotWrite<'static, 'static, 4, 64> => RootTxBacking);
 assert_impl!(SlotRead<'static, 'static, 4, 64> => core::ops::Deref<Target = [u8]> + RootRxBacking);
 assert_impl!(
-    Snapshot<64>, AlignedSlots<2, 64>, AlignedSlots<2, 32, Align32>,
-    SpscRing<4, Align64>,
+    Snapshot<64>, SpscRing<4, Align64>,
     SeqLockCopy<3>, SeqLockCopy<65, Align64>, SpscSlotPool<4, 64>
     => Default
 );
@@ -101,31 +110,42 @@ assert_impl!(
     => Send + Debug
 );
 assert_impl!(
-    [u8; 32], up_core::attributes::TokenBuf<32>, up_core::profiles::CompactAttributes,
-    up_core::profiles::CompactFrame, up_core::uuid::SafetySeed74, up_core::uuid::SafetyIdIssuer, Snapshot<64>
+    [u8; 32], up_core::attributes::TokenBuf<32>, up_core::attributes::TraceParent<64>,
+    up_core::profiles::CompactAttributes, up_core::profiles::CompactFrame,
+    up_core::uuid::SafetySeed74, up_core::uuid::SafetyIdIssuer, Snapshot<64>
     => Clearable
+);
+assert_impl!(
+    Result<(), CustodyRefused<RefusalCode, u32>> => ResultCustodyExt<(), RefusalCode>
+);
+assert_impl!(
+    Result<(), PublishError<u32>> => ResultCustodyExt<(), SettledCommitError>
+);
+assert_impl!(
+    Result<(), LeaseError<u32>> => ResultCustodyExt<(), UStatusCode>
 );
 
 assert_not_impl!(
-    CustodyRefused<RefusalCode, u32>, CustodyRefused<UStatusCode, u32>, PublishError<u32>,
-    CommitRefused, ReturnRefused, HandoffRefused, DeliveryError
+    CustodyRefused<RefusalCode, u32>, CustodyRefused<UStatusCode, u32>, PublishError<u32>
     => Error
 );
 assert_not_impl!(
     CustodyRefused<RefusalCode, u32>, PublishError<u32>,
-    Snapshot<64>, AlignedSlots<2, 64>, AlignedSlots<2, 512>, Custody,
-    SlotWriter<'static>, MappedArena<()>, SpscRing<2>, Producer<'static, 2>, Consumer<'static, 2>,
+    Snapshot<64>, SlotWriter<'static>, MappedArena<()>, AtomicMappedArena<()>,
+    SpscRing<2>, Producer<'static, 2>, Consumer<'static, 2>,
     SeqLockCopy<3>, SeqLockWriter<'static, 3>, SpscSlotPool<4, 64>,
     SlotTx<'static, 4, 64>, SlotRx<'static, 4, 64>,
     SlotWrite<'static, 'static, 4, 64>, SlotRead<'static, 'static, 4, 64>,
     PortableCounter64, RevokeFence, Active<'static>, ActiveRef<'static, u32>,
-    PinnedForeignOwner<u32>, StaticOnce<AlignedSlots<2, 64>>,
+    PinnedForeignOwner<u32>, StaticOnce<SpscSlotPool<2, 64>>,
     StaticOnce<core::mem::MaybeUninit<u32>>,
-    ScrubRef<'static, [u8; 32]>, Scrubbing<[u8; 64]>
+    ScrubRef<'static, [u8; 32]>, Scrubbing<[u8; 64]>, ZeroizeOnDrop<'static, [u8; 32]>
     => Clone
 );
 assert_not_impl!(
-    CustodyRefused<RefusalCode, u32>, Snapshot<64>, AlignedSlots<2, 64>, Custody, SlotWriter<'static>, Active<'static>, ActiveRef<'static, u32>, Scrubbing<[u8; 64]>
+    CustodyRefused<RefusalCode, u32>, Snapshot<64>, SlotWriter<'static>,
+    Active<'static>, ActiveRef<'static, u32>, Scrubbing<[u8; 64]>,
+    ZeroizeOnDrop<'static, [u8; 32]>
     => Copy
 );
 assert_not_impl!(CoherentCacheToken => Default);
@@ -137,73 +157,22 @@ assert_not_impl!(
     => Sync
 );
 assert_not_impl!(PinnedForeignOwner<u32> => Unpin);
-assert_not_impl!(MappedArena<core::cell::Cell<u8>>, MappedRange => Sync);
-assert_not_impl!(MappedArena<core::ptr::NonNull<u8>>, MappedRange => Send);
+assert_not_impl!(
+    MappedArena<core::cell::Cell<u8>>,
+    AtomicMappedArena<core::cell::Cell<u8>>,
+    MappedRange
+    => Sync
+);
+assert_not_impl!(
+    MappedArena<core::ptr::NonNull<u8>>,
+    AtomicMappedArena<core::ptr::NonNull<u8>>,
+    MappedRange
+    => Send
+);
 
 const _: () = assert!(size_of::<FrameLayout>() <= 64);
 const _: fn(&Snapshot<64>) -> Option<&[u8]> = Snapshot::payload;
 const _: fn(&(dyn ClockProvider + '_), ClockDomain) -> Result<u64, ReadFault> = |c, d| c.read(d);
-
-static SLOTS: AlignedSlots<2, 64> = AlignedSlots::new();
-
-#[test]
-fn slots_are_aligned_and_apart() -> Result<(), &'static str> {
-    let first = SLOTS.slot(0).ok_or("first aligned slot missing")?;
-    let second = SLOTS.slot(1).ok_or("second aligned slot missing")?;
-    assert_eq!(first.len(), 64);
-    assert_eq!(second.len(), 64);
-    assert_eq!(first.as_ptr().align_offset(SLOTS.align()), 0);
-    assert_eq!(second.as_ptr().align_offset(SLOTS.align()), 0);
-    assert!(!core::ptr::eq(first, second));
-    assert!(SLOTS.slot(2).is_none());
-
-    let zero: AlignedSlots<2, 0> = AlignedSlots::new();
-    assert_eq!(
-        zero.slot(0).ok_or("first zero-length slot missing")?.len(),
-        0
-    );
-    assert_eq!(
-        zero.slot(1)
-            .ok_or("second zero-length slot missing")?
-            .as_ptr()
-            .align_offset(64),
-        0
-    );
-
-    let odd: AlignedSlots<3, 65> = AlignedSlots::new();
-    let last = odd.slot(2).ok_or("last odd-sized slot missing")?;
-    assert_eq!(last.len(), 65);
-    assert_eq!(last.as_ptr().align_offset(64), 0);
-
-    let m7: AlignedSlots<2, 32, Align32> = AlignedSlots::new();
-    assert_eq!(m7.slot_len(), 32);
-    assert_eq!(m7.align(), 32);
-    assert_eq!(
-        m7.slot(1)
-            .ok_or("second 32-byte aligned slot missing")?
-            .as_ptr()
-            .align_offset(32),
-        0
-    );
-
-    let dma128: AlignedSlots<2, 128, Align128> = AlignedSlots::new();
-    assert_eq!(dma128.slot_len(), 128);
-    assert_eq!(dma128.align(), 128);
-    assert_eq!(
-        dma128
-            .slot(1)
-            .ok_or("second 128-byte aligned slot missing")?
-            .as_ptr()
-            .align_offset(128),
-        0
-    );
-
-    let large: AlignedSlots<2, 512> = AlignedSlots::new();
-    let last_large = large.slot(1).ok_or("second large slot missing")?;
-    assert_eq!(last_large.len(), 512);
-    assert_eq!(last_large.as_ptr().align_offset(64), 0);
-    Ok(())
-}
 
 #[test]
 fn debug_shows_no_payload_or_retained_secret() -> Result<(), UStatusCode> {
@@ -215,25 +184,13 @@ fn debug_shows_no_payload_or_retained_secret() -> Result<(), UStatusCode> {
     left.clear_scrub();
     assert_eq!(left.payload(), None);
 
-    let secret = CustodyRefused::new(
+    let secret = CustodyRefused::from_refusal(
         RefusalCode::from_code(UCode::InvalidArgument).expect("nonzero"),
         "SECRET_TOKEN_XYZ",
     );
     assert!(!format!("{secret:?}").contains("SECRET_TOKEN_XYZ"));
     assert!(!format!("{secret}").contains("SECRET_TOKEN_XYZ"));
     assert_eq!(secret.into_inner(), "SECRET_TOKEN_XYZ");
-
-    let mut memory: AlignedSlots<2, 64> = AlignedSlots::new();
-    let empty = format!("{memory:?}");
-    if let Some(slot) = memory.slot_mut(0) {
-        slot.fill(b'x');
-    }
-    assert_eq!(format!("{memory:?}"), empty);
-    let custody = Custody::new(TransportOrigin(1), memory);
-    assert!(!format!("{custody:?}").contains("120"));
-    assert!(custody.verify_free_slots_wiped());
-    let reclaimed = custody.into_storage().map_err(CustodyRefused::abandon)?;
-    assert_eq!(reclaimed.slot(0), Some(&[0; 64][..]));
     Ok(())
 }
 
@@ -288,164 +245,134 @@ fn frame_layout_round_up_extents_and_ceiling_checks() -> Result<(), UStatusCode>
 }
 
 #[test]
-fn codec_raw_zero_decode_errors_fail_closed_to_internal() {
-    let mut out = UAttributes::<16, 16>::empty_raw();
-    let mut out_frame = up_core::FrameMeta::<16, 16>::empty_raw();
-    for (decode_err, expected) in [
-        (UCode::Ok.into(), UStatusCode::INTERNAL),
-        (UCode::DataLoss.into(), UStatusCode::DATA_LOSS),
-    ] {
-        let codec = common::ProbeStatusWire::<16, 16> { decode_err };
-        assert_eq!(read_header(&codec, &[0x5A], Some(4)).err(), Some(expected));
+fn spsc_pool_composes_with_up_core_wire_codec_envelope_and_tx_rx_loopback(
+) -> Result<(), UStatusCode> {
+    let pool = SpscSlotPool::<2, 64, Align8>::new();
+    let (mut tx, mut rx) = pool.try_split()?;
+
+    let mut slot = tx.try_claim()?;
+    let framed_len = slot.write_framed(&U32BeCodec, &XorTagEnvelope, &0xCAFE_BABEu32)?;
+    assert_eq!(framed_len, 7);
+    slot.commit(framed_len)?;
+
+    let received = rx.try_receive().ok_or(UStatusCode::DATA_LOSS)?;
+    let mut decoded = 0u32;
+    received.decode_framed(&U32BeCodec, &XorTagEnvelope, &mut decoded)?;
+    assert_eq!(decoded, 0xCAFE_BABE);
+
+    // NoEnvelope round-trip.
+    let mut slot2 = tx.try_claim()?;
+    let raw_len = slot2.write_framed(&U32BeCodec, &NoEnvelope, &0x1234_5678u32)?;
+    assert_eq!(raw_len, 4);
+    slot2.commit(raw_len)?;
+    received.release();
+
+    let received2 = rx.try_receive().ok_or(UStatusCode::DATA_LOSS)?;
+    let mut decoded2 = 0u32;
+    received2.decode_framed(&U32BeCodec, &NoEnvelope, &mut decoded2)?;
+    assert_eq!(decoded2, 0x1234_5678);
+    received2.release();
+    drop((tx, rx));
+
+    // Direct composition with up-core Tx/Rx Loopback + UMessage + LeaseError + ZeroizeOnDrop.
+    const URI: UUri = local_uuri!(0x10AB, 1, 1, 0x8001);
+    const TOPIC: TopicAddress<'static> = local_topic!(&URI);
+    let mut ids = UuidIssuer::EMPTY;
+    let id = ids
+        .issue_next(
+            EpochMs::from_millis(1_800_000_000_000),
+            Entropy62::from_u64_masked(0),
+        )
+        .map_err(|_| UStatusCode::INTERNAL)?;
+    let mut token = up_core::attributes::TokenBuf::<16>::from_bytes(b"ecu-session-key")
+        .map_err(|_| UStatusCode::INVALID_ARGUMENT)?;
+    {
+        let token_guard = ZeroizeOnDrop::new(&mut token);
+        let msg = UMessage::publish(id, TOPIC)?.with_payload(EncodingId(1), b"rpm=2450");
+        assert_eq!(token_guard.expose_secret(), b"ecu-session-key");
+
+        let mut bus = CompactBus::<2, 32>::new(TransportOrigin(1));
+        let setup = route_setup!(DirectTrustedSealed, Bidirectional, 8, 32);
+        let route = bus.prepare_tx(RouteSpec::new(&URI, None, WireFormatId(1)), setup)?;
+        bus.send(route, &msg, WireFormatId(1))?;
+
+        let mark = bus.drain_mark();
+        let mut snap = Snapshot::<32>::new();
+        let seen = bus.recv(route, mark, |rx_msg| {
+            snap.capture(rx_msg.payload())?;
+            Ok(rx_msg.id())
+        })?;
+        assert_eq!(seen, Some(Some(id)));
+        assert_eq!(snap.payload(), Some(&b"rpm=2450"[..]));
+
+        // Foreign lease abandonment through ResultCustodyExt.
+        let foreign = up_core::lease::TxReservation::issue(TransportOrigin(99), 0, 0, 8);
         assert_eq!(
-            read_header_into(&codec, &[0x5A], Some(4), &mut out),
-            Err(expected)
+            bus.abort(foreign).abandon_err(),
+            Err(UStatusCode::FAILED_PRECONDITION)
         );
-        assert_eq!(out, UAttributes::<16, 16>::empty_raw());
-        assert_eq!(
-            read_frame_into(&codec, &[0x5A], Some(4), &mut out_frame),
-            Err(expected)
-        );
-        assert_eq!(out_frame, up_core::FrameMeta::<16, 16>::empty_raw());
     }
+    assert!(token.is_empty());
+    Ok(())
 }
 
 #[test]
-fn write_header_scrubs_slot_on_refusal_and_read_frame_into_validates_in_place() {
-    use up_core::profiles::{EcuAttributes, EcuFrame};
-    use up_core::{EncodingId, MethodAddress, ReplyAddress, UUri, UUID};
+fn ecu_walking_skeleton_pinned_owner_envelope_pin_and_umessage() -> Result<(), SettledCommitError> {
+    type Pool = SpscSlotPool<4, 256, Align8>;
+    static OWNER: PinnedForeignOwner<Pool> = PinnedForeignOwner::new_uninitialized();
 
-    struct FixedHeaderCodec {
-        id: UUID,
-        reply: UUri,
-        method: UUri,
-        fail_decode: bool,
-        encoded_calls: core::cell::Cell<u32>,
-    }
-    impl USerializedWireCore for FixedHeaderCodec {
-        type Message = EcuAttributes;
-        fn wire_format(&self) -> WireFormatId {
-            WireFormatId(5)
-        }
-        fn encode(&self, _: &Self::Message, out: &mut [u8]) -> Result<usize, UStatusCode> {
-            self.encoded_calls.set(self.encoded_calls.get() + 1);
-            if out.len() < 12 {
-                return Err(UCode::ResourceExhausted.into());
-            }
-            out[..12].copy_from_slice(b"SECRET-TOKEN");
-            Ok(12)
-        }
-        fn decode_into(&self, bytes: &[u8], out: &mut Self::Message) -> Result<(), UStatusCode> {
-            let reply = ReplyAddress::new(&self.reply).map_err(|_| UCode::InvalidArgument)?;
-            let method = MethodAddress::new(&self.method).map_err(|_| UCode::InvalidArgument)?;
-            let mut view = UAttributesRef::request(self.id, reply, method, 1_000)
-                .map_err(|_| UCode::InvalidArgument)?;
-            view.encoding = Some(EncodingId(1));
-            view.token = Some(b"secret-tok");
-            out.copy_from_raw_ref(&view)
-                .map_err(|_| UCode::ResourceExhausted)?;
-            if self.fail_decode || bytes != b"SECRET-TOKEN" {
-                return Err(UCode::DataLoss.into());
-            }
-            Ok(())
-        }
-    }
+    const URI: UUri = local_uuri!(0x10AB, 1, 1, 0x8001);
+    const TOPIC: TopicAddress<'static> = local_topic!(&URI);
+    let now = EpochMs::from_millis(1_800_000_000_000);
+    let mut ids = UuidIssuer::EMPTY;
+    let id = ids
+        .issue_next(now, Entropy62::from_u64_masked(42))
+        .map_err(|_| RefusalCode::INTERNAL)?;
+    let view = UAttributesRef::publish(id, TOPIC)
+        .map_err(UStatusCode::from)?
+        .with_ttl_ms(TtlMs::MS_500)
+        .with_encoding(EncodingId(1));
+    let mut attrs = UAttributes::<0, 0>::EMPTY;
+    attrs.init_validated(&view, up_core::attributes::TraceRules::KnownPrefix, true)?;
 
-    let reply: UUri = "/10AB/1/1/0".parse().expect("valid reply");
-    let method: UUri = "/10AB/2/1/1".parse().expect("valid method");
-    let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0009);
-    let mut view = UAttributesRef::request(
-        id,
-        ReplyAddress::new(&reply).expect("reply"),
-        MethodAddress::new(&method).expect("method"),
-        1_000,
-    )
-    .expect("req");
-    view.encoding = Some(EncodingId(1));
-    view.token = Some(b"secret-tok");
-    let frame = EcuFrame::for_len(&view, Some(16), WireFormatId(5)).expect("frame");
-    let setup = trusted_setup(16, 64).expect("setup");
+    let owner = Pin::static_ref(&OWNER);
+    owner.try_install_default()?;
+    let active = owner.enter()?;
+    let (mut tx, mut rx) = active.try_split()?;
+    let route = route_setup!(DirectTrustedSealed, Bidirectional, 8, 2);
+    let slot = tx.try_claim()?;
+    let base = slot.base_addr();
+    let mut frame = slot.envelope(&route, 16, Some(2))?;
+    frame.write_metadata(id.as_bytes())?;
+    frame.fill_payload_writer(|w| w.put_slice(&2450u16.to_le_bytes()))?;
+    frame.commit_no_prefix()?;
 
-    let codec = FixedHeaderCodec {
-        id,
-        reply: reply.clone(),
-        method: method.clone(),
-        fail_decode: false,
-        encoded_calls: core::cell::Cell::new(0),
-    };
-    let mut small_slot = [0xAAu8; 20];
-    assert_eq!(
-        write_header(&codec, &setup, &frame, &mut small_slot),
-        Err(UStatusCode::INVALID_ARGUMENT)
-    );
-    assert_eq!(codec.encoded_calls.get(), 1);
-    assert_eq!(small_slot, [0u8; 20]);
+    let pin = rx.try_receive().ok_or(RefusalCode::UNAVAILABLE)?.pin()?;
+    let bytes = pin.payload().ok_or(RefusalCode::DATA_LOSS)?;
+    let (tag, speed) = bytes
+        .split_first_chunk::<16>()
+        .ok_or(RefusalCode::DATA_LOSS)?;
+    let msg = UMessage::new(attrs.as_attributes_ref(), Some(speed));
+    assert!(msg.validate().is_ok());
+    assert_eq!(bytes.as_ptr().addr(), base);
+    assert_eq!(tag, id.as_bytes());
+    assert_eq!(speed, 2450u16.to_le_bytes());
+    assert!(!attrs.is_expired_at(now));
 
-    let mut good_slot = CacheAligned::<_, Align16>::new([0xCCu8; 48]);
-    let layout = write_header(&codec, &setup, &frame, &mut good_slot[..]).expect("fits");
-    assert_eq!(layout.metadata_len(), 12);
-    assert_eq!(layout.payload_offset(), 16);
-    assert_eq!(&good_slot[..12], b"SECRET-TOKEN");
-    assert_eq!(&good_slot[12..], &[0u8; 36]);
-
-    let mut decoded_frame = EcuFrame::empty_raw();
-    read_frame_into(
-        &codec,
-        &good_slot[..layout.metadata_len()],
-        layout.payload_len(),
-        &mut decoded_frame,
-    )
-    .expect("decodes in place without scratch");
-    assert_eq!(decoded_frame, frame);
-
-    let invalid_id_codec = FixedHeaderCodec {
-        id: UUID::from_words(0x0190_0000_0000_4abc, 0x8000_0000_0000_0009),
-        reply: reply.clone(),
-        method: method.clone(),
-        fail_decode: false,
-        encoded_calls: core::cell::Cell::new(0),
-    };
-    assert_eq!(
-        read_frame_into(
-            &invalid_id_codec,
-            &good_slot[..layout.metadata_len()],
-            layout.payload_len(),
-            &mut decoded_frame,
-        ),
-        Err(UStatusCode::from_code(UCode::InvalidArgument))
-    );
-    assert_eq!(decoded_frame, EcuFrame::empty_raw());
-
-    read_frame_into(
-        &codec,
-        &good_slot[..layout.metadata_len()],
-        layout.payload_len(),
-        &mut decoded_frame,
-    )
-    .expect("repopulate");
-    let bad_codec = FixedHeaderCodec {
-        id,
-        reply,
-        method,
-        fail_decode: true,
-        encoded_calls: core::cell::Cell::new(0),
-    };
-    assert_eq!(
-        read_frame_into(
-            &bad_codec,
-            &good_slot[..layout.metadata_len()],
-            layout.payload_len(),
-            &mut decoded_frame,
-        ),
-        Err(UStatusCode::from_code(UCode::DataLoss))
-    );
-    assert_eq!(decoded_frame, EcuFrame::empty_raw());
+    drop(pin);
+    drop((tx, rx));
+    drop(active);
+    owner.revoke();
+    owner.confirm_and_destroy(TeardownBarriers::ALL)?;
+    assert!(owner.is_destroyed());
+    Ok(())
 }
 
 #[test]
-fn dma_aligned_descriptor_line_disjoint_align_markers_and_clean_admission_display() {
+fn dma_aligned_descriptor_line_disjoint_align_markers_and_fault_conversions() {
     assert_eq!(ALIGN_1.bytes(), 1);
     assert_eq!(ALIGN_4.bytes(), 4);
+    assert_eq!(ALIGN_8.bytes(), 8);
     assert_eq!(ALIGN_16.bytes(), 16);
     assert_eq!(ALIGN_32.bytes(), 32);
     assert_eq!(ALIGN_64.bytes(), 64);
@@ -470,23 +397,6 @@ fn dma_aligned_descriptor_line_disjoint_align_markers_and_clean_admission_displa
 
     let other_backing = RegionDescriptor::new(1, 32, 32, ALIGN_32).with_identity(2, 1, 1, 0);
     assert!(a32.is_line_disjoint(&other_backing, ALIGN_64));
-
-    let missing = AdmissionError::SlotSpanMismatch {
-        slot: 2,
-        expected: 64,
-        actual: None,
-    }
-    .to_string();
-    assert!(!missing.contains("None"));
-    assert!(missing.contains("slot missing"));
-    let mismatch = AdmissionError::SlotSpanMismatch {
-        slot: 1,
-        expected: 64,
-        actual: Some(32),
-    }
-    .to_string();
-    assert!(!mismatch.contains("Some("));
-    assert!(mismatch.contains("observed 32 bytes"));
 
     for (got, want) in [
         (
