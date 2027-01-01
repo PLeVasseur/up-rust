@@ -1,0 +1,39 @@
+error[E0425]: cannot find value `loom_reset` in module `up_binding_core::platform::spsc_pool`
+ --> tests/ui/up_binding_core_loom_internals_private.rs:5:51
+  |
+5 |     let _ = up_binding_core::platform::spsc_pool::loom_reset;
+  |                                                   ^^^^^^^^^^ not found in `up_binding_core::platform::spsc_pool`
+
+error[E0425]: cannot find value `loom_model_state` in crate `up_binding_core`
+ --> tests/ui/up_binding_core_loom_internals_private.rs:6:30
+  |
+6 |     let _ = up_binding_core::loom_model_state;
+  |                              ^^^^^^^^^^^^^^^^ not found in `up_binding_core`
+
+error[E0603]: module `sync` is private
+ --> tests/ui/up_binding_core_loom_internals_private.rs:3:53
+  |
+3 |     let _ = core::any::type_name::<up_binding_core::sync::SyncCell<u32>>();
+  |                                                     ^^^^  -------- struct `SyncCell` is not publicly re-exported
+  |                                                     |
+  |                                                     private module
+  |
+note: the module `sync` is defined here
+ --> $UP_BINDING_CORE/src/lib.rs
+  |
+  | mod sync;
+  | ^^^^^^^^
+
+error[E0603]: module `sync` is private
+ --> tests/ui/up_binding_core_loom_internals_private.rs:4:53
+  |
+4 |     let _ = core::any::type_name::<up_binding_core::sync::SyncReadPtr<u32>>();
+  |                                                     ^^^^  ----------- struct `SyncReadPtr` is not publicly re-exported
+  |                                                     |
+  |                                                     private module
+  |
+note: the module `sync` is defined here
+ --> $UP_BINDING_CORE/src/lib.rs
+  |
+  | mod sync;
+  | ^^^^^^^^

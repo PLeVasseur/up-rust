@@ -1,0 +1,83 @@
+error[E0277]: `NotACodec` does not implement `up_core::WireCodec`
+  --> tests/ui/up_core_codec_misuse.rs:10:27
+   |
+10 |     let _ = encode_framed(&NotACodec, &NoEnvelope, &42u32, &mut buf);
+   |             ------------- ^^^^^^^^^^ unsatisfied trait bound
+   |             |
+   |             required by a bound introduced by this call
+   |
+help: the trait `WireCodec` is not implemented for `NotACodec`
+  --> tests/ui/up_core_codec_misuse.rs:4:1
+   |
+ 4 | struct NotACodec;
+   | ^^^^^^^^^^^^^^^^
+   = note: implement `WireCodec` in a downstream wire crate to bind a concrete serialization format
+note: required by a bound in `encode_framed`
+  --> $UP_CORE/src/wire.rs
+   |
+   | pub fn encode_framed<C, E>(
+...
+   |     C: WireCodec,
+   |        ^^^^^^^^^ required by this bound in `encode_framed`
+
+error[E0277]: `NotACodec` does not implement `up_core::WireCodec`
+  --> tests/ui/up_core_codec_misuse.rs:11:27
+   |
+11 |     let _ = decode_framed(&NotACodec, &NotAnEnvelope, &buf, &mut out);
+   |             ------------- ^^^^^^^^^^ unsatisfied trait bound
+   |             |
+   |             required by a bound introduced by this call
+   |
+help: the trait `WireCodec` is not implemented for `NotACodec`
+  --> tests/ui/up_core_codec_misuse.rs:4:1
+   |
+ 4 | struct NotACodec;
+   | ^^^^^^^^^^^^^^^^
+   = note: implement `WireCodec` in a downstream wire crate to bind a concrete serialization format
+note: required by a bound in `decode_framed`
+  --> $UP_CORE/src/wire.rs
+   |
+   | pub fn decode_framed<C, E>(
+...
+   |     C: WireCodec,
+   |        ^^^^^^^^^ required by this bound in `decode_framed`
+
+error[E0277]: `NotAnEnvelope` does not implement `up_core::WireEnvelope`
+  --> tests/ui/up_core_codec_misuse.rs:11:39
+   |
+11 |     let _ = decode_framed(&NotACodec, &NotAnEnvelope, &buf, &mut out);
+   |             -------------             ^^^^^^^^^^^^^^ unsatisfied trait bound
+   |             |
+   |             required by a bound introduced by this call
+   |
+help: the trait `WireEnvelope` is not implemented for `NotAnEnvelope`
+  --> tests/ui/up_core_codec_misuse.rs:5:1
+   |
+ 5 | struct NotAnEnvelope;
+   | ^^^^^^^^^^^^^^^^^^^^
+   = note: use `up_core::NoEnvelope` for unframed payloads or implement `WireEnvelope` for E2E/MAC framing
+help: the trait `WireEnvelope` is implemented for `NoEnvelope`
+  --> $UP_CORE/src/wire.rs
+   |
+   | impl WireEnvelope for NoEnvelope {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `decode_framed`
+  --> $UP_CORE/src/wire.rs
+   |
+   | pub fn decode_framed<C, E>(
+...
+   |     E: WireEnvelope,
+   |        ^^^^^^^^^^^^ required by this bound in `decode_framed`
+
+error[E0277]: `NotACodec` does not implement `up_core::WireCodec`
+  --> tests/ui/up_core_codec_misuse.rs:10:52
+   |
+10 |     let _ = encode_framed(&NotACodec, &NoEnvelope, &42u32, &mut buf);
+   |                                                    ^^^^^^ unsatisfied trait bound
+   |
+help: the trait `WireCodec` is not implemented for `NotACodec`
+  --> tests/ui/up_core_codec_misuse.rs:4:1
+   |
+ 4 | struct NotACodec;
+   | ^^^^^^^^^^^^^^^^
+   = note: implement `WireCodec` in a downstream wire crate to bind a concrete serialization format

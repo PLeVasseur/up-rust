@@ -1,0 +1,19 @@
+error[E0382]: use of moved value: `tx`
+  --> tests/ui/up_core_lease_use_after_commit.rs:12:26
+   |
+10 |     let tx = table.reserve(route, 16).unwrap();
+   |         -- move occurs because `tx` has type `TxReservation`, which does not implement the `Copy` trait
+11 |     let _ = table.commit(tx, 8);
+   |                          -- value moved here
+12 |     let _ = table.commit(tx, 4);
+   |                          ^^ value used here after move
+
+error[E0382]: borrow of moved value: `rx`
+  --> tests/ui/up_core_lease_use_after_commit.rs:24:33
+   |
+22 |     if let Some(rx) = table.take_ready(route, mark) {
+   |                 -- move occurs because `rx` has type `RxLease`, which does not implement the `Copy` trait
+23 |         let _ = table.release(rx);
+   |                               -- value moved here
+24 |         let _ = table.ready_len(&rx);
+   |                                 ^^^ value borrowed here after move

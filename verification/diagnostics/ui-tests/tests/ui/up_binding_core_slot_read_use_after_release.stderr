@@ -1,0 +1,15 @@
+error[E0382]: borrow of moved value: `read`
+  --> tests/ui/up_binding_core_slot_read_use_after_release.rs:12:17
+   |
+10 |     if let Some(read) = rx.try_receive() {
+   |                 ---- move occurs because `read` has type `SlotRead<'_, '_, 2, 64>`, which does not implement the `Copy` trait
+11 |         read.release();
+   |              --------- `read` moved due to this method call
+12 |         let _ = read.as_bytes();
+   |                 ^^^^ value borrowed here after move
+   |
+note: `up_binding_core::platform::SlotRead::<'_, '_, SLOTS, SLOT_LEN, A>::release` takes ownership of the receiver `self`, which moves `read`
+  --> $UP_BINDING_CORE/src/platform/spsc_pool.rs
+   |
+   |     pub fn release(mut self) {
+   |                        ^^^^

@@ -1,0 +1,9 @@
+error[E0382]: borrow of moved value: `guard`
+ --> tests/ui/qm_listener_guard_move_only.rs:6:13
+  |
+4 | fn use_listener_guard_after_move(guard: ListenerGuard) {
+  |                                  ----- move occurs because `guard` has type `ListenerGuard`, which does not implement the `Copy` trait
+5 |     let moved = guard;
+  |                 ----- value moved here
+6 |     let _ = guard.id();
+  |             ^^^^^ value borrowed here after move

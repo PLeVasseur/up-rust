@@ -1,0 +1,53 @@
+error[E0599]: no method named `commit` found for struct `WriteLoan<'a>` in the current scope
+ --> tests/ui/qm_custody_not_clone.rs:7:18
+  |
+7 |     let _ = loan.commit();
+  |                  ^^^^^^ method not found in `WriteLoan<'_>`
+
+error[E0277]: the trait bound `ListenerGuard: Clone` is not satisfied
+ --> tests/ui/qm_custody_not_clone.rs:8:20
+  |
+8 |     assert_clone::<ListenerGuard>();
+  |                    ^^^^^^^^^^^^^ the trait `Clone` is not implemented for `ListenerGuard`
+  |
+note: required by a bound in `assert_clone`
+ --> tests/ui/qm_custody_not_clone.rs:4:20
+  |
+4 | fn assert_clone<T: Clone>() {}
+  |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `WriteLoan<'_>: Clone` is not satisfied
+ --> tests/ui/qm_custody_not_clone.rs:9:20
+  |
+9 |     assert_clone::<WriteLoan<'_>>();
+  |                    ^^^^^^^^^^^^^ the trait `Clone` is not implemented for `WriteLoan<'_>`
+  |
+note: required by a bound in `assert_clone`
+ --> tests/ui/qm_custody_not_clone.rs:4:20
+  |
+4 | fn assert_clone<T: Clone>() {}
+  |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `FilledLoan<'_>: Clone` is not satisfied
+  --> tests/ui/qm_custody_not_clone.rs:10:20
+   |
+10 |     assert_clone::<FilledLoan<'_>>();
+   |                    ^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `FilledLoan<'_>`
+   |
+note: required by a bound in `assert_clone`
+  --> tests/ui/qm_custody_not_clone.rs:4:20
+   |
+ 4 | fn assert_clone<T: Clone>() {}
+   |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `ReadLoan<'_>: Clone` is not satisfied
+  --> tests/ui/qm_custody_not_clone.rs:11:20
+   |
+11 |     assert_clone::<ReadLoan<'_>>();
+   |                    ^^^^^^^^^^^^ the trait `Clone` is not implemented for `ReadLoan<'_>`
+   |
+note: required by a bound in `assert_clone`
+  --> tests/ui/qm_custody_not_clone.rs:4:20
+   |
+ 4 | fn assert_clone<T: Clone>() {}
+   |                    ^^^^^ required by this bound in `assert_clone`

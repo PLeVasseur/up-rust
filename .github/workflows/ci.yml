@@ -136,11 +136,11 @@ jobs:
           RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MAIN}" doc \
             --manifest-path qm/Cargo.toml --locked --no-deps --all-features
 
-      - name: Verify drt, shm-caller, and walking-skeleton (+1.100.1)
+      - name: Verify drt, shm-caller, walking-skeleton, and ui-tests (+1.100.1)
         shell: bash
         run: |
           set -euo pipefail
-          for lane in drt shm-caller walking-skeleton; do
+          for lane in drt shm-caller walking-skeleton ui-tests; do
             manifest="verification/diagnostics/${lane}/Cargo.toml"
             cargo "+${RUST_MAIN}" fmt --manifest-path "$manifest" --check
             cargo "+${RUST_MAIN}" clippy --manifest-path "$manifest" \
@@ -206,10 +206,14 @@ jobs:
             verification/diagnostics/binding-loom/Cargo.toml \
             verification/diagnostics/drt/Cargo.toml \
             verification/diagnostics/shm-caller/Cargo.toml \
-            verification/diagnostics/walking-skeleton/Cargo.toml; do
+            verification/diagnostics/walking-skeleton/Cargo.toml \
+            verification/diagnostics/ui-tests/Cargo.toml; do
             cargo deny --manifest-path "$manifest" --config deny.toml --locked \
               check advisories bans licenses sources
           done
+          cargo deny --manifest-path verification/diagnostics/ui-tests/Cargo.toml \
+            --config verification/diagnostics/ui-tests/deny.toml --locked \
+            check advisories bans licenses sources
 
       - name: Record mandatory disclosures
         if: always()
@@ -661,7 +665,7 @@ jobs:
             >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
   lean:
-    name: Lean 4.36 proofs, UpLeanCheck, Nanoda replay & paranoid 6-kernel check
+    name: Lean 4.36 proofs, UpLeanCheck, Nanoda replay & comparator 6-kernel check
     if: github.event_name != 'pull_request_target'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -749,7 +753,7 @@ jobs:
             tar -xzf "$tmp/aeneas.tgz" -C aeneas --no-same-owner --no-same-permissions
           fi
 
-      - name: Build UpCoreAllProofs, run UpLeanCheck, module-wide Nanoda replay, and scoped paranoid check
+      - name: Build UpCoreAllProofs & UpCoreContract, run UpLeanCheck, Nanoda, paranoid & comparator checks
         shell: bash
         run: |
           set -euo pipefail
@@ -759,7 +763,7 @@ jobs:
             cd repo/proofs
             env -u LAKE_NO_CACHE -u LAKE_ARTIFACT_CACHE -u LAKE_RESTORE_ARTIFACTS \
               lake exe cache get
-            lake --no-cache --wfail build UpCoreAllProofs
+            lake --no-cache --wfail build UpCoreAllProofs UpCoreContract
           )
           (
             cd tools/UpLeanCheck
@@ -825,6 +829,7 @@ jobs:
           }
           EOF
           "$nanoda_bin" "$tmp/nanoda.json" <"$tmp/full.ndjson"
+          rm -f "$tmp/full.ndjson"
 
           # GitHub ubuntu-24.04 AppArmor blocks unprivileged bwrap network loopback.
           # Run `--inadvisably-no-sandbox` inside the ephemeral GitHub runner VM only;
@@ -855,6 +860,36 @@ jobs:
             cd repo/proofs
             lake check --from-export="$tmp/scoped.ndjson" --paranoid --inadvisably-no-sandbox
           )
+          rm -f "$tmp/scoped.ndjson"
+
+          # Proof-statement air-gap (`lake comparator`): verify frozen `UpCoreContract`
+          # challenge statements match proved `UpCoreAllProofs` across all 6 kernels.
+          # GitHub ubuntu-24.04 AppArmor blocks unprivileged bwrap network loopback;
+          # `--inadvisably-no-sandbox` is used inside the ephemeral runner VM only while
+          # local runs keep default bwrap sandboxing.
+          comparator_builtins=(
+            Quot Quot.mk Quot.lift Quot.ind
+            Nat.add Nat.sub Nat.mul Nat.pow Nat.gcd Nat.div Nat.mod Nat.beq Nat.ble
+            Nat.land Nat.lor Nat.xor Nat.shiftLeft Nat.shiftRight
+            String.ofList Char.ofNat List eagerReduce Nat String String.mk Char
+            optParam autoParam semiOutParam outParam
+          )
+          mapfile -t comp_thms < <(jq -r '.theorem_names[]' "$repo_proofs/comparator.json")
+          mapfile -t comp_axioms < <(jq -r '.permitted_axioms[]' "$repo_proofs/comparator.json")
+          LEAN_PATH="$export_lean_path" "$leanexport" UpCoreContract -- \
+            "${comparator_builtins[@]}" "${comp_axioms[@]}" "${comp_thms[@]}" \
+            >"$tmp/comparator-challenge.ndjson"
+          LEAN_PATH="$export_lean_path" "$leanexport" UpCoreAllProofs -- \
+            "${comparator_builtins[@]}" "${comp_axioms[@]}" "${comp_thms[@]}" \
+            >"$tmp/comparator-solution.ndjson"
+          (
+            cd repo/proofs
+            lake comparator --config comparator.json \
+              --challenge-from-export "$tmp/comparator-challenge.ndjson" \
+              --solution-from-export "$tmp/comparator-solution.ndjson" \
+              --paranoid --inadvisably-no-sandbox
+          )
+          rm -f "$tmp/comparator-challenge.ndjson" "$tmp/comparator-solution.ndjson"
 
       - name: Build Lean DRT oracle and run Rust-vs-Lean DRT cross-check
         shell: bash

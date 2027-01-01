@@ -1,0 +1,35 @@
+error[E0277]: the trait bound `TxReservation: Clone` is not satisfied
+ --> tests/ui/up_core_lease_not_clone.rs:7:20
+  |
+7 |     assert_clone::<TxReservation>();
+  |                    ^^^^^^^^^^^^^ the trait `Clone` is not implemented for `TxReservation`
+  |
+note: required by a bound in `assert_clone`
+ --> tests/ui/up_core_lease_not_clone.rs:4:20
+  |
+4 | fn assert_clone<T: Clone>() {}
+  |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `RxLease: Clone` is not satisfied
+ --> tests/ui/up_core_lease_not_clone.rs:8:20
+  |
+8 |     assert_clone::<RxLease>();
+  |                    ^^^^^^^ the trait `Clone` is not implemented for `RxLease`
+  |
+note: required by a bound in `assert_clone`
+ --> tests/ui/up_core_lease_not_clone.rs:4:20
+  |
+4 | fn assert_clone<T: Clone>() {}
+  |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `LeaseTable<2>: Clone` is not satisfied
+ --> tests/ui/up_core_lease_not_clone.rs:9:20
+  |
+9 |     assert_clone::<LeaseTable<2>>();
+  |                    ^^^^^^^^^^^^^ the trait `Clone` is not implemented for `LeaseTable<2>`
+  |
+note: required by a bound in `assert_clone`
+ --> tests/ui/up_core_lease_not_clone.rs:4:20
+  |
+4 | fn assert_clone<T: Clone>() {}
+  |                    ^^^^^ required by this bound in `assert_clone`

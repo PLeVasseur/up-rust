@@ -67,6 +67,13 @@ name = "UpCoreTime"
 [[lean_lib]]
 name = "UpCoreAllProofs"
 
+# Standalone frozen `lake comparator` challenge contract (strictly outside
+# `defaultTargets` and `UpCoreAllProofs` so challenge `sorry` stubs never
+# enter the release proof graph, `up-lean-check`, or `nanoda_bin`).
+[[lean_lib]]
+name = "UpCoreContract"
+srcDir = "contract"
+
 [[lean_exe]]
 name = "up-core-drt"
 srcDir = "drt"

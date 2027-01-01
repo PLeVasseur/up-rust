@@ -1,0 +1,34 @@
+error[E0505]: cannot move out of `read` because it is borrowed
+  --> tests/ui/up_binding_core_alias_and_lifetime_escape.rs:12:9
+   |
+10 |     if let Some(read) = rx.try_receive() {
+   |                 ---- binding `read` declared here
+11 |         let view: &[u8] = read.as_bytes();
+   |                           ---- borrow of `read` occurs here
+12 |         read.release();
+   |         ^^^^ move out of `read` occurs here
+13 |         let _ = view.len();
+   |                 ---- borrow later used here
+
+error[E0499]: cannot borrow `tx` as mutable more than once at a time
+  --> tests/ui/up_binding_core_alias_and_lifetime_escape.rs:21:14
+   |
+20 |     let w1 = tx.try_claim().unwrap();
+   |              -- first mutable borrow occurs here
+21 |     let w2 = tx.try_claim().unwrap();
+   |              ^^ second mutable borrow occurs here
+22 |     let _ = (w1.slot_index(), w2.slot_index());
+   |              -- first borrow later used here
+
+error[E0597]: `pool` does not live long enough
+  --> tests/ui/up_binding_core_alias_and_lifetime_escape.rs:28:25
+   |
+26 |     let escaped_tx = {
+   |         ---------- borrow later stored here
+27 |         let pool = SpscSlotPool::<2, 64>::new();
+   |             ---- binding `pool` declared here
+28 |         let (tx, _rx) = pool.try_split().unwrap();
+   |                         ^^^^ borrowed value does not live long enough
+29 |         tx
+30 |     };
+   |     - `pool` dropped here while still borrowed

@@ -1,0 +1,40 @@
+{
+  "challenge_module": "UpCoreContract",
+  "solution_module": "UpCoreAllProofs",
+  "theorem_names": [
+    "UpCoreContract.status_from_i32_refines",
+    "UpCoreContract.status_refusal_from_code_refines",
+    "UpCoreContract.status_ustatus_with_message_refines",
+    "UpCoreContract.status_ustatus_into_result_refines",
+    "UpCoreContract.hex_decode_u16_refines",
+    "UpCoreContract.hex_encode_lower_into_refines",
+    "UpCoreContract.hex_encode_u16_short_upper_refines",
+    "UpCoreContract.uuid_is_uprotocol_refines",
+    "UpCoreContract.uuid_is_expired_refines",
+    "UpCoreContract.uuid_parse_uprotocol_refines",
+    "UpCoreContract.uuid_to_hyphenated_refines",
+    "UpCoreContract.uuid_issue_full_refines",
+    "UpCoreContract.uuri_new_refines",
+    "UpCoreContract.uuri_checked_match_refines",
+    "UpCoreContract.uuri_parse_refines",
+    "UpCoreContract.uuri_to_uri_text_refines",
+    "UpCoreContract.attributes_is_valid_eq",
+    "UpCoreContract.attributes_can_send_eq",
+    "UpCoreContract.attributes_owned_init_validated_spec",
+    "UpCoreContract.wire_no_envelope_seal_spec",
+    "UpCoreContract.wire_no_envelope_verify_spec",
+    "UpCoreContract.wire_encode_framed_spec",
+    "UpCoreContract.wire_decode_framed_spec",
+    "UpCoreContract.wire_encode_decode_framed_roundtrip",
+    "UpCoreContract.loopback_tx_reserve_refines_grant",
+    "UpCoreContract.loopback_tx_commit_and_submit",
+    "UpCoreContract.loopback_rx_poll_refines_takeNext",
+    "UpCoreContract.loopback_rx_release_refines_reclaim"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

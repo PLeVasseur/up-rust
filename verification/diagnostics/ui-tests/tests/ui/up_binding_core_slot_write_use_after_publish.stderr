@@ -1,0 +1,33 @@
+error[E0382]: borrow of moved value: `slot`
+  --> tests/ui/up_binding_core_slot_write_use_after_publish.rs:11:13
+   |
+ 8 |     let mut slot = tx.try_claim().unwrap();
+   |         -------- move occurs because `slot` has type `SlotWrite<'_, '_, 2, 64>`, which does not implement the `Copy` trait
+ 9 |     let _ = slot.write_bytes(b"hi");
+10 |     let _ = slot.commit(2);
+   |                  --------- `slot` moved due to this method call
+11 |     let _ = slot.write_bytes(b"again");
+   |             ^^^^ value borrowed here after move
+   |
+note: `up_binding_core::platform::SlotWrite::<'_, '_, SLOTS, SLOT_LEN, A>::commit` takes ownership of the receiver `self`, which moves `slot`
+  --> $UP_BINDING_CORE/src/platform/spsc_pool.rs
+   |
+   |     pub fn commit(self, written: usize) -> Result<(), RefusalCode> {
+   |                   ^^^^
+
+error[E0382]: use of moved value: `env`
+  --> tests/ui/up_binding_core_slot_write_use_after_publish.rs:21:13
+   |
+18 |     let mut env = tx.try_claim().unwrap().envelope(&setup, 0, Some(2)).unwrap();
+   |         ------- move occurs because `env` has type `TxEnvelope<SlotWrite<'_, '_, 2, 64>>`, which does not implement the `Copy` trait
+19 |     let _ = env.fill_payload_writer(|w| w.put_slice(b"hi"));
+20 |     let _ = env.commit_no_prefix();
+   |                 ------------------ `env` moved due to this method call
+21 |     let _ = env.commit_no_prefix();
+   |             ^^^ value used here after move
+   |
+note: `up_binding_core::TxEnvelope::<H>::commit_no_prefix` takes ownership of the receiver `self`, which moves `env`
+  --> $UP_BINDING_CORE/src/tx_envelope.rs
+   |
+   |     pub fn commit_no_prefix(self) -> Result<(), SettledCommitError> {
+   |                             ^^^^

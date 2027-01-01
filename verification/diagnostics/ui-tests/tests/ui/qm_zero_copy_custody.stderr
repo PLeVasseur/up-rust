@@ -1,0 +1,51 @@
+error[E0382]: borrow of moved value: `loan`
+ --> tests/ui/qm_zero_copy_custody.rs:6:13
+  |
+4 | fn filled_loan_use_after_commit(loan: FilledLoan<'_>) {
+  |                                 ---- move occurs because `loan` has type `FilledLoan<'_>`, which does not implement the `Copy` trait
+5 |     let _ = loan.commit();
+  |                  -------- `loan` moved due to this method call
+6 |     let _ = loan.payload_len();
+  |             ^^^^ value borrowed here after move
+  |
+note: `up_rust::FilledLoan::<'a>::commit` takes ownership of the receiver `self`, which moves `loan`
+ --> $UP_RUST/src/transport/zero_copy.rs
+  |
+  |     pub fn commit(mut self) -> Result<CommitReceipt<'a>, CommitError> {
+  |                       ^^^^
+
+error[E0382]: borrow of moved value: `loan`
+  --> tests/ui/qm_zero_copy_custody.rs:11:13
+   |
+ 9 | fn read_loan_use_after_return(loan: ReadLoan<'_>) {
+   |                               ---- move occurs because `loan` has type `ReadLoan<'_>`, which does not implement the `Copy` trait
+10 |     let _ = loan.return_loan();
+   |                  ------------- `loan` moved due to this method call
+11 |     let _ = loan.payload_len();
+   |             ^^^^ value borrowed here after move
+   |
+note: `up_rust::ReadLoan::<'a>::return_loan` takes ownership of the receiver `self`, which moves `loan`
+  --> $UP_RUST/src/transport/zero_copy.rs
+   |
+   |     pub fn return_loan(mut self) -> Result<(), LoanReturnError<'a>> {
+   |                            ^^^^
+
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/ui/qm_zero_copy_custody.rs:17:9
+   |
+15 |     let mut escaped = None;
+   |         ----------- `escaped` declared here, outside of the closure body
+16 |     let _ = loan.with_payload(|payload| {
+   |                                ------- `payload` is only valid in the closure body
+17 |         escaped = payload;
+   |         ^^^^^^^^^^^^^^^^^ `payload` escapes the closure body here
+
+error[E0382]: borrow of moved value: `loan`
+  --> tests/ui/qm_zero_copy_custody.rs:24:13
+   |
+22 | fn write_loan_use_after_move(loan: WriteLoan<'_>) {
+   |                              ---- move occurs because `loan` has type `WriteLoan<'_>`, which does not implement the `Copy` trait
+23 |     let moved = loan;
+   |                 ---- value moved here
+24 |     let _ = loan.payload_len();
+   |             ^^^^ value borrowed here after move

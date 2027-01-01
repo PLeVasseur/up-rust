@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+# Standalone compile-fail UI test lane (`trybuild 1.0.121`) verifying move-only custody,
+# private-field construction, lifetime/aliasing, and trait/visibility invariants across
+# `up-core`, `up-binding-core`, and `up-rust` with zero dependencies added to product crates.
+[workspace]
+
+[package]
+name = "up-rust-diag-ui-tests"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+description = "Compile-fail UI tests (trybuild) for up-core, up-binding-core, and up-rust"
+
+[dev-dependencies]
+trybuild = "=1.0.121"
+up-core = { path = "../../../safety-core/crates/up-core", default-features = false }
+up-binding-core = { path = "../../../safety-bindings/crates/up-binding-core", default-features = false }
+up-rust = { path = "../../../qm/crates/up-rust" }
+
+[profile.release]
+overflow-checks = true
+
+[lints.rust]
+unsafe_code = "forbid"
+dead_code = "deny"
+unreachable_pub = "deny"
+unused_must_use = "deny"
+unexpected_cfgs = "deny"
+
+[lints.clippy]
+ignore_without_reason = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
