@@ -59,9 +59,16 @@ impl UriTextBuf {
         if !copied {
             return Err(UUriError::TextTooLong);
         }
+        let byte_len = match crate::platform::usize_to_u32(bytes.len()) {
+            Some(len) => {
+                let [b0, _, _, _] = len.to_le_bytes();
+                b0
+            }
+            None => return Err(UUriError::TextTooLong),
+        };
         Ok(Self {
             octets: buf,
-            byte_len: bytes.len() as u8,
+            byte_len,
         })
     }
 
@@ -240,9 +247,16 @@ impl UUri {
             Ok(len) => len,
             Err(err) => return Err(err),
         };
+        let byte_len = match crate::platform::usize_to_u32(len) {
+            Some(n) => {
+                let [b0, _, _, _] = n.to_le_bytes();
+                b0
+            }
+            None => return Err(UUriError::TextTooLong),
+        };
         Ok(UriTextBuf {
             octets: buf,
-            byte_len: len as u8,
+            byte_len,
         })
     }
 

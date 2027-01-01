@@ -2,14 +2,15 @@
 //! Wire-format-agnostic message attributes (`Spec/Basics/UAttributes.lean`).
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Basics.UAttributes`
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Basics.UAttributes`
 //! - **Proof bridge:** `UpCoreAttributes.Endpoint`, `UpCoreAttributes.Owned`,
 //!   `UpCoreAttributes.Text` (`topic_new_spec`,
 //!   `owned_validate_spec`, `bounded_copy_from_bytes_spec`)
-//! - **Bare-metal ELF probes:** `elf:audit_kinds`, `elf:audit_validate`,
-//!   `elf:audit_text`, `elf:audit_constructors`
+//! - **Bare-metal ELF probes:** `elf:audit_attributes_and_text`,
+//!   `elf:audit_tx_rx_and_umessage`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, 0 external deps,
-//!   fail-closed capacity checks, credential scrubbing on clear/overwrite.
+//!   fail-closed capacity checks, logical clearing on clear/overwrite (volatile
+//!   erasure lives in `up_binding_core::scrub`).
 //!
 //! | Type | Purpose |
 //! |---|---|

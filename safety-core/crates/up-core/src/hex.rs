@@ -3,7 +3,7 @@
 //! (`Spec/Basics/Hex.lean`).
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Basics.Hex` (`digit`, `value`, `read?`, `short`)
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Basics.Hex` (`digit`, `value`, `read?`, `short`)
 //! - **Proof bridge:** `UpCoreStatusHex.Hex`, `UpCoreStatusHex.HexSlice`
 //! - **Bare-metal ELF probes:** `elf:audit_hex`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, panic-free,
@@ -410,7 +410,10 @@ fn decode_bounded(text: &[u8], max_digits: usize) -> Result<u64, HexError> {
 #[must_use = "handle the invalid field"]
 pub fn decode_u16(text: &[u8]) -> Result<u16, HexError> {
     match decode_bounded(text, 4) {
-        Ok(value) => Ok(value as u16),
+        Ok(value) => {
+            let [b0, b1, _, _, _, _, _, _] = value.to_le_bytes();
+            Ok(u16::from_le_bytes([b0, b1]))
+        }
         Err(error) => Err(error),
     }
 }
@@ -434,7 +437,10 @@ pub fn decode_u16(text: &[u8]) -> Result<u16, HexError> {
 #[must_use = "handle the invalid field"]
 pub fn decode_u32(text: &[u8]) -> Result<u32, HexError> {
     match decode_bounded(text, 8) {
-        Ok(value) => Ok(value as u32),
+        Ok(value) => {
+            let [b0, b1, b2, b3, _, _, _, _] = value.to_le_bytes();
+            Ok(u32::from_le_bytes([b0, b1, b2, b3]))
+        }
         Err(error) => Err(error),
     }
 }

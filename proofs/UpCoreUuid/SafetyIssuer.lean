@@ -137,33 +137,43 @@ theorem safety_seed_to_be_bytes_spec (s : uuid.safety.SafetySeed74) :
   · simp [lift, Array.index_usize, hhi, hlo]
   · simp [Array.make, hhi, hlo]
 
-/-- `SafetySeed74::ct_eq` compares both seeds in constant time via `ct_eq_bytes`, scrubs its
-10-byte stack temporaries, and agrees with structural equality. -/
+/-- `SafetySeed74::ct_eq` compares both seeds in branchless scalar form and agrees with structural
+equality. -/
 theorem safety_seed_ct_eq_spec (a b : uuid.safety.SafetySeed74) :
     ∃ r, uuid.safety.SafetySeed74.impl.ct_eq a b = ok r ∧ (r = true ↔ a = b) := by
   unfold uuid.safety.SafetySeed74.impl.ct_eq
-  obtain ⟨la, hla, hlav⟩ := safety_seed_to_be_bytes_spec a
-  obtain ⟨lb, hlb, hlbv⟩ := safety_seed_to_be_bytes_spec b
-  rw [hla, hlb]
   simp only [lift, bind_ok]
-  obtain ⟨r, hr, hiff⟩ := UpCoreAttributes.ct_eq_bytes_spec (Array.to_slice la) (Array.to_slice lb)
-  rw [hr]
-  simp only [bind_ok, Array.to_slice_mut, slice_fill_u8_eq, core.hint.black_box,
-    core.sync.atomic.compiler_fence, uncurry_apply_pair]
-  refine ⟨r, rfl, hiff.trans ?_⟩
+  refine ⟨_, rfl, ?_⟩
+  rw [decide_eq_true_iff]
   constructor
-  · intro heq
-    have hval : la.val = lb.val := by simpa [Array.val_to_slice] using congrArg Slice.val heq
-    rw [hlav, hlbv] at hval
-    have hlen : (core.num.U16.to_be_bytes a.high_bits).val.length =
-        (core.num.U16.to_be_bytes b.high_bits).val.length := by simp
-    have hparts := List.append_inj hval hlen
-    cases a; cases b
-    simp only [uuid.safety.SafetySeed74.mk.injEq]
-    exact ⟨u16_to_be_bytes_inj hparts.1, u64_to_be_bytes_inj hparts.2⟩
+  · intro h
+    have ⟨h1, h2⟩ := BitVec.or_eq_zero_iff.mp (congrArg UScalar.bv h)
+    have hhi_bv : (a.high_bits ^^^ b.high_bits).bv = 0#16 := by
+      apply BitVec.eq_of_toNat_eq
+      have hv : (BitVec.setWidth 64 (a.high_bits ^^^ b.high_bits).bv).toNat = 0 :=
+        congrArg BitVec.toNat h1
+      rw [BitVec.toNat_setWidth] at hv
+      have hlt : (a.high_bits ^^^ b.high_bits).bv.toNat < 2 ^ 64 :=
+        Nat.lt_trans (a.high_bits ^^^ b.high_bits).bv.isLt (by decide)
+      rw [Nat.mod_eq_of_lt hlt] at hv
+      simpa using hv
+    have hhi : a.high_bits = b.high_bits := by
+      have := BitVec.xor_eq_zero_iff.mp hhi_bv
+      cases a; cases b; simp only at this ⊢
+      cases ‹U16›; cases ‹U16›; cases this; rfl
+    have hlo : a.low_bits = b.low_bits := by
+      have := BitVec.xor_eq_zero_iff.mp h2
+      cases a; cases b; simp only at this ⊢
+      cases ‹U64›; cases ‹U64›; cases this; rfl
+    cases a; cases b; simp only at hhi hlo; subst hhi hlo; rfl
   · rintro rfl
-    apply Slice.ext
-    simp only [Array.val_to_slice, hlav, hlbv]
+    apply UScalar.eq_of_val_eq
+    have h1 : (a.high_bits ^^^ a.high_bits) = 0#u16 := by
+      cases a.high_bits with | mk bv => exact congrArg UScalar.mk BitVec.xor_self
+    have h2 : (a.low_bits ^^^ a.low_bits) = 0#u64 := by
+      cases a.low_bits with | mk bv => exact congrArg UScalar.mk BitVec.xor_self
+    rw [h1, h2]
+    rfl
 
 /-- `SafetySeed74::clear` zeroes both halves of the seed in place. -/
 theorem safety_seed_clear_spec (s : uuid.safety.SafetySeed74) :
@@ -171,8 +181,7 @@ theorem safety_seed_clear_spec (s : uuid.safety.SafetySeed74) :
       s' = ⟨0#u16, 0#u64⟩ ∧ ∃ hwf : SeedWf s', (absSeed s' hwf).val = 0 := by
   have hwf : SeedWf ⟨0#u16, 0#u64⟩ := by unfold SeedWf; simp
   refine ⟨⟨0#u16, 0#u64⟩, ?_, rfl, hwf, by simp [absSeed]⟩
-  simp [uuid.safety.SafetySeed74.impl.clear, core.hint.black_box,
-    core.sync.atomic.compiler_fence]
+  simp [uuid.safety.SafetySeed74.impl.clear]
 
 /-- Clearing scrubs the route and all issuance data, and latches exhaustion. -/
 theorem safety_issuer_clear_spec (g : uuid.safety.SafetyIdIssuer) :
@@ -189,8 +198,7 @@ theorem safety_issuer_clear_spec (g : uuid.safety.SafetyIdIssuer) :
   have hwf : SafetyIssuerWf z := by
     unfold SafetyIssuerWf; simp [z, time.EpochMs.impl.ZERO]
   refine ⟨z, ?_, rfl, hwf, ?_⟩
-  · simp [z, uuid.safety.SafetyIdIssuer.impl.clear, core.hint.black_box,
-      core.sync.atomic.compiler_fence]
+  · simp [z, uuid.safety.SafetyIdIssuer.impl.clear]
   · simp [z, absSafetyIssuer, time.EpochMs.impl.ZERO]
 
 /-- Clearing is idempotent. Any clock reading is refused and leaves exhaustion latched. -/
@@ -204,7 +212,7 @@ theorem safety_issuer_clear_terminal (g : uuid.safety.SafetyIdIssuer) (wall : Op
   refine ⟨cleared, hc, ?_, ?_,
     { cleared with refusals := core.num.U64.saturating_add cleared.refusals 1#u64 }, ?_, ?_, ?_⟩
   all_goals simp [hz, uuid.safety.SafetyIdIssuer.impl.clear, uuid.safety.SafetyIdIssuer.impl.next_id,
-    core.hint.black_box, core.sync.atomic.compiler_fence, lift]
+    lift]
 
 /-- `SafetyIdIssuer::seed` refines `UPProtocol.Safety.seedIssuer`. -/
 theorem safety_issuer_seed_refines (route : U32) (seed : uuid.safety.SafetySeed74)

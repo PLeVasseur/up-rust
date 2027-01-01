@@ -3,7 +3,10 @@
 //! [`NoEnvelope`], [`encode_framed`], and [`decode_framed`].
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** wire-format-agnostic codec boundary
+//! - **Formal spec (`v0.12.0`):** wire-format-agnostic codec boundary
+//! - **Proof bridge:** `UpCoreTransport.Wire` (`encode_framed_spec`, `decode_framed_spec`,
+//!   `encode_decode_framed_roundtrip`)
+//! - **Bare-metal ELF probes:** `elf:audit_wire_and_frame`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, zero external
 //!   dependencies, guarded `split_at_mut` slice partitioning (no `RangeFrom`
 //!   indexing), fail-closed wipe on error.

@@ -6,32 +6,31 @@ use super::UAttributesError;
 /// Largest text length representable by the `u32` length field (`2^32 - 1`).
 pub(super) const MAX_TEXT_LEN: usize = 4_294_967_295;
 
-/// Constant-time byte equality over equal-length slices.
+/// Full-scan byte equality over two slices with no data-dependent early exit
+/// across `right.len()` iterations.
 ///
-/// Returns `false` immediately when lengths differ; when lengths match,
-/// inspects every byte without early exit and passes the accumulated XOR
-/// difference through [`core::hint::black_box`] so the comparison loop emits
-/// no secret-dependent conditional branches.
+/// Accumulates length mismatch (`left.len() ^ right.len()`) and every XORed
+/// byte across `0..right.len()` without short-circuiting on length difference
+/// or the first differing byte.
+///
+/// Because `up-core` is `#![forbid(unsafe_code)]`, this function provides a
+/// best-effort branchless Rust algorithm and does not emit inline assembly or
+/// guarantee constant-time machine code across all LLVM optimization passes.
 #[inline(never)]
 #[must_use]
 pub fn ct_eq_bytes(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
+    let mut diff: usize = left.len() ^ right.len();
+    let mut byte_diff: u8 = 0;
     let mut index: usize = 0;
-    while index < left.len() {
-        match (left.get(index), right.get(index)) {
-            (Some(a), Some(b)) => {
-                diff |= *a ^ *b;
-            }
-            // Unreachable: `index < left.len() == right.len()`.
-            _ => return false,
-        }
-        // `index < left.len() <= usize::MAX`, so this never wraps.
+    while index < right.len() {
+        let a = crate::uri::byte_or(left, index, 0);
+        let b = crate::uri::byte_or(right, index, 0);
+        byte_diff |= a ^ b;
+        // `index < right.len() <= usize::MAX`, so this never wraps.
         index = index.wrapping_add(1);
     }
-    *core::hint::black_box(&mut diff) == 0
+    diff |= usize::from(byte_diff);
+    diff == 0
 }
 
 /// At most `N` bytes (capped at `u32::MAX`). Text that does not fit is refused, never shortened.
@@ -52,9 +51,13 @@ impl<const N: usize> BoundedText<N> {
     /// Copy `text`, or `None` if it is longer than `N` bytes or `MAX_TEXT_LEN`.
     #[must_use]
     pub(crate) fn from_bytes(text: &[u8]) -> Option<BoundedText<N>> {
-        if text.len() > N || text.len() > MAX_TEXT_LEN {
+        if text.len() > N {
             return None;
         }
+        let length = match crate::platform::usize_to_u32(text.len()) {
+            Some(len) => len,
+            None => return None,
+        };
         let mut bytes = [0u8; N];
         let mut index: usize = 0;
         while index < text.len() {
@@ -65,33 +68,34 @@ impl<const N: usize> BoundedText<N> {
             // `index < text.len() <= MAX_TEXT_LEN <= usize::MAX`, so this never wraps.
             index = index.wrapping_add(1);
         }
-        Some(BoundedText {
-            length: text.len() as u32,
-            bytes,
-        })
+        Some(BoundedText { length, bytes })
     }
 
-    /// Zero every stored byte and reset length to zero with DSE barriers.
+    /// Logically zero every stored byte and reset length to zero.
+    ///
+    /// Because `up-core` is `#![forbid(unsafe_code)]`, this performs safe
+    /// logical clearing only; for volatile erasure guaranteed against
+    /// dead-store elimination use `up_binding_core::scrub` (`ZeroizeOnDrop` /
+    /// `ScrubRef`).
     pub(super) fn clear(&mut self) {
         self.bytes.as_mut_slice().fill(0);
         self.length = 0;
-        core::hint::black_box(&mut self.bytes);
-        core::hint::black_box(&mut self.length);
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Overwrite storage in place with `text` and zero every trailing byte.
+    /// Overwrite storage in place with `text` and logically zero every trailing byte.
     /// No-op if `text` exceeds `N` or `MAX_TEXT_LEN` (callers preflight first).
     pub(super) fn copy_from_bytes(&mut self, text: &[u8]) {
-        if text.len() > N || text.len() > MAX_TEXT_LEN {
+        if text.len() > N {
             return;
         }
+        let length = match crate::platform::usize_to_u32(text.len()) {
+            Some(len) => len,
+            None => return,
+        };
         let storage = self.bytes.as_mut_slice();
         storage.fill(0);
         let _ = crate::transport::copy_into(storage, 0, text);
-        self.length = text.len() as u32;
-        core::hint::black_box(&mut self.bytes);
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        self.length = length;
     }
 
     /// The stored bytes.
@@ -179,8 +183,13 @@ impl<const N: usize> TokenBuf<N> {
         }
     }
 
-    /// Zero every stored credential byte and reset the active length to zero
-    /// in place, with an optimization barrier preventing dead-store elimination.
+    /// Logically zero every stored credential byte and reset the active length
+    /// to zero in place.
+    ///
+    /// Because `up-core` is `#![forbid(unsafe_code)]`, this performs safe
+    /// logical clearing without `core::ptr::write_volatile`; for hardware/
+    /// compiler-barrier volatile erasure across all bytes and padding, guard
+    /// storage with `up_binding_core::ZeroizeOnDrop`, `ScrubRef`, or `Scrubbing`.
     #[inline(never)]
     pub fn clear(&mut self) {
         self.text.clear();
@@ -217,10 +226,11 @@ impl<const N: usize> TokenBuf<N> {
         self.expose_secret()
     }
 
-    /// Constant-time equality against another [`TokenBuf<N>`].
+    /// Full-scan equality against another [`TokenBuf<N>`] without early exit.
     ///
-    /// Compares both the stored length and all `N` backing bytes without early
-    /// exit, hiding content and runtime length because unused tails remain zero.
+    /// Compares both the stored length and all `N` backing bytes in a single
+    /// pass (best-effort branchless Rust in `#![forbid(unsafe_code)]`; does not
+    /// emit inline assembly timing barriers).
     #[inline(never)]
     #[must_use]
     pub fn ct_eq(&self, other: &Self) -> bool {
@@ -239,10 +249,10 @@ impl<const N: usize> TokenBuf<N> {
             index = index.wrapping_add(1);
         }
         diff |= u32::from(byte_diff);
-        *core::hint::black_box(&mut diff) == 0
+        diff == 0
     }
 
-    /// Constant-time equality of the active token bytes against `expected`.
+    /// Full-scan equality of the active token bytes against `expected` via [`ct_eq_bytes`].
     #[must_use]
     pub fn ct_eq_bytes(&self, expected: &[u8]) -> bool {
         ct_eq_bytes(self.expose_secret(), expected)
@@ -324,15 +334,12 @@ impl<const N: usize> TokenSlot<N> {
         }
     }
 
-    /// Constant-time equality of the stored token bytes against `expected`.
-    /// Returns `false` when no token is present.
+    /// Full-scan equality of the stored token bytes against `expected` via
+    /// [`ct_eq_bytes`], scanning `expected` even when absent.
     #[must_use]
     pub(super) fn ct_eq_bytes(&self, expected: &[u8]) -> bool {
-        if self.present {
-            ct_eq_bytes(self.text.as_bytes(), expected)
-        } else {
-            false
-        }
+        let matched = ct_eq_bytes(self.text.as_bytes(), expected);
+        self.present & matched
     }
 }
 

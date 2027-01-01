@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::custody::CustodyRefused;
@@ -188,9 +187,11 @@ pub struct ActiveRef<'a, T> {
     _marker: PhantomData<&'a T>,
 }
 
+#[allow(unsafe_code)]
 // SAFETY: `ActiveRef<'a, T>` grants shared `&T` access and releases a `Sync` `RevokeFence` on drop;
 // moving or sharing across threads requires `T: Sync`.
 unsafe impl<T: Sync> Send for ActiveRef<'_, T> {}
+#[allow(unsafe_code)]
 // SAFETY: Sharing `&ActiveRef<'a, T>` yields `&T`, which is sound across threads iff `T: Sync`.
 unsafe impl<T: Sync> Sync for ActiveRef<'_, T> {}
 
@@ -198,6 +199,7 @@ impl<T> ActiveRef<'_, T> {
     maybe_const! {
         /// Borrow the pinned foreign handle while this active guard prevents destruction.
         #[must_use]
+        #[allow(unsafe_code)]
         pub fn get(&self) -> &T {
             let ptr = self.storage.as_ptr().cast::<T>();
             // SAFETY: `_guard` holds a live `RevokeFence` entry acquired after `FLAG_INSTALLED`
@@ -257,8 +259,10 @@ pub struct PinnedForeignOwner<T> {
     _pin: PhantomPinned,
 }
 
+#[allow(unsafe_code)]
 // SAFETY: `PinnedForeignOwner<T>` owns at most one `T` inside `storage` transferred on move.
 unsafe impl<T: Send> Send for PinnedForeignOwner<T> {}
+#[allow(unsafe_code)]
 // SAFETY: Shared `Pin<&Self>` can install `T` via `try_install`, borrow `&T` concurrently via
 // `enter`, and drop `T` via `try_destroy`; requiring `T: Send + Sync` makes all three sound.
 unsafe impl<T: Send + Sync> Sync for PinnedForeignOwner<T> {}
@@ -296,6 +300,7 @@ impl<T> PinnedForeignOwner<T> {
     /// # Errors
     /// [`CustodyRefused`] returning `value` (`FailedPrecondition` if installed/installing/revoked/
     /// destroyed; `ResourceExhausted`/`Aborted` on fence).
+    #[allow(unsafe_code)]
     pub fn try_install(self: Pin<&Self>, value: T) -> Result<(), CustodyRefused<RefusalCode, T>> {
         let this = self.get_ref();
         let guard = match this.fence.try_enter() {
@@ -351,6 +356,7 @@ impl<T> PinnedForeignOwner<T> {
     /// # Errors
     /// [`CustodyRefused`] returning `value` untouched (`FailedPrecondition` unless the previous
     /// generation is quiescent and destroyed).
+    #[allow(unsafe_code)]
     pub fn try_reinit(
         self: Pin<&mut Self>,
         value: T,
@@ -487,6 +493,7 @@ impl<T> PinnedForeignOwner<T> {
     /// # Errors
     /// [`RefusalCode`] (`FailedPrecondition` if uninitialized, installing, not quiescent, missing
     /// barrier confirmation, or already destroyed).
+    #[allow(unsafe_code)]
     pub fn try_destroy(self: Pin<&Self>) -> Result<(), RefusalCode> {
         let this = self.get_ref();
         if !this.fence.is_quiescent() {
@@ -752,8 +759,8 @@ mod checks {
                     std::thread::yield_now();
                 }
             });
-            let _ = reader.join();
-            let _ = destroyer.join();
+            assert!(reader.join().is_ok());
+            assert!(destroyer.join().is_ok());
         });
 
         assert!(owner.is_quiescent());

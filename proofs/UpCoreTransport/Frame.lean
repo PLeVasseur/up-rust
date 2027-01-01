@@ -61,16 +61,18 @@ theorem checked_len_spec (len : Option Usize) (e : Option Id16) :
   · rcases e with _ | e
     · exact ⟨.Ok none, by simp, by simp⟩
     · exact ⟨.Err (codeOf .InvalidArgument), by simp [from_code_eq], by simp⟩
-  · by_cases hn : n > frame.MAX_FRAME_LEN
-    · have h : 4294967295 < n.val := by have := max_frame_len_val; scalar_tac
-      exact ⟨.Err (codeOf .OutOfRange), by simp [hn, from_code_eq], by simp [h]⟩
-    · have h : ¬ 4294967295 < n.val := by have := max_frame_len_val; scalar_tac
+  · by_cases h : 4294967295 < n.val
+    · exact ⟨.Err (codeOf .OutOfRange),
+        by simp [usize_to_u32_of_gt n h, from_code_eq], by simp [h]⟩
+    · have hle : n.val ≤ 4294967295 := by omega
       rcases e with _ | e
-      · exact ⟨.Err (codeOf .InvalidArgument), by simp [hn, from_code_eq], by simp [h]⟩
-      · refine ⟨.Ok (some (UScalar.cast .U32 n)), by simp [hn, lift], ?_⟩
+      · exact ⟨.Err (codeOf .InvalidArgument),
+          by simp [usize_to_u32_of_le n hle, from_code_eq], by simp [h]⟩
+      · refine ⟨.Ok (some (UScalar.cast .U32 n)),
+          by simp [usize_to_u32_of_le n hle], ?_⟩
         simp only [Option.mem_def, Option.some.injEq, exists_eq_left', h, ↓reduceIte,
           Option.isSome_some, Option.map_some]
-        exact ⟨_, rfl, by simp only [Option.map_some, cast_usize_u32 n (by omega)]⟩
+        exact ⟨_, rfl, by simp only [Option.map_some, cast_usize_u32 n hle]⟩
 
 /-- Borrowed view of an owned frame header. -/
 def frameMetaRefView {N M : Usize} (m : frame.FrameMeta N M) : frame.FrameMetaRef :=

@@ -447,7 +447,7 @@ fn uri_and_attributes_smoke(check: &mut dyn FnMut(&'static str, bool)) {
             && EntityId::from_parts(0x10AB, 2).type_id() == 0x10AB
             && UriTextBuf::from_bytes(b"/10AB/1/1/8001")
                 .is_ok_and(|b| b.as_str() == "/10AB/1/1/8001")
-            && UUri::parse(b"").is_err()
+            && UUri::parse(b"") == Err(UUriError::InvalidSyntax)
             && UUriError::InvalidSyntax != UUriError::AuthorityTooLong,
     );
 
@@ -477,7 +477,8 @@ fn uri_and_attributes_smoke(check: &mut dyn FnMut(&'static str, bool)) {
             && TopicAddress::new(&CALLER_URI) == Err(EndpointError::NotTopic)
             && MethodAddress::new(&METHOD_URI).is_ok()
             && ReplyAddress::new(&CALLER_URI).is_ok()
-            && AuthoritySink::new(&TOPIC_URI).is_err()
+            && AuthoritySink::new(&TOPIC_URI)
+                == Err(UAttributesValidationError::SinkNotAuthorityOnly)
             && UMessageType::from_i32(1) == Ok(Some(UMessageType::Publish))
             && UPriority::CS4.is_rpc_eligible()
             && EncodingId::CONTRACT.class() == EncodingClass::Contract,

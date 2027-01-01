@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Audited slot-arena geometry descriptors, provenance-separated read-only and atomic mapped
 //! arenas, and one-shot `.bss` statics.
-#![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::custody::CustodyRefused;
@@ -353,6 +352,7 @@ pub enum MappingAccess {
 /// 5. When `access() == MappingAccess::ReadOnly && is_truncation_immune()`, all bytes in
 ///    `[0..mapping_len())` are initialized and immutable with writers excluded for the lifetime
 ///    of any derived [`MappedArena`].
+#[allow(unsafe_code)]
 pub unsafe trait MappedMemory: Sized {
     /// Attested slot-arena geometry.
     fn descriptor(&self) -> &RegionDescriptor;
@@ -394,6 +394,7 @@ pub unsafe trait MappedMemory: Sized {
 /// 3. `is_truncation_immune() == true` ONLY when backing extent cannot shrink under the mapping
 ///    and every byte in `[0..mapping_len())` is initialized for concurrent atomic byte reads.
 #[cfg(target_has_atomic = "8")]
+#[allow(unsafe_code)]
 pub unsafe trait SharedAtomicMemory: Sized {
     /// Attested slot-arena geometry.
     fn descriptor(&self) -> &RegionDescriptor;
@@ -471,9 +472,11 @@ pub struct MappedArena<O> {
     owner: O,
 }
 
+#[allow(unsafe_code)]
 // SAFETY: The attested read-only mapping `[base, base + mapping_len)` stays stable and immutable
 // for the lifetime of `owner`; moving `MappedArena<O>` across threads requires only `O: Send`.
 unsafe impl<O: Send> Send for MappedArena<O> {}
+#[allow(unsafe_code)]
 // SAFETY: Shared methods perform only read-only bounds checks and derive immutable slices from
 // the attested mapping without mutating `owner`.
 unsafe impl<O: Send + Sync> Sync for MappedArena<O> {}
@@ -500,6 +503,7 @@ impl<O> MappedArena<O> {
     /// Returns [`CustodyRefused`] carrying `owner` intact on invalid descriptor geometry,
     /// oversized or wrapping extent, insufficient `mapping_len`, or `base` misalignment against
     /// `descriptor.align` or `descriptor.line()`.
+    #[allow(unsafe_code)]
     pub unsafe fn new_attested(
         owner: O,
         descriptor: RegionDescriptor,
@@ -525,6 +529,7 @@ impl<O> MappedArena<O> {
     /// # Errors
     /// Returns [`CustodyRefused`] carrying `backing` intact (`FailedPrecondition` if not
     /// `ReadOnly` or not truncation-immune; `InvalidArgument` on geometry/alignment failure).
+    #[allow(unsafe_code)]
     pub fn from_mapped_memory(backing: O) -> Result<Self, CustodyRefused<RefusalCode, O>>
     where
         O: MappedMemory,
@@ -581,6 +586,7 @@ impl<O> MappedArena<O> {
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument`) on any null-nonzero, bounds, overflow, alignment,
     /// or address mismatch.
+    #[allow(unsafe_code)]
     pub unsafe fn verify_slice(
         &self,
         ptr: *const u8,
@@ -645,11 +651,13 @@ pub struct AtomicMappedArena<O> {
 }
 
 #[cfg(target_has_atomic = "8")]
+#[allow(unsafe_code)]
 // SAFETY: The attested shared-memory mapping `[base, base + mapping_len)` stays stable for the
 // lifetime of `owner`; moving `AtomicMappedArena<O>` across threads requires only `O: Send`.
 unsafe impl<O: Send> Send for AtomicMappedArena<O> {}
 
 #[cfg(target_has_atomic = "8")]
+#[allow(unsafe_code)]
 // SAFETY: Shared methods perform only bounds checks and atomic byte loads through interior-mutable
 // `!Freeze` provenance without mutating `owner`.
 unsafe impl<O: Send + Sync> Sync for AtomicMappedArena<O> {}
@@ -676,6 +684,7 @@ impl<O> AtomicMappedArena<O> {
     /// Returns [`CustodyRefused`] carrying `owner` intact on invalid descriptor geometry,
     /// oversized or wrapping extent, insufficient `mapping_len`, or `base` misalignment against
     /// `descriptor.align` or `descriptor.line()`.
+    #[allow(unsafe_code)]
     pub unsafe fn new_attested(
         owner: O,
         descriptor: RegionDescriptor,
@@ -699,6 +708,7 @@ impl<O> AtomicMappedArena<O> {
     /// # Errors
     /// Returns [`CustodyRefused`] carrying `backing` intact (`FailedPrecondition` if not
     /// truncation-immune; `InvalidArgument` on geometry or alignment failure).
+    #[allow(unsafe_code)]
     pub fn from_shared_atomic(backing: O) -> Result<Self, CustodyRefused<RefusalCode, O>>
     where
         O: SharedAtomicMemory,
@@ -772,6 +782,7 @@ impl<O> AtomicMappedArena<O> {
     ///
     /// # Errors
     /// As for [`Self::slot_atomic_ptr`].
+    #[allow(unsafe_code)]
     pub fn copy_slot_atomic(
         &self,
         slot: u32,
@@ -821,6 +832,7 @@ pub struct StaticOnce<T> {
 }
 
 #[cfg(target_has_atomic = "32")]
+#[allow(unsafe_code)]
 // SAFETY: At most one caller wins the 0 -> 1 atomic CAS and receives `&'static mut T`; transferring
 // ownership across threads requires only `T: Send`.
 unsafe impl<T: Send> Sync for StaticOnce<T> {}
@@ -852,6 +864,7 @@ impl<T> StaticOnce<T> {
     ///
     /// # Errors
     /// [`RefusalCode`] (`FailedPrecondition` if already claimed).
+    #[allow(unsafe_code)]
     #[allow(
         clippy::mut_from_ref,
         reason = "irreversible atomic 0 -> 1 CAS yields exclusive &'static mut T at most once"
@@ -934,6 +947,7 @@ mod checks {
     struct ReadOnly([u8; 16]);
     static RO: ReadOnly = ReadOnly(*b"abcdefghABCDEFGH");
 
+    #[allow(unsafe_code)]
     fn arena(
         desc: RegionDescriptor,
         offset: usize,
@@ -948,6 +962,7 @@ mod checks {
         unsafe { MappedArena::new_attested((), desc, base, len) }.map_err(CustodyRefused::abandon)
     }
 
+    #[allow(unsafe_code)]
     fn slice(
         mapped: &MappedArena<()>,
         offset: Option<usize>,
@@ -969,6 +984,7 @@ mod checks {
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn mapped_arena_rejects_bad_geometry_line_misalignment_and_verifies_slices(
     ) -> Result<(), RefusalCode> {
         let other = [1u8; 16];
@@ -1070,6 +1086,7 @@ mod checks {
 
     #[cfg(test)]
     #[test]
+    #[allow(unsafe_code)]
     fn mapped_arena_from_mapped_memory_enforces_ro_and_truncation_immunity() {
         struct MockBacking {
             desc: RegionDescriptor,
@@ -1136,6 +1153,7 @@ mod checks {
 
     #[cfg(all(test, target_has_atomic = "8"))]
     #[test]
+    #[allow(unsafe_code)]
     fn atomic_mapped_arena_sound_provenance_line_alignment_and_racing_reads(
     ) -> Result<(), RefusalCode> {
         #[repr(C, align(64))]
@@ -1174,7 +1192,7 @@ mod checks {
         }
 
         let shared = std::sync::Arc::new(AtomicArena(core::array::from_fn(|i| {
-            AtomicU8::new((i & 0xFF) as u8)
+            AtomicU8::new(u8::try_from(i & 0xFF).unwrap_or(0))
         })));
         let align64 = PowerOfTwoAlign::new(64).ok_or(INVALID)?;
         let align8 = PowerOfTwoAlign::new(8).ok_or(INVALID)?;
@@ -1245,10 +1263,10 @@ mod checks {
         })?;
 
         for (i, &b) in slot0_copy[16..].iter().enumerate() {
-            assert_eq!(b, (16usize.wrapping_add(i) & 0xFF) as u8);
+            assert_eq!(b, u8::try_from(16usize.wrapping_add(i) & 0xFF).unwrap_or(0));
         }
         for (i, &b) in slot1_copy.iter().enumerate() {
-            assert_eq!(b, (72usize.wrapping_add(i) & 0xFF) as u8);
+            assert_eq!(b, u8::try_from(72usize.wrapping_add(i) & 0xFF).unwrap_or(0));
         }
         let _owner = arena.into_owner();
 
@@ -1259,7 +1277,7 @@ mod checks {
         unsafe impl Sync for CellArena {}
         let cell_shared =
             std::sync::Arc::new(CellArena(UnsafeCell::new(core::array::from_fn(|i| {
-                (i & 0xFF) as u8
+                u8::try_from(i & 0xFF).unwrap_or(0)
             }))));
         let cell_base =
             NonNull::new(cell_shared.0.get().cast::<UnsafeCell<u8>>()).ok_or(INVALID)?;
@@ -1275,7 +1293,10 @@ mod checks {
         .map_err(CustodyRefused::abandon)?;
         let mut cell_copy = [0u8; 16];
         cell_arena.copy_slot_atomic(0, 0, &mut cell_copy, align64)?;
-        assert_eq!(cell_copy, core::array::from_fn(|i| i as u8));
+        assert_eq!(
+            cell_copy,
+            core::array::from_fn(|i| u8::try_from(i).unwrap_or(0))
+        );
         Ok(())
     }
 
@@ -1490,6 +1511,7 @@ mod checks {
     #[cfg(kani)]
     #[kani::proof]
     #[kani::unwind(12)]
+    #[allow(unsafe_code)]
     fn kani_mapped_arena_verify_slice_bounds() {
         let Some(align8) = PowerOfTwoAlign::new(8) else {
             return;
@@ -1532,6 +1554,7 @@ mod checks {
 
     #[cfg(kani)]
     #[kani::proof]
+    #[allow(unsafe_code)]
     fn kani_mapped_arena_odd_byte_extent() {
         static BYTES: [u8; 71] = [0x5A; 71];
         let align = PowerOfTwoAlign::ONE;
@@ -1557,6 +1580,7 @@ mod checks {
     #[cfg(kani)]
     #[kani::proof]
     #[kani::unwind(6)]
+    #[allow(unsafe_code)]
     fn kani_mapped_arena_padded_stride_and_offset() {
         #[repr(C, align(16))]
         struct PaddedBacking([u8; 48]);

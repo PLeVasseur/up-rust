@@ -9,7 +9,7 @@ Allocation-free, wire-format-agnostic `#![no_std]` safety core of `up-rust`.
 - `#![no_std]` · `#![forbid(unsafe_code)]` · `0` external dependencies · `0` heap allocations
 - Wire-format agnostic: Protobuf, XCDR2, SOME/IP, and E2E codecs live in separate one-way wire crates implementing `wire::WireCodec` and `wire::WireEnvelope`.
 - Explicit `#![no_std]` capacity profiles (`profiles::compact`, `traced`, `narrow`, `ecu`, `standard`, `large_token`) with compile-time widening proofs (`profiles::WidensTo`).
-- Curated 35-item crate root across 14 public modules (`attributes`, `frame`, `hex`, `lease`, `loopback`, `platform`, `prelude`, `profiles`, `status`, `time`, `transport`, `uri`, `uuid`, `wire`).
+- Curated 35 re-exported items + 7 `macro_export` macros = 42 root items across 14 public modules (`attributes`, `frame`, `hex`, `lease`, `loopback`, `platform`, `prelude`, `profiles`, `status`, `time`, `transport`, `uri`, `uuid`, `wire`).
 
 ## Quick Start (`#![no_std]` Compact Loopback)
 

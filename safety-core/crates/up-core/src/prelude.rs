@@ -2,7 +2,7 @@
 //! Collision-free, capacity-agnostic prelude for `#![no_std]` callers.
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** pure re-export facade over verified modules
+//! - **Formal spec (`v0.12.0`):** pure re-export facade over verified modules
 //! - **Proof bridge:** compiles clean with every scoped profile glob (`0` `E0659`)
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, omits owning
 //!   profile types and backend ledger tokens so capacities stay explicit.

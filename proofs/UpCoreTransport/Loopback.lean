@@ -1047,12 +1047,12 @@ theorem admit_route_spec (lb : LB S B N M) (spec : frame.RouteSpec) (st : frame.
   | some j =>
     obtain ⟨-, ⟨e, he, hcl⟩, -⟩ := hp
     have hjb : j.val < lb.routes.val.length := getElem?_lt he
-    by_cases hbig : j > 4294967295#usize
+    by_cases hbig : 4294967295 < j.val
     · refine ⟨.Err (codeOf .OutOfRange), lb,
-        by simp [hbig, status.UStatusCode.impl.OUT_OF_RANGE, from_code_eq], rfl,
-        Or.inr (Or.inr (Or.inr ⟨rfl, ?_⟩))⟩
-      rw [array_len] at hjb; scalar_tac
-    have hj' : j.val ≤ 4294967295 := by scalar_tac
+        by simp [usize_to_u32_of_gt j hbig, status.UStatusCode.impl.OUT_OF_RANGE, from_code_eq],
+        rfl, Or.inr (Or.inr (Or.inr ⟨rfl, ?_⟩))⟩
+      rw [array_len] at hjb; omega
+    have hj' : j.val ≤ 4294967295 := by omega
     have hcast := cast_usize_u32 j hj'
     have hj_slice : (Array.to_slice lb.routes).val[j.val]? = some e := by
       simpa [Array.to_slice] using he
@@ -1060,7 +1060,7 @@ theorem admit_route_spec (lb : LB S B N M) (spec : frame.RouteSpec) (st : frame.
     refine ⟨.Ok ⟨lb.lanes.origin, UScalar.cast .U32 j, e.generation⟩,
       { lb with routes := lb.routes.set j opened }, ?_, trivial, ha', hm', rfl,
       ?_, j, hcast.symm, ⟨e, he, hcl, rfl⟩, rfl⟩
-    · simp only [hbig, ↓reduceIte, array_get_eq, he, Array.to_slice_mut, core.slice.Slice.get_mut,
+    · simp only [usize_to_u32_of_le j hj', array_get_eq, he, Array.to_slice_mut, core.slice.Slice.get_mut,
         core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, uncurry_apply_pair, hj_slice,
         setup_direction_spec, setup_sizing_spec, copy_uuri_eq, from_slice_set,
         table_origin_spec, handle_new_spec, bind_ok, opened, openEntry]
@@ -1257,9 +1257,8 @@ theorem retire_route_step (lb : LB S B N M) (h : frame.RouteHandle) (i : Usize) 
   have hi' : i < S := by scalar_tac
   have refl : ∀ k, SameAt lb lb k := fun k => ⟨rfl, rfl, rfl⟩
   simp only [hi', ↓reduceIte]
-  by_cases hb : i ≤ 4294967295#usize
-  · have hb' : i.val ≤ 4294967295 := by scalar_tac
-    have hcast := cast_usize_u32 i hb'
+  by_cases hb' : i.val ≤ 4294967295
+  · have hcast := cast_usize_u32 i hb'
     obtain ⟨r, lt, hd, hseq, horig, hp⟩ := discard_spec lb.lanes (UScalar.cast .U32 i) h
     rw [hcast] at hp
     have hcl : i.val < lb.lanes.cells.val.length := by rw [array_len]; exact hi
@@ -1268,7 +1267,7 @@ theorem retire_route_step (lb : LB S B N M) (h : frame.RouteHandle) (i : Usize) 
       List.getElem?_eq_getElem hcl
     generalize lb.lanes.cells.val[i.val]'hcl = c at hg
     rw [hg] at hp; dsimp only at hp
-    simp only [hb, ↓reduceIte, lift, bind_ok, hd, uncurry_apply_pair]
+    simp only [usize_to_u32_of_le i hb', lift, bind_ok, hd, uncurry_apply_pair]
     by_cases hq : c.state = .Ready ∧ c.route = h
     · rw [ite_eq_left hq] at hp
       obtain ⟨rfl, c', hrc, hcells⟩ := hp
@@ -1289,8 +1288,8 @@ theorem retire_route_step (lb : LB S B N M) (h : frame.RouteHandle) (i : Usize) 
         fun k _ => refl k, ?_, fun _ => refl _⟩
       rintro ⟨-, c2, hc2, h2⟩
       rw [hg] at hc2; cases hc2; exact absurd h2 hq
-  · have hb' : ¬ i.val ≤ 4294967295 := by scalar_tac
-    simp only [hb, ↓reduceIte, bind_ok, lift]
+  · have hgt : 4294967295 < i.val := by omega
+    simp only [usize_to_u32_of_gt i hgt, bind_ok, lift]
     exact ⟨lb, rfl, rfl, rfl, rfl, fun k _ => refl k, fun hh => absurd hh.1 hb', fun _ => refl _⟩
 
 theorem retire_route_loop_spec (h : frame.RouteHandle) :

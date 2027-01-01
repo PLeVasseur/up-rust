@@ -113,11 +113,12 @@ fn parse_bytes(input: &[u8]) -> Result<UUri, UUriError> {
         if instance_id == 0 {
             return Err(UUriError::ZeroInstanceId);
         }
+        let [major_u8, _] = major.to_le_bytes();
         let entity_id = EntityId::from_parts(type_id, instance_id);
         Ok(UUri::from_packed_fields(
             AuthorityName::empty(),
             entity_id,
-            major as u8,
+            major_u8,
             resource_id,
         ))
     } else if slash_count == 6 {
@@ -167,11 +168,12 @@ fn parse_bytes(input: &[u8]) -> Result<UUri, UUriError> {
             Ok(a) => a,
             Err(err) => return Err(err),
         };
+        let [major_u8, _] = major.to_le_bytes();
         let entity_id = EntityId::from_parts(type_id, instance_id);
         Ok(UUri::from_packed_fields(
             auth,
             entity_id,
-            major as u8,
+            major_u8,
             resource_id,
         ))
     } else {

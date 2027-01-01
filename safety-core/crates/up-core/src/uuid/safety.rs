@@ -92,33 +92,28 @@ impl SafetySeed74 {
         [h0, h1, l0, l1, l2, l3, l4, l5, l6, l7]
     }
 
-    /// Constant-time equality over both 74-bit seeds via [`crate::attributes::ct_eq_bytes`].
+    /// Full-scan bitwise XOR equality over both 74-bit seeds (`high_bits` and
+    /// `low_bits`) with zero stack byte copies and no early exit.
     ///
-    /// Serializes both seeds into canonical 10-byte big-endian buffers, compares them
-    /// without secret-dependent early exit, and scrubs both stack temporaries before returning.
+    /// Because `up-core` is `#![forbid(unsafe_code)]`, this provides a
+    /// best-effort branchless Rust comparison without inline assembly timing
+    /// barriers.
     #[inline(never)]
     #[must_use]
     pub fn ct_eq(&self, other: &Self) -> bool {
-        let mut left = self.to_be_bytes();
-        let mut right = other.to_be_bytes();
-        let equal = crate::attributes::ct_eq_bytes(&left, &right);
-        left.as_mut_slice().fill(0);
-        right.as_mut_slice().fill(0);
-        core::hint::black_box(&mut left);
-        core::hint::black_box(&mut right);
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-        equal
+        let diff = u64::from(self.high_bits ^ other.high_bits) | (self.low_bits ^ other.low_bits);
+        diff == 0
     }
 
-    /// Zero the stored 74-bit seed in place, with an optimization barrier preventing
-    /// dead-store elimination.
+    /// Logically zero the stored 74-bit seed in place.
+    ///
+    /// Because `up-core` is `#![forbid(unsafe_code)]`, this performs safe
+    /// logical clearing only; for volatile erasure guaranteed against dead-store
+    /// elimination use `up_binding_core::ZeroizeOnDrop` / `ScrubRef` / `Scrubbing`.
     #[inline(never)]
     pub fn clear(&mut self) {
         self.high_bits = 0;
         self.low_bits = 0;
-        core::hint::black_box(&mut self.high_bits);
-        core::hint::black_box(&mut self.low_bits);
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -370,10 +365,14 @@ impl SafetyIdIssuer {
         Ok(id)
     }
 
-    /// Scrub the seed, route, clock, sequence and refusal count in place.
-    /// This permanently stops issuance. Every subsequent [`Self::next_id`] returns
-    /// [`SafetyIdRefusal::PeriodExhausted`]. To resume, construct a new issuer
-    /// with [`Self::seed`] and fresh boot entropy.
+    /// Logically zero the seed, route, clock, sequence and refusal count in place
+    /// and permanently latch exhaustion.
+    ///
+    /// Every subsequent [`Self::next_id`] returns [`SafetyIdRefusal::PeriodExhausted`].
+    /// To resume, construct a new issuer with [`Self::seed`] and fresh boot entropy.
+    /// Because `up-core` is `#![forbid(unsafe_code)]`, hardware/compiler-barrier
+    /// volatile erasure lives in `up_binding_core::ZeroizeOnDrop` / `ScrubRef` /
+    /// `Scrubbing`.
     #[inline(never)]
     pub fn clear(&mut self) {
         self.seed_lo = 0;
@@ -383,14 +382,6 @@ impl SafetyIdIssuer {
         self.route = 0;
         self.seed_hi = 0;
         self.exhausted = true;
-        core::hint::black_box(&mut self.seed_lo);
-        core::hint::black_box(&mut self.last_good_time);
-        core::hint::black_box(&mut self.seq64);
-        core::hint::black_box(&mut self.refusals);
-        core::hint::black_box(&mut self.route);
-        core::hint::black_box(&mut self.seed_hi);
-        core::hint::black_box(&mut self.exhausted);
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
 

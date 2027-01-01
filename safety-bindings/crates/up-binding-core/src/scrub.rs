@@ -19,7 +19,6 @@ use core::mem::size_of;
 use core::ops::{Deref, DerefMut};
 use up_core::attributes::{TokenBuf, TraceParent};
 use up_core::loopback::Loopback;
-use up_core::time::EpochMs;
 use up_core::uuid::{SafetyIdIssuer, SafetySeed74};
 use up_core::{FrameMeta, UAttributes};
 
@@ -59,35 +58,31 @@ impl<const N: usize> Clearable for [u8; N] {
 impl<const N: usize> Clearable for TokenBuf<N> {
     #[inline]
     fn clear_scrub(&mut self) {
-        crate::uninit::volatile_overwrite(self, Self::EMPTY);
+        crate::uninit::volatile_zero_typed(self);
     }
 }
 
 impl<const N: usize> Clearable for TraceParent<N> {
     #[inline]
     fn clear_scrub(&mut self) {
-        crate::uninit::volatile_overwrite(self, Self::EMPTY);
+        crate::uninit::volatile_zero_typed(self);
     }
 }
 
 impl Clearable for SafetySeed74 {
     #[inline]
     fn clear_scrub(&mut self) {
-        crate::uninit::volatile_overwrite(self, Self::from_be_bytes([0u8; 10]));
+        crate::uninit::volatile_zero_typed(self);
     }
 }
 
 impl Clearable for SafetyIdIssuer {
     #[inline]
     fn clear_scrub(&mut self) {
-        if let Ok(mut cleared) =
-            Self::seed(0, SafetySeed74::from_be_bytes([0u8; 10]), EpochMs::ZERO)
-        {
-            cleared.clear();
-            crate::uninit::volatile_overwrite(self, cleared);
-        } else {
-            self.clear();
-        }
+        // Word-wide volatile erasure zeroes every byte (including seed bits and struct padding)
+        // with `0 B` stack copy, then `clear()` latches permanent `exhausted = true`.
+        crate::uninit::volatile_zero_typed(self);
+        self.clear();
     }
 }
 
@@ -96,14 +91,14 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> Clearable
 {
     #[inline]
     fn clear_scrub(&mut self) {
-        crate::uninit::volatile_overwrite(self, Self::EMPTY);
+        crate::uninit::volatile_zero_typed(self);
     }
 }
 
 impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> Clearable for FrameMeta<TOKEN_CAP, TRACE_CAP> {
     #[inline]
     fn clear_scrub(&mut self) {
-        crate::uninit::volatile_overwrite(self, Self::EMPTY);
+        crate::uninit::volatile_zero_typed(self);
     }
 }
 
@@ -112,7 +107,9 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
 {
     #[inline]
     fn clear_scrub(&mut self) {
-        self.clear_all();
+        // Word-wide volatile erasure wipes every payload slot, inline metadata token/traceparent,
+        // route URI, and padding byte back to the pristine `.bss` state (`TransportOrigin(0)`).
+        crate::uninit::volatile_zero_typed(self);
     }
 }
 
@@ -417,8 +414,13 @@ impl<T: Clearable> fmt::Debug for Scrubbing<T> {
 mod tests {
     use super::*;
     use core::panic::AssertUnwindSafe;
-    use up_core::profiles::{EcuAttributes, EcuFrame};
-    use up_core::{EncodingId, TopicAddress, UAttributesRef, UCode, UUri, WireFormatId, UUID};
+    use up_core::frame::{AdmissionPath, TransportOrigin};
+    use up_core::profiles::{EcuAttributes, EcuFrame, LargeTokenAttributes, LargeTokenFrame};
+    use up_core::time::EpochMs;
+    use up_core::{
+        EncodingId, RouteDirection, RouteSetup, RouteSpec, TopicAddress, Tx, UAttributesRef, UCode,
+        UMessage, UUri, WireFormatId, UUID,
+    };
 
     #[test]
     fn zeroize_on_drop_wipes_on_normal_early_return_and_unwind() {
@@ -621,5 +623,85 @@ mod tests {
         assert_eq!(owned_issuer.last_good_time(), EpochMs::ZERO);
         assert!(owned_issuer.is_exhausted());
         drop(owned_issuer);
+    }
+
+    #[test]
+    fn zeroize_on_drop_scrubs_large_profiles_and_loopback_in_place() {
+        use up_core::time::TtlMs;
+        use up_core::{MethodAddress, ReplyAddress};
+
+        let caller: UUri = "/00AA/1/1/0".parse().expect("caller");
+        let method: UUri = "/00BB/1/1/7".parse().expect("method");
+        let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
+        let trace = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let view = UAttributesRef::request(
+            id,
+            ReplyAddress::new(&caller).expect("reply"),
+            MethodAddress::new(&method).expect("method"),
+            TtlMs::SEC_5.as_millis(),
+        )
+        .expect("req")
+        .with_encoding(EncodingId(1))
+        .with_token(b"large-profile-bearer-secret")
+        .with_traceparent(trace);
+
+        let mut large_attrs = std::boxed::Box::new(LargeTokenAttributes::EMPTY);
+        large_attrs.copy_from_raw_ref(&view).expect("fits large");
+        {
+            let guard = ZeroizeOnDrop::new(&mut *large_attrs);
+            assert_eq!(
+                guard.expose_token(),
+                Some(&b"large-profile-bearer-secret"[..])
+            );
+        }
+        assert_eq!(*large_attrs, LargeTokenAttributes::EMPTY);
+
+        let mut large_frame = std::boxed::Box::new(LargeTokenFrame::EMPTY);
+        large_frame
+            .init_validated(&view, Some(16), WireFormatId(3))
+            .expect("frame");
+        {
+            let guard = ZeroizeOnDrop::new(&mut *large_frame);
+            assert_eq!(
+                guard.attributes().expose_token(),
+                Some(&b"large-profile-bearer-secret"[..])
+            );
+        }
+        assert_eq!(*large_frame, LargeTokenFrame::EMPTY);
+
+        let mut bus = std::boxed::Box::new(Loopback::<2, 32, 64, 64>::new(TransportOrigin(7)));
+        let setup = RouteSetup::new(
+            AdmissionPath::DirectTrustedSealed,
+            RouteDirection::Bidirectional,
+            8,
+            32,
+        )
+        .expect("setup");
+        let route = bus
+            .prepare_tx(
+                RouteSpec::new(&caller, Some(&method), WireFormatId(1)),
+                setup,
+            )
+            .expect("route");
+        let msg = UMessage::request(
+            id,
+            ReplyAddress::new(&caller).expect("reply"),
+            MethodAddress::new(&method).expect("method"),
+            TtlMs::SEC_5,
+        )
+        .expect("msg")
+        .with_token(b"loopback-secret-token")
+        .with_traceparent(trace)
+        .with_payload(EncodingId(1), b"secret-payload");
+        bus.send(route, &msg, WireFormatId(1)).expect("send");
+        assert_eq!(bus.free_slots(), 1);
+        {
+            let guard = ZeroizeOnDrop::new(&mut *bus);
+            assert_eq!(guard.origin(), TransportOrigin(7));
+        }
+        assert!(bus.is_pristine());
+        assert_eq!(bus.origin(), TransportOrigin(0));
+        assert_eq!(bus.free_slots(), 2);
+        assert!(bus.verify_free_slots_wiped());
     }
 }

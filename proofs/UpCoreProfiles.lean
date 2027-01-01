@@ -144,16 +144,15 @@ theorem capacity_profile_spec {P A F T Tr : Type}
                    slots, slot_bytes, listeners, waiters, stack_bytes }
           else none) := by
   unfold profiles.capacity_profile
-  simp only [htok, htr, bind_ok]
-  by_cases h1 : tok > 4294967295#usize
-  · have h1' : ¬ tok.val ≤ 4294967295 := by scalar_tac
-    simp [h1, h1']
-  · have h1' : tok.val ≤ 4294967295 := by scalar_tac
-    by_cases h2 : tr > 4294967295#usize
-    · have h2' : ¬ tr.val ≤ 4294967295 := by scalar_tac
-      simp [h1, h2, h2']
-    · have h2' : tr.val ≤ 4294967295 := by scalar_tac
-      simp [h1, h2, h1', h2', lift]
+  simp only [htok, bind_ok]
+  by_cases h1 : tok.val ≤ 4294967295
+  · simp only [usize_to_u32_of_le tok h1, bind_ok, htr]
+    by_cases h2 : tr.val ≤ 4294967295
+    · simp [usize_to_u32_of_le tr h2, h1, h2]
+    · have h2' : 4294967295 < tr.val := by omega
+      simp [usize_to_u32_of_gt tr h2', h1, h2]
+  · have h1' : 4294967295 < tok.val := by omega
+    simp [usize_to_u32_of_gt tok h1', h1]
 
 theorem custom_capacity_profile_spec (N M : Usize)
     (slots slot_bytes listeners waiters stack_bytes : U32) :

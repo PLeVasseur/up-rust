@@ -461,7 +461,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: "PLeVasseur/up-verify-harness"
-          ref: "0ebdf12351a8223855d5aec1cd896e1a1322b2fd"
+          ref: "ad770347f787d953c022ef660fbef0dfca4170c2"
           path: tools
           persist-credentials: false
 
@@ -700,6 +700,7 @@ jobs:
           ulc_args+=(
             --project "$repo_proofs"
             --root UpCoreAllProofs
+            --gen-prefix UpCore
             --export-roots "$roots_file"
             --json
           )

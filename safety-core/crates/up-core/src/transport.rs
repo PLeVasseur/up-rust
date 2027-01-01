@@ -2,7 +2,9 @@
 //! Synchronous zero-copy transport traits: [`Tx`] and [`Rx`].
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Transport.Core`
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Transport.ZeroCopy`,
+//!   `UPProtocol.Spec.Transport.Routes`, `UPProtocol.Spec.Transport.Message`
+//! - **Bare-metal ELF probes:** `elf:audit_tx_rx_and_umessage`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, zero external
 //!   dependencies, linear slot custody via [`TxReservation`] and [`RxLease`].
 //!
@@ -101,13 +103,14 @@ const fn checked_commit_len(
         Ok(len) => len,
         Err(code) => return Err(fail_closed(code)),
     };
-    if written > 0xFFFF_FFFF {
-        return Err(UStatusCode::OUT_OF_RANGE);
-    }
+    let written_u32 = match crate::platform::usize_to_u32(written) {
+        Some(len) => len,
+        None => return Err(UStatusCode::OUT_OF_RANGE),
+    };
     match expected_len {
-        Some(_) => Ok(Some(written as u32)),
+        Some(_) => Ok(Some(written_u32)),
         None => {
-            if written == 0 {
+            if written_u32 == 0 {
                 Ok(None)
             } else {
                 Err(UStatusCode::INVALID_ARGUMENT)
@@ -222,9 +225,12 @@ pub trait Tx {
     ///
     /// Returns any reservation, slot-access, closure, length-validation, or
     /// commit refusal (normalizing a bogus `OK` closure error to `INTERNAL`).
-    // Upstream Aeneas (`core.ops.function.FnOnce`) lacks `&mut` argument backward
-    // returns; the post-write length/fail-closed check lives in `checked_commit_len`
-    // and the reserve/slot_mut/abort/commit flow is extracted and proved via `Tx::send`.
+    // Upstream Aeneas (`nightly-2026.12.21-6aaefc2`) models `core.ops.function.FnOnce.call_once`
+    // as returning `Result Self_Output` without a `&mut` argument backward output, so extracting
+    // `FnOnce(&mut [u8]) -> Result<usize, UStatusCode>` fails Lean typechecking with
+    // `expected a product type, got core.result.Result Usize UStatusCode`. Preserving the
+    // consumer closure API requires gating `send_with` here; `checked_commit_len` and the
+    // reserve/slot_mut/abort/commit state flow are extracted and proved via `Tx::send`.
     #[cfg(not(charon))]
     #[must_use = "handle zero-copy send failures"]
     fn send_with<F>(

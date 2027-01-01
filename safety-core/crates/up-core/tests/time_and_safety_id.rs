@@ -66,8 +66,12 @@ fn lean_spec_pack_id(time_ms: u64, seed_bytes: [u8; 10], seq: u64) -> UUID {
     let seed_hi = seed74 / (1u128 << 64);
     let seed_lo = seed74 % (1u128 << 64);
     let non_timestamp = seed_hi * (1u128 << 64) + (u128::from(seq) ^ seed_lo);
-    let rand_a = (non_timestamp / (1u128 << 62)) as u64;
-    let rand_b = (non_timestamp % (1u128 << 62)) as u64;
+    let Ok(rand_a) = u64::try_from(non_timestamp / (1u128 << 62)) else {
+        panic!("12-bit rand_a fits u64");
+    };
+    let Ok(rand_b) = u64::try_from(non_timestamp % (1u128 << 62)) else {
+        panic!("62-bit rand_b fits u64");
+    };
     let msb = time_ms * 65_536 + 7 * 4_096 + rand_a;
     let lsb = 2 * (1u64 << 62) + rand_b;
     UUID::from_words(msb, lsb)

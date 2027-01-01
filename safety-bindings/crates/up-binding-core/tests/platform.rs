@@ -29,7 +29,7 @@ impl EntropyProvider for Draw {
         if let Some(e) = self.error {
             return Err(e);
         }
-        Ok(core::array::from_fn(|i| i as u8))
+        Ok(core::array::from_fn(|i| u8::try_from(i).unwrap_or(u8::MAX)))
     }
 }
 
@@ -468,13 +468,13 @@ fn seqlock_nocas_snapshot_word_zero_lockfree_counter_and_slot_pool() -> Result<(
             .map_err(RefusalCode::code),
         Err(UCode::FailedPrecondition)
     );
-    writer.try_publish_single_writer_nocas(b"r52-to-a55-nocas")?;
+    writer.try_publish_single_writer_nocas(b"ish-nocas-snapshot")?;
     let mut stamp = None;
     assert_eq!(
         reader.try_snapshot_if_newer(&mut stamp, &mut snap[..], 2)?,
-        Some(16)
+        Some(18)
     );
-    assert_eq!(&snap[..16], b"r52-to-a55-nocas");
+    assert_eq!(&snap[..18], b"ish-nocas-snapshot");
     assert_eq!(
         reader.try_snapshot_if_newer(&mut stamp, &mut snap[..], 2)?,
         None

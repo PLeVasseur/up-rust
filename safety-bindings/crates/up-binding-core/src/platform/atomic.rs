@@ -814,6 +814,9 @@ impl<'a, const WORDS: usize, A: Alignment> SeqLockWriter<'a, WORDS, A> {
         if epoch == MAX_EPOCH && version == MAX_VALID_EVEN_VERSION {
             return Err(REFUSAL_RESOURCE_EXHAUSTED);
         }
+        let Ok(image_len) = u32::try_from(image.len()) else {
+            return Err(REFUSAL_INVALID_ARGUMENT);
+        };
         let odd_version = version.wrapping_add(1);
         if USE_CAS {
             self.channel
@@ -832,7 +835,7 @@ impl<'a, const WORDS: usize, A: Alignment> SeqLockWriter<'a, WORDS, A> {
         } else {
             version.wrapping_add(2)
         };
-        length.store(image.len() as u32, Ordering::Relaxed);
+        length.store(image_len, Ordering::Relaxed);
         let (chunks, rem) = image.as_chunks::<4>();
         let mut word_iter = payload.iter();
         for &bytes in chunks {
@@ -963,15 +966,24 @@ pub struct PortableCounter64 {
     high: AtomicU32,
 }
 
+const fn split_u64_words(value: u64) -> (u32, u32) {
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = value.to_le_bytes();
+    (
+        u32::from_le_bytes([b0, b1, b2, b3]),
+        u32::from_le_bytes([b4, b5, b6, b7]),
+    )
+}
+
 impl PortableCounter64 {
     maybe_const! {
         /// Construct starting at `next` (`0` skips straight to `1` on first `try_issue_nonzero`;
         /// `new(0)` is all-zero and resides in `.bss` with `0 B .data`).
         pub fn new(next: u64) -> Self {
+            let (low, high) = split_u64_words(next);
             Self {
                 gate: AtomicU32::new(0),
-                low: AtomicU32::new(next as u32),
-                high: AtomicU32::new((next >> 32) as u32),
+                low: AtomicU32::new(low),
+                high: AtomicU32::new(high),
             }
         }
     }
@@ -1029,8 +1041,9 @@ impl PortableCounter64 {
         fence(Ordering::Release);
         let next_seq = g.wrapping_add(COUNTER_SEQ_STEP);
         if let Some(successor) = next.checked_add(1) {
-            self.low.store(successor as u32, Ordering::Relaxed);
-            self.high.store((successor >> 32) as u32, Ordering::Relaxed);
+            let (low, high) = split_u64_words(successor);
+            self.low.store(low, Ordering::Relaxed);
+            self.high.store(high, Ordering::Relaxed);
             self.gate.store(next_seq, Ordering::Release);
         } else {
             self.gate

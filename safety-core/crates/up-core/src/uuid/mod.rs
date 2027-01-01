@@ -3,9 +3,10 @@
 //! (`Spec/Basics/UUID.lean`).
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Basics.UUID`
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Basics.UUID`
 //! - **Proof bridge:** `UpCoreUuid.Headline`, `UpCoreUuid.Issuer`, `UpCoreUuid.SafetyIssuer`
-//! - **Bare-metal ELF probes:** `elf:audit_uuid`, `elf:audit_value_types`
+//! - **Bare-metal ELF probes:** `elf:audit_uuid`, `elf:audit_safety_id_next`,
+//!   `elf:audit_time_and_issuer`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, move-only
 //!   monotonic `UuidIssuer` and rollback-safe `SafetyIdIssuer`.
 //!

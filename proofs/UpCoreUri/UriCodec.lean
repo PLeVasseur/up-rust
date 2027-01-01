@@ -153,29 +153,33 @@ theorem UriTextBuf.from_bytes_spec (bs : Slice U8) :
         (by scalar_tac) (by scalar_tac) (by intro k hk; scalar_tac)
       step with hloop as ⟨buf1, copied, hcop, hbytes⟩
       subst hcop
-      simp only [↓reduceIte, lift, bind_ok, WP.spec_ok]
-      have hcast : (UScalar.cast .U8 (Slice.len bs)).val = bs.length := by
-        rw [UScalar.cast_val_eq, slice_len_val]
-        exact Nat.mod_eq_of_lt (by change bs.length < 2 ^ 8; omega)
-      have habs : absUriText { octets := buf1, byte_len := UScalar.cast .U8 (Slice.len bs) } = absBytes bs := by
+      have hle32 : (Slice.len bs).val ≤ 4294967295 := by rw [slice_len_val]; omega
+      have hcast32 : (UScalar.cast .U32 (Slice.len bs)).val = bs.length := by
+        rw [UpCoreStatusHex.cast_usize_u32 _ hle32, slice_len_val]
+      let blen : U8 := UpCoreStatusHex.leOctet (UScalar.cast .U32 (Slice.len bs)).val 0
+      have hcast : blen.val = bs.length := by
+        simp only [blen, UpCoreStatusHex.leOctet_val, hcast32]; omega
+      simp only [↓reduceIte, UpCoreStatusHex.usize_to_u32_of_le _ hle32, lift, bind_ok,
+        UpCoreStatusHex.u32_to_le_bytes_0, WP.spec_ok]
+      have habs : absUriText { octets := buf1, byte_len := blen } = absBytes bs := by
         apply List.ext_getElem
         · unfold absUriText
           rw [hcast, absArrayBytes_length buf1 bs.length (by scalar_tac), absBytes_length]
         · intro k hk1 hk2
           have hklt : k < bs.length := by rwa [absBytes_length] at hk2
           unfold absUriText
-          change (absArrayBytes buf1 (UScalar.cast .U8 (Slice.len bs)).val)[k]'(by
+          change (absArrayBytes buf1 blen.val)[k]'(by
             rw [hcast, absArrayBytes_length buf1 bs.length (by scalar_tac)]; exact hklt) = _
           simp only [hcast]
           rw [absArrayBytes_getElem buf1 bs.length k hklt (by scalar_tac), hbytes k hklt,
             absBytes_getElem bs k hklt]
-      have hvalid : (toByteArray (absArrayBytes buf1 (UScalar.cast .U8 (Slice.len bs)).val)).IsValidUTF8 := by
-        change (toByteArray (absUriText { octets := buf1, byte_len := UScalar.cast .U8 (Slice.len bs) })).IsValidUTF8
+      have hvalid : (toByteArray (absArrayBytes buf1 blen.val)).IsValidUTF8 := by
+        change (toByteArray (absUriText { octets := buf1, byte_len := blen })).IsValidUTF8
         rw [habs]
         simp only [String.fromUTF8?] at hutf; split at hutf
         · assumption
         · cases hutf
-      exact ⟨_, rfl, ⟨by dsimp only; omega, hvalid⟩, habs⟩
+      exact ⟨_, rfl, ⟨by dsimp only; rw [hcast]; omega, hvalid⟩, habs⟩
 
 @[step]
 theorem UriTextBuf.len_spec (r : UpCoreStatusHex.uri.render.UriTextBuf) :
@@ -967,23 +971,27 @@ theorem UUri.to_uri_text_spec (u : UpCoreStatusHex.uri.UUri) :
     simp only [hle160, ↓reduceIte] at hfit
     obtain ⟨p, hp_ok, hp_val, hp_take⟩ := hfit
     subst hp_ok
-    have hcast_p : (UScalar.cast .U8 p).val = p.val := by
-      rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
+    have hle32 : p.val ≤ 4294967295 := by omega
+    have hcast32 : (UScalar.cast .U32 p).val = p.val := UpCoreStatusHex.cast_usize_u32 p hle32
+    let blen : U8 := UpCoreStatusHex.leOctet (UScalar.cast .U32 p).val 0
+    have hcast_p : blen.val = p.val := by
+      simp only [blen, UpCoreStatusHex.leOctet_val, hcast32]; omega
     have hfrom_val : (Array.from_slice (Array.repeat 160#usize 0#u8) s1).val = s1.val :=
       Array.from_slice_val (Array.repeat 160#usize 0#u8) s1 hs1_len
-    have habs_text : absUriText { octets := Array.from_slice (Array.repeat 160#usize 0#u8) s1, byte_len := UScalar.cast .U8 p } =
+    have habs_text : absUriText { octets := Array.from_slice (Array.repeat 160#usize 0#u8) s1, byte_len := blen } =
         s.toUTF8.toList := by
       unfold absUriText absArrayBytes
       rw [hcast_p, hfrom_val, List.map_take]
       exact hp_take
-    have hvalid : (toByteArray (absArrayBytes (Array.from_slice (Array.repeat 160#usize 0#u8) s1) (UScalar.cast .U8 p).val)).IsValidUTF8 := by
-      change (toByteArray (absUriText { octets := Array.from_slice (Array.repeat 160#usize 0#u8) s1, byte_len := UScalar.cast .U8 p })).IsValidUTF8
+    have hvalid : (toByteArray (absArrayBytes (Array.from_slice (Array.repeat 160#usize 0#u8) s1) blen.val)).IsValidUTF8 := by
+      change (toByteArray (absUriText { octets := Array.from_slice (Array.repeat 160#usize 0#u8) s1, byte_len := blen })).IsValidUTF8
       rw [habs_text, ← string_toByteArray_eq_toByteArray]
       exact s.isValidUTF8
-    simp only [WP.spec_ok, resultToOption_ok, Option.map_some]
+    simp only [UpCoreStatusHex.usize_to_u32_of_le p hle32, bind_ok,
+      UpCoreStatusHex.u32_to_le_bytes_0, WP.spec_ok, resultToOption_ok, Option.map_some]
     refine ⟨congrArg some habs_text, (fun h => by have := hgt_err h; cases this), ?_⟩
     intro ru hru; cases hru
-    exact ⟨by dsimp only; omega, ⟨by dsimp only; omega, hvalid⟩, by rw [habs_text, fromUTF8?_toUTF8_toList]⟩
+    exact ⟨by dsimp only; rw [hcast_p]; omega, ⟨by dsimp only; rw [hcast_p]; omega, hvalid⟩, by rw [habs_text, fromUTF8?_toUTF8_toList]⟩
 
 /-! ## 3. URI string parsing (`parse::parse_bytes` & `UUri::parse`) -/
 
@@ -1984,15 +1992,15 @@ private theorem parse_bytes_loop_spec (bs : Slice U8) :
                   unfold Option.filter UPProtocol.Basics.UUri.wellFormed
                   simp
                 · have hiz_nat : iid.val ≠ 0 := fun h => hiz (UScalar.eq_of_val_eq h)
-                  simp only [hiz, ↓reduceIte]
+                  simp only [hiz, ↓reduceIte, bind_ok, UpCoreStatusHex.u16_to_le_bytes_0]
                   step with EntityId.from_parts_spec tid iid as ⟨eid, he1, he2⟩
                   step with AuthorityName.empty_spec as ⟨a, hwf_a, _, _, habs_a⟩
-                  step with UUri.from_packed_fields_spec a eid (UScalar.cast .U8 maj) rid as ⟨u, hu⟩
+                  step with UUri.from_packed_fields_spec a eid (UpCoreStatusHex.leOctet maj.val 0) rid as ⟨u, hu⟩
                   subst hu
                   simp only [resultToOption_ok, Option.map_some]
                   refine ⟨?_, fun _ h => by cases h; exact hwf_a⟩
-                  have hcm : (UScalar.cast .U8 maj).val = maj.val := by
-                    rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
+                  have hcm : (UpCoreStatusHex.leOctet maj.val 0).val = maj.val := by
+                    simp only [UpCoreStatusHex.leOctet_val]; omega
                   have hwf_res : UPProtocol.Basics.UUri.wellFormed
                       { authorityName := "", typeId := ⟨tid.val, ht_lt⟩, instanceId := ⟨iid.val, hi_lt⟩,
                         major := ⟨maj.val, hm_lt⟩, resourceId := ⟨rid.val, hr_lt⟩ } = true := by
@@ -2194,8 +2202,9 @@ private theorem parse_bytes_loop_spec (bs : Slice U8) :
                               or_self, ↓reduceIte, hgt128] at hra
                             obtain ⟨auth, hra_eq, halen, hab_auth⟩ := hra
                             subst hra_eq
+                            simp only [bind_ok, UpCoreStatusHex.u16_to_le_bytes_0]
                             step with EntityId.from_parts_spec tid iid as ⟨eid, he1, he2⟩
-                            step with UUri.from_packed_fields_spec auth eid (UScalar.cast .U8 maj) rid as ⟨u, hu⟩
+                            step with UUri.from_packed_fields_spec auth eid (UpCoreStatusHex.leOctet maj.val 0) rid as ⟨u, hu⟩
                             subst hu
                             simp only [resultToOption_ok, Option.map_some]
                             have hwf_auth : AuthorityWf auth :=
@@ -2205,8 +2214,8 @@ private theorem parse_bytes_loop_spec (bs : Slice U8) :
                               rw [hab_auth, fromUTF8?_ascii _ hasc_h]
                               simp [show auth.byte_len.val ≤ 128 by omega, asciiString]
                             refine ⟨?_, fun _ h => by cases h; exact hwf_auth⟩
-                            have hcm : (UScalar.cast .U8 maj).val = maj.val := by
-                              rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
+                            have hcm : (UpCoreStatusHex.leOctet maj.val 0).val = maj.val := by
+                              simp only [UpCoreStatusHex.leOctet_val]; omega
                             have hns : (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).toList.contains '/' = false := by
                               have := hostOnly_no_slash _ hhot
                               cases hc : (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).toList.contains '/'

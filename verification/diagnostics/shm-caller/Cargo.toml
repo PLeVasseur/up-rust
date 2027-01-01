@@ -17,6 +17,9 @@ up-core = { path = "../../../safety-core/crates/up-core", default-features = fal
 up-binding-core = { path = "../../../safety-bindings/crates/up-binding-core", default-features = false }
 up-rust = { path = "../../../qm/crates/up-rust", features = ["test-util"] }
 
+[profile.release]
+overflow-checks = true
+
 [lints.rust]
 unsafe_code = "forbid"
 dead_code = "deny"

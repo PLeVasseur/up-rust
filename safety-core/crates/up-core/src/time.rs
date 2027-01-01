@@ -4,11 +4,11 @@
 //! `Spec/Safety/Deadlines.lean`).
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Platform.Clock`,
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Platform.Clock`,
 //!   `UPProtocol.Spec.Platform.Entropy`, `UPProtocol.Spec.Safety.Deadlines`
 //! - **Proof bridge:** `UpCoreTime`, `UpCoreBootDeadline` (`0` division/modulo,
 //!   reducible erasure to `Std.U64` / `Std.U32`)
-//! - **Bare-metal ELF probes:** `elf:audit_value_types`
+//! - **Bare-metal ELF probes:** `elf:audit_time_and_issuer`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, compile-time
 //!   clock-domain separation (`EpochMs` != `MonoMs` != `BootMs`), fail-closed TTL expiry.
 //!

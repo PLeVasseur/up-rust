@@ -201,14 +201,17 @@ theorem EntityId.try_from_u64_parts_spec (type_id instance_id : U64) :
     simp only [ht', ↓reduceIte]
     by_cases hi : instance_id.val < 65536
     · have hi' : instance_id < 65536#u64 := hi
-      simp only [hi', ht, hi, and_self, ↓reduceIte, lift, bind_ok, WP.spec_ok]
-      have hci : (UScalar.cast .U32 instance_id).val = instance_id.val := by
-        rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
-      have hct : (UScalar.cast .U32 type_id).val = type_id.val := by
-        rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
-      have ⟨hmod, hdiv⟩ := pack_u32_fields_val (UScalar.cast .U32 instance_id) (UScalar.cast .U32 type_id)
-        (by omega) (by omega)
-      exact ⟨_, rfl, by simpa [absEntityTypeId, hct] using hmod, by simpa [absEntityInstanceId, hci] using hdiv⟩
+      simp only [hi', ht, hi, and_self, ↓reduceIte, lift, bind_ok,
+        UpCoreStatusHex.u64_to_le_bytes_0, UpCoreStatusHex.u64_to_le_bytes_1, WP.spec_ok]
+      let p : U32 := core.num.U32.from_le_bytes
+        (Array.make 4#usize [UpCoreStatusHex.leOctet type_id.val 0, UpCoreStatusHex.leOctet type_id.val 1,
+          UpCoreStatusHex.leOctet instance_id.val 0, UpCoreStatusHex.leOctet instance_id.val 1])
+      have hpv : p.val = type_id.val + 65536 * instance_id.val := by
+        simp only [p, UpCoreStatusHex.u32_from_le_bytes_val, UpCoreStatusHex.leOctet_val]
+        omega
+      exact ⟨{ packed := p }, rfl,
+        by simp only [absEntityTypeId, hpv]; omega,
+        by simp only [absEntityInstanceId, hpv]; omega⟩
     · have hi' : ¬ instance_id < 65536#u64 := hi
       simp [hi', hi]
   · have ht' : ¬ type_id < 65536#u64 := ht
@@ -235,13 +238,10 @@ theorem EntityId.type_id_spec (e : UpCoreStatusHex.uri.EntityId) :
 theorem EntityId.instance_id_spec (e : UpCoreStatusHex.uri.EntityId) :
     UpCoreStatusHex.uri.EntityId.impl.instance_id e ⦃ r => r.val = (absEntityInstanceId e).val ⦄ := by
   unfold UpCoreStatusHex.uri.EntityId.impl.instance_id absEntityInstanceId
-  simp only [lift, bind_ok, WP.spec_ok]
-  have hshr : (core.num.U32.wrapping_shr e.packed 16#u32).val = e.packed.val / 65536 := by
-    simp only [core.num.U32.wrapping_shr, UScalar.wrapping_shr, UScalar.val]
-    change e.packed.val >>> 16 = e.packed.val / 65536
-    rw [Nat.shiftRight_eq_div_pow]
-  have hlt : e.packed.val / 65536 < 2 ^ UScalarTy.U16.numBits := by scalar_tac
-  rw [UScalar.cast_val_eq, hshr, Nat.mod_eq_of_lt hlt]
+  have hp : e.packed.val < 2 ^ 32 := by scalar_tac
+  simp only [lift, bind_ok, UpCoreStatusHex.u32_to_le_bytes_2, UpCoreStatusHex.u32_to_le_bytes_3,
+    WP.spec_ok, UpCoreStatusHex.u16_from_le_bytes_val, UpCoreStatusHex.leOctet_val]
+  omega
 
 @[step]
 theorem EntityId.has_wildcard_type_spec (e : UpCoreStatusHex.uri.EntityId) :
@@ -361,25 +361,27 @@ theorem UUri.try_from_fields_spec (a : UpCoreStatusHex.uri.AuthorityName) (t i v
             simp only [hv', ↓reduceIte]
             by_cases hr : r.val < 65536
             · have hr' : r < 65536#u64 := hr
-              simp only [hr', ↓reduceIte]
+              simp only [hr', ↓reduceIte, bind_ok,
+                UpCoreStatusHex.u64_to_le_bytes_0, UpCoreStatusHex.u64_to_le_bytes_1]
               have hcond : t.val < 65536 ∧ i.val < 65536 ∧ v.val < 256 ∧ r.val < 65536 := ⟨ht, hi, hv, hr⟩
               simp only [hcond]
-              have hct : (UScalar.cast .U16 t).val = t.val := by
-                rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
-              have hci : (UScalar.cast .U16 i).val = i.val := by
-                rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
-              have hcv : (UScalar.cast .U8 v).val = v.val := by
-                rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
-              have hcr : (UScalar.cast .U16 r).val = r.val := by
-                rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by scalar_tac)
-              step with EntityId.from_parts_spec (UScalar.cast .U16 t) (UScalar.cast .U16 i) as ⟨eid, he1, he2⟩
+              set t16 := core.num.U16.from_le_bytes (Array.make 2#usize [UpCoreStatusHex.leOctet t.val 0, UpCoreStatusHex.leOctet t.val 1])
+              set i16 := core.num.U16.from_le_bytes (Array.make 2#usize [UpCoreStatusHex.leOctet i.val 0, UpCoreStatusHex.leOctet i.val 1])
+              set v8 := UpCoreStatusHex.leOctet v.val 0
+              set r16 := core.num.U16.from_le_bytes (Array.make 2#usize [UpCoreStatusHex.leOctet r.val 0, UpCoreStatusHex.leOctet r.val 1])
+              have hct : t16.val = t.val := by
+                simp only [t16, UpCoreStatusHex.u16_from_le_bytes_val, UpCoreStatusHex.leOctet_val]; omega
+              have hci : i16.val = i.val := by
+                simp only [i16, UpCoreStatusHex.u16_from_le_bytes_val, UpCoreStatusHex.leOctet_val]; omega
+              have hcv : v8.val = v.val := by
+                simp only [v8, UpCoreStatusHex.leOctet_val]; omega
+              have hcr : r16.val = r.val := by
+                simp only [r16, UpCoreStatusHex.u16_from_le_bytes_val, UpCoreStatusHex.leOctet_val]; omega
+              obtain ⟨eid, heid, he1, he2⟩ := UpCoreStatusHex.ok_of_spec (EntityId.from_parts_spec t16 i16)
+              simp only [heid, bind_ok, WP.spec_ok]
               refine ⟨_, rfl, ?_, rfl, ⟨hle, hutf⟩⟩
-              unfold absUUri
-              congr 1
-              · exact Fin.ext (by rw [he1, hct])
-              · exact Fin.ext (by rw [he2, hci])
-              · exact Fin.ext hcv
-              · exact Fin.ext hcr
+              simp only [absUUri, UPProtocol.Basics.UUri.mk.injEq]
+              exact ⟨trivial, Fin.ext (by rw [he1, hct]), Fin.ext (by rw [he2, hci]), Fin.ext hcv, Fin.ext hcr⟩
             · have hr' : ¬ r < 65536#u64 := hr
               have hnc : ¬ (t.val < 65536 ∧ i.val < 65536 ∧ v.val < 256 ∧ r.val < 65536) := by omega
               simp [hr', hnc]

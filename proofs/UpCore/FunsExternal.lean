@@ -42,16 +42,3 @@ def core.str.converts.from_utf8 (v : Slice Std.U8) :
 @[rust_fun "core::str::{str}::as_bytes"]
 def core.str.Str.impl.as_bytes (s : Str) : Result (Slice Std.U8) := ok s
 
-/-- [core::hint::black_box]: identity optimization barrier. -/
-@[rust_fun "core::hint::black_box"]
-def core.hint.black_box {T : Type _} (dummy : T) : Result (T × (T → T)) :=
-  ok (dummy, fun back => back)
-
-/-- [core::sync::atomic::compiler_fence]: compiler ordering barrier.
-    In `core`, `Ordering::Relaxed` panics; stronger orderings are no-ops in the pure model. -/
-@[rust_fun "core::sync::atomic::compiler_fence"]
-def core.sync.atomic.compiler_fence (order : core.sync.atomic.Ordering) : Result Unit :=
-  match order with
-  | .Relaxed => fail .panic
-  | .Release | .Acquire | .AcqRel | .SeqCst => ok ()
-

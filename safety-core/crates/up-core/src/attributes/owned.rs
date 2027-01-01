@@ -61,10 +61,9 @@ impl BudgetExceeded {
 }
 
 const fn cap_u32(cap: usize) -> u32 {
-    if cap > MAX_TEXT_LEN {
-        0xFFFF_FFFF
-    } else {
-        cap as u32
+    match crate::platform::usize_to_u32(cap) {
+        Some(value) => value,
+        None => 0xFFFF_FFFF,
     }
 }
 
@@ -233,12 +232,14 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
         self.encoding = view.encoding;
     }
 
-    /// Zero stored credential and traceparent bytes in place and reset every field to empty.
+    /// Logically zero stored credential and traceparent bytes in place and reset
+    /// every field to empty.
     ///
-    /// Because `up-core` is `#![no_std]` and omits `Drop`, callers must invoke `clear` before
-    /// discarding an owned header. Moving an owned header by value may leave unzeroed bitwise
-    /// move residue on the caller's stack frame; for strict stack hygiene, initialize storage in
-    /// place and clear it in place before the owner leaves scope.
+    /// Because `up-core` is `#![no_std]`, `#![forbid(unsafe_code)]`, and omits
+    /// `Drop`, this performs logical clearing only. For hardware/compiler-barrier
+    /// volatile erasure (including inactive `Option` payloads and padding bytes)
+    /// and automatic RAII cleanup on drop, wrap stationary storage in
+    /// `up_binding_core::ZeroizeOnDrop` or `ScrubRef`.
     #[inline(never)]
     pub fn clear(&mut self) {
         self.token.put_into(None);
@@ -530,7 +531,8 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
         self.token.as_bytes()
     }
 
-    /// Constant-time comparison of the stored token against `expected`.
+    /// Full-scan comparison of the stored token against `expected` via
+    /// [`super::ct_eq_bytes`], scanning `expected` even when absent.
     /// Returns `false` when no token is present.
     #[must_use]
     pub fn token_ct_eq(&self, expected: &[u8]) -> bool {

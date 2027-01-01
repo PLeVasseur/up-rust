@@ -63,7 +63,9 @@ theorem header_token_ct_eq_spec (v : attributes.header.UAttributesRef) (expected
       (r = true ↔ v.token = some expected) := by
   unfold attributes.header.UAttributesRef.impl.token_ct_eq
   cases ht : v.token with
-  | none => exact ⟨false, rfl, by simp⟩
+  | none =>
+    obtain ⟨r, hr, -⟩ := ct_eq_bytes_spec expected expected
+    exact ⟨false, by simp [hr], by simp⟩
   | some bytes =>
     obtain ⟨r, hr, hiff⟩ := ct_eq_bytes_spec bytes expected
     exact ⟨r, hr, by simpa using hiff⟩

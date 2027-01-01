@@ -328,12 +328,12 @@ theorem encoding_from_u32_spec (n : U32) :
   rw [encoding_max_eq]
   by_cases h : n ≤ 65535#u32
   · have h' : n.val < 65536 := by scalar_tac
-    have hc : (UScalar.cast UScalarTy.U16 n).val = n.val := by
-      rw [UScalar.cast_val_eq]
-      simp only [UScalarTy.numBits]
-      apply Nat.mod_eq_of_lt
+    let narrowed := core.num.U16.from_le_bytes (Array.make 2#usize [leOctet n.val 0, leOctet n.val 1])
+    have hc : narrowed.val = n.val := by
+      simp only [narrowed, u16_from_le_bytes_val, leOctet_val]
       omega
-    refine ⟨.Ok (UScalar.cast UScalarTy.U16 n), by simp [h, lift], ?_, by simp⟩
+    refine ⟨.Ok narrowed,
+      by simp [h, lift, u32_to_le_bytes_0, u32_to_le_bytes_1, narrowed], ?_, by simp⟩
     simp only [okValue, Option.map_some, narrow, absU32, h', ↓reduceDIte, Option.some.injEq,
       absU16]
     exact Fin.ext hc

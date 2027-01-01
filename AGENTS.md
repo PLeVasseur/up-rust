@@ -24,9 +24,10 @@ Active slices integrate on `proven-from-scratch` ahead of upstream `main`; CI ru
 ## Verification Commands
 
 All 5 bare-metal ISAs (`thumbv7em-none-eabihf`, `armv7r-none-eabihf`, `armv8r-none-eabihf`,
-`riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`) pass static ELF analysis
-within `4,096 B` stack (`0 B .data`, `0 B .bss` in `up-core`, `192 B .bss` static pool in
-`up-binding-core`) plus 3-ISA QEMU smoke.
+`riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`) pass `up-elf-check@ad77034`
+static ELF analysis within `4,096 B` stack (`0 B .data`, `24,000 B .bss` / `1,744–2,096 B` stack
+in `up-core`; `0 B .data`, `9,676–9,680 B .bss` / `800–1,264 B` stack in `up-binding-core`) plus
+5-ISA QEMU smoke (`QEMU_EMULATED_ONLY`).
 
 ```sh
 # Fast inner loop (`boundary`, `fmt`, `clippy`, `nextest`, `machete`) and boundary check:
@@ -54,6 +55,7 @@ up git-hook commit-msg .git/COMMIT_EDITMSG
   `just -f "${UP_HARNESS_DIR:-../up-verify-harness}/justfile" --list`.
 - **Docs**: [`README.md`](README.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`NOTICE`](NOTICE),
   [`REUSE.toml`](REUSE.toml), and `../up-verify-harness/.agents/skills/up-dev/SKILL.md`.
-- **Threat model & hygiene**: `../up-verify-harness/THREAT_MODEL.md` (honest-but-buggy scope:
-  zero hand-rolled parsers or same-UID CTF checks; keep credentials zeroized across `0..capacity`
-  within `<= 4,096 B` hosted heap).
+- **Zeroization boundary**: `up-core` is `#![forbid(unsafe_code)]` and performs logical clearing
+  only; hardware/compiler-barrier volatile erasure (`core::ptr::write_volatile` +
+  `compiler_fence(Ordering::SeqCst)`) across all bytes and padding lives in
+  `up-binding-core::scrub` (`ZeroizeOnDrop`, `ScrubRef`, `Scrubbing`) and `zeroize` in `qm/`.

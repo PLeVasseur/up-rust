@@ -97,8 +97,7 @@ theorem bounded_clear_spec {N : Usize} (t : attributes.text.BoundedText N) :
     attributes.text.BoundedText.impl.clear t = ok (attributes.text.BoundedText.impl.ZERO N) := by
   unfold attributes.text.BoundedText.impl.clear
   rw [bounded_zero_eq]
-  simp only [lift, bind_ok, Array.to_slice_mut, slice_fill_u8_eq, core.hint.black_box,
-    core.sync.atomic.compiler_fence, uncurry_apply_pair]
+  simp only [lift, bind_ok, Array.to_slice_mut, slice_fill_u8_eq, uncurry_apply_pair]
   have hlen : (Slice.from (List.replicate (Array.to_slice t.bytes).val.length 0#u8)
       (by simp [Array.to_slice]; scalar_tac)).val.length = N.val := by
     simp [Array.to_slice]
@@ -110,11 +109,11 @@ theorem bounded_clear_spec {N : Usize} (t : attributes.text.BoundedText N) :
     simp [Array.to_slice, Array.repeat]
   exact congrArg ok (congrArg (attributes.text.BoundedText.mk 0#u32) hbytes)
 
-theorem from_bytes_loop_unfold {N : Usize} (text : Slice U8) (bytes : Array U8 N) (i : Usize) :
-    attributes.text.BoundedText.impl.from_bytes_loop text bytes i =
-      (do let r ← attributes.text.BoundedText.impl.from_bytes_loop.body text bytes i
+theorem from_bytes_loop_unfold {N : Usize} (text : Slice U8) (length : U32) (bytes : Array U8 N) (i : Usize) :
+    attributes.text.BoundedText.impl.from_bytes_loop text length bytes i =
+      (do let r ← attributes.text.BoundedText.impl.from_bytes_loop.body text length bytes i
           match r with
-          | ControlFlow.cont (b, j) => attributes.text.BoundedText.impl.from_bytes_loop text b j
+          | ControlFlow.cont (b, j) => attributes.text.BoundedText.impl.from_bytes_loop text length b j
           | ControlFlow.done x => ok x) := by
   rw [attributes.text.BoundedText.impl.from_bytes_loop, loop.eq_1]
   congr 1
@@ -125,7 +124,7 @@ theorem from_bytes_loop_spec {N : Usize} (text : Slice U8) (hfit : TextFits N te
     ∀ (k : Nat) (index : Usize) (bytes : Array U8 N), text.length - index.val = k →
       index.val ≤ text.length →
       bytes.val = text.val.take index.val ++ List.replicate (N.val - index.val) 0#u8 →
-      attributes.text.BoundedText.impl.from_bytes_loop text bytes index =
+      attributes.text.BoundedText.impl.from_bytes_loop text (UScalar.cast .U32 (Slice.len text)) bytes index =
         ok (some (canonBounded text hfit.1)) := by
   intro k
   induction k with
@@ -135,7 +134,7 @@ theorem from_bytes_loop_spec {N : Usize} (text : Slice U8) (hfit : TextFits N te
     unfold attributes.text.BoundedText.impl.from_bytes_loop.body
     have h : ¬ index < Slice.len text := by scalar_tac
     have he : index.val = text.length := by omega
-    simp only [h, ↓reduceIte, lift, bind_ok, ok.injEq, Option.some.injEq]
+    simp only [h, ↓reduceIte, bind_ok, ok.injEq, Option.some.injEq]
     have hbytes : bytes = (canonBounded text hfit.1).bytes := by
       apply Std.Array.ext
       rw [hinv, he]
@@ -194,7 +193,7 @@ theorem from_bytes_loop_spec {N : Usize} (text : Slice U8) (hfit : TextFits N te
               ((Array.to_slice bytes).set_opt index (some text.val[index.val])),
               core.num.Usize.wrapping_add index 1#usize)))
         match r with
-          | ControlFlow.cont (b, j) => attributes.text.BoundedText.impl.from_bytes_loop text b j
+          | ControlFlow.cont (b, j) => attributes.text.BoundedText.impl.from_bytes_loop text (UScalar.cast .U32 (Slice.len text)) b j
           | ControlFlow.done x => ok x) = ok (some (canonBounded text hfit.1))
     rw [hget']
     simp only [bind_ok]
@@ -212,17 +211,17 @@ theorem bounded_from_bytes_spec (N : Usize) (text : Slice U8) :
   by_cases h1 : Slice.len text > N
   · have h1' : N.val < text.length := by scalar_tac
     exact ⟨none, by simp [h1], fun h => by omega, fun _ => rfl⟩
-  · by_cases h2 : Slice.len text > attributes.text.MAX_TEXT_LEN
-    · have h2' : 4294967295 < text.length := by have := max_text_len_val; scalar_tac
-      exact ⟨none, by simp [h1, h2], fun h => by omega, fun _ => rfl⟩
-    · have hfit : TextFits N text := by
-        have := max_text_len_val
-        constructor <;> scalar_tac
+  · by_cases h2 : (Slice.len text).val ≤ 4294967295
+    · have hfit : TextFits N text := by constructor <;> scalar_tac
       have hloop := from_bytes_loop_spec text hfit _ 0#usize (Array.repeat N 0#u8) rfl
         (by simp) (by simp [Array.repeat])
-      refine ⟨some (canonBounded text hfit.1), by simp only [h1, h2, ↓reduceIte]; exact hloop,
+      refine ⟨some (canonBounded text hfit.1),
+        by simp only [h1, ↓reduceIte, usize_to_u32_of_le _ h2, bind_ok]; exact hloop,
         fun _ => ⟨rfl, canonBounded_length text hfit, stored_canonBounded text hfit⟩,
         fun hn => absurd hfit hn⟩
+    · have h2' : 4294967295 < (Slice.len text).val := by omega
+      have h2l : 4294967295 < text.length := by simpa [Slice.len_val, Slice.length] using h2'
+      exact ⟨none, by simp [h1, usize_to_u32_of_gt _ h2'], fun h => by omega, fun _ => rfl⟩
 
 /-- `copy_from_bytes` overwrites the whole buffer canonically when `TextFits`, independent of `self`,
 and is a no-op otherwise. -/
@@ -236,12 +235,8 @@ theorem bounded_copy_from_bytes_spec {N : Usize} (self : attributes.text.Bounded
   by_cases h1 : Slice.len text > N
   · have h1' : N.val < text.length := by scalar_tac
     exact ⟨fun h => by omega, fun _ => by simp [h1]⟩
-  · by_cases h2 : Slice.len text > attributes.text.MAX_TEXT_LEN
-    · have h2' : 4294967295 < text.length := by have := max_text_len_val; scalar_tac
-      exact ⟨fun h => by omega, fun _ => by simp [h1, h2]⟩
-    · have hfit : TextFits N text := by
-        have := max_text_len_val
-        constructor <;> scalar_tac
+  · by_cases h2 : (Slice.len text).val ≤ 4294967295
+    · have hfit : TextFits N text := by constructor <;> scalar_tac
       refine ⟨fun _ => ?_, fun hn => absurd hfit hn⟩
       let z : Slice U8 :=
         Slice.from (List.replicate (Array.to_slice self.bytes).val.length 0#u8)
@@ -256,18 +251,20 @@ theorem bounded_copy_from_bytes_spec {N : Usize} (self : attributes.text.Bounded
         simp [overwrite, z, Array.to_slice, List.drop_replicate]
       have hs2_len : s2.val.length = N.val := by
         rw [hs2_val]; simp; have := hfit.1; omega
-      simp only [h1, h2, ↓reduceIte, lift, Array.to_slice_mut, bind_ok, slice_fill_u8_eq,
-        uncurry_apply_pair]
+      simp only [h1, ↓reduceIte, usize_to_u32_of_le _ h2, lift, Array.to_slice_mut, bind_ok,
+        slice_fill_u8_eq, uncurry_apply_pair]
       have hc' : transport.copy_into
           (Slice.from (List.replicate (Array.to_slice self.bytes).val.length 0#u8)
             (by simp; scalar_tac)) 0#usize text = ok (cb, s2) := hc
-      simp only [hc', bind_ok, core.hint.black_box, core.sync.atomic.compiler_fence,
-        uncurry_apply_pair, ok.injEq]
+      simp only [hc', bind_ok, uncurry_apply_pair, ok.injEq]
       have hbytes : Array.from_slice self.bytes s2 = (canonBounded text hfit.1).bytes := by
         apply Std.Array.ext
         rw [Array.from_slice_val _ _ hs2_len, hs2_val]
         simp [canonBounded]
       rw [hbytes]; rfl
+    · have h2' : 4294967295 < (Slice.len text).val := by omega
+      have h2l : 4294967295 < text.length := by simpa [Slice.len_val, Slice.length] using h2'
+      exact ⟨fun h => by omega, fun _ => by simp [h1, usize_to_u32_of_gt _ h2']⟩
 
 theorem bounded_len_spec {N : Usize} (t : attributes.text.BoundedText N) :
     ∃ r, attributes.text.BoundedText.impl.len t = ok r ∧ r.val = t.length.val :=
@@ -327,6 +324,48 @@ private theorem from_u32_u8_zero_iff (b : U8) :
   · rintro rfl
     rfl
 
+private theorem usize_xor_zero_iff (a b : Usize) : (a ^^^ b) = 0#usize ↔ a = b := by
+  constructor
+  · intro h
+    apply uscalar_eq_of_bv
+    exact BitVec.xor_eq_zero_iff.mp (congrArg UScalar.bv h)
+  · rintro rfl
+    apply uscalar_eq_of_bv
+    exact BitVec.xor_self
+
+private theorem usize_or_zero_iff (a b : Usize) : (a ||| b) = 0#usize ↔ a = 0#usize ∧ b = 0#usize := by
+  constructor
+  · intro h
+    have ⟨h1, h2⟩ := BitVec.or_eq_zero_iff.mp (congrArg UScalar.bv h)
+    exact ⟨uscalar_eq_of_bv h1, uscalar_eq_of_bv h2⟩
+  · rintro ⟨rfl, rfl⟩
+    apply uscalar_eq_of_bv
+    rfl
+
+private theorem from_usize_u8_zero_iff (b : U8) :
+    core.convert.num.FromUsizeU8.from b = 0#usize ↔ b = 0#u8 := by
+  constructor
+  · intro h
+    apply UScalar.eq_of_val_eq
+    have hv : (BitVec.setWidth System.Platform.numBits b.bv).toNat = 0 := congrArg UScalar.val h
+    rw [BitVec.toNat_setWidth] at hv
+    have hb : b.bv.toNat < 2 ^ System.Platform.numBits := by
+      have h1 : b.bv.toNat < 2 ^ 8 := b.bv.isLt
+      rcases System.Platform.numBits_eq with hw | hw <;> rw [hw] <;> omega
+    rw [Nat.mod_eq_of_lt hb] at hv
+    exact hv
+  · rintro rfl
+    apply uscalar_eq_of_bv
+    apply BitVec.eq_of_toNat_eq
+    simp only [core.convert.num.FromUsizeU8.from, BitVec.toNat_setWidth]
+    rfl
+
+private theorem byte_or_eq (s : Slice U8) (i : Usize) (d : U8) :
+    uri.byte_or s i d = ok ((s.val[i.val]?).getD d) := by
+  unfold uri.byte_or
+  simp only [get_eq]
+  cases s.val[i.val]? <;> simp [bind_ok]
+
 theorem ct_eq_bytes_loop_unfold (left right : Slice U8) (diff : U8) (i : Usize) :
     attributes.text.ct_eq_bytes_loop left right diff i =
       (do let r ← attributes.text.ct_eq_bytes_loop.body left right diff i
@@ -336,53 +375,59 @@ theorem ct_eq_bytes_loop_unfold (left right : Slice U8) (diff : U8) (i : Usize) 
   rw [attributes.text.ct_eq_bytes_loop, loop.eq_1]
   congr 1; funext r; rcases r with ⟨d, j⟩ | x <;> rfl
 
-theorem ct_eq_bytes_loop_spec (left right : Slice U8) (hlen : left.val.length = right.val.length) :
-    ∀ (k : Nat) (diff : U8) (i : Usize), left.val.length - i.val = k → i.val ≤ left.val.length →
+theorem ct_eq_bytes_loop_spec (left right : Slice U8) :
+    ∀ (k : Nat) (diff : U8) (i : Usize), right.val.length - i.val = k → i.val ≤ right.val.length →
       ∃ r, attributes.text.ct_eq_bytes_loop left right diff i = ok r ∧
-        (r = true ↔ diff = 0#u8 ∧ left.val.drop i.val = right.val.drop i.val) := by
+        (left.val.length = right.val.length →
+          (r = 0#u8 ↔ diff = 0#u8 ∧ left.val.drop i.val = right.val.drop i.val)) := by
   intro k
   induction k with
   | zero =>
     intro diff i hk hle
     rw [ct_eq_bytes_loop_unfold]; unfold attributes.text.ct_eq_bytes_loop.body
-    have h : ¬ i < Slice.len left := by scalar_tac
+    have h : ¬ i < Slice.len right := by scalar_tac
+    refine ⟨diff, by simp [h], fun hlen => ?_⟩
     have hd1 : left.val.drop i.val = [] := List.drop_eq_nil_of_le (by omega)
     have hd2 : right.val.drop i.val = [] := List.drop_eq_nil_of_le (by omega)
-    refine ⟨decide (diff = 0#u8), by simp [h, core.hint.black_box], ?_⟩
     simp [hd1, hd2]
   | succ k ih =>
     intro diff i hk hle
     rw [ct_eq_bytes_loop_unfold]; unfold attributes.text.ct_eq_bytes_loop.body
-    have h : i < Slice.len left := by scalar_tac
-    have hlt1 : i.val < left.val.length := by omega
+    have h : i < Slice.len right := by scalar_tac
     have hlt2 : i.val < right.val.length := by omega
-    have hg1 : left.val[i.val]? = some (left.val[i.val]'hlt1) := List.getElem?_eq_getElem hlt1
-    have hg2 : right.val[i.val]? = some (right.val[i.val]'hlt2) := List.getElem?_eq_getElem hlt2
-    have hmax : left.val.length ≤ Usize.max := slice_len_le_max left
+    have hmax : right.val.length ≤ Usize.max := slice_len_le_max right
     have hj : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
       rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; omega)]; rfl
-    let diff1 := diff ||| (left.val[i.val]'hlt1 ^^^ right.val[i.val]'hlt2)
+    let a := (left.val[i.val]?).getD 0#u8
+    let b := (right.val[i.val]?).getD 0#u8
+    let diff1 := diff ||| (a ^^^ b)
     obtain ⟨r, hr, hp⟩ := ih diff1 (core.num.Usize.wrapping_add i 1#usize) (by omega) (by omega)
-    refine ⟨r, by simp [h, get_eq, hg1, hg2, lift, diff1, hr], ?_⟩
-    rw [hp, hj, List.drop_eq_getElem_cons hlt1, List.drop_eq_getElem_cons hlt2, List.cons.injEq]
-    simp only [diff1, u8_or_zero_iff, u8_xor_zero_iff]
+    refine ⟨r, by simp [h, byte_or_eq, lift, a, b, diff1, hr], fun hlen => ?_⟩
+    have hlt1 : i.val < left.val.length := by omega
+    have ha : a = left.val[i.val]'hlt1 := by simp [a, List.getElem?_eq_getElem hlt1]
+    have hb : b = right.val[i.val]'hlt2 := by simp [b, List.getElem?_eq_getElem hlt2]
+    rw [hp hlen, hj, List.drop_eq_getElem_cons hlt1, List.drop_eq_getElem_cons hlt2, List.cons.injEq]
+    simp only [diff1, ha, hb, u8_or_zero_iff, u8_xor_zero_iff]
     tauto
 
-/-- `ct_eq_bytes` compares two slices without data-dependent short-circuiting once lengths agree. -/
+/-- `ct_eq_bytes` scans every byte of `right` without short-circuiting on length mismatch or
+first difference, and agrees with slice equality. -/
 theorem ct_eq_bytes_spec (left right : Slice U8) :
     ∃ r, attributes.text.ct_eq_bytes left right = ok r ∧ (r = true ↔ left = right) := by
   unfold attributes.text.ct_eq_bytes
-  by_cases hlen : Slice.len left ≠ Slice.len right
-  · have hne : left ≠ right := fun h => hlen (by rw [h])
-    exact ⟨false, by simp [hlen], by simp [hne]⟩
-  · push Not at hlen
+  obtain ⟨bd, hbd, hp⟩ := ct_eq_bytes_loop_spec left right _ 0#u8 0#usize rfl (by simp)
+  simp only [lift, bind_ok, hbd]
+  refine ⟨_, rfl, ?_⟩
+  rw [decide_eq_true_iff, usize_or_zero_iff, usize_xor_zero_iff, from_usize_u8_zero_iff]
+  constructor
+  · rintro ⟨hlen, hzero⟩
     have hve : left.val.length = right.val.length := by
       have := congrArg UScalar.val hlen; simpa [Slice.len_val] using this
-    obtain ⟨r, hr, hp⟩ := ct_eq_bytes_loop_spec left right hve _ 0#u8 0#usize rfl (by simp)
-    refine ⟨r, by simp [hlen, hr], ?_⟩
-    rw [hp]
-    simp only [true_and, show (0#usize).val = 0 from rfl, List.drop_zero]
-    exact ⟨fun h => Slice.ext _ _ h, fun h => congrArg Slice.val h⟩
+    have hdrop := ((hp hve).mp hzero).2
+    simp only [show (0#usize).val = 0 from rfl, List.drop_zero] at hdrop
+    exact Slice.ext _ _ hdrop
+  · rintro rfl
+    refine ⟨rfl, (hp rfl).mpr ⟨rfl, rfl⟩⟩
 
 /-! ## Tokens -/
 
@@ -465,7 +510,7 @@ theorem token_ct_eq_loop_spec {N : Usize} (a b : Array U8 N) (diff : U32) :
     have hd1 : a.val.drop i.val = [] := List.drop_eq_nil_of_le (by simp; omega)
     have hd2 : b.val.drop i.val = [] := List.drop_eq_nil_of_le (by simp; omega)
     refine ⟨decide ((diff ||| core.convert.num.FromU32U8.from bdiff) = 0#u32),
-      by simp [h, lift, core.hint.black_box], ?_⟩
+      by simp [h, lift], ?_⟩
     simp [hd1, hd2, from_u32_u8_zero_iff]
   | succ k ih =>
     intro bdiff i hk hle
@@ -592,12 +637,12 @@ theorem token_slot_ct_eq_bytes_spec {N : Usize} (t : attributes.text.TokenSlot N
     ∃ r, attributes.text.TokenSlot.impl.ct_eq_bytes t expected = ok r ∧
       (r = true ↔ tokenSlotBytes t = some expected) := by
   unfold attributes.text.TokenSlot.impl.ct_eq_bytes tokenSlotBytes
+  rw [bounded_as_bytes_eq, bind_ok]
+  obtain ⟨r, hr, hiff⟩ := ct_eq_bytes_spec (stored t.text) expected
+  rw [hr, bind_ok]
   cases hp : t.present with
-  | false => exact ⟨false, by simp, by simp⟩
-  | true =>
-    simp only [↓reduceIte, bounded_as_bytes_eq, bind_ok]
-    obtain ⟨r, hr, hiff⟩ := ct_eq_bytes_spec (stored t.text) expected
-    exact ⟨r, hr, by simpa using hiff⟩
+  | false => exact ⟨false, rfl, by simp⟩
+  | true => exact ⟨r, rfl, by simpa using hiff⟩
 
 /-- `as_bytes` lends the stored text. For a copy made by `from_bytes` that is the original. -/
 theorem token_as_bytes_spec {N : Usize} (t : attributes.text.TokenBuf N) :

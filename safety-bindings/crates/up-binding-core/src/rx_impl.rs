@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Audited immutable receive loans ([`RxBacking`], [`RxPin`]).
-#![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::custody::CustodyRefused;
@@ -45,6 +44,7 @@ fn aligned(ptr: *const u8, align: PowerOfTwoAlign) -> bool {
     message = "`{Self}` does not implement `RxBacking`",
     note = "implement `unsafe trait RxBacking` on a `Send` immutable receive loan handle (such as `SlotRead` or an SHM/DMA sample) to pin it with `RxPin::try_new`"
 )]
+#[allow(unsafe_code)]
 pub unsafe trait RxBacking: Send {
     /// Required byte alignment of [`Self::payload`].
     fn payload_align(&self) -> PowerOfTwoAlign;
@@ -78,8 +78,10 @@ pub struct RxPin<H: RxBacking> {
     payload: Option<(NonNull<u8>, usize)>,
 }
 
+#[allow(unsafe_code)]
 // SAFETY: `H` is `Send` and the cached pointers into stable immutable backing remain valid across moves.
 unsafe impl<H: RxBacking> Send for RxPin<H> {}
+#[allow(unsafe_code)]
 // SAFETY: Shared methods read only frozen metadata/payload pointers into immutable external backing,
 // never touch `H`, and handle extraction consumes `self` by value.
 unsafe impl<H: RxBacking> Sync for RxPin<H> {}
@@ -147,6 +149,7 @@ impl<H: RxBacking> RxPin<H> {
 
     /// Frozen immutable metadata bytes.
     #[must_use]
+    #[allow(unsafe_code)]
     pub fn metadata(&self) -> &[u8] {
         let (ptr, len) = self.metadata;
         // SAFETY: `ptr` is non-null, aligned for `u8` (align 1), retains original read provenance
@@ -157,6 +160,7 @@ impl<H: RxBacking> RxPin<H> {
 
     /// Frozen immutable payload bytes (`None` absent, `Some(&[])` empty).
     #[must_use]
+    #[allow(unsafe_code)]
     pub fn payload(&self) -> Option<&[u8]> {
         self.payload.map(|(ptr, len)| {
             // SAFETY: `ptr` is non-null, aligned for `u8` (and verified aligned to `payload_align`
@@ -211,6 +215,7 @@ mod tests {
         returns: &'a AtomicU32,
     }
 
+    #[allow(unsafe_code)]
     // SAFETY: Moving the handle preserves immutable static backing; Drop writes only `returns`.
     unsafe impl RxBacking for Rx<'_> {
         fn payload_align(&self) -> PowerOfTwoAlign {
@@ -313,6 +318,7 @@ mod kani_checks {
         region: Option<(&'a RegionDescriptor, u32)>,
     }
 
+    #[allow(unsafe_code)]
     // SAFETY: Slices point into immutable `'static` `KANI_RO` backing; moving `KaniRx` preserves
     // address and provenance, and `Drop` touches no slot memory.
     unsafe impl RxBacking for KaniRx<'_> {

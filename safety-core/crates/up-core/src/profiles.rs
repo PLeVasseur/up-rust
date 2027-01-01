@@ -3,9 +3,11 @@
 //! size upper bounds, and compile-time widening proofs.
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Platform.Capacity`
-//! - **Proof bridge:** `UpCorePlatform.Capacity`, `UpCoreAttributes.Owned`
-//! - **Bare-metal ELF probes:** `elf:audit_profiles_and_widening`
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Basics.Envelope`,
+//!   `UPProtocol.Spec.Basics.Startup`
+//! - **Proof bridge:** `UpCoreProfiles`, `UpCorePlatform.Capacity`,
+//!   `UpCoreAttributes.Owned`
+//! - **Bare-metal ELF probes:** `elf:audit_ecu_rpc_and_profiles`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, zero implicit
 //!   default capacities, compile-time `WidensTo` monotonicity proofs.
 //!
@@ -185,12 +187,17 @@ pub const fn capacity_profile<P: HeaderProfile>(
     waiters: u32,
     stack_bytes: u32,
 ) -> Option<CapacityProfile> {
-    if P::TOKEN_CAP > 0xFFFF_FFFF || P::TRACE_CAP > 0xFFFF_FFFF {
-        return None;
-    }
+    let token = match crate::platform::usize_to_u32(P::TOKEN_CAP) {
+        Some(v) => v,
+        None => return None,
+    };
+    let trace = match crate::platform::usize_to_u32(P::TRACE_CAP) {
+        Some(v) => v,
+        None => return None,
+    };
     Some(CapacityProfile {
-        token: P::TOKEN_CAP as u32,
-        trace: P::TRACE_CAP as u32,
+        token,
+        trace,
         slots,
         slot_bytes,
         listeners,

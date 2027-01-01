@@ -28,6 +28,7 @@ use up_binding_core::{
 use up_core::attributes::TokenBuf;
 use up_core::frame::AdmissionPath;
 use up_core::platform::PowerOfTwoAlign;
+use up_core::profiles::{LargeTokenAttributes, LargeTokenFrame};
 use up_core::uuid::SafetySeed74;
 use up_core::wire::{NoEnvelope, WireCodec, WireEnvelope};
 use up_core::{
@@ -38,6 +39,9 @@ static PROBE_POOL: SpscSlotPool<2, 64, Align8> = SpscSlotPool::new();
 static PROBE_OWNER: PinnedForeignOwner<SpscSlotPool<2, 64, Align8>> =
     PinnedForeignOwner::new_uninitialized();
 static PROBE_ONCE: StaticOnce<[u8; 32]> = StaticOnce::new([0u8; 32]);
+static PROBE_LARGE_ATTRS: StaticOnce<LargeTokenAttributes> =
+    StaticOnce::new(LargeTokenAttributes::EMPTY);
+static PROBE_LARGE_FRAME: StaticOnce<LargeTokenFrame> = StaticOnce::new(LargeTokenFrame::EMPTY);
 static PROBE_ATOMIC_BACKING: [AtomicU8; 16] = [
     AtomicU8::new(0),
     AtomicU8::new(0),
@@ -360,7 +364,25 @@ pub fn audit_zeroize_and_scrub(seed: u32) -> u32 {
 
     let mut owned = Scrubbing::new([seed as u8; 16]);
     owned.scrub_now();
-    acc ^ u32::from(owned[0])
+    acc ^= u32::from(owned[0]);
+
+    // Prove 0 B stack copy when volatile-scrubbing 4,592 B `LargeTokenAttributes` and
+    // 4,608 B `LargeTokenFrame` in place inside `.bss` within the 4,096 B stack budget.
+    if let Ok(large_attrs) = PROBE_LARGE_ATTRS.try_take() {
+        {
+            let guard = ZeroizeOnDrop::new(&mut *large_attrs);
+            acc ^= u32::from(guard.ttl());
+        }
+        acc ^= u32::from(large_attrs.kind().is_none());
+    }
+    if let Ok(large_frame) = PROBE_LARGE_FRAME.try_take() {
+        {
+            let guard = ZeroizeOnDrop::new(&mut *large_frame);
+            acc ^= u32::from(guard.wire_format().0);
+        }
+        acc ^= u32::from(large_frame.payload_len().is_none());
+    }
+    acc
 }
 
 #[no_mangle]

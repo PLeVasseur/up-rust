@@ -13,7 +13,7 @@
 //!
 //! | Layer | Modules | Audience |
 //! |---|---|---|
-//! | **Core vocabulary** | [`status`], [`time`], [`hex`], [`uuid`], [`uri`], [`attributes`], [`frame`] | All callers (35 curated items re-exported at the crate root) |
+//! | **Core vocabulary** | [`status`], [`time`], [`hex`], [`uuid`], [`uri`], [`attributes`], [`frame`] | All callers (35 re-exported items + 7 `macro_export` macros = 42 root items) |
 //! | **Profiles & loopback** | [`prelude`], [`profiles`], [`loopback`], [`platform`] | Bare-metal ECU/MCU applications (`0` heap, `.bss`-placeable) |
 //! | **Zero-copy SPI & wire hooks** | [`transport`], [`lease`], [`wire`] | Transport integrators, shared-memory bindings, and wire-codec authors |
 //!
@@ -151,7 +151,7 @@ pub mod wire;
 #[cfg(not(charon))]
 mod cold;
 
-// Curated 35-item crate root (0 hidden re-exports).
+// Curated 35 re-exported items (+ 7 `macro_export` macros = 42 root items; 0 hidden re-exports).
 pub use attributes::{
     EncodingId, MethodAddress, ReplyAddress, TopicAddress, UAttributes, UAttributesRef, UMessage,
     UMessageType, UPriority,

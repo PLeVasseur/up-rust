@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Audited RAII transmit custody: minimal 2-method [`TxBacking`], [`PublishError`], and
 //! auto-scrubbing [`TxEnvelope`].
-#![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::custody::{CustodyRefused, Exposure, SettledCommitError};
@@ -118,6 +117,7 @@ impl<H> fmt::Debug for PublishError<H> {
     message = "`{Self}` does not implement `TxBacking`",
     note = "implement `unsafe trait TxBacking` on the exclusive transmit loan handle, or use `platform::SlotWrite` from `SpscSlotPool`"
 )]
+#[allow(unsafe_code)]
 pub unsafe trait TxBacking: Sized {
     /// Borrowed context supplied only at publication time (e.g., `()` for `iceoryx2::SampleMut::send`,
     /// or a provider handle reference for 2-arg `up_lola_transport_send(provider, loan)`).
@@ -208,6 +208,7 @@ impl<H: TxBacking> TxEnvelope<H> {
     /// # Errors
     /// [`CustodyRefused`] (`InvalidArgument`) when `backing`'s base address or length cannot
     /// satisfy `setup` and the requested prefix/metadata/payload extents.
+    #[allow(unsafe_code)]
     pub fn open(
         mut backing: H,
         setup: &RouteSetup,
@@ -274,6 +275,7 @@ impl<H: TxBacking> TxEnvelope<H> {
     /// # Errors
     /// [`RefusalCode`] (`FailedPrecondition` if prefix was already initialized, `OutOfRange`
     /// on cursor overrun, `InvalidArgument` on backing mismatch, or `fill`'s refusal).
+    #[allow(unsafe_code)]
     pub fn write_prefix<F>(&mut self, fill: F) -> Result<(), RefusalCode>
     where
         F: for<'a> FnOnce(&mut SlotWriter<'a>, &mut SlotWriter<'a>) -> Result<(), RefusalCode>,
@@ -322,6 +324,7 @@ impl<H: TxBacking> TxEnvelope<H> {
         self.write_prefix(|_prefix, meta| meta.put_slice(metadata))
     }
 
+    #[allow(unsafe_code)]
     fn prepare_payload_slice(&mut self) -> Result<(&mut [MaybeUninit<u8>], usize), RefusalCode> {
         if self.phase == TxPhase::Opened {
             return Err(REFUSAL_FAILED_PRECONDITION);
@@ -459,6 +462,7 @@ impl<H: TxBacking> TxEnvelope<H> {
         self.commit_inner(written, finalize_prefix, ctx)
     }
 
+    #[allow(unsafe_code)]
     fn commit_inner<F>(
         mut self,
         written: Option<usize>,
@@ -562,6 +566,7 @@ where
 }
 
 impl<H: TxBacking> Drop for TxEnvelope<H> {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         if let Some(ref mut backing) = self.backing {
             if self.dirty_end > 0 {
@@ -601,6 +606,7 @@ mod publication {
 
     struct KaniTx<'a, const N: usize>(&'a mut [MaybeUninit<u8>; N]);
 
+    #[allow(unsafe_code)]
     // SAFETY: The slot is exclusively borrowed and stable until refusal or publication.
     // The matching layout and fixed-size image make publication non-panicking. Only
     // initialized bytes are copied into the disjoint publication context.
@@ -662,6 +668,7 @@ mod publication {
     #[cfg(kani)]
     #[kani::proof]
     #[kani::unwind(6)]
+    #[allow(unsafe_code)]
     fn kani_tx_envelope_lifecycle_scrub_and_shorten() {
         let scenario: u8 = kani::any();
         kani::assume(scenario <= 3);
@@ -782,6 +789,7 @@ mod publication {
     #[cfg(kani)]
     #[kani::proof]
     #[kani::unwind(6)]
+    #[allow(unsafe_code)]
     fn kani_tx_envelope_commit_refusals() {
         let kind: u8 = kani::any();
         kani::assume(kind <= 2);
@@ -853,8 +861,10 @@ mod tests {
         published: AtomicBool,
     }
 
+    #[allow(unsafe_code)]
     // SAFETY: Exclusive TX access until `publish`, immutable inspection afterward.
     unsafe impl Send for MockCell {}
+    #[allow(unsafe_code)]
     // SAFETY: Atomic flags and test-only post-TX reads never race.
     unsafe impl Sync for MockCell {}
 
@@ -869,6 +879,7 @@ mod tests {
             })
         }
 
+        #[allow(unsafe_code)]
         fn inspect(&self) -> [u8; SLOT_LEN] {
             let mut out = [0u8; SLOT_LEN];
             // SAFETY: Called only after `MockTx` is dropped or published.
@@ -888,6 +899,7 @@ mod tests {
     }
 
     impl Drop for MockTx {
+        #[allow(unsafe_code)]
         fn drop(&mut self) {
             if self.publishing && self.cell.is_some() {
                 // SAFETY: Scrubbing writes only initialized zero bytes.
@@ -899,6 +911,7 @@ mod tests {
         }
     }
 
+    #[allow(unsafe_code)]
     // SAFETY: The exclusive slot stays in the same allocation. Drop scrubs on provider
     // unwind until custody returns to the envelope or taking the cell settles publication.
     unsafe impl TxBacking for MockTx {
@@ -1065,7 +1078,7 @@ mod tests {
                 w.put_zeros(4)?;
                 w.put_slice(b"payload")?;
                 w.backfill_prefix(4, |hdr, body| {
-                    hdr.copy_from_slice(&(body.len() as u32).to_le_bytes());
+                    hdr.copy_from_slice(&u32::try_from(body.len()).unwrap_or(0).to_le_bytes());
                     Ok(())
                 })?;
                 Ok(0x55)
@@ -1076,7 +1089,11 @@ mod tests {
         env.commit_payload(
             |prefix, layout| {
                 prefix[..4].copy_from_slice(b"HDR2");
-                prefix[4..8].copy_from_slice(&(layout.payload_offset() as u32).to_le_bytes());
+                prefix[4..8].copy_from_slice(
+                    &u32::try_from(layout.payload_offset())
+                        .unwrap_or(0)
+                        .to_le_bytes(),
+                );
             },
             &fence,
         )
@@ -1240,6 +1257,7 @@ mod tests {
         assert_eq!(&snap6[pay_off..pay_off + 16], b"DO_NOT_WIPE_ME!!");
 
         struct UnitTx<'a>(&'a mut [MaybeUninit<u8>], &'a mut bool);
+        #[allow(unsafe_code)]
         // SAFETY: Moves preserve the exclusive slice. Publication only sets a disjoint flag.
         unsafe impl TxBacking for UnitTx<'_> {
             type CommitCtx<'a> = ();

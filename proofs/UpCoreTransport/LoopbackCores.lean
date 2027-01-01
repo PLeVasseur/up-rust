@@ -42,22 +42,28 @@ theorem checked_commit_len_spec (expected : Option U32)
     exact ⟨.Err (refusalStatus code), by simp [(transport_fail_closed_spec code).1],
       (fun e he => by cases he; exact refusal_nonzero code), rfl⟩
   | Ok len =>
-    by_cases hgt : len > 4294967295#usize
-    · have hgt' : 4294967295 < len.val := by scalar_tac
-      exact ⟨.Err (codeOf .OutOfRange),
-        by simp [hgt, status.UStatusCode.impl.OUT_OF_RANGE, from_code_eq],
-        (fun e he => by cases he; decide), by simp [hgt']⟩
-    · have hle' : ¬ 4294967295 < len.val := by scalar_tac
+    by_cases hgt : 4294967295 < len.val
+    · exact ⟨.Err (codeOf .OutOfRange),
+        by simp [usize_to_u32_of_gt len hgt, status.UStatusCode.impl.OUT_OF_RANGE, from_code_eq],
+        (fun e he => by cases he; decide), by simp [hgt]⟩
+    · have hle : len.val ≤ 4294967295 := by omega
       cases expected with
       | none =>
         by_cases hz : len = 0#usize
-        · exact ⟨.Ok none, by simp [hz], (fun _ h => by cases h), by simp [hz]⟩
-        · exact ⟨.Err (codeOf .InvalidArgument),
-            by simp [hgt, hz, status.UStatusCode.impl.INVALID_ARGUMENT, from_code_eq],
-            (fun e he => by cases he; decide), by simp [hle', hz]⟩
+        · subst hz
+          exact ⟨.Ok none, by simp [usize_to_u32_of_le 0#usize hle,
+            show UScalar.cast .U32 0#usize = 0#u32 by apply UScalar.eq_of_val_eq; simp],
+            (fun _ h => by cases h), by simp⟩
+        · have hne : UScalar.cast .U32 len ≠ 0#u32 := fun heq => hz (UScalar.eq_of_val_eq (by
+            have hv := congrArg UScalar.val heq
+            rw [cast_usize_u32 len hle] at hv; exact hv))
+          exact ⟨.Err (codeOf .InvalidArgument),
+            by simp [usize_to_u32_of_le len hle, hne, status.UStatusCode.impl.INVALID_ARGUMENT,
+              from_code_eq],
+            (fun e he => by cases he; decide), by simp [hgt, hz]⟩
       | some _ =>
-        exact ⟨.Ok (some (UScalar.cast .U32 len)), by simp [hgt, lift],
-          (fun _ h => by cases h), by simp [hle']⟩
+        exact ⟨.Ok (some (UScalar.cast .U32 len)), by simp [usize_to_u32_of_le len hle],
+          (fun _ h => by cases h), by simp [hgt]⟩
 
 theorem write_optional_payload_spec (slot : Slice U8) (payload : Option (Slice U8)) :
     ∃ r slot', transport.write_optional_payload slot payload = ok (r, slot') ∧

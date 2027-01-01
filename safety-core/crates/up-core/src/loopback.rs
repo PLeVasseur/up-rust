@@ -3,7 +3,10 @@
 //! [`Tx`] and [`Rx`].
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Transport.Core`
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Transport.ZeroCopy`,
+//!   `UPProtocol.Spec.Transport.Routes`
+//! - **Bare-metal ELF probes:** `elf:audit_tx_rx_and_umessage`,
+//!   `elf:audit_ecu_rpc_and_profiles`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, `.bss`-placeable
 //!   via [`Loopback::EMPTY`], slot wipe on grant/release/abort, immediate
 //!   `SendOnly` reclaim.
@@ -400,9 +403,10 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         let Some(index) = self.first_closed_route() else {
             return Err(UStatusCode::RESOURCE_EXHAUSTED);
         };
-        if index > 0xFFFF_FFFF {
-            return Err(UStatusCode::OUT_OF_RANGE);
-        }
+        let index_u32 = match crate::platform::usize_to_u32(index) {
+            Some(idx) => idx,
+            None => return Err(UStatusCode::OUT_OF_RANGE),
+        };
         let generation = match self.routes.get(index) {
             Some(entry) => entry.generation,
             None => return Err(UStatusCode::RESOURCE_EXHAUSTED),
@@ -419,11 +423,7 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
                 sink: crate::attributes::copy_uuri(spec.sink),
             };
         }
-        Ok(RouteHandle::new(
-            self.lanes.origin(),
-            index as u32,
-            generation,
-        ))
+        Ok(RouteHandle::new(self.lanes.origin(), index_u32, generation))
     }
 
     fn check_send_route(
@@ -479,8 +479,10 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
         let mut slot_idx: usize = 0;
         while slot_idx < SLOTS {
-            if slot_idx <= 0xFFFF_FFFF && self.lanes.discard(slot_idx as u32, route) {
-                self.wipe(slot_idx);
+            if let Some(slot_u32) = crate::platform::usize_to_u32(slot_idx) {
+                if self.lanes.discard(slot_u32, route) {
+                    self.wipe(slot_idx);
+                }
             }
             slot_idx = slot_idx.wrapping_add(1);
         }

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::platform::region::RegionDescriptor;
@@ -23,6 +22,7 @@ const UNCACHEABLE_GRANULE: PowerOfTwoAlign = PowerOfTwoAlign::new(1).unwrap();
 /// deployment shareability domain and peripheral bus (verified via ELF disassembly on target):
 /// * `cpu_acquire` / `cpu_release`: ARM/AArch64 `DMB ISH` (or proved equivalent); RV32 `fence r,rw` / `fence rw,w`; x86_64 acquire/release.
 /// * `mmio_dsb_before_doorbell` / `mmio_dsb_after_irq` / `mmio_dsb_after_invalidate`: ARM/AArch64 **`DSB SY`**; RV32 `fence iorw,iorw`; x86_64 `mfence`.
+#[allow(unsafe_code)]
 pub unsafe trait HardwareBarrier {
     /// CPU-to-CPU acquire barrier following observation of a peer publication (`DMB`).
     fn cpu_acquire();
@@ -52,6 +52,7 @@ pub unsafe trait HardwareBarrier {
 ///    for DMA reads; `len == 0` is a no-op.
 /// 3. `invalidate_range` invalidates every cache line intersecting `[ptr, ptr + len)` and completes
 ///    invalidation with the required architecture barrier before returning; `len == 0` is a no-op.
+#[allow(unsafe_code)]
 pub unsafe trait CacheMaintenance {
     /// Validated target D-cache line size in bytes for this mapping.
     fn line_bytes(&self) -> PowerOfTwoAlign;
@@ -100,6 +101,7 @@ impl CoherentCacheToken {
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument`) if `descriptor.is_geometry_valid()` is false or
     /// `descriptor.line()` is `None`.
+    #[allow(unsafe_code)]
     pub unsafe fn new_attested(descriptor: &RegionDescriptor) -> Result<Self, RefusalCode> {
         if !descriptor.is_geometry_valid() {
             return Err(INVALID);
@@ -123,6 +125,7 @@ impl CoherentCacheToken {
     ///
     /// # Errors
     /// [`RefusalCode`] (`InvalidArgument`) if `descriptor.is_geometry_valid()` is false.
+    #[allow(unsafe_code)]
     pub unsafe fn new_uncached_attested(
         descriptor: &RegionDescriptor,
     ) -> Result<Self, RefusalCode> {
@@ -143,6 +146,7 @@ impl CoherentCacheToken {
     }
 }
 
+#[allow(unsafe_code)]
 // SAFETY: `CoherentCacheToken::new_attested` attests hardware coherency and a validated granule, so software maintenance is a no-op.
 unsafe impl CacheMaintenance for CoherentCacheToken {
     fn line_bytes(&self) -> PowerOfTwoAlign {
@@ -159,6 +163,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(unsafe_code)]
     fn coherent_token_requires_valid_granule_and_preserves_line() -> Result<(), RefusalCode> {
         let align = PowerOfTwoAlign::new(32).ok_or(INVALID)?;
         let base_desc = RegionDescriptor::new(2, 32, 32, align);

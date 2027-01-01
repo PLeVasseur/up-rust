@@ -125,13 +125,16 @@ theorem copy_authority_range_spec (bs : Slice U8) (start stop : Usize) :
           (by intro k hk; scalar_tac)
         step with hloop as ⟨buf1, copied, hcop, hbytes⟩
         subst hcop
-        simp only [↓reduceIte, WP.spec_ok, h1, h2, or_self, h3]
-        have hcast : (UScalar.cast .U8 span_len).val = span_len.val := by
-          rw [UScalar.cast_val_eq]
-          have hlt : span_len.val < 2 ^ UScalarTy.U8.numBits := by scalar_tac
-          exact Nat.mod_eq_of_lt hlt
-        refine ⟨{ octets := buf1, byte_len := UScalar.cast .U8 span_len }, rfl, by
-          change (UScalar.cast .U8 span_len).val = stop.val - start.val; omega, ?_⟩
+        have hle32 : span_len.val ≤ 4294967295 := by omega
+        have hcast32 : (UScalar.cast .U32 span_len).val = span_len.val :=
+          UpCoreStatusHex.cast_usize_u32 span_len hle32
+        let blen : U8 := UpCoreStatusHex.leOctet (UScalar.cast .U32 span_len).val 0
+        have hcast : blen.val = span_len.val := by
+          simp only [blen, UpCoreStatusHex.leOctet_val, hcast32]; omega
+        simp only [↓reduceIte, UpCoreStatusHex.usize_to_u32_of_le span_len hle32, bind_ok,
+          UpCoreStatusHex.u32_to_le_bytes_0, WP.spec_ok, h1, h2, or_self, h3]
+        refine ⟨{ octets := buf1, byte_len := blen }, rfl, by
+          change blen.val = stop.val - start.val; omega, ?_⟩
         apply List.ext_getElem
         · rw [absAuthorityBytes, hcast, absArrayBytes_length buf1 span_len.val (by scalar_tac),
             absRange_length bs start.val stop.val hss hsl]; omega
@@ -142,7 +145,7 @@ theorem copy_authority_range_spec (bs : Slice U8) (start stop : Usize) :
           have ha1 := absArrayBytes_getElem buf1 span_len.val k hklt (by scalar_tac)
           have ha2 := absRange_getElem bs start.val stop.val k (by omega) hsl
           have ha3 := hbytes k hklt
-          change (absArrayBytes buf1 (UScalar.cast .U8 span_len).val)[k]'(by
+          change (absArrayBytes buf1 blen.val)[k]'(by
             rw [hcast, absArrayBytes_length buf1 span_len.val (by scalar_tac)]; exact hklt) = _
           simp only [hcast]
           rw [ha1, ha3, ha2]

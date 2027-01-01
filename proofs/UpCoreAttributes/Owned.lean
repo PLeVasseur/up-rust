@@ -542,14 +542,12 @@ theorem cap_u32_spec (cap : Usize) :
     ∃ r, attributes.owned.cap_u32 cap = ok r ∧
       r.val = min cap.val 4294967295 := by
   unfold attributes.owned.cap_u32
-  have hm := max_text_len_val
-  by_cases h : cap > attributes.text.MAX_TEXT_LEN
-  · refine ⟨4294967295#u32, by simp only [h, ↓reduceIte], ?_⟩
-    have : 4294967295 < cap.val := by scalar_tac
+  by_cases h : cap.val ≤ 4294967295
+  · refine ⟨UScalar.cast .U32 cap, by simp [usize_to_u32_of_le cap h], ?_⟩
+    rw [cast_usize_u32 cap h]; omega
+  · have hgt : 4294967295 < cap.val := by omega
+    refine ⟨4294967295#u32, by simp [usize_to_u32_of_gt cap hgt], ?_⟩
     simp only [show (4294967295#u32).val = 4294967295 from rfl]; omega
-  · refine ⟨UScalar.cast .U32 cap, by simp only [h, ↓reduceIte], ?_⟩
-    have hle : cap.val ≤ 4294967295 := by scalar_tac
-    rw [cast_usize_u32 cap hle]; omega
 
 theorem budget_exceeded_refusal_code_spec (b : attributes.owned.BudgetExceeded) :
     attributes.owned.BudgetExceeded.impl.refusal_code b =

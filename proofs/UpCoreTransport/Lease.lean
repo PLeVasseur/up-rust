@@ -379,17 +379,16 @@ theorem reserve_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandle) 
     obtain ⟨-, ⟨c, hc, hfree⟩, hfirst⟩ := hp
     have hb : j.val < t.cells.val.length := getElem?_lt hc
     have hN : j.val < N.val := by rwa [array_len] at hb
-    by_cases hj : j > 4294967295#usize
-    · refine ⟨.Err (codeOf .OutOfRange), t, by simp [hj, from_code_eq], rfl, Or.inr ⟨rfl, ?_⟩⟩
-      have : j.val > 4294967295 := by scalar_tac
-      omega
-    · have hj' : j.val ≤ 4294967295 := by scalar_tac
+    by_cases hj : 4294967295 < j.val
+    · refine ⟨.Err (codeOf .OutOfRange), t,
+        by simp [usize_to_u32_of_gt j hj, from_code_eq], rfl, Or.inr ⟨rfl, by omega⟩⟩
+    · have hj' : j.val ≤ 4294967295 := by omega
       have hcast := cast_usize_u32 j hj'
       obtain ⟨t', ht', hcells, hseq, horig⟩ := store_spec t (UScalar.cast .U32 j) (reservedCell c route capacity)
       refine ⟨.Ok { is_local := true, origin := t.origin, slot := UScalar.cast .U32 j, generation := c.generation, capacity := capacity }, t',
         ?_, c, ?_, hfree, ?_, rfl, rfl, rfl, rfl, ?_, hseq, horig⟩
       · simp only [reservedCell] at ht'
-        simp only [hj, ↓reduceIte, lift, bind_ok, array_get_eq, hc, ht', horig]
+        simp only [usize_to_u32_of_le j hj', lift, bind_ok, array_get_eq, hc, ht', horig]
       · simp only [hcast]; exact hc
       · intro k c' hk hkc; simp only [hcast] at hk; exact hfirst k c' (Nat.zero_le _) hk hkc
       · rw [hcells, hcast]
@@ -736,16 +735,15 @@ theorem take_ready_spec {N : Usize} (t : LeaseTable N) (route : frame.RouteHandl
   | some j =>
     obtain ⟨c, hc, he, hmin⟩ := hp
     have hb : j.val < t.cells.val.length := getElem?_lt hc
-    by_cases hj : j > 4294967295#usize
-    · refine ⟨none, t, by simp [hj], rfl, rfl, rfl, Or.inr ?_⟩
-      have : j.val > 4294967295 := by scalar_tac
+    by_cases hj : 4294967295 < j.val
+    · refine ⟨none, t, by simp [usize_to_u32_of_gt j hj], rfl, rfl, rfl, Or.inr ?_⟩
       rw [array_len] at hb; omega
-    · have hj' : j.val ≤ 4294967295 := by scalar_tac
+    · have hj' : j.val ≤ 4294967295 := by omega
       have hcast := cast_usize_u32 j hj'
       obtain ⟨t', ht', hcells, hseq, horig⟩ := store_spec t (UScalar.cast .U32 j) { c with state := .Loaned }
       refine ⟨some { is_local := true, origin := t.origin, slot := UScalar.cast .U32 j, generation := c.generation }, t', ?_,
         hseq, horig, c, ?_, he, rfl, rfl, rfl, hmin, ?_⟩
-      · simp only [hj, ↓reduceIte, lift, bind_ok, array_get_eq, hc]
+      · simp only [usize_to_u32_of_le j hj', lift, bind_ok, array_get_eq, hc]
         simp [ht', horig]
       · simp only [hcast]; exact hc
       · rw [hcells, hcast]

@@ -4,9 +4,10 @@
 //! (`Spec/Basics/UUri.lean`).
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Basics.UUri`
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Basics.UUri`
 //! - **Proof bridge:** `UpCoreUri.Headline`, `UpCoreUri.UriCodec`, `UpCoreUri.Common`
-//! - **Bare-metal ELF probes:** `elf:audit_uri`
+//! - **Bare-metal ELF probes:** `elf:audit_uri`, `elf:uvh_authority_as_str`,
+//!   `elf:uvh_uri_text_as_str`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, fail-closed
 //!   UTF-8 and host grammar validation, explicit non-`Copy` inline buffers.
 //!
@@ -290,7 +291,9 @@ impl EntityId {
     #[must_use = "check for out-of-range entity scalar fields"]
     pub const fn try_from_u64_parts(type_id: u64, instance_id: u64) -> Result<Self, UUriError> {
         if type_id < 65536 && instance_id < 65536 {
-            let packed = ((instance_id as u32).wrapping_shl(16)) | (type_id as u32);
+            let [t0, t1, _, _, _, _, _, _] = type_id.to_le_bytes();
+            let [i0, i1, _, _, _, _, _, _] = instance_id.to_le_bytes();
+            let packed = u32::from_le_bytes([t0, t1, i0, i1]);
             Ok(Self { packed })
         } else {
             Err(UUriError::FieldOutOfRange)
@@ -312,7 +315,8 @@ impl EntityId {
     /// The deployment instance (`ue_id >> 16`).
     #[must_use]
     pub const fn instance_id(&self) -> u16 {
-        self.packed.wrapping_shr(16) as u16
+        let [_, _, b2, b3] = self.packed.to_le_bytes();
+        u16::from_le_bytes([b2, b3])
     }
 
     /// Whether the service type is the wildcard `0xFFFF`.
@@ -515,12 +519,17 @@ impl UUri {
             return Err(UUriError::InvalidUtf8);
         }
         if type_id < 65536 && instance_id < 65536 && major_version < 256 && resource_id < 65536 {
-            let entity_id = EntityId::from_parts(type_id as u16, instance_id as u16);
+            let [t0, t1, _, _, _, _, _, _] = type_id.to_le_bytes();
+            let [i0, i1, _, _, _, _, _, _] = instance_id.to_le_bytes();
+            let [m0, _, _, _, _, _, _, _] = major_version.to_le_bytes();
+            let [r0, r1, _, _, _, _, _, _] = resource_id.to_le_bytes();
+            let entity_id =
+                EntityId::from_parts(u16::from_le_bytes([t0, t1]), u16::from_le_bytes([i0, i1]));
             Ok(Self {
                 authority_field: authority,
                 entity_field: entity_id,
-                major_field: major_version as u8,
-                resource_field: resource_id as u16,
+                major_field: m0,
+                resource_field: u16::from_le_bytes([r0, r1]),
             })
         } else {
             Err(UUriError::FieldOutOfRange)

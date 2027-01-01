@@ -85,6 +85,9 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> PoolCore<SLOTS, SL
         }
     }
 
+    // Under `cfg(kani)`, CBMC cannot efficiently resolve symbolic array indexing into
+    // `[AlignedSlot<...>; SLOTS]` containing `UnsafeCell` without alias-set blowup; the bounded
+    // linear scan over `0..SLOTS` produces concrete constant indices with identical semantics.
     #[cfg(not(kani))]
     fn slot_cell(&self, idx: u32) -> Option<&SyncCell<[u8; SLOT_LEN]>> {
         self.slots.get(idx as usize).map(|slot| &slot.bytes)
@@ -389,7 +392,6 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment>
 
     /// Base address of this claimed slot (guaranteed aligned to `A::BYTES`).
     #[must_use]
-    #[allow(unsafe_code)]
     pub fn base_addr(&self) -> usize {
         let Some(cell) = self.tx.core.slot_cell(self.slot_idx) else {
             return 0;
@@ -535,11 +537,14 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment>
         if written > SLOT_LEN {
             return Err((REFUSAL_INVALID_ARGUMENT, self));
         }
+        let Ok(written_u32) = u32::try_from(written) else {
+            return Err((REFUSAL_INVALID_ARGUMENT, self));
+        };
         let mut claim = self;
         let Some(len_slot) = claim.tx.core.lens.get(claim.slot_idx as usize) else {
             return Err((REFUSAL_INTERNAL, claim));
         };
-        len_slot.store(written as u32, Ordering::Relaxed);
+        len_slot.store(written_u32, Ordering::Relaxed);
         match claim.tx.ready_tx.try_push_notify(claim.slot_idx) {
             Ok(was_empty) => {
                 claim.settled = true;
@@ -688,7 +693,6 @@ impl<const SLOTS: usize, const SLOT_LEN: usize, A: Alignment> SlotRead<'_, '_, S
 
     /// Base address of this received slot (guaranteed aligned to `A::BYTES`).
     #[must_use]
-    #[allow(unsafe_code)]
     pub fn base_addr(&self) -> usize {
         let Some(cell) = self.rx.core.slot_cell(self.slot_idx) else {
             return 0;
@@ -971,7 +975,7 @@ mod checks {
                 w.put_zeros(1)?;
                 w.put_slice(b"hi")?;
                 w.backfill_prefix_with(1, |h, b| -> Result<u8, RefusalCode> {
-                    h[0] = b.len() as u8;
+                    h[0] = u8::try_from(b.len()).unwrap_or(u8::MAX);
                     Ok(h[0])
                 })
                 .map_err(WriteError::into_refusal)

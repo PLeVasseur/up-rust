@@ -3,8 +3,10 @@
 //! agreement and capacity profiles (`UPProtocol.Spec.Platform.Arch`).
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Platform.Arch`, `UPProtocol.Spec.Platform.Capacity`
-//! - **Proof bridge:** `UpCorePlatform.Arch`, `UpCorePlatform.Capacity`, `UpCorePlatform.Abi`
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Platform.Arch`,
+//!   `UPProtocol.Spec.Basics.Startup`
+//! - **Proof bridge:** `UpCorePlatform.Arch`, `UpCorePlatform.Capacity`,
+//!   `UpCorePlatform.NativeAbi`
 //! - **Bare-metal ELF probes:** `elf:audit_platform`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, 100% Sans-I/O,
 //!   zero division/modulo, explicit endianness and alignment checks.
@@ -200,6 +202,10 @@ impl PowerOfTwoAlign {
 
 /// Checked narrowing `u64 -> usize`; returns `None` before truncation on 32-bit targets.
 #[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "round-trip guard checks `(n as usize) as u64 == n` before narrowing in const fn"
+)]
 pub const fn u64_to_usize(n: u64) -> Option<usize> {
     if (n as usize) as u64 == n {
         Some(n as usize)
@@ -210,6 +216,10 @@ pub const fn u64_to_usize(n: u64) -> Option<usize> {
 
 /// Checked narrowing `usize -> u32`; returns `None` before truncation on 64-bit targets.
 #[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "explicit `n <= 0xFFFF_FFFF` guard prevents truncation in const fn"
+)]
 pub const fn usize_to_u32(n: usize) -> Option<u32> {
     if n <= 0xFFFF_FFFF {
         Some(n as u32)

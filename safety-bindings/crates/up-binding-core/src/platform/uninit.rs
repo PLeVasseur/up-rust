@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Audited word-wide volatile erasure and write-once uninitialized slot cursor ([`SlotWriter`]).
-#![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::platform::{REFUSAL_INTERNAL, REFUSAL_OUT_OF_RANGE};
@@ -31,6 +30,7 @@ const _: () = {
 /// `ptr` must be valid for writes of `len` contiguous bytes within one allocated object and
 /// uniquely accessible for the duration of this call.
 #[inline(never)]
+#[allow(unsafe_code)]
 unsafe fn volatile_zero_raw(ptr: *mut u8, len: usize) {
     if len == 0 {
         compiler_fence(Ordering::SeqCst);
@@ -80,6 +80,7 @@ unsafe fn volatile_zero_raw(ptr: *mut u8, len: usize) {
 /// Overwrite every byte in `bytes` with zero using aligned word-wide `usize` volatile stores
 /// (handling unaligned head and tail edges safely) followed by `compiler_fence(Ordering::SeqCst)`
 /// so dead-store elimination cannot elide buffer erasure.
+#[allow(unsafe_code)]
 pub fn volatile_zero(bytes: &mut [u8]) {
     // SAFETY: `bytes` is uniquely borrowed and valid for `bytes.len()` contiguous byte writes.
     unsafe { volatile_zero_raw(bytes.as_mut_ptr(), bytes.len()) };
@@ -87,6 +88,7 @@ pub fn volatile_zero(bytes: &mut [u8]) {
 
 /// Overwrite every byte in `bytes` with zero using aligned word-wide `usize` volatile stores
 /// followed by `compiler_fence(Ordering::SeqCst)`.
+#[allow(unsafe_code)]
 pub fn volatile_zero_uninit(bytes: &mut [MaybeUninit<u8>]) {
     // SAFETY: `bytes` is uniquely borrowed and `MaybeUninit<u8>` has identical layout to `u8`,
     // so `bytes.as_mut_ptr().cast::<u8>()` is valid for `bytes.len()` contiguous byte writes.
@@ -99,6 +101,7 @@ pub fn volatile_zero_uninit(bytes: &mut [MaybeUninit<u8>]) {
 /// Eliminates caller-side `unsafe { slice::from_raw_parts_mut(...) }` when zero-initializing
 /// transmit payload extents. Use [`volatile_zero_uninit`] when only scrubbing in place.
 #[must_use = "returns the initialized zeroed slice; use `volatile_zero_uninit` when only scrubbing"]
+#[allow(unsafe_code)]
 pub fn zero_init_uninit(bytes: &mut [MaybeUninit<u8>]) -> &mut [u8] {
     volatile_zero_uninit(bytes);
     let len = bytes.len();
@@ -108,23 +111,153 @@ pub fn zero_init_uninit(bytes: &mut [MaybeUninit<u8>]) -> &mut [u8] {
     unsafe { core::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u8>(), len) }
 }
 
-/// Overwrite `*dst` with `replacement` using `core::ptr::write_volatile` followed by
-/// `compiler_fence(Ordering::SeqCst)` so dead-store elimination cannot elide secret erasure.
+/// Sealed marker for drop-free `up-core` types whose all-zero byte pattern is verified at compile
+/// time via CTFE `MaybeUninit::<Self>::zeroed().assume_init()` to be a valid initialized value.
 ///
-/// Enforces `!core::mem::needs_drop::<T>()` at compile time so overwriting never skips a
-/// destructor.
-#[inline(never)]
-pub(crate) fn volatile_overwrite<T>(dst: &mut T, replacement: T) {
-    const {
+/// # Safety
+/// All-zero bytes of length `size_of::<Self>()` MUST satisfy Rust's validity invariant for `Self`,
+/// and `!core::mem::needs_drop::<Self>()` MUST hold.
+#[allow(unsafe_code)]
+pub(crate) unsafe trait ZeroScrubValid: Sized {
+    /// Compile-time CTFE check verifying drop-freedom, all-zero Rust validity, and empty scalar
+    /// invariants on the active compiler and target (`0 B` runtime stack and `0 B .rodata`).
+    const VERIFY_ZERO_VALID: ();
+}
+
+#[allow(unsafe_code)]
+// SAFETY: `VERIFY_ZERO_VALID` proves at compile time that `TokenBuf<N>` is drop-free and that
+// all-zero bytes satisfy Rust validity and produce an empty token buffer.
+unsafe impl<const N: usize> ZeroScrubValid for up_core::attributes::TokenBuf<N> {
+    const VERIFY_ZERO_VALID: () = {
+        assert!(!core::mem::needs_drop::<Self>());
+        let raw = MaybeUninit::<Self>::zeroed();
+        // SAFETY: Evaluated at compile time by rustc CTFE; fails compilation if all-zero bytes
+        // violate any field validity invariant of `TokenBuf<N>`.
+        let zero = unsafe { raw.assume_init() };
+        assert!(zero.is_empty());
+    };
+}
+
+#[allow(unsafe_code)]
+// SAFETY: `VERIFY_ZERO_VALID` proves at compile time that `TraceParent<N>` is drop-free and that
+// all-zero bytes satisfy Rust validity and produce an empty traceparent buffer.
+unsafe impl<const N: usize> ZeroScrubValid for up_core::attributes::TraceParent<N> {
+    const VERIFY_ZERO_VALID: () = {
+        assert!(!core::mem::needs_drop::<Self>());
+        let raw = MaybeUninit::<Self>::zeroed();
+        // SAFETY: Evaluated at compile time by rustc CTFE; fails compilation if all-zero bytes
+        // violate any field validity invariant of `TraceParent<N>`.
+        let zero = unsafe { raw.assume_init() };
+        assert!(zero.is_empty());
+    };
+}
+
+#[allow(unsafe_code)]
+// SAFETY: `VERIFY_ZERO_VALID` proves at compile time that `SafetySeed74` is drop-free and that
+// all-zero bytes satisfy Rust validity and zero both seed parts.
+unsafe impl ZeroScrubValid for up_core::uuid::SafetySeed74 {
+    const VERIFY_ZERO_VALID: () = {
+        assert!(!core::mem::needs_drop::<Self>());
+        let raw = MaybeUninit::<Self>::zeroed();
+        // SAFETY: Evaluated at compile time by rustc CTFE; fails compilation if all-zero bytes
+        // violate any field validity invariant of `SafetySeed74`.
+        let zero = unsafe { raw.assume_init() };
+        assert!(zero.high_bits() == 0 && zero.low_bits() == 0);
+    };
+}
+
+#[allow(unsafe_code)]
+// SAFETY: `VERIFY_ZERO_VALID` proves at compile time that `SafetyIdIssuer` is drop-free and that
+// all-zero bytes satisfy Rust validity; callers immediately call `SafetyIdIssuer::clear()` to
+// latch `exhausted = true`.
+unsafe impl ZeroScrubValid for up_core::uuid::SafetyIdIssuer {
+    const VERIFY_ZERO_VALID: () = {
+        assert!(!core::mem::needs_drop::<Self>());
+        let raw = MaybeUninit::<Self>::zeroed();
+        // SAFETY: Evaluated at compile time by rustc CTFE; fails compilation if all-zero bytes
+        // violate any field validity invariant of `SafetyIdIssuer`.
+        let zero = unsafe { raw.assume_init() };
         assert!(
-            !core::mem::needs_drop::<T>(),
-            "volatile_overwrite requires a drop-free type",
+            zero.route() == 0
+                && zero.last_good_time().as_millis() == 0
+                && zero.sequence() == 0
+                && zero.refusals() == 0
+                && !zero.is_exhausted()
         );
-    }
-    // SAFETY: `dst` is a live, aligned, uniquely borrowed mutable reference to `T`, `replacement`
-    // is a valid initialized `T`, and the compile-time assertion guarantees `T` has no drop glue.
-    unsafe { core::ptr::write_volatile(dst, replacement) };
-    compiler_fence(Ordering::SeqCst);
+    };
+}
+
+#[allow(unsafe_code)]
+// SAFETY: `VERIFY_ZERO_VALID` proves at compile time that `UAttributes<TOKEN_CAP, TRACE_CAP>` is
+// drop-free and that all-zero bytes satisfy Rust validity and empty scalar invariants.
+unsafe impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> ZeroScrubValid
+    for up_core::UAttributes<TOKEN_CAP, TRACE_CAP>
+{
+    const VERIFY_ZERO_VALID: () = {
+        assert!(!core::mem::needs_drop::<Self>());
+        let raw = MaybeUninit::<Self>::zeroed();
+        // SAFETY: Evaluated at compile time by rustc CTFE; fails compilation if all-zero bytes
+        // violate any field, enum discriminant, or niche validity invariant of `UAttributes`.
+        let zero = unsafe { raw.assume_init() };
+        assert!(
+            zero.kind().is_none()
+                && zero.id().is_none()
+                && zero.source().is_none()
+                && zero.sink().is_none()
+                && zero.priority() == 0
+                && zero.ttl() == 0
+                && zero.permission_level().is_none()
+                && zero.request_id().is_none()
+                && zero.commstatus().is_none()
+                && zero.encoding().is_none()
+        );
+    };
+}
+
+#[allow(unsafe_code)]
+// SAFETY: `VERIFY_ZERO_VALID` proves at compile time that `FrameMeta<TOKEN_CAP, TRACE_CAP>` is
+// drop-free and that all-zero bytes satisfy Rust validity and empty scalar invariants.
+unsafe impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> ZeroScrubValid
+    for up_core::FrameMeta<TOKEN_CAP, TRACE_CAP>
+{
+    const VERIFY_ZERO_VALID: () = {
+        assert!(!core::mem::needs_drop::<Self>());
+        let raw = MaybeUninit::<Self>::zeroed();
+        // SAFETY: Evaluated at compile time by rustc CTFE; fails compilation if all-zero bytes
+        // violate any field, enum discriminant, or niche validity invariant of `FrameMeta`.
+        let zero = unsafe { raw.assume_init() };
+        assert!(zero.payload_len().is_none() && zero.wire_format().0 == 0);
+    };
+}
+
+#[allow(unsafe_code)]
+// SAFETY: `VERIFY_ZERO_VALID` proves at compile time that `Loopback` is drop-free and that
+// all-zero bytes satisfy Rust validity and match the pristine `.bss` `TransportOrigin(0)` state.
+unsafe impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
+    ZeroScrubValid for up_core::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>
+{
+    const VERIFY_ZERO_VALID: () = {
+        assert!(!core::mem::needs_drop::<Self>());
+        let raw = MaybeUninit::<Self>::zeroed();
+        // SAFETY: Evaluated at compile time by rustc CTFE; fails compilation if all-zero bytes
+        // violate any field, enum discriminant, or niche validity invariant of `Loopback`.
+        let zero = unsafe { raw.assume_init() };
+        assert!(zero.origin().0 == 0);
+    };
+}
+
+/// Overwrite every raw byte of `*dst` (`0..size_of::<T>()`, including struct/enum padding and
+/// inactive `Option::None` payloads) with `0u8` using aligned word-wide volatile stores and
+/// `compiler_fence(Ordering::SeqCst)`, with `0 B` stack copy of `T`.
+#[inline(never)]
+#[allow(unsafe_code)]
+pub(crate) fn volatile_zero_typed<T: ZeroScrubValid>(dst: &mut T) {
+    let () = T::VERIFY_ZERO_VALID;
+    let ptr = core::ptr::from_mut(dst).cast::<u8>();
+    // SAFETY: `dst` is uniquely borrowed for `size_of::<T>()` contiguous bytes within one live
+    // allocation, and `T::VERIFY_ZERO_VALID` guarantees at compile time that `!needs_drop::<T>()`
+    // and that all-zero bytes satisfy Rust's validity invariant for `T`.
+    unsafe { volatile_zero_raw(ptr, core::mem::size_of::<T>()) };
 }
 
 /// Error returned by typed [`SlotWriter`] initialization or prefix-backfill closures.
@@ -388,6 +521,7 @@ impl<'a> SlotWriter<'a> {
     /// # Errors
     /// [`WriteError::Refusal`] (`OutOfRange`) if an overrun was latched or
     /// `prefix_len > self.filled_len()`; [`WriteError::Closure`] if `seal` returns `Err(e)`.
+    #[allow(unsafe_code)]
     pub fn backfill_prefix_with<R, E, F>(
         &mut self,
         prefix_len: usize,
@@ -472,6 +606,7 @@ mod checks {
     use super::*;
     use crate::platform::REFUSAL_INVALID_ARGUMENT;
 
+    #[allow(unsafe_code)]
     fn inspect<const N: usize>(buf: &[MaybeUninit<u8>; N]) -> [u8; N] {
         let mut out = [0u8; N];
         for (dst, cell) in out.iter_mut().zip(buf) {
@@ -505,6 +640,7 @@ mod checks {
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn word_wide_volatile_zero_all_alignments_and_lengths_0_to_67() {
         const MIRI_OFFSETS: &[usize] = &[0, 1, 3, 7, 8, 15];
         const MIRI_LENS: &[usize] = &[0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 67];
@@ -574,7 +710,12 @@ mod checks {
             assert_eq!(w.remaining(), 3);
             w.backfill_prefix(4, |hdr, body| {
                 assert_eq!(body, b"hello");
-                hdr.copy_from_slice(&[0xAA, 0xBB, 0xCC, body.len() as u8]);
+                hdr.copy_from_slice(&[
+                    0xAA,
+                    0xBB,
+                    0xCC,
+                    u8::try_from(body.len()).unwrap_or(u8::MAX),
+                ]);
                 Ok(())
             })
         })?;
@@ -591,7 +732,7 @@ mod checks {
             w.backfill_prefix_with(2, |hdr, body| -> Result<u8, u16> {
                 let s = body.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
                 hdr[0] = s;
-                hdr[1] = body.len() as u8;
+                hdr[1] = u8::try_from(body.len()).unwrap_or(u8::MAX);
                 Ok(s)
             })
             .map_err(|e| e.into_closure_error().unwrap_or(99))
@@ -788,7 +929,139 @@ mod checks {
         check_full_init::<8>();
     }
 
+    #[cfg(test)]
+    #[allow(unsafe_code)]
+    fn assert_all_raw_bytes_zero<T>(value: &T) {
+        let len = core::mem::size_of::<T>();
+        let ptr = core::ptr::from_ref(value).cast::<u8>();
+        // SAFETY: Test inspects all `size_of::<T>()` bytes immediately after `volatile_zero_typed`
+        // initialized every byte (including struct/enum padding and inactive payloads) to `0u8`.
+        let raw = unsafe { core::slice::from_raw_parts(ptr, len) };
+        assert!(
+            raw.iter().all(|&b| b == 0),
+            "expected all {len} raw bytes to be 0x00 after volatile_zero_typed"
+        );
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn volatile_zero_typed_wipes_all_bytes_including_padding_and_inactive_options() {
+        use crate::Clearable;
+        use up_core::attributes::{TokenBuf, TraceParent};
+        use up_core::frame::{AdmissionPath, TransportOrigin};
+        use up_core::loopback::Loopback;
+        use up_core::profiles::{EcuAttributes, EcuFrame, LargeTokenAttributes, LargeTokenFrame};
+        use up_core::time::{EpochMs, TtlMs};
+        use up_core::uuid::{SafetyIdIssuer, SafetySeed74};
+        use up_core::{
+            EncodingId, MethodAddress, ReplyAddress, RouteDirection, RouteSetup, RouteSpec, Tx,
+            UAttributesRef, UMessage, UStatusCode, UUri, WireFormatId, UUID,
+        };
+
+        let mut token = TokenBuf::<32>::from_bytes(b"token-padding-test").expect("token");
+        token.clear_scrub();
+        assert_all_raw_bytes_zero(&token);
+
+        let trace_bytes = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let mut trace = TraceParent::<64>::from_bytes(trace_bytes).expect("trace");
+        trace.clear_scrub();
+        assert_all_raw_bytes_zero(&trace);
+
+        let mut seed = SafetySeed74::from_be_bytes([0xFF; 10]);
+        seed.clear_scrub();
+        assert_all_raw_bytes_zero(&seed);
+
+        let mut issuer = SafetyIdIssuer::seed(
+            0x1234_5678,
+            SafetySeed74::from_be_bytes([0xAA; 10]),
+            EpochMs::from_millis(999),
+        )
+        .expect("issuer");
+        let _ = issuer.next_id(Some(EpochMs::from_millis(1000)));
+        volatile_zero_typed(&mut issuer);
+        assert_all_raw_bytes_zero(&issuer);
+        issuer.clear_scrub();
+        assert!(issuer.is_exhausted());
+
+        let caller: UUri = "//veh-a/00AA/1/1/0".parse().expect("caller");
+        let method: UUri = "//veh-b/00BB/1/1/7".parse().expect("method");
+        let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
+        let req = UAttributesRef::request(
+            id,
+            ReplyAddress::new(&caller).expect("reply"),
+            MethodAddress::new(&method).expect("method"),
+            TtlMs::SEC_5.as_millis(),
+        )
+        .expect("req")
+        .with_token(b"credential-bytes-in-option-filled-header")
+        .with_traceparent(trace_bytes)
+        .with_encoding(EncodingId(7));
+
+        let mut raw_full = req.clone();
+        raw_full.commstatus = Some(UStatusCode::DEADLINE_EXCEEDED);
+        raw_full.request_id = Some(id);
+        raw_full.permission_level = Some(42);
+
+        let mut ecu_attrs = EcuAttributes::from_ref(&raw_full).expect("ecu attrs");
+        ecu_attrs.clear_scrub();
+        assert_all_raw_bytes_zero(&ecu_attrs);
+        assert_eq!(ecu_attrs, EcuAttributes::EMPTY);
+
+        let mut large_attrs = std::boxed::Box::new(LargeTokenAttributes::EMPTY);
+        large_attrs
+            .copy_from_raw_ref(&raw_full)
+            .expect("large attrs");
+        large_attrs.clear_scrub();
+        assert_all_raw_bytes_zero(&*large_attrs);
+        assert_eq!(*large_attrs, LargeTokenAttributes::EMPTY);
+
+        let mut ecu_frame =
+            EcuFrame::for_len(&raw_full, Some(16), WireFormatId(9)).expect("ecu frame");
+        ecu_frame.clear_scrub();
+        assert_all_raw_bytes_zero(&ecu_frame);
+        assert_eq!(ecu_frame, EcuFrame::EMPTY);
+
+        let mut large_frame = std::boxed::Box::new(LargeTokenFrame::EMPTY);
+        large_frame
+            .init_validated(&req, Some(16), WireFormatId(9))
+            .expect("large frame");
+        large_frame.clear_scrub();
+        assert_all_raw_bytes_zero(&*large_frame);
+        assert_eq!(*large_frame, LargeTokenFrame::EMPTY);
+
+        let mut bus = std::boxed::Box::new(Loopback::<2, 32, 64, 64>::new(TransportOrigin(5)));
+        let setup = RouteSetup::new(
+            AdmissionPath::DirectTrustedSealed,
+            RouteDirection::Bidirectional,
+            8,
+            32,
+        )
+        .expect("setup");
+        let route = bus
+            .prepare_tx(
+                RouteSpec::new(&caller, Some(&method), WireFormatId(1)),
+                setup,
+            )
+            .expect("route");
+        let msg = UMessage::request(
+            id,
+            ReplyAddress::new(&caller).expect("reply"),
+            MethodAddress::new(&method).expect("method"),
+            TtlMs::SEC_5,
+        )
+        .expect("msg")
+        .with_token(b"bus-token")
+        .with_traceparent(trace_bytes)
+        .with_payload(EncodingId(1), b"bus-secret-body");
+        bus.send(route, &msg, WireFormatId(1)).expect("send");
+        bus.clear_scrub();
+        assert_all_raw_bytes_zero(&*bus);
+        assert!(bus.is_pristine());
+        assert_eq!(bus.free_slots(), 2);
+    }
+
     #[cfg(kani)]
+    #[allow(unsafe_code)]
     fn check_full_init<const N: usize>() {
         let mut raw = [MaybeUninit::uninit(); N];
         let n: usize = kani::any();

@@ -49,7 +49,8 @@ impl EncodingId {
     #[must_use = "handle an over-wide encoding"]
     pub const fn from_u32(number: u32) -> Result<EncodingId, UAttributesError> {
         if number <= ENCODING_MAX {
-            Ok(EncodingId(number as u16))
+            let [b0, b1, _, _] = number.to_le_bytes();
+            Ok(EncodingId(u16::from_le_bytes([b0, b1])))
         } else {
             Err(UAttributesError::EncodingTooWide)
         }

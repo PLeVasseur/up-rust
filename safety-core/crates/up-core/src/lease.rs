@@ -3,7 +3,8 @@
 //! that tracks them.
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Transport.Core`
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Wires.Lease`,
+//!   `UPProtocol.Spec.Transport.ZeroCopy`
 //! - **Proof bridge:** `UpCoreTransport.Lease` (`reserve_spec`, `commit_spec`,
 //!   `abort_spec`, `take_ready_spec`, `release_spec`, `drain_mark_spec`)
 //! - **Bare-metal ELF probes:** `elf:audit_lease_table`
@@ -556,14 +557,14 @@ impl<const N: usize> LeaseTable<N> {
             Some(index) => index,
             None => return Err(UStatusCode::from_code(UCode::ResourceExhausted)),
         };
-        if index > 0xFFFF_FFFF {
-            return Err(UStatusCode::from_code(UCode::OutOfRange));
-        }
+        let slot = match crate::platform::usize_to_u32(index) {
+            Some(slot) => slot,
+            None => return Err(UStatusCode::from_code(UCode::OutOfRange)),
+        };
         let cell = match self.cells.get(index) {
             Some(cell) => *cell,
             None => return Err(UStatusCode::from_code(UCode::ResourceExhausted)),
         };
-        let slot = index as u32;
         self.store(
             slot,
             Cell {
@@ -737,14 +738,14 @@ impl<const N: usize> LeaseTable<N> {
             Some(index) => index,
             None => return None,
         };
-        if index > 0xFFFF_FFFF {
-            return None;
-        }
+        let slot = match crate::platform::usize_to_u32(index) {
+            Some(slot) => slot,
+            None => return None,
+        };
         let cell = match self.cells.get(index) {
             Some(cell) => *cell,
             None => return None,
         };
-        let slot = index as u32;
         self.store(
             slot,
             Cell {

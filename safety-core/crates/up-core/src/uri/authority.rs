@@ -124,9 +124,16 @@ pub(crate) fn copy_authority_range(
     if !copied {
         return Err(UUriError::AuthorityTooLong);
     }
+    let byte_len = match crate::platform::usize_to_u32(span_len) {
+        Some(len) => {
+            let [b0, _, _, _] = len.to_le_bytes();
+            b0
+        }
+        None => return Err(UUriError::AuthorityTooLong),
+    };
     Ok(AuthorityName {
         octets: buf,
-        byte_len: span_len as u8,
+        byte_len,
     })
 }
 

@@ -3,12 +3,13 @@
 //! cores ([`crate::transport`]) and the hosted `qm/` SDK.
 //!
 //! # Verification
-//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Transport.Core`
+//! - **Formal spec (`v0.12.0`):** `UPProtocol.Spec.Transport.ZeroCopy`,
+//!   `UPProtocol.Spec.Transport.Routes`
 //! - **Proof bridge:** `UpCoreTransport.Frame` (`for_len_spec`,
 //!   `frame_copy_from_raw_ref_spec`, `write_slot_spec`, `record_written_spec`,
 //!   `describes_spec`)
-//! - **Bare-metal ELF probes:** `elf:audit_setup`, `elf:audit_describe`,
-//!   `elf:audit_frame`, `elf:audit_typed_headers`
+//! - **Bare-metal ELF probes:** `elf:audit_wire_and_frame`,
+//!   `elf:audit_ecu_rpc_and_profiles`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, move-only
 //!   credential-owning [`FrameMeta`] with private invariants and `60 B` `Copy`
 //!   [`RxHeader`].
@@ -114,15 +115,16 @@ const fn checked_len(
     encoded: bool,
 ) -> Result<Option<u32>, UStatusCode> {
     match payload_len {
-        Some(len) => {
-            if len > MAX_FRAME_LEN {
-                Err(UStatusCode::from_code(UCode::OutOfRange))
-            } else if encoded {
-                Ok(Some(len as u32))
-            } else {
-                Err(UStatusCode::from_code(UCode::InvalidArgument))
+        Some(len) => match crate::platform::usize_to_u32(len) {
+            None => Err(UStatusCode::from_code(UCode::OutOfRange)),
+            Some(len_u32) => {
+                if encoded {
+                    Ok(Some(len_u32))
+                } else {
+                    Err(UStatusCode::from_code(UCode::InvalidArgument))
+                }
             }
-        }
+        },
         None => {
             if encoded {
                 Err(UStatusCode::from_code(UCode::InvalidArgument))

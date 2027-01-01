@@ -596,14 +596,18 @@ impl<'a> UAttributesRef<'a> {
         self.token
     }
 
-    /// Constant-time comparison of the borrowed token against `expected`.
-    /// Returns `false` when no token is present.
+    /// Full-scan comparison of the borrowed token against `expected` via
+    /// [`super::text::ct_eq_bytes`], scanning `expected` even when no token is
+    /// present. Returns `false` when no token is present.
     #[must_use]
     pub fn token_ct_eq(&self, expected: &[u8]) -> bool {
         let token = self.token;
         match token {
             Some(bytes) => super::text::ct_eq_bytes(bytes, expected),
-            None => false,
+            None => {
+                let _ = super::text::ct_eq_bytes(expected, expected);
+                false
+            }
         }
     }
 }

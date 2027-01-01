@@ -16,7 +16,18 @@ loom = "=0.7.3"
 up-core = { path = "../../../safety-core/crates/up-core", default-features = false }
 up-binding-core = { path = "../../../safety-bindings/crates/up-binding-core", default-features = false }
 
+[profile.release]
+overflow-checks = true
+
 [lints.rust]
 unsafe_code = "forbid"
+dead_code = "deny"
+unreachable_pub = "deny"
 unused_must_use = "deny"
 unexpected_cfgs = "deny"
+
+[lints.clippy]
+ignore_without_reason = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"

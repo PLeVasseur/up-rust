@@ -502,9 +502,11 @@ theorem decode_u16_spec (text : Slice U8) :
   | Err e => simpa using ⟨ho, he⟩
   | Ok v =>
     have hv : v.val < 2 ^ 16 := by have := decode_cast_lt (hb v rfl); simpa using this
-    simp only [lift, bind_ok, WP.spec_ok, okValue_ok, errValue_ok, Option.map_some] at ho he ⊢
+    simp only [lift, bind_ok, u64_to_le_bytes_0, u64_to_le_bytes_1, WP.spec_ok, okValue_ok,
+      errValue_ok, Option.map_some] at ho he ⊢
     refine ⟨?_, he⟩
-    rw [← ho, UScalar.cast_val_mod_pow_of_inBounds_eq _ _ (by simpa using hv)]
+    rw [← ho, u16_from_le_bytes_val, leOctet_val, leOctet_val]
+    congr 1; omega
 
 theorem decode_u32_spec (text : Slice U8) :
     hex.decode_u32 text ⦃ r => (okValue r).map (·.val) = Hex.read? 8 (absChars text.val) ∧
@@ -515,9 +517,11 @@ theorem decode_u32_spec (text : Slice U8) :
   | Err e => simpa using ⟨ho, he⟩
   | Ok v =>
     have hv : v.val < 2 ^ 32 := by have := decode_cast_lt (hb v rfl); simpa using this
-    simp only [lift, bind_ok, WP.spec_ok, okValue_ok, errValue_ok, Option.map_some] at ho he ⊢
+    simp only [lift, bind_ok, u64_to_le_bytes_0, u64_to_le_bytes_1, u64_to_le_bytes_2,
+      u64_to_le_bytes_3, WP.spec_ok, okValue_ok, errValue_ok, Option.map_some] at ho he ⊢
     refine ⟨?_, he⟩
-    rw [← ho, UScalar.cast_val_mod_pow_of_inBounds_eq _ _ (by simpa using hv)]
+    rw [← ho, u32_from_le_bytes_val, leOctet_val, leOctet_val, leOctet_val, leOctet_val]
+    congr 1; omega
 
 /-! ## Short segments -/
 

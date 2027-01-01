@@ -246,11 +246,21 @@ fn smoke_spsc_pool(check: &mut dyn FnMut(&'static str, bool)) {
             };
             check("spsc SlotWrite::write_framed + decode_framed", framed_ok);
 
-            let raw_ok = match tx.try_claim() {
-                Ok(mut slot) => {
-                    let n = slot.write_framed(&U32BeCodec, &NoEnvelope, &0x1234_5678);
-                    let pushed = n == Ok(4) && slot.commit(4).is_ok();
-                    let decoded_ok = match rx.try_receive() {
+            let raw_ok = {
+                let pushed_idx = match tx.try_claim() {
+                    Ok(mut slot) => {
+                        let idx = slot.slot_index();
+                        let n = slot.write_framed(&U32BeCodec, &NoEnvelope, &0x1234_5678);
+                        if n == Ok(4) && slot.commit(4).is_ok() {
+                            Some(idx)
+                        } else {
+                            None
+                        }
+                    }
+                    Err(_) => None,
+                };
+                let decoded_ok = pushed_idx.is_some()
+                    && match rx.try_receive() {
                         Some(read) => {
                             let mut val = 0u32;
                             let ok = read
@@ -262,9 +272,43 @@ fn smoke_spsc_pool(check: &mut dyn FnMut(&'static str, bool)) {
                         }
                         None => false,
                     };
-                    pushed && decoded_ok
-                }
-                Err(_) => false,
+                let drop_wiped = match pushed_idx {
+                    Some(dropped_idx) if decoded_ok => {
+                        let first_outcome = match tx.try_claim() {
+                            Ok(mut first) => {
+                                if first.slot_index() == dropped_idx {
+                                    let wiped = first.as_mut_slice().iter().all(|&b| b == 0);
+                                    first.abort();
+                                    Ok(wiped)
+                                } else if first.commit(0).is_ok() {
+                                    Err(true)
+                                } else {
+                                    Err(false)
+                                }
+                            }
+                            Err(_) => Err(false),
+                        };
+                        match first_outcome {
+                            Ok(wiped) => wiped,
+                            Err(true) => {
+                                let second_ok = match tx.try_claim() {
+                                    Ok(mut second) => {
+                                        let ok = second.slot_index() == dropped_idx
+                                            && second.as_mut_slice().iter().all(|&b| b == 0);
+                                        second.abort();
+                                        ok
+                                    }
+                                    Err(_) => false,
+                                };
+                                let drained = rx.try_receive().is_some_and(|r| r.is_empty());
+                                second_ok && drained
+                            }
+                            Err(false) => false,
+                        }
+                    }
+                    _ => false,
+                };
+                decoded_ok && drop_wiped
             };
             check("spsc NoEnvelope round-trip + drop wipe", raw_ok);
 

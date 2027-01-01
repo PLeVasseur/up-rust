@@ -119,6 +119,144 @@ theorem cast_usize_u32 (x : Usize) (h : x.val ≤ 4294967295) :
     (UScalar.cast .U32 x).val = x.val := by
   rw [UScalar.cast_val_eq]; exact Nat.mod_eq_of_lt (by simp; omega)
 
+/-- Exact specification of `platform::usize_to_u32`. -/
+theorem usize_to_u32_eq (n : Usize) :
+    platform.usize_to_u32 n =
+      ok (if n ≤ 4294967295#usize then some (UScalar.cast .U32 n) else none) := by
+  unfold platform.usize_to_u32
+  by_cases h : n ≤ 4294967295#usize <;> simp [h, lift]
+
+theorem usize_to_u32_of_le (n : Usize) (h : n.val ≤ 4294967295) :
+    platform.usize_to_u32 n = ok (some (UScalar.cast .U32 n)) := by
+  rw [usize_to_u32_eq]
+  have h' : n ≤ 4294967295#usize := by scalar_tac
+  simp [h']
+
+theorem usize_to_u32_of_gt (n : Usize) (h : 4294967295 < n.val) :
+    platform.usize_to_u32 n = ok none := by
+  rw [usize_to_u32_eq]
+  have h' : ¬ n ≤ 4294967295#usize := by scalar_tac
+  simp [h']
+
+/-- The `k`-th little-endian byte of a natural number as a `U8`. -/
+def leOctet (n k : Nat) : U8 := UScalar.mk (BitVec.ofNat 8 (n / 256 ^ k))
+
+@[simp] theorem leOctet_val (n k : Nat) : (leOctet n k).val = (n / 256 ^ k) % 256 := by
+  simp [leOctet, UScalar.val]
+
+private theorem fromLEBytes_u8_cons (b : U8) (bs : List U8) :
+    (BitVec.fromLEBytes (b.bv :: bs.map U8.bv)).toNat =
+      b.val + 256 * (BitVec.fromLEBytes (bs.map U8.bv)).toNat := by
+  have hr := (BitVec.fromLEBytes (bs.map U8.bv)).isLt
+  simp only [List.length_map] at hr
+  rw [BitVec.fromLEBytes]
+  simp only [BitVec.toNat_or, BitVec.toNat_setWidth, BitVec.toNat_shiftLeft, List.length_cons,
+    List.length_map]
+  have hx : b.bv.toNat < 2 ^ 8 := b.bv.isLt
+  set v := (BitVec.fromLEBytes (List.map U8.bv bs)).toNat
+  set P := (2 : Nat) ^ (8 * bs.length)
+  have hpow : (2 : Nat) ^ (8 * (bs.length + 1)) = P * 256 := by
+    rw [Nat.mul_succ, Nat.pow_add]
+  rw [hpow]
+  have hP1 : 1 ≤ P := Nat.one_le_two_pow
+  have h1 : b.bv.toNat % (P * 256) = b.bv.toNat := Nat.mod_eq_of_lt (by nlinarith)
+  have h2 : v % (P * 256) = v := Nat.mod_eq_of_lt (by nlinarith)
+  have h3 : (v <<< 8) % (P * 256) = v * 256 := by
+    rw [Nat.shiftLeft_eq]; exact Nat.mod_eq_of_lt (by nlinarith)
+  rw [h1, h2, h3, Nat.lor_comm, show v * 256 = 2 ^ 8 * v by ring,
+    ← Nat.two_pow_add_eq_or_of_lt hx]
+  change 256 * v + b.val = b.val + 256 * v
+  omega
+
+theorem u16_from_le_bytes_val (b0 b1 : U8) :
+    (core.num.U16.from_le_bytes (Array.make 2#usize [b0, b1])).val = b0.val + 256 * b1.val := by
+  have h1 := fromLEBytes_u8_cons b0 [b1]
+  have h2 := fromLEBytes_u8_cons b1 []
+  change (BitVec.fromLEBytes ([b0, b1].map U8.bv)).toNat = b0.val + 256 * b1.val
+  rw [List.map_cons, h1, List.map_cons, h2]
+  change b0.val + 256 * (b1.val + 256 * 0) = b0.val + 256 * b1.val
+  omega
+
+theorem u32_from_le_bytes_val (b0 b1 b2 b3 : U8) :
+    (core.num.U32.from_le_bytes (Array.make 4#usize [b0, b1, b2, b3])).val =
+      b0.val + 256 * b1.val + 65536 * b2.val + 16777216 * b3.val := by
+  have h1 := fromLEBytes_u8_cons b0 [b1, b2, b3]
+  have h2 := fromLEBytes_u8_cons b1 [b2, b3]
+  have h3 := fromLEBytes_u8_cons b2 [b3]
+  have h4 := fromLEBytes_u8_cons b3 []
+  change (BitVec.fromLEBytes ([b0, b1, b2, b3].map U8.bv)).toNat =
+    b0.val + 256 * b1.val + 65536 * b2.val + 16777216 * b3.val
+  rw [List.map_cons, h1, List.map_cons, h2, List.map_cons, h3, List.map_cons, h4]
+  change b0.val + 256 * (b1.val + 256 * (b2.val + 256 * (b3.val + 256 * 0))) =
+    b0.val + 256 * b1.val + 65536 * b2.val + 16777216 * b3.val
+  omega
+
+private theorem bitvec_toLEBytes_getElem? :
+    ∀ (k : Nat) {w : Nat} (bv : BitVec w), 8 * (k + 1) ≤ w →
+      (BitVec.toLEBytes bv)[k]? = some (BitVec.ofNat 8 (bv.toNat / 256 ^ k))
+  | 0, w, bv, hw => by
+    rw [BitVec.toLEBytes, ite_eq_left_of_eq_true _ _ (eq_true (by omega))]
+    simp only [List.getElem?_cons_zero, Option.some.injEq]
+    apply BitVec.eq_of_toNat_eq
+    simp [BitVec.toNat_setWidth]
+  | k + 1, w, bv, hw => by
+    rw [BitVec.toLEBytes, ite_eq_left_of_eq_true _ _ (eq_true (by omega))]
+    simp only [List.getElem?_cons_succ]
+    rw [bitvec_toLEBytes_getElem? k ((bv >>> 8).setWidth (w - 8)) (by omega)]
+    congr 1
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_ofNat, BitVec.toNat_setWidth, BitVec.toNat_ushiftRight,
+      Nat.shiftRight_eq_div_pow]
+    have hlt : bv.toNat / 2 ^ 8 < 2 ^ (w - 8) := by
+      have hb : bv.toNat < 2 ^ (w - 8) * 2 ^ 8 := by
+        rw [← Nat.pow_add, show (w - 8) + 8 = w by omega]; exact bv.isLt
+      exact Nat.div_lt_of_lt_mul (by rwa [Nat.mul_comm] at hb)
+    rw [Nat.mod_eq_of_lt hlt, Nat.div_div_eq_div_mul,
+      show (2 : Nat) ^ 8 * 256 ^ k = 256 ^ (k + 1) by rw [Nat.pow_succ']; ring]
+
+private theorem array_toLEBytes_index {w : Nat} {n : Usize} (bv : BitVec w) (hprop : _)
+    (i : Usize) (hi : 8 * (i.val + 1) ≤ w) :
+    Array.index_usize (Array.from (bv.toLEBytes.map (@UScalar.mk .U8)) hprop : Array U8 n) i =
+      ok (leOctet bv.toNat i.val) := by
+  simp only [Array.index_usize, Array.getElem?_Usize_eq, Array.from_val, List.getElem?_map,
+    bitvec_toLEBytes_getElem? i.val bv hi, Option.map_some, leOctet]
+
+theorem u16_to_le_bytes_0 (x : U16) :
+    Array.index_usize (core.num.U16.to_le_bytes x) 0#usize = ok (leOctet x.val 0) :=
+  array_toLEBytes_index x.bv _ 0#usize (by decide)
+
+theorem u32_to_le_bytes_0 (x : U32) :
+    Array.index_usize (core.num.U32.to_le_bytes x) 0#usize = ok (leOctet x.val 0) :=
+  array_toLEBytes_index x.bv _ 0#usize (by decide)
+
+theorem u32_to_le_bytes_1 (x : U32) :
+    Array.index_usize (core.num.U32.to_le_bytes x) 1#usize = ok (leOctet x.val 1) :=
+  array_toLEBytes_index x.bv _ 1#usize (by decide)
+
+theorem u32_to_le_bytes_2 (x : U32) :
+    Array.index_usize (core.num.U32.to_le_bytes x) 2#usize = ok (leOctet x.val 2) :=
+  array_toLEBytes_index x.bv _ 2#usize (by decide)
+
+theorem u32_to_le_bytes_3 (x : U32) :
+    Array.index_usize (core.num.U32.to_le_bytes x) 3#usize = ok (leOctet x.val 3) :=
+  array_toLEBytes_index x.bv _ 3#usize (by decide)
+
+theorem u64_to_le_bytes_0 (x : U64) :
+    Array.index_usize (core.num.U64.to_le_bytes x) 0#usize = ok (leOctet x.val 0) :=
+  array_toLEBytes_index x.bv _ 0#usize (by decide)
+
+theorem u64_to_le_bytes_1 (x : U64) :
+    Array.index_usize (core.num.U64.to_le_bytes x) 1#usize = ok (leOctet x.val 1) :=
+  array_toLEBytes_index x.bv _ 1#usize (by decide)
+
+theorem u64_to_le_bytes_2 (x : U64) :
+    Array.index_usize (core.num.U64.to_le_bytes x) 2#usize = ok (leOctet x.val 2) :=
+  array_toLEBytes_index x.bv _ 2#usize (by decide)
+
+theorem u64_to_le_bytes_3 (x : U64) :
+    Array.index_usize (core.num.U64.to_le_bytes x) 3#usize = ok (leOctet x.val 3) :=
+  array_toLEBytes_index x.bv _ 3#usize (by decide)
+
 /-- Filling a byte slice with a constant `b` replaces every element with `b`. -/
 theorem slice_fill_u8_eq (out : Slice U8) (b : U8) :
     core.slice.Slice.fill core.clone.CloneU8 out b =
