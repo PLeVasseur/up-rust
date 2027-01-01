@@ -158,9 +158,15 @@ example : ∃ r, uuid.UUID.impl.parse_uprotocol gherkinText = ok r ∧
     okUuid r = some ⟨Fin.ofNat _ 0x0000000000017000, Fin.ofNat _ 0x80101010_10101a1a⟩ ∧
     errValue r = none := by
   obtain ⟨r, h1, h2, h3⟩ := ok_of_spec (parse_uprotocol_spec gherkinText)
+  have hp : posParse (absChars gherkinText.val) =
+      some ⟨Fin.ofNat _ 0x0000000000017000, Fin.ofNat _ 0x80101010_10101a1a⟩ := by decide
+  have hv7 : (⟨Fin.ofNat _ 0x0000000000017000, Fin.ofNat _ 0x80101010_10101a1a⟩ : UUID).isV7 = true := by
+    simp only [UUID.isV7, UUID.version, UUID.variant, Fin.val_ofNat]; norm_num
+  have hte : textError (absChars gherkinText.val) = none := by decide
   refine ⟨r, h1, ?_, ?_⟩
-  · rw [h2, parse?_eq_posParse]; decide +kernel
-  · rw [h3]; unfold uprotocolError; rw [parse?_eq_posParse]; decide +kernel
+  · rw [h2, parse?_eq_posParse, hp]; simp only [Option.filter, hv7, ↓reduceIte]
+  · rw [h3]; unfold uprotocolError; rw [parse?_eq_posParse, hp, hte]
+    simp only [UUID.version, UUID.variant, Fin.val_ofNat]; norm_num
 
 /-! ## Each refusal is reached, with its reason -/
 
@@ -178,16 +184,28 @@ def underscored : Slice U8 := Slice.from [48#u8, 48#u8, 48#u8, 48#u8, 48#u8, 48#
 example : ∃ r, uuid.UUID.impl.parse_uprotocol versionFour = ok r ∧ okUuid r = none ∧
     errValue r = some .WrongVersion := by
   obtain ⟨r, h1, h2, h3⟩ := ok_of_spec (parse_uprotocol_spec versionFour)
+  have hp : posParse (absChars versionFour.val) =
+      some ⟨Fin.ofNat _ 0x0000000000014000, Fin.ofNat _ 0x80000000_000000ab⟩ := by decide
+  have hv7 : (⟨Fin.ofNat _ 0x0000000000014000, Fin.ofNat _ 0x80000000_000000ab⟩ : UUID).isV7 = false := by
+    simp only [UUID.isV7, UUID.version, UUID.variant, Fin.val_ofNat]; norm_num
+  have hte : textError (absChars versionFour.val) = none := by decide
   refine ⟨r, h1, ?_, ?_⟩
-  · rw [h2, parse?_eq_posParse]; decide +kernel
-  · rw [h3]; unfold uprotocolError; rw [parse?_eq_posParse]; decide +kernel
+  · rw [h2, parse?_eq_posParse, hp]; simp only [Option.filter, hv7, Bool.false_eq_true, ↓reduceIte]
+  · rw [h3]; unfold uprotocolError; rw [parse?_eq_posParse, hp, hte]
+    simp only [UUID.version, Fin.val_ofNat]; norm_num
 
 example : ∃ r, uuid.UUID.impl.parse_uprotocol variantNcs = ok r ∧ okUuid r = none ∧
     errValue r = some .WrongVariant := by
   obtain ⟨r, h1, h2, h3⟩ := ok_of_spec (parse_uprotocol_spec variantNcs)
+  have hp : posParse (absChars variantNcs.val) =
+      some ⟨Fin.ofNat _ 0x0000000000017000, Fin.ofNat _ 0xc0000000_000000ab⟩ := by decide
+  have hv7 : (⟨Fin.ofNat _ 0x0000000000017000, Fin.ofNat _ 0xc0000000_000000ab⟩ : UUID).isV7 = false := by
+    simp only [UUID.isV7, UUID.version, UUID.variant, Fin.val_ofNat]; norm_num
+  have hte : textError (absChars variantNcs.val) = none := by decide
   refine ⟨r, h1, ?_, ?_⟩
-  · rw [h2, parse?_eq_posParse]; decide +kernel
-  · rw [h3]; unfold uprotocolError; rw [parse?_eq_posParse]; decide +kernel
+  · rw [h2, parse?_eq_posParse, hp]; simp only [Option.filter, hv7, Bool.false_eq_true, ↓reduceIte]
+  · rw [h3]; unfold uprotocolError; rw [parse?_eq_posParse, hp, hte]
+    simp only [UUID.version, UUID.variant, Fin.val_ofNat]; norm_num
 
 example : ∃ r, uuid.UUID.impl.parse_hyphenated badDigit = ok r ∧ okUuid r = none ∧
     errValue r = some .InvalidDigit := by
@@ -266,5 +284,16 @@ example : ∃ r, uuid.issuer.UuidIssuer.impl.resume state7 0#u64 = ok r ∧ r = 
 
 theorem issuer_empty_const_spec_w : type_of% issuer_empty_const_spec :=
   issuer_empty_const_spec
+
+def textArrA : Array U8 36#usize := Array.make 36#usize [
+  48#u8, 49#u8, 56#u8, 57#u8, 99#u8, 55#u8, 97#u8, 54#u8, 45#u8, 56#u8, 97#u8, 51#u8, 99#u8, 45#u8,
+  55#u8, 49#u8, 50#u8, 51#u8, 45#u8, 98#u8, 52#u8, 53#u8, 54#u8, 45#u8, 55#u8, 56#u8, 57#u8, 97#u8,
+  98#u8, 99#u8, 100#u8, 101#u8, 102#u8, 48#u8, 49#u8, 50#u8]
+
+theorem parse_hyphenated_array_w : type_of% (parse_hyphenated_array_spec textArrA) :=
+  parse_hyphenated_array_spec textArrA
+
+theorem parse_uprotocol_array_w : type_of% (parse_uprotocol_array_spec textArrA) :=
+  parse_uprotocol_array_spec textArrA
 
 end UpCoreUuid.Witness

@@ -516,6 +516,8 @@ theorem encode_decode_framed_roundtrip {C E M : Type}
     (hverify : ∀ (head tail : Usize) (hdr1 body trl1 : Slice U8) (frameSlice : Slice U8),
       ei.header_len envelope = ok head → ei.trailer_len envelope = ok tail →
       hdr1.val.length = head.val → trl1.val.length = tail.val →
+      (∃ hdr trl, hdr.val.length = head.val ∧ trl.val.length = tail.val ∧
+        ei.«seal» envelope hdr body trl = ok (.Ok (), hdr1, trl1)) →
       frameSlice.val = hdr1.val ++ body.val ++ trl1.val →
       ei.verify envelope frameSlice = ok (.Ok body))
     (hdecode : ∀ (body : Slice U8),
@@ -581,7 +583,8 @@ theorem encode_decode_framed_roundtrip {C E M : Type}
           have hno_short : ¬ frameSlice.val.length < head.val + tail.val := by omega
           simp only [hno_ov, hno_short, ↓reduceIte] at hdpost
           obtain ⟨rv, hrv, hdec_post⟩ := hdpost
-          rw [hverify head tail hdr1 body trl1 frameSlice hhead htail hhdr1_len htrl1_len hframe_eq] at hrv
+          rw [hverify head tail hdr1 body trl1 frameSlice hhead htail hhdr1_len htrl1_len
+            ⟨hdr, trl, hhl, htl, hseal⟩ hframe_eq] at hrv
           simp only [ok.injEq] at hrv; subst hrv
           obtain ⟨rd2, hrd2, hres2⟩ := hdec_post
           have hdec_ok := hdecode body ⟨body_room, body1, written, by omega, henc_c, hbd⟩

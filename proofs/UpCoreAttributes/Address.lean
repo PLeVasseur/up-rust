@@ -22,10 +22,6 @@ open UpCoreStatusHex UpCoreUuid
 open UpCoreUri (absUUri AuthorityWf)
 
 namespace UpCoreAttributes
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 theorem uuri_is_valid_eq (u : uri.UUri) :
     uri.UUri.impl.is_valid u = ok (absUUri u).wellFormed := by
   obtain ⟨r, h, hp, _⟩ := ok_of_spec (UpCoreUri.UUri.is_valid_spec u)

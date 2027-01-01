@@ -14,10 +14,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 def resultToOption {α ε : Type} : core.result.Result α ε → Option α
   | .Ok a => some a
   | .Err _ => none
@@ -361,7 +357,6 @@ private theorem slice_take_set_append (s s' : Slice U8) (pos : Nat) (v : U8)
   have hlen : s'.val.length = s.length := by rw [hs', List.length_set]
   apply List.ext_getElem
   · simp only [absBytes, List.length_take, List.length_map, List.length_append, List.length_singleton, hlen]
-    change min (pos + 1) s.length = min pos s.val.length + 1
     have : s.val.length = s.length := rfl
     omega
   · intro k hk1 hk2
@@ -1772,7 +1767,371 @@ private theorem parse_bytes_loop_unfold
   rw [UpCoreStatusHex.uri.parse.parse_bytes_loop, loop.eq_1]
   congr 1; funext r; rcases r with ⟨sl', sc', i'⟩ | o <;> rfl
 
-set_option maxHeartbeats 800000 in
+private theorem parse_bytes_done_4_spec (bs : Slice U8) (slashes : Array Usize 6#usize)
+    (i : Usize) (hieq : i.val = bs.length) (hrec : slashRecord bs slashes 4 bs.length) :
+    (do
+      let r ← UpCoreStatusHex.uri.parse.parse_bytes_loop.body bs slashes 4#usize i
+      match r with
+      | ControlFlow.cont (sl', sc', i') => UpCoreStatusHex.uri.parse.parse_bytes_loop bs sl' sc' i'
+      | ControlFlow.done o => ok o) ⦃ r =>
+      (resultToOption r).map absUUri = parseChars (asciiChars (absBytes bs)) ∧
+      (∀ u, r = .Ok u → AuthorityWf u.authority_field) ⦄ := by
+  have hmax : bs.length ≤ Usize.max := by scalar_tac
+  have hu1 : (1#usize).val = 1 := by scalar_tac
+  have hilt' : ¬ i < Slice.len bs := by scalar_tac
+  unfold UpCoreStatusHex.uri.parse.parse_bytes_loop.body
+  simp only [hilt', ↓reduceIte]
+  have hsp4 := splitOn_of_4_slashes bs slashes hrec
+  dsimp only at hsp4
+  obtain ⟨_, hlt, hmono, _, _⟩ := hrec
+  step with read_usize_or_spec slashes 0#usize (by scalar_tac) as ⟨s0, hs0⟩
+  step with read_usize_or_spec slashes 1#usize (by scalar_tac) as ⟨s1, hs1⟩
+  step with read_usize_or_spec slashes 2#usize (by scalar_tac) as ⟨s2, hs2⟩
+  step with read_usize_or_spec slashes 3#usize (by scalar_tac) as ⟨s3, hs3⟩
+  have h01 : s0.val < s1.val := by rw [hs0, hs1]; exact hmono 0 1 (by decide) (by decide)
+  have h12 : s1.val < s2.val := by rw [hs1, hs2]; exact hmono 1 2 (by decide) (by decide)
+  have h23 : s2.val < s3.val := by rw [hs2, hs3]; exact hmono 2 3 (by decide) (by decide)
+  have h3l : s3.val < bs.length := by rw [hs3]; exact hlt 3 (by decide)
+  rw [← hs0, ← hs1, ← hs2, ← hs3] at hsp4
+  step with is_valid_scheme_range_spec bs 0#usize s0 as ⟨bsch, hbsch⟩
+  have hdec_s : decide (0 ≤ s0.val ∧ s0.val ≤ bs.length) = true := by simp [show s0.val ≤ bs.length by omega]
+  rw [hdec_s, Bool.true_and] at hbsch
+  unfold parseChars
+  rw [hsp4]
+  unfold UPProtocol.Basics.UUri.fields?
+  cases bsch with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
+    have hns : ¬ (asciiChars (absRange bs 0 s0.val) = [] ∨
+        (asciiChars (absRange bs 0 s0.val)).map Char.toLower = ['u', 'p', ':']) := by
+      have := hbsch.symm; simpa using this
+    simp [hns]
+  | true =>
+    simp only [↓reduceIte, lift, bind_ok]
+    have hsch : asciiChars (absRange bs 0 s0.val) = [] ∨
+        (asciiChars (absRange bs 0 s0.val)).map Char.toLower = ['u', 'p', ':'] := by
+      have := hbsch.symm; simpa using this
+    simp only [hsch, ↓reduceIte]
+    have hp0 : (core.num.Usize.wrapping_add s0 1#usize).val = s0.val + 1 := by
+      simpa [hu1] using wrapping_add_usize_val s0 1#usize (by omega)
+    have hp1 : (core.num.Usize.wrapping_add s1 1#usize).val = s1.val + 1 := by
+      simpa [hu1] using wrapping_add_usize_val s1 1#usize (by omega)
+    have hp2 : (core.num.Usize.wrapping_add s2 1#usize).val = s2.val + 1 := by
+      simpa [hu1] using wrapping_add_usize_val s2 1#usize (by omega)
+    have hp3 : (core.num.Usize.wrapping_add s3 1#usize).val = s3.val + 1 := by
+      simpa [hu1] using wrapping_add_usize_val s3 1#usize (by omega)
+    step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s0 1#usize) s1 4#usize as ⟨ot, hot⟩
+    rw [hp0] at hot
+    simp only [show s0.val + 1 ≤ s1.val by omega, show s1.val ≤ bs.length by omega,
+      show (4 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hot
+    unfold UPProtocol.Basics.UUri.path?
+    rw [← hot]
+    cases ot with
+    | none => simp
+    | some tid =>
+      simp only [Bind.bind, Option.map_some, Option.bind_some]
+      step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s1 1#usize) s2 4#usize as ⟨oi, hoi⟩
+      rw [hp1] at hoi
+      simp only [show s1.val + 1 ≤ s2.val by omega, show s2.val ≤ bs.length by omega,
+        show (4 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hoi
+      rw [← hoi]
+      cases oi with
+      | none => simp
+      | some iid =>
+        simp only [Option.map_some, Option.bind_some]
+        step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s2 1#usize) s3 2#usize as ⟨ov, hov⟩
+        rw [hp2] at hov
+        simp only [show s2.val + 1 ≤ s3.val by omega, show s3.val ≤ bs.length by omega,
+          show (2 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hov
+        rw [← hov]
+        cases ov with
+        | none => simp
+        | some maj =>
+          simp only [Option.map_some, Option.bind_some]
+          step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s3 1#usize) (Slice.len bs) 4#usize as ⟨or_, hor⟩
+          rw [hp3] at hor
+          simp only [slice_len_val, show s3.val + 1 ≤ bs.length by omega, le_refl, and_self, ↓reduceIte] at hor
+          rw [← hor]
+          cases or_ with
+          | none => simp
+          | some rid =>
+            simp only [Option.map_some, Option.bind_some]
+            have hm_lt : maj.val < 256 := hex_read2_lt_256 _ maj.val (by simpa using hov.symm)
+            have ht_lt : tid.val < 65536 := by have := tid.hBounds; simp at this; omega
+            have hi_lt : iid.val < 65536 := by have := iid.hBounds; simp at this; omega
+            have hr_lt : rid.val < 65536 := by have := rid.hBounds; simp at this; omega
+            unfold UPProtocol.Basics.UUri.fromFields?
+            simp only [ht_lt, hi_lt, hm_lt, hr_lt, and_self, ↓reduceDIte]
+            by_cases hiz : iid = 0#u16
+            · subst hiz
+              simp only [↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
+              refine ⟨?_, fun _ h => by cases h⟩
+              unfold Option.filter UPProtocol.Basics.UUri.wellFormed
+              simp
+            · have hiz_nat : iid.val ≠ 0 := fun h => hiz (UScalar.eq_of_val_eq h)
+              simp only [hiz, ↓reduceIte, bind_ok, UpCoreStatusHex.u16_to_le_bytes_0]
+              step with EntityId.from_parts_spec tid iid as ⟨eid, he1, he2⟩
+              step with AuthorityName.empty_spec as ⟨a, hwf_a, _, _, habs_a⟩
+              step with UUri.from_packed_fields_spec a eid (UpCoreStatusHex.leOctet maj.val 0) rid as ⟨u, hu⟩
+              subst hu
+              simp only [resultToOption_ok, Option.map_some]
+              refine ⟨?_, fun _ h => by cases h; exact hwf_a⟩
+              have hcm : (UpCoreStatusHex.leOctet maj.val 0).val = maj.val := by
+                simp only [UpCoreStatusHex.leOctet_val]; omega
+              have hwf_res : UPProtocol.Basics.UUri.wellFormed
+                  { authorityName := "", typeId := ⟨tid.val, ht_lt⟩, instanceId := ⟨iid.val, hi_lt⟩,
+                    major := ⟨maj.val, hm_lt⟩, resourceId := ⟨rid.val, hr_lt⟩ } = true := by
+                unfold UPProtocol.Basics.UUri.wellFormed
+                simp [Fin.ext_iff, hiz_nat]
+              simp only [Option.filter, hwf_res, ↓reduceIte]
+              congr 1; unfold absUUri; simp only [habs_a]; congr 1
+              · exact Fin.ext he1
+              · exact Fin.ext he2
+              · exact Fin.ext hcm
+
+private theorem parse_bytes_done_6_spec (bs : Slice U8) (slashes : Array Usize 6#usize)
+    (i : Usize) (hieq : i.val = bs.length) (hrec : slashRecord bs slashes 6 bs.length) :
+    (do
+      let r ← UpCoreStatusHex.uri.parse.parse_bytes_loop.body bs slashes 6#usize i
+      match r with
+      | ControlFlow.cont (sl', sc', i') => UpCoreStatusHex.uri.parse.parse_bytes_loop bs sl' sc' i'
+      | ControlFlow.done o => ok o) ⦃ r =>
+      (resultToOption r).map absUUri = parseChars (asciiChars (absBytes bs)) ∧
+      (∀ u, r = .Ok u → AuthorityWf u.authority_field) ⦄ := by
+  have hmax : bs.length ≤ Usize.max := by scalar_tac
+  have hu1 : (1#usize).val = 1 := by scalar_tac
+  have hilt' : ¬ i < Slice.len bs := by scalar_tac
+  have hne46 : (6#usize : Usize) ≠ 4#usize := by decide
+  unfold UpCoreStatusHex.uri.parse.parse_bytes_loop.body
+  simp only [hilt', hne46, ↓reduceIte]
+  have hsp6 := splitOn_of_6_slashes bs slashes hrec
+  dsimp only at hsp6
+  obtain ⟨_, hlt, hmono, _, _⟩ := hrec
+  step with read_usize_or_spec slashes 0#usize (by scalar_tac) as ⟨s0, hs0⟩
+  step with read_usize_or_spec slashes 1#usize (by scalar_tac) as ⟨s1, hs1⟩
+  step with read_usize_or_spec slashes 2#usize (by scalar_tac) as ⟨s2, hs2⟩
+  step with read_usize_or_spec slashes 3#usize (by scalar_tac) as ⟨s3, hs3⟩
+  step with read_usize_or_spec slashes 4#usize (by scalar_tac) as ⟨s4, hs4⟩
+  step with read_usize_or_spec slashes 5#usize (by scalar_tac) as ⟨s5, hs5⟩
+  have h01 : s0.val < s1.val := by rw [hs0, hs1]; exact hmono 0 1 (by decide) (by decide)
+  have h12 : s1.val < s2.val := by rw [hs1, hs2]; exact hmono 1 2 (by decide) (by decide)
+  have h23 : s2.val < s3.val := by rw [hs2, hs3]; exact hmono 2 3 (by decide) (by decide)
+  have h34 : s3.val < s4.val := by rw [hs3, hs4]; exact hmono 3 4 (by decide) (by decide)
+  have h45 : s4.val < s5.val := by rw [hs4, hs5]; exact hmono 4 5 (by decide) (by decide)
+  have h5l : s5.val < bs.length := by rw [hs5]; exact hlt 5 (by decide)
+  rw [← hs0, ← hs1, ← hs2, ← hs3, ← hs4, ← hs5] at hsp6
+  step with is_valid_scheme_range_spec bs 0#usize s0 as ⟨bsch, hbsch⟩
+  have hdec_s : decide (0 ≤ s0.val ∧ s0.val ≤ bs.length) = true := by simp [show s0.val ≤ bs.length by omega]
+  rw [hdec_s, Bool.true_and] at hbsch
+  unfold parseChars
+  rw [hsp6]
+  unfold UPProtocol.Basics.UUri.fields?
+  cases bsch with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
+    have hns : ¬ (asciiChars (absRange bs 0 s0.val) = [] ∨
+        (asciiChars (absRange bs 0 s0.val)).map Char.toLower = ['u', 'p', ':']) := by
+      have := hbsch.symm; simpa using this
+    cases hmid : asciiChars (absRange bs (s0.val + 1) s1.val) <;> simp [hns]
+  | true =>
+    simp only [↓reduceIte, lift, bind_ok]
+    have hsch : asciiChars (absRange bs 0 s0.val) = [] ∨
+        (asciiChars (absRange bs 0 s0.val)).map Char.toLower = ['u', 'p', ':'] := by
+      have := hbsch.symm; simpa using this
+    set p0 := core.num.Usize.wrapping_add s0 1#usize
+    have hp0 : p0.val = s0.val + 1 := by simpa [p0, hu1] using wrapping_add_usize_val s0 1#usize (by omega)
+    by_cases hmid_eq : s0.val + 1 = s1.val
+    · have hmid_eq' : (p0 != s1) = false := by
+        have : p0 = s1 := UScalar.eq_of_val_eq (by omega)
+        simp [this]
+      have hmid_nil : asciiChars (absRange bs (s0.val + 1) s1.val) = [] := by
+        rw [hmid_eq, absRange_empty, asciiChars_nil]
+      simp only [hmid_eq', Bool.false_eq_true, ↓reduceIte, hmid_nil]
+      set host_start := core.num.Usize.wrapping_add s1 1#usize
+      have hhs : host_start.val = s1.val + 1 := by
+        simpa [host_start, hu1] using wrapping_add_usize_val s1 1#usize (by omega)
+      by_cases hhost_emp : s1.val + 1 ≥ s2.val
+      · have hhe' : host_start ≥ s2 := by scalar_tac
+        have hhnil : asciiChars (absRange bs (s1.val + 1) s2.val) = [] := by
+          rw [show s1.val + 1 = s2.val by omega, absRange_empty, asciiChars_nil]
+        simp [hhe', hhnil]
+      · have hhe' : ¬ host_start ≥ s2 := by scalar_tac
+        have hhost_ne : asciiChars (absRange bs (s1.val + 1) s2.val) ≠ [] := by
+          intro h
+          have hlen := congrArg List.length h
+          rw [asciiChars_length, absRange_length bs (s1.val + 1) s2.val (by omega) (by omega)] at hlen
+          simp at hlen; omega
+        simp only [hhe', ↓reduceIte, hsch, hhost_ne, ne_eq, not_false_eq_true, and_self]
+        set host_len := core.num.Usize.wrapping_sub s2 host_start
+        have hhl : host_len.val = s2.val - (s1.val + 1) := by
+          simpa [host_len, hhs] using wrapping_sub_usize_val s2 host_start (by omega)
+        have h128 : UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val = 128 := max_authority_len_val
+        have hstr_len : (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).length =
+            s2.val - (s1.val + 1) := by
+          change (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).toList.length = _
+          rw [String.toList_ofList, asciiChars_length, absRange_length bs (s1.val + 1) s2.val (by omega) (by omega)]
+        by_cases hgt128 : s2.val - (s1.val + 1) > 128
+        · have hgt128' : host_len > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN := by
+            change host_len.val > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val; omega
+          simp only [hgt128', ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
+          refine ⟨?_, fun _ h => by cases h⟩
+          symm; cases hpath : UPProtocol.Basics.UUri.path? (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)))
+              (asciiChars (absRange bs (s2.val + 1) s3.val)) (asciiChars (absRange bs (s3.val + 1) s4.val))
+              (asciiChars (absRange bs (s4.val + 1) s5.val)) (asciiChars (absRange bs (s5.val + 1) bs.length)) with
+          | none => rfl
+          | some u =>
+            have hau : u.authorityName = String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)) :=
+              path?_authorityName _ _ _ _ _ _ hpath
+            simp only [Option.filter, UPProtocol.Basics.UUri.wellFormed, hau, hstr_len,
+              show ¬ s2.val - (s1.val + 1) ≤ 128 by omega, decide_false, Bool.false_and]
+            rfl
+        · have hgt128' : ¬ host_len > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN := by
+            change ¬ host_len.val > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val; omega
+          simp only [hgt128', ↓reduceIte]
+          step with is_valid_host_range_spec bs host_start s2 as ⟨bho, hbho⟩
+          have hdec_h : decide (host_start.val ≤ s2.val ∧ s2.val ≤ bs.length) = true := by
+            simp [show host_start.val ≤ s2.val by omega, show s2.val ≤ bs.length by omega]
+          rw [hdec_h, Bool.true_and, hhs] at hbho
+          have hho_str : UPProtocol.Basics.UUri.hostOnly (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))) =
+              hostOnlyChars (asciiChars (absRange bs (s1.val + 1) s2.val)) := by
+            rw [hostOnly_eq_hostOnlyChars, String.toList_ofList]
+          cases bho with
+          | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
+            refine ⟨?_, fun _ h => by cases h⟩
+            have hhof : UPProtocol.Basics.UUri.hostOnly (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))) = false := by
+              rw [hho_str, ← hbho]
+            have hne_s : (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).isEmpty = false := by
+              cases hl : asciiChars (absRange bs (s1.val + 1) s2.val) with
+              | nil => exact absurd hl hhost_ne
+              | cons ch cs =>
+                have hlen := utf8Len_eq_utf8ByteSize (String.ofList (ch :: cs))
+                rw [String.toList_ofList] at hlen; have := char_utf8Size_pos ch
+                simp only [utf8Len_cons] at hlen; simp only [String.isEmpty, beq_eq_false_iff_ne]; omega
+            symm; cases hpath : UPProtocol.Basics.UUri.path? (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)))
+                (asciiChars (absRange bs (s2.val + 1) s3.val)) (asciiChars (absRange bs (s3.val + 1) s4.val))
+                (asciiChars (absRange bs (s4.val + 1) s5.val)) (asciiChars (absRange bs (s5.val + 1) bs.length)) with
+            | none => rfl
+            | some u =>
+              have hau : u.authorityName = String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)) :=
+                path?_authorityName _ _ _ _ _ _ hpath
+              simp only [Option.filter, UPProtocol.Basics.UUri.wellFormed, hau, hne_s, hhof, Bool.false_or,
+                Bool.and_false, Bool.false_and]
+              rfl
+          | true =>
+            simp only [↓reduceIte]
+            have hhot : UPProtocol.Basics.UUri.hostOnly (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))) = true := by
+              rw [hho_str, ← hbho]
+            have hasc_h : isAsciiBytes (absRange bs (s1.val + 1) s2.val) := by
+              intro b hb
+              have hc := hostOnlyChars_ascii _ hbho.symm (Char.ofNat b.toNat) (List.mem_map.mpr ⟨b, hb, rfl⟩)
+              rwa [char_ofNat_toNat_of_lt b.toNat (by have := b.toBitVec.isLt; exact this)] at hc
+            have hp2 : (core.num.Usize.wrapping_add s2 1#usize).val = s2.val + 1 := by
+              simpa [hu1] using wrapping_add_usize_val s2 1#usize (by omega)
+            have hp3 : (core.num.Usize.wrapping_add s3 1#usize).val = s3.val + 1 := by
+              simpa [hu1] using wrapping_add_usize_val s3 1#usize (by omega)
+            have hp4 : (core.num.Usize.wrapping_add s4 1#usize).val = s4.val + 1 := by
+              simpa [hu1] using wrapping_add_usize_val s4 1#usize (by omega)
+            have hp5 : (core.num.Usize.wrapping_add s5 1#usize).val = s5.val + 1 := by
+              simpa [hu1] using wrapping_add_usize_val s5 1#usize (by omega)
+            step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s2 1#usize) s3 4#usize as ⟨ot, hot⟩
+            rw [hp2] at hot
+            simp only [show s2.val + 1 ≤ s3.val by omega, show s3.val ≤ bs.length by omega,
+              show (4 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hot
+            unfold UPProtocol.Basics.UUri.path?
+            rw [← hot]
+            cases ot with
+            | none => simp
+            | some tid =>
+              simp only [Bind.bind, Option.map_some, Option.bind_some]
+              step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s3 1#usize) s4 4#usize as ⟨oi, hoi⟩
+              rw [hp3] at hoi
+              simp only [show s3.val + 1 ≤ s4.val by omega, show s4.val ≤ bs.length by omega,
+                show (4 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hoi
+              rw [← hoi]
+              cases oi with
+              | none => simp
+              | some iid =>
+                simp only [Option.map_some, Option.bind_some]
+                step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s4 1#usize) s5 2#usize as ⟨ov, hov⟩
+                rw [hp4] at hov
+                simp only [show s4.val + 1 ≤ s5.val by omega, show s5.val ≤ bs.length by omega,
+                  show (2 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hov
+                rw [← hov]
+                cases ov with
+                | none => simp
+                | some maj =>
+                  simp only [Option.map_some, Option.bind_some]
+                  step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s5 1#usize) (Slice.len bs) 4#usize as ⟨or_, hor⟩
+                  rw [hp5] at hor
+                  simp only [slice_len_val, show s5.val + 1 ≤ bs.length by omega, le_refl, and_self, ↓reduceIte] at hor
+                  rw [← hor]
+                  cases or_ with
+                  | none => simp
+                  | some rid =>
+                    simp only [Option.map_some, Option.bind_some]
+                    have hm_lt : maj.val < 256 := hex_read2_lt_256 _ maj.val (by simpa using hov.symm)
+                    have ht_lt : tid.val < 65536 := by have := tid.hBounds; simp at this; omega
+                    have hi_lt : iid.val < 65536 := by have := iid.hBounds; simp at this; omega
+                    have hr_lt : rid.val < 65536 := by have := rid.hBounds; simp at this; omega
+                    unfold UPProtocol.Basics.UUri.fromFields?
+                    simp only [ht_lt, hi_lt, hm_lt, hr_lt, and_self, ↓reduceDIte]
+                    by_cases hiz : iid = 0#u16
+                    · subst hiz
+                      simp only [↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
+                      refine ⟨?_, fun _ h => by cases h⟩
+                      unfold Option.filter UPProtocol.Basics.UUri.wellFormed
+                      simp
+                    · have hiz_nat : iid.val ≠ 0 := fun h => hiz (UScalar.eq_of_val_eq h)
+                      simp only [hiz, ↓reduceIte]
+                      step with copy_authority_range_spec bs host_start s2 as ⟨ra, hra⟩
+                      rw [hhs] at hra
+                      simp only [show ¬ s1.val + 1 > s2.val by omega, show ¬ s2.val > bs.length by omega,
+                        or_self, ↓reduceIte, hgt128] at hra
+                      obtain ⟨auth, hra_eq, halen, hab_auth⟩ := hra
+                      subst hra_eq
+                      simp only [bind_ok, UpCoreStatusHex.u16_to_le_bytes_0]
+                      step with EntityId.from_parts_spec tid iid as ⟨eid, he1, he2⟩
+                      step with UUri.from_packed_fields_spec auth eid (UpCoreStatusHex.leOctet maj.val 0) rid as ⟨u, hu⟩
+                      subst hu
+                      simp only [resultToOption_ok, Option.map_some]
+                      have hwf_auth : AuthorityWf auth :=
+                        ⟨by omega, by rw [hab_auth]; exact isValidUTF8_of_ascii _ hasc_h⟩
+                      have habs_auth : absAuthority auth = String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)) := by
+                        unfold absAuthority
+                        rw [hab_auth, fromUTF8?_ascii _ hasc_h]
+                        simp [show auth.byte_len.val ≤ 128 by omega, asciiString]
+                      refine ⟨?_, fun _ h => by cases h; exact hwf_auth⟩
+                      have hcm : (UpCoreStatusHex.leOctet maj.val 0).val = maj.val := by
+                        simp only [UpCoreStatusHex.leOctet_val]; omega
+                      have hns : (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).toList.contains '/' = false := by
+                        have := hostOnly_no_slash _ hhot
+                        cases hc : (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).toList.contains '/'
+                        · rfl
+                        · rw [hc] at this; simp at this
+                      have hwf_res : UPProtocol.Basics.UUri.wellFormed
+                          { authorityName := String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)),
+                            typeId := ⟨tid.val, ht_lt⟩, instanceId := ⟨iid.val, hi_lt⟩,
+                            major := ⟨maj.val, hm_lt⟩, resourceId := ⟨rid.val, hr_lt⟩ } = true := by
+                        unfold UPProtocol.Basics.UUri.wellFormed
+                        rw [hstr_len, hhot, hns]
+                        simp [show s2.val - (s1.val + 1) ≤ 128 by omega, Fin.ext_iff, hiz_nat]
+                      simp only [Option.filter, hwf_res, ↓reduceIte]
+                      congr 1; unfold absUUri; simp only [habs_auth]; congr 1
+                      · exact Fin.ext he1
+                      · exact Fin.ext he2
+                      · exact Fin.ext hcm
+    · have hmid_ne' : (p0 != s1) = true := by
+        apply bne_iff_ne.mpr; intro h; have := congrArg UScalar.val h; omega
+      have hmid_ne : asciiChars (absRange bs (s0.val + 1) s1.val) ≠ [] := by
+        intro h; have hlen := congrArg List.length h
+        rw [asciiChars_length, absRange_length bs (s0.val + 1) s1.val (by omega) (by omega)] at hlen
+        simp at hlen; omega
+      simp only [hmid_ne', ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
+      cases hm : asciiChars (absRange bs (s0.val + 1) s1.val) with
+      | nil => exact absurd hm hmid_ne
+      | cons _ _ => simp
+
 private theorem parse_bytes_loop_spec (bs : Slice U8) :
     ∀ (t : Nat) (slashes : Array Usize 6#usize) (slash_count i : Usize),
       bs.length - i.val = t → i.val ≤ bs.length →
@@ -1786,13 +2145,12 @@ private theorem parse_bytes_loop_spec (bs : Slice U8) :
   intro slashes slash_count i ht hil hrec
   have hmax : bs.length ≤ Usize.max := by scalar_tac
   have hu1 : (1#usize).val = 1 := by scalar_tac
-  have hu2 : (2#usize).val = 2 := by scalar_tac
   have hu4 : (4#usize).val = 4 := by scalar_tac
   have hu6 : (6#usize).val = 6 := by scalar_tac
   rw [parse_bytes_loop_unfold]
-  unfold UpCoreStatusHex.uri.parse.parse_bytes_loop.body
   by_cases hilt : i.val < bs.length
-  · have hilt' : i < Slice.len bs := by scalar_tac
+  · unfold UpCoreStatusHex.uri.parse.parse_bytes_loop.body
+    have hilt' : i < Slice.len bs := by scalar_tac
     have hbl : i.val < bs.val.length := hilt
     simp only [hilt', ↓reduceIte, core.slice.Slice.get,
       core.slice.index.Usize.get, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hbl, bind_ok]
@@ -1896,354 +2254,19 @@ private theorem parse_bytes_loop_spec (bs : Slice U8) :
         · subst hie; exact absurd (by simpa [hx] using h47') h47
         · exact hcov idx (by omega) hbl' h47'
       exact ih (bs.length - i1.val) (by omega) slashes slash_count i1 rfl (by omega) hrec1
-  · have hilt' : ¬ i < Slice.len bs := by scalar_tac
-    have hieq : i.val = bs.length := by omega
+  · have hieq : i.val = bs.length := by omega
     rw [hieq] at hrec
-    simp only [hilt', ↓reduceIte]
     by_cases hsc4 : slash_count = 4#usize
-    · simp only [hsc4, ↓reduceIte]
-      have hsc4v : slash_count.val = 4 := by rw [hsc4]; exact hu4
-      rw [hsc4v] at hrec
-      have hsp4 := splitOn_of_4_slashes bs slashes hrec
-      dsimp only at hsp4
-      obtain ⟨_, hlt, hmono, _, _⟩ := hrec
-      step with read_usize_or_spec slashes 0#usize (by scalar_tac) as ⟨s0, hs0⟩
-      step with read_usize_or_spec slashes 1#usize (by scalar_tac) as ⟨s1, hs1⟩
-      step with read_usize_or_spec slashes 2#usize (by scalar_tac) as ⟨s2, hs2⟩
-      step with read_usize_or_spec slashes 3#usize (by scalar_tac) as ⟨s3, hs3⟩
-      have h01 : s0.val < s1.val := by rw [hs0, hs1]; exact hmono 0 1 (by decide) (by decide)
-      have h12 : s1.val < s2.val := by rw [hs1, hs2]; exact hmono 1 2 (by decide) (by decide)
-      have h23 : s2.val < s3.val := by rw [hs2, hs3]; exact hmono 2 3 (by decide) (by decide)
-      have h3l : s3.val < bs.length := by rw [hs3]; exact hlt 3 (by decide)
-      rw [← hs0, ← hs1, ← hs2, ← hs3] at hsp4
-      step with is_valid_scheme_range_spec bs 0#usize s0 as ⟨bsch, hbsch⟩
-      have hdec_s : decide (0 ≤ s0.val ∧ s0.val ≤ bs.length) = true := by simp [show s0.val ≤ bs.length by omega]
-      rw [hdec_s, Bool.true_and] at hbsch
-      unfold parseChars
-      rw [hsp4]
-      unfold UPProtocol.Basics.UUri.fields?
-      cases bsch with
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
-        have hns : ¬ (asciiChars (absRange bs 0 s0.val) = [] ∨
-            (asciiChars (absRange bs 0 s0.val)).map Char.toLower = ['u', 'p', ':']) := by
-          have := hbsch.symm; simpa using this
-        simp [hns]
-      | true =>
-        simp only [↓reduceIte, lift, bind_ok]
-        have hsch : asciiChars (absRange bs 0 s0.val) = [] ∨
-            (asciiChars (absRange bs 0 s0.val)).map Char.toLower = ['u', 'p', ':'] := by
-          have := hbsch.symm; simpa using this
-        simp only [hsch, ↓reduceIte]
-        have hp0 : (core.num.Usize.wrapping_add s0 1#usize).val = s0.val + 1 := by
-          simpa [hu1] using wrapping_add_usize_val s0 1#usize (by omega)
-        have hp1 : (core.num.Usize.wrapping_add s1 1#usize).val = s1.val + 1 := by
-          simpa [hu1] using wrapping_add_usize_val s1 1#usize (by omega)
-        have hp2 : (core.num.Usize.wrapping_add s2 1#usize).val = s2.val + 1 := by
-          simpa [hu1] using wrapping_add_usize_val s2 1#usize (by omega)
-        have hp3 : (core.num.Usize.wrapping_add s3 1#usize).val = s3.val + 1 := by
-          simpa [hu1] using wrapping_add_usize_val s3 1#usize (by omega)
-        step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s0 1#usize) s1 4#usize as ⟨ot, hot⟩
-        rw [hp0] at hot
-        simp only [show s0.val + 1 ≤ s1.val by omega, show s1.val ≤ bs.length by omega,
-          show (4 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hot
-        unfold UPProtocol.Basics.UUri.path?
-        rw [← hot]
-        cases ot with
-        | none => simp
-        | some tid =>
-          simp only [Bind.bind, Option.map_some, Option.bind_some]
-          step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s1 1#usize) s2 4#usize as ⟨oi, hoi⟩
-          rw [hp1] at hoi
-          simp only [show s1.val + 1 ≤ s2.val by omega, show s2.val ≤ bs.length by omega,
-            show (4 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hoi
-          rw [← hoi]
-          cases oi with
-          | none => simp
-          | some iid =>
-            simp only [Option.map_some, Option.bind_some]
-            step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s2 1#usize) s3 2#usize as ⟨ov, hov⟩
-            rw [hp2] at hov
-            simp only [show s2.val + 1 ≤ s3.val by omega, show s3.val ≤ bs.length by omega,
-              show (2 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hov
-            rw [← hov]
-            cases ov with
-            | none => simp
-            | some maj =>
-              simp only [Option.map_some, Option.bind_some]
-              step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s3 1#usize) (Slice.len bs) 4#usize as ⟨or_, hor⟩
-              rw [hp3] at hor
-              simp only [slice_len_val, show s3.val + 1 ≤ bs.length by omega, le_refl, and_self, ↓reduceIte] at hor
-              rw [← hor]
-              cases or_ with
-              | none => simp
-              | some rid =>
-                simp only [Option.map_some, Option.bind_some]
-                have hm_lt : maj.val < 256 := hex_read2_lt_256 _ maj.val (by simpa using hov.symm)
-                have ht_lt : tid.val < 65536 := by have := tid.hBounds; simp at this; omega
-                have hi_lt : iid.val < 65536 := by have := iid.hBounds; simp at this; omega
-                have hr_lt : rid.val < 65536 := by have := rid.hBounds; simp at this; omega
-                unfold UPProtocol.Basics.UUri.fromFields?
-                simp only [ht_lt, hi_lt, hm_lt, hr_lt, and_self, ↓reduceDIte]
-                by_cases hiz : iid = 0#u16
-                · subst hiz
-                  simp only [↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
-                  refine ⟨?_, fun _ h => by cases h⟩
-                  unfold Option.filter UPProtocol.Basics.UUri.wellFormed
-                  simp
-                · have hiz_nat : iid.val ≠ 0 := fun h => hiz (UScalar.eq_of_val_eq h)
-                  simp only [hiz, ↓reduceIte, bind_ok, UpCoreStatusHex.u16_to_le_bytes_0]
-                  step with EntityId.from_parts_spec tid iid as ⟨eid, he1, he2⟩
-                  step with AuthorityName.empty_spec as ⟨a, hwf_a, _, _, habs_a⟩
-                  step with UUri.from_packed_fields_spec a eid (UpCoreStatusHex.leOctet maj.val 0) rid as ⟨u, hu⟩
-                  subst hu
-                  simp only [resultToOption_ok, Option.map_some]
-                  refine ⟨?_, fun _ h => by cases h; exact hwf_a⟩
-                  have hcm : (UpCoreStatusHex.leOctet maj.val 0).val = maj.val := by
-                    simp only [UpCoreStatusHex.leOctet_val]; omega
-                  have hwf_res : UPProtocol.Basics.UUri.wellFormed
-                      { authorityName := "", typeId := ⟨tid.val, ht_lt⟩, instanceId := ⟨iid.val, hi_lt⟩,
-                        major := ⟨maj.val, hm_lt⟩, resourceId := ⟨rid.val, hr_lt⟩ } = true := by
-                    unfold UPProtocol.Basics.UUri.wellFormed
-                    simp [Fin.ext_iff, hiz_nat]
-                  simp only [Option.filter, hwf_res, ↓reduceIte]
-                  congr 1; unfold absUUri; simp only [habs_a]; congr 1
-                  · exact Fin.ext he1
-                  · exact Fin.ext he2
-                  · exact Fin.ext hcm
-    · simp only [hsc4, ↓reduceIte]
-      by_cases hsc6 : slash_count = 6#usize
-      · simp only [hsc6, ↓reduceIte]
-        have hsc6v : slash_count.val = 6 := by rw [hsc6]; exact hu6
-        rw [hsc6v] at hrec
-        have hsp6 := splitOn_of_6_slashes bs slashes hrec
-        dsimp only at hsp6
-        obtain ⟨_, hlt, hmono, _, _⟩ := hrec
-        step with read_usize_or_spec slashes 0#usize (by scalar_tac) as ⟨s0, hs0⟩
-        step with read_usize_or_spec slashes 1#usize (by scalar_tac) as ⟨s1, hs1⟩
-        step with read_usize_or_spec slashes 2#usize (by scalar_tac) as ⟨s2, hs2⟩
-        step with read_usize_or_spec slashes 3#usize (by scalar_tac) as ⟨s3, hs3⟩
-        step with read_usize_or_spec slashes 4#usize (by scalar_tac) as ⟨s4, hs4⟩
-        step with read_usize_or_spec slashes 5#usize (by scalar_tac) as ⟨s5, hs5⟩
-        have h01 : s0.val < s1.val := by rw [hs0, hs1]; exact hmono 0 1 (by decide) (by decide)
-        have h12 : s1.val < s2.val := by rw [hs1, hs2]; exact hmono 1 2 (by decide) (by decide)
-        have h23 : s2.val < s3.val := by rw [hs2, hs3]; exact hmono 2 3 (by decide) (by decide)
-        have h34 : s3.val < s4.val := by rw [hs3, hs4]; exact hmono 3 4 (by decide) (by decide)
-        have h45 : s4.val < s5.val := by rw [hs4, hs5]; exact hmono 4 5 (by decide) (by decide)
-        have h5l : s5.val < bs.length := by rw [hs5]; exact hlt 5 (by decide)
-        rw [← hs0, ← hs1, ← hs2, ← hs3, ← hs4, ← hs5] at hsp6
-        step with is_valid_scheme_range_spec bs 0#usize s0 as ⟨bsch, hbsch⟩
-        have hdec_s : decide (0 ≤ s0.val ∧ s0.val ≤ bs.length) = true := by simp [show s0.val ≤ bs.length by omega]
-        rw [hdec_s, Bool.true_and] at hbsch
-        unfold parseChars
-        rw [hsp6]
-        unfold UPProtocol.Basics.UUri.fields?
-        cases bsch with
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
-          have hns : ¬ (asciiChars (absRange bs 0 s0.val) = [] ∨
-              (asciiChars (absRange bs 0 s0.val)).map Char.toLower = ['u', 'p', ':']) := by
-            have := hbsch.symm; simpa using this
-          cases hmid : asciiChars (absRange bs (s0.val + 1) s1.val) <;> simp [hns]
-        | true =>
-          simp only [↓reduceIte, lift, bind_ok]
-          have hsch : asciiChars (absRange bs 0 s0.val) = [] ∨
-              (asciiChars (absRange bs 0 s0.val)).map Char.toLower = ['u', 'p', ':'] := by
-            have := hbsch.symm; simpa using this
-          set p0 := core.num.Usize.wrapping_add s0 1#usize
-          have hp0 : p0.val = s0.val + 1 := by simpa [p0, hu1] using wrapping_add_usize_val s0 1#usize (by omega)
-          by_cases hmid_eq : s0.val + 1 = s1.val
-          · have hmid_eq' : (p0 != s1) = false := by
-              have : p0 = s1 := UScalar.eq_of_val_eq (by omega)
-              simp [this]
-            have hmid_nil : asciiChars (absRange bs (s0.val + 1) s1.val) = [] := by
-              rw [hmid_eq, absRange_empty, asciiChars_nil]
-            simp only [hmid_eq', Bool.false_eq_true, ↓reduceIte, hmid_nil]
-            set host_start := core.num.Usize.wrapping_add s1 1#usize
-            have hhs : host_start.val = s1.val + 1 := by
-              simpa [host_start, hu1] using wrapping_add_usize_val s1 1#usize (by omega)
-            by_cases hhost_emp : s1.val + 1 ≥ s2.val
-            · have hhe' : host_start ≥ s2 := by scalar_tac
-              have hhnil : asciiChars (absRange bs (s1.val + 1) s2.val) = [] := by
-                rw [show s1.val + 1 = s2.val by omega, absRange_empty, asciiChars_nil]
-              simp [hhe', hhnil]
-            · have hhe' : ¬ host_start ≥ s2 := by scalar_tac
-              have hhost_ne : asciiChars (absRange bs (s1.val + 1) s2.val) ≠ [] := by
-                intro h
-                have hlen := congrArg List.length h
-                rw [asciiChars_length, absRange_length bs (s1.val + 1) s2.val (by omega) (by omega)] at hlen
-                simp at hlen; omega
-              simp only [hhe', ↓reduceIte, hsch, hhost_ne, ne_eq, not_false_eq_true, and_self]
-              set host_len := core.num.Usize.wrapping_sub s2 host_start
-              have hhl : host_len.val = s2.val - (s1.val + 1) := by
-                simpa [host_len, hhs] using wrapping_sub_usize_val s2 host_start (by omega)
-              have h128 : UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val = 128 := max_authority_len_val
-              have hstr_len : (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).length =
-                  s2.val - (s1.val + 1) := by
-                change (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).toList.length = _
-                rw [String.toList_ofList, asciiChars_length, absRange_length bs (s1.val + 1) s2.val (by omega) (by omega)]
-              by_cases hgt128 : s2.val - (s1.val + 1) > 128
-              · have hgt128' : host_len > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN := by
-                  change host_len.val > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val; omega
-                simp only [hgt128', ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
-                refine ⟨?_, fun _ h => by cases h⟩
-                symm; cases hpath : UPProtocol.Basics.UUri.path? (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)))
-                    (asciiChars (absRange bs (s2.val + 1) s3.val)) (asciiChars (absRange bs (s3.val + 1) s4.val))
-                    (asciiChars (absRange bs (s4.val + 1) s5.val)) (asciiChars (absRange bs (s5.val + 1) bs.length)) with
-                | none => rfl
-                | some u =>
-                  have hau : u.authorityName = String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)) :=
-                    path?_authorityName _ _ _ _ _ _ hpath
-                  simp only [Option.filter, UPProtocol.Basics.UUri.wellFormed, hau, hstr_len,
-                    show ¬ s2.val - (s1.val + 1) ≤ 128 by omega, decide_false, Bool.false_and]
-                  rfl
-              · have hgt128' : ¬ host_len > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN := by
-                  change ¬ host_len.val > UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val; omega
-                simp only [hgt128', ↓reduceIte]
-                step with is_valid_host_range_spec bs host_start s2 as ⟨bho, hbho⟩
-                have hdec_h : decide (host_start.val ≤ s2.val ∧ s2.val ≤ bs.length) = true := by
-                  simp [show host_start.val ≤ s2.val by omega, show s2.val ≤ bs.length by omega]
-                rw [hdec_h, Bool.true_and, hhs] at hbho
-                have hho_str : UPProtocol.Basics.UUri.hostOnly (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))) =
-                    hostOnlyChars (asciiChars (absRange bs (s1.val + 1) s2.val)) := by
-                  rw [hostOnly_eq_hostOnlyChars, String.toList_ofList]
-                cases bho with
-                | false =>
-                  simp only [Bool.false_eq_true, ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
-                  refine ⟨?_, fun _ h => by cases h⟩
-                  have hhof : UPProtocol.Basics.UUri.hostOnly (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))) = false := by
-                    rw [hho_str, ← hbho]
-                  have hne_s : (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).isEmpty = false := by
-                    cases hl : asciiChars (absRange bs (s1.val + 1) s2.val) with
-                    | nil => exact absurd hl hhost_ne
-                    | cons ch cs =>
-                      have hlen := utf8Len_eq_utf8ByteSize (String.ofList (ch :: cs))
-                      rw [String.toList_ofList] at hlen; have := char_utf8Size_pos ch
-                      simp only [utf8Len_cons] at hlen; simp only [String.isEmpty, beq_eq_false_iff_ne]; omega
-                  symm; cases hpath : UPProtocol.Basics.UUri.path? (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)))
-                      (asciiChars (absRange bs (s2.val + 1) s3.val)) (asciiChars (absRange bs (s3.val + 1) s4.val))
-                      (asciiChars (absRange bs (s4.val + 1) s5.val)) (asciiChars (absRange bs (s5.val + 1) bs.length)) with
-                  | none => rfl
-                  | some u =>
-                    have hau : u.authorityName = String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)) :=
-                      path?_authorityName _ _ _ _ _ _ hpath
-                    simp only [Option.filter, UPProtocol.Basics.UUri.wellFormed, hau, hne_s, hhof, Bool.false_or,
-                      Bool.and_false, Bool.false_and]
-                    rfl
-                | true =>
-                  simp only [↓reduceIte]
-                  have hhot : UPProtocol.Basics.UUri.hostOnly (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))) = true := by
-                    rw [hho_str, ← hbho]
-                  have hasc_h : isAsciiBytes (absRange bs (s1.val + 1) s2.val) := by
-                    intro b hb
-                    have hc := hostOnlyChars_ascii _ hbho.symm (Char.ofNat b.toNat) (List.mem_map.mpr ⟨b, hb, rfl⟩)
-                    rwa [char_ofNat_toNat_of_lt b.toNat (by have := b.toBitVec.isLt; exact this)] at hc
-                  have hp2 : (core.num.Usize.wrapping_add s2 1#usize).val = s2.val + 1 := by
-                    simpa [hu1] using wrapping_add_usize_val s2 1#usize (by omega)
-                  have hp3 : (core.num.Usize.wrapping_add s3 1#usize).val = s3.val + 1 := by
-                    simpa [hu1] using wrapping_add_usize_val s3 1#usize (by omega)
-                  have hp4 : (core.num.Usize.wrapping_add s4 1#usize).val = s4.val + 1 := by
-                    simpa [hu1] using wrapping_add_usize_val s4 1#usize (by omega)
-                  have hp5 : (core.num.Usize.wrapping_add s5 1#usize).val = s5.val + 1 := by
-                    simpa [hu1] using wrapping_add_usize_val s5 1#usize (by omega)
-                  step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s2 1#usize) s3 4#usize as ⟨ot, hot⟩
-                  rw [hp2] at hot
-                  simp only [show s2.val + 1 ≤ s3.val by omega, show s3.val ≤ bs.length by omega,
-                    show (4 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hot
-                  unfold UPProtocol.Basics.UUri.path?
-                  rw [← hot]
-                  cases ot with
-                  | none => simp
-                  | some tid =>
-                    simp only [Bind.bind, Option.map_some, Option.bind_some]
-                    step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s3 1#usize) s4 4#usize as ⟨oi, hoi⟩
-                    rw [hp3] at hoi
-                    simp only [show s3.val + 1 ≤ s4.val by omega, show s4.val ≤ bs.length by omega,
-                      show (4 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hoi
-                    rw [← hoi]
-                    cases oi with
-                    | none => simp
-                    | some iid =>
-                      simp only [Option.map_some, Option.bind_some]
-                      step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s4 1#usize) s5 2#usize as ⟨ov, hov⟩
-                      rw [hp4] at hov
-                      simp only [show s4.val + 1 ≤ s5.val by omega, show s5.val ≤ bs.length by omega,
-                        show (2 : Nat) ≤ 4 by decide, and_self, ↓reduceIte] at hov
-                      rw [← hov]
-                      cases ov with
-                      | none => simp
-                      | some maj =>
-                        simp only [Option.map_some, Option.bind_some]
-                        step with parse_hex_u16_range_spec bs (core.num.Usize.wrapping_add s5 1#usize) (Slice.len bs) 4#usize as ⟨or_, hor⟩
-                        rw [hp5] at hor
-                        simp only [slice_len_val, show s5.val + 1 ≤ bs.length by omega, le_refl, and_self, ↓reduceIte] at hor
-                        rw [← hor]
-                        cases or_ with
-                        | none => simp
-                        | some rid =>
-                          simp only [Option.map_some, Option.bind_some]
-                          have hm_lt : maj.val < 256 := hex_read2_lt_256 _ maj.val (by simpa using hov.symm)
-                          have ht_lt : tid.val < 65536 := by have := tid.hBounds; simp at this; omega
-                          have hi_lt : iid.val < 65536 := by have := iid.hBounds; simp at this; omega
-                          have hr_lt : rid.val < 65536 := by have := rid.hBounds; simp at this; omega
-                          unfold UPProtocol.Basics.UUri.fromFields?
-                          simp only [ht_lt, hi_lt, hm_lt, hr_lt, and_self, ↓reduceDIte]
-                          by_cases hiz : iid = 0#u16
-                          · subst hiz
-                            simp only [↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
-                            refine ⟨?_, fun _ h => by cases h⟩
-                            unfold Option.filter UPProtocol.Basics.UUri.wellFormed
-                            simp
-                          · have hiz_nat : iid.val ≠ 0 := fun h => hiz (UScalar.eq_of_val_eq h)
-                            simp only [hiz, ↓reduceIte]
-                            step with copy_authority_range_spec bs host_start s2 as ⟨ra, hra⟩
-                            rw [hhs] at hra
-                            simp only [show ¬ s1.val + 1 > s2.val by omega, show ¬ s2.val > bs.length by omega,
-                              or_self, ↓reduceIte, hgt128] at hra
-                            obtain ⟨auth, hra_eq, halen, hab_auth⟩ := hra
-                            subst hra_eq
-                            simp only [bind_ok, UpCoreStatusHex.u16_to_le_bytes_0]
-                            step with EntityId.from_parts_spec tid iid as ⟨eid, he1, he2⟩
-                            step with UUri.from_packed_fields_spec auth eid (UpCoreStatusHex.leOctet maj.val 0) rid as ⟨u, hu⟩
-                            subst hu
-                            simp only [resultToOption_ok, Option.map_some]
-                            have hwf_auth : AuthorityWf auth :=
-                              ⟨by omega, by rw [hab_auth]; exact isValidUTF8_of_ascii _ hasc_h⟩
-                            have habs_auth : absAuthority auth = String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)) := by
-                              unfold absAuthority
-                              rw [hab_auth, fromUTF8?_ascii _ hasc_h]
-                              simp [show auth.byte_len.val ≤ 128 by omega, asciiString]
-                            refine ⟨?_, fun _ h => by cases h; exact hwf_auth⟩
-                            have hcm : (UpCoreStatusHex.leOctet maj.val 0).val = maj.val := by
-                              simp only [UpCoreStatusHex.leOctet_val]; omega
-                            have hns : (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).toList.contains '/' = false := by
-                              have := hostOnly_no_slash _ hhot
-                              cases hc : (String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val))).toList.contains '/'
-                              · rfl
-                              · rw [hc] at this; simp at this
-                            have hwf_res : UPProtocol.Basics.UUri.wellFormed
-                                { authorityName := String.ofList (asciiChars (absRange bs (s1.val + 1) s2.val)),
-                                  typeId := ⟨tid.val, ht_lt⟩, instanceId := ⟨iid.val, hi_lt⟩,
-                                  major := ⟨maj.val, hm_lt⟩, resourceId := ⟨rid.val, hr_lt⟩ } = true := by
-                              unfold UPProtocol.Basics.UUri.wellFormed
-                              rw [hstr_len, hhot, hns]
-                              simp [show s2.val - (s1.val + 1) ≤ 128 by omega, Fin.ext_iff, hiz_nat]
-                            simp only [Option.filter, hwf_res, ↓reduceIte]
-                            congr 1; unfold absUUri; simp only [habs_auth]; congr 1
-                            · exact Fin.ext he1
-                            · exact Fin.ext he2
-                            · exact Fin.ext hcm
-          · have hmid_ne' : (p0 != s1) = true := by
-              apply bne_iff_ne.mpr; intro h; have := congrArg UScalar.val h; omega
-            have hmid_ne : asciiChars (absRange bs (s0.val + 1) s1.val) ≠ [] := by
-              intro h; have hlen := congrArg List.length h
-              rw [asciiChars_length, absRange_length bs (s0.val + 1) s1.val (by omega) (by omega)] at hlen
-              simp at hlen; omega
-            simp only [hmid_ne', ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
-            cases hm : asciiChars (absRange bs (s0.val + 1) s1.val) with
-            | nil => exact absurd hm hmid_ne
-            | cons _ _ => simp
-      · simp only [hsc6, ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
+    · subst hsc4
+      rw [hu4] at hrec
+      exact parse_bytes_done_4_spec bs slashes i hieq hrec
+    · by_cases hsc6 : slash_count = 6#usize
+      · subst hsc6
+        rw [hu6] at hrec
+        exact parse_bytes_done_6_spec bs slashes i hieq hrec
+      · have hilt' : ¬ i < Slice.len bs := by scalar_tac
+        unfold UpCoreStatusHex.uri.parse.parse_bytes_loop.body
+        simp only [hilt', hsc4, hsc6, ↓reduceIte, bind_ok, WP.spec_ok, resultToOption_err, Option.map_none]
         refine ⟨?_, fun _ h => by cases h⟩
         have hcnt := slashRecord_count bs slashes slash_count.val bs.length le_rfl hrec
         rw [absRange_full] at hcnt
@@ -2332,7 +2355,7 @@ theorem UUri.from_str_spec (text : Str) :
          | none => none) ∧
       (∀ u, r = .Ok u → AuthorityWf u.authority_field) ⦄ := by
   unfold UpCoreStatusHex.uri.UUri.Insts.CoreStrTraitsFromStrUUriError.from_str
-  step with str_as_bytes_spec text as ⟨bs, hbs⟩
+  step with UpCoreStatusHex.str_as_bytes_spec text as ⟨bs, hbs⟩
   subst hbs
   exact parse.UUri.parse_spec _
 

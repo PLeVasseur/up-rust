@@ -263,4 +263,100 @@ theorem named_profiles_widening_matrix :
    fun s d => widen_attributes_into_spec _ s d (by decide) (by decide),
    fun s d => widen_attributes_into_spec _ s d (by decide) (by decide)⟩
 
+theorem custom_clone_spec {N M : Usize} (c : profiles.Custom N M) :
+    profiles.Custom.Insts.CoreCloneClone.clone c = ok c := rfl
+
+/-! ## Concrete non-vacuity witnesses for `up_core::profiles` -/
+
+namespace Witness
+
+def compactAttrs : attributes.owned.UAttributes 0#usize 0#usize :=
+  ⟨none, none, none, none, 0#i32, 0#u32, none, emptyTokenSlot 0#usize, none, none, none, none⟩
+def standardAttrs : attributes.owned.UAttributes 2048#usize 128#usize :=
+  ⟨none, none, none, none, 0#i32, 0#u32, none, emptyTokenSlot 2048#usize, none, none, none, none⟩
+def compactFrame : frame.FrameMeta 0#usize 0#usize := ⟨compactAttrs, none, 0#u16⟩
+def standardFrame : frame.FrameMeta 2048#usize 128#usize := ⟨standardAttrs, none, 0#u16⟩
+
+theorem stack_value_limit_val_w : type_of% stack_value_limit_val := stack_value_limit_val
+
+theorem align4_spec_w : type_of% (align4_spec 55#usize) := align4_spec 55#usize
+
+theorem max_attributes_bytes_spec_w : type_of% (max_attributes_bytes_spec 512#usize 128#usize) :=
+  max_attributes_bytes_spec 512#usize 128#usize
+
+theorem max_frame_meta_bytes_spec_w : type_of% (max_frame_meta_bytes_spec 512#usize 128#usize) :=
+  max_frame_meta_bytes_spec 512#usize 128#usize
+
+theorem named_profile_caps_w : type_of% named_profile_caps := named_profile_caps
+
+theorem custom_header_profile_consts_w :
+    type_of% (custom_header_profile_consts 512#usize 128#usize) :=
+  custom_header_profile_consts 512#usize 128#usize
+
+theorem custom_header_profile_as_attributes_ref_w :
+    type_of% (custom_header_profile_as_attributes_ref compactAttrs) :=
+  custom_header_profile_as_attributes_ref compactAttrs
+
+theorem custom_header_profile_as_frame_ref_w :
+    type_of% (custom_header_profile_as_frame_ref compactFrame) :=
+  custom_header_profile_as_frame_ref compactFrame
+
+theorem custom_header_profile_copy_attributes_from_ref_w :
+    type_of% (custom_header_profile_copy_attributes_from_ref standardAttrs (ownedView compactAttrs)) :=
+  custom_header_profile_copy_attributes_from_ref standardAttrs (ownedView compactAttrs)
+
+theorem custom_header_profile_copy_frame_from_ref_w :
+    type_of% (custom_header_profile_copy_frame_from_ref standardFrame (frameMetaRefView compactFrame)) :=
+  custom_header_profile_copy_frame_from_ref standardFrame (frameMetaRefView compactFrame)
+
+theorem custom_header_profile_clear_attributes_w :
+    type_of% (custom_header_profile_clear_attributes compactAttrs) :=
+  custom_header_profile_clear_attributes compactAttrs
+
+theorem custom_header_profile_clear_frame_w :
+    type_of% (custom_header_profile_clear_frame compactFrame) :=
+  custom_header_profile_clear_frame compactFrame
+
+theorem capacity_profile_spec_w :
+    type_of% (capacity_profile_spec
+      (profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent 512#usize 128#usize)
+      512#usize 128#usize
+      (by simp [profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent.TOKEN_CAP])
+      (by simp [profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent.TRACE_CAP])
+      2#u32 32#u32 0#u32 0#u32 4096#u32) :=
+  capacity_profile_spec
+    (profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent 512#usize 128#usize)
+    512#usize 128#usize
+    (by simp [profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent.TOKEN_CAP])
+    (by simp [profiles.Custom.Insts.Up_coreProfilesHeaderProfileUAttributesFrameMetaTokenBufTraceParent.TRACE_CAP])
+    2#u32 32#u32 0#u32 0#u32 4096#u32
+
+theorem custom_capacity_profile_spec_w :
+    type_of% (custom_capacity_profile_spec 512#usize 128#usize 2#u32 32#u32 0#u32 0#u32 4096#u32) :=
+  custom_capacity_profile_spec 512#usize 128#usize 2#u32 32#u32 0#u32 0#u32 4096#u32
+
+theorem widen_attributes_into_spec_w :
+    type_of% (widen_attributes_into_spec
+      profiles.Custom00.Insts.Up_coreProfilesWidensToCustom2048128
+      compactAttrs standardAttrs (by decide) (by decide)) :=
+  widen_attributes_into_spec
+    profiles.Custom00.Insts.Up_coreProfilesWidensToCustom2048128
+    compactAttrs standardAttrs (by decide) (by decide)
+
+theorem widen_frame_into_spec_w :
+    type_of% (widen_frame_into_spec
+      profiles.Custom00.Insts.Up_coreProfilesWidensToCustom2048128
+      compactFrame standardFrame (by decide) (by decide)) :=
+  widen_frame_into_spec
+    profiles.Custom00.Insts.Up_coreProfilesWidensToCustom2048128
+    compactFrame standardFrame (by decide) (by decide)
+
+theorem named_profiles_widening_matrix_w : type_of% named_profiles_widening_matrix :=
+  named_profiles_widening_matrix
+
+theorem custom_clone_spec_w : type_of% (custom_clone_spec (N := 0#usize) (M := 0#usize) ()) :=
+  custom_clone_spec (N := 0#usize) (M := 0#usize) ()
+
+end Witness
+
 end UpCoreProfiles

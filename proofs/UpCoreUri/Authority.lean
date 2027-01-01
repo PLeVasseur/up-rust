@@ -12,10 +12,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-! ## `copy_authority_range` -/
 
 private theorem copy_authority_range_loop_unfold
@@ -645,8 +641,8 @@ private theorem AuthorityName.eq_loop_spec (a b : Array U8 128#usize) (bound : U
 theorem getD_agree_iff_absArrayBytes (a b : Array U8 128#usize) (len : Nat) :
     (∀ k, 0 ≤ k → k < len → (a.val[k]?).getD 0#u8 = (b.val[k]?).getD 0#u8) ↔
       absArrayBytes a len = absArrayBytes b len := by
-  have hla : a.val.length = 128 := by have := a.property; simpa using this
-  have hlb : b.val.length = 128 := by have := b.property; simpa using this
+  have hla : a.val.length = 128 := by simp
+  have hlb : b.val.length = 128 := by simp
   have hinj : Function.Injective (List.map toUInt8) :=
     List.map_injective_iff.mpr (fun _ _ h => toUInt8_inj h)
   unfold absArrayBytes
@@ -739,7 +735,7 @@ theorem AuthorityName.from_str_spec (text : Str) :
           ∃ a, r = .Ok a ∧ AuthorityWf a ∧ absAuthorityBytes a = absBytes text ∧ absAuthority a = s
         else r = .Err .InvalidAuthority ⦄ := by
   unfold UpCoreStatusHex.uri.AuthorityName.Insts.CoreStrTraitsFromStrUUriError.from_str
-  step with str_as_bytes_spec text as ⟨bs, hbs⟩
+  step with UpCoreStatusHex.str_as_bytes_spec text as ⟨bs, hbs⟩
   subst hbs
   exact AuthorityName.from_valid_bytes_spec _
 

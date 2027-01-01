@@ -7,19 +7,6 @@ open Aeneas Aeneas.Std Result UpCoreStatusHex UPProtocol.Platform
 
 namespace UpCoreBootDeadline
 
-private theorem val_sat_sub (a b : U64) : (core.num.U64.saturating_sub a b).val = a.val - b.val := by
-  change (BitVec.ofNat 64 (max 0 (a.val - b.val))).toNat = a.val - b.val
-  rw [BitVec.toNat_ofNat]; have : a.val < 2 ^ 64 := by scalar_tac
-  omega
-
-private theorem val_sat_add (a b : U64) :
-    (core.num.U64.saturating_add a b).val = min U64.max (a.val + b.val) := by
-  change (BitVec.ofNat 64 (min (UScalar.max .U64) (a.val + b.val))).toNat = min U64.max (a.val + b.val)
-  rw [BitVec.toNat_ofNat]
-  have h1 : UScalar.max .U64 = 18446744073709551615 := by scalar_tac
-  have h2 : U64.max = 18446744073709551615 := U64.max_eq
-  omega
-
 theorem boot_deadline_is_expired_refines (d : UPProtocol.Platform.BootDeadline)
     (dl now : time.BootDeadline) (hd : dl.val = d.expires) :
     ∃ b, time.BootDeadline.impl.is_expired_at dl now = ok b ∧ b = decide (d.expires < now.val) :=
@@ -174,5 +161,40 @@ theorem boot_deadline_ops_spec (start dl now : time.BootMs) (delay : time.Durati
     rw [val_sat_sub, val_sat_add]; rfl
   · unfold time.BootDeadline.impl.earliest
     cases o1 <;> cases o2 <;> simp; split_ifs <;> rfl
+
+theorem boot_deadline_clone_spec (d : time.BootDeadline) :
+    time.BootDeadline.Insts.CoreCloneClone.clone d = ok d := rfl
+
+/-! ## Concrete non-vacuity witnesses for `BootDeadline` -/
+
+namespace Witness
+
+def specBootDeadline : UPProtocol.Platform.BootDeadline :=
+  ⟨⟨1, 1, ⟨1000000, U64.max⟩, U64.max⟩, 1000, 1500⟩
+
+theorem boot_deadline_is_expired_refines_w :
+    type_of% (boot_deadline_is_expired_refines specBootDeadline 1500#u64 1600#u64 rfl) :=
+  boot_deadline_is_expired_refines specBootDeadline 1500#u64 1600#u64 rfl
+
+theorem boot_deadline_remaining_ms_refines_w :
+    type_of% (boot_deadline_remaining_ms_refines specBootDeadline 1500#u64 1200#u64 rfl) :=
+  boot_deadline_remaining_ms_refines specBootDeadline 1500#u64 1200#u64 rfl
+
+theorem boot_deadline_anchor_wire_ttl_accepted_w :
+    type_of% (boot_deadline_anchor_wire_ttl_refines 1000#u64 1200#u64 500#u32 5000#u64 100#u64) :=
+  boot_deadline_anchor_wire_ttl_refines 1000#u64 1200#u64 500#u32 5000#u64 100#u64
+
+theorem boot_deadline_anchor_wire_ttl_refused_w :
+    type_of% (boot_deadline_anchor_wire_ttl_refines 1000#u64 1200#u64 0#u32 5000#u64 100#u64) :=
+  boot_deadline_anchor_wire_ttl_refines 1000#u64 1200#u64 0#u32 5000#u64 100#u64
+
+theorem boot_deadline_ops_spec_w :
+    type_of% (boot_deadline_ops_spec 1000#u64 1500#u64 1200#u64 500#u64 500#u32 (some 1500#u64) (some 1600#u64)) :=
+  boot_deadline_ops_spec 1000#u64 1500#u64 1200#u64 500#u64 500#u32 (some 1500#u64) (some 1600#u64)
+
+theorem boot_deadline_clone_spec_w : type_of% (boot_deadline_clone_spec 1500#u64) :=
+  boot_deadline_clone_spec 1500#u64
+
+end Witness
 
 end UpCoreBootDeadline

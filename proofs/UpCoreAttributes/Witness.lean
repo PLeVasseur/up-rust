@@ -484,4 +484,18 @@ theorem trace_empty_const_spec_w : type_of% (trace_empty_const_spec 4#usize) :=
 theorem owned_empty_const_spec_w : type_of% (owned_empty_const_spec 4#usize 4#usize) :=
   owned_empty_const_spec 4#usize 4#usize
 
+theorem authority_sink_clone_spec_w :
+    type_of% (authority_sink_clone_spec ⟨topicUri⟩) :=
+  authority_sink_clone_spec ⟨topicUri⟩
+
+theorem rpc_priority_clone_spec_w : type_of% (rpc_priority_clone_spec .CS4) :=
+  rpc_priority_clone_spec .CS4
+
+theorem header_text_field_clone_spec_w : type_of% (header_text_field_clone_spec .Token) :=
+  header_text_field_clone_spec .Token
+
+theorem budget_exceeded_clone_spec_w :
+    type_of% (budget_exceeded_clone_spec ⟨.Token, 4#u32⟩) :=
+  budget_exceeded_clone_spec ⟨.Token, 4#u32⟩
+
 end UpCoreAttributes.Witness

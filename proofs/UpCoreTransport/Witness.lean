@@ -62,6 +62,21 @@ theorem handle_clone_spec_w : type_of% (handle_clone_spec route) :=
 theorem mark_clone_spec_w : type_of% (mark_clone_spec 5#u64) :=
   mark_clone_spec 5#u64
 
+theorem frame_meta_ref_clone_spec_w : type_of% (frame_meta_ref_clone_spec meta4Ref) :=
+  frame_meta_ref_clone_spec meta4Ref
+
+theorem tx_route_clone_spec_w : type_of% (tx_route_clone_spec route) :=
+  tx_route_clone_spec route
+
+theorem rx_route_clone_spec_w : type_of% (rx_route_clone_spec route) :=
+  rx_route_clone_spec route
+
+theorem bidi_route_clone_spec_w : type_of% (bidi_route_clone_spec route) :=
+  bidi_route_clone_spec route
+
+theorem route_spec_clone_spec_w : type_of% (route_spec_clone_spec routeSpec) :=
+  route_spec_clone_spec routeSpec
+
 theorem wire_format_eq_spec_w : type_of% (wire_format_eq_spec 3#u16 4#u16) :=
   wire_format_eq_spec 3#u16 4#u16
 
@@ -159,6 +174,9 @@ def sampleRxHeader : frame.RxHeader :=
     ttl := 1000#u32, permission_level := 0#u32, commstatus := codeOf .Ok, payload_len := 4#u32,
     encoding := 1#u16, format := 3#u16, kind := some .Publish,
     flags := rxFlags true false false false true true }
+
+theorem rx_header_clone_spec_w : type_of% (rx_header_clone_spec sampleRxHeader) :=
+  rx_header_clone_spec sampleRxHeader
 
 theorem rx_header_expiry_status_at_spec_w : type_of% (rx_header_expiry_status_at_spec sampleRxHeader 1000#u64) :=
   rx_header_expiry_status_at_spec sampleRxHeader 1000#u64
@@ -424,6 +442,17 @@ theorem encode_framed_no_envelope_spec_w :
 theorem decode_framed_no_envelope_spec_w :
     type_of% (decode_framed_no_envelope_spec byteCodec () bsHost 0#u8 byteCodec_pair_total) :=
   decode_framed_no_envelope_spec byteCodec () bsHost 0#u8 byteCodec_pair_total
+
+theorem encode_framed_tagged_spec_w :
+    type_of% (encode_framed_spec byteCodec taggedEnvelope () () 0x5A#u8 wireBuf4 taggedPair_total) :=
+  encode_framed_spec byteCodec taggedEnvelope () () 0x5A#u8 wireBuf4 taggedPair_total
+
+theorem decode_framed_tagged_spec_w :
+    type_of% (decode_framed_spec byteCodec taggedEnvelope () () wireBuf4 0#u8 taggedPair_total) :=
+  decode_framed_spec byteCodec taggedEnvelope () () wireBuf4 0#u8 taggedPair_total
+
+theorem actual_framed_envelope_roundtrip_w : type_of% actual_framed_envelope_roundtrip :=
+  actual_framed_envelope_roundtrip
 
 theorem transport_fail_closed_spec_w : type_of% (transport_fail_closed_spec (codeOf .Ok)) :=
   transport_fail_closed_spec (codeOf .Ok)

@@ -109,6 +109,6 @@
    "inputRev": "v4.36.0",
    "inherited": true,
    "configFile": "lakefile.toml"}],
- "name": "«up-core-status-hex-proofs»",
+ "name": "«up-core-proofs»",
  "lakeDir": ".lake",
  "fixedToolchain": false}

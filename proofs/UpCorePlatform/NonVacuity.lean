@@ -98,4 +98,34 @@ theorem round_up_and_cast_edges :
   ⟨round_up_on_spec grantedTarget realized 64#u32 rfl 64 alignment_granted 65#usize,
    u64_to_usize_spec realizedTarget realized 4294967296#u64⟩
 
+theorem read_u16_tierA_w : type_of% (read_u16_tierA .littleEndian 0#usize) :=
+  read_u16_tierA .littleEndian 0#usize
+
+theorem read_u32_tierA_w : type_of% (read_u32_tierA .littleEndian 0#usize) :=
+  read_u32_tierA .littleEndian 0#usize
+
+theorem read_u48_tierA_w : type_of% (read_u48_tierA .littleEndian 0#usize) :=
+  read_u48_tierA .littleEndian 0#usize
+
+theorem read_u64_tierA_w : type_of% (read_u64_tierA .bigEndian 0#usize) :=
+  read_u64_tierA .bigEndian 0#usize
+
+theorem word_width_clone_spec_w : type_of% (word_width_clone_spec .Bits32) :=
+  word_width_clone_spec .Bits32
+
+theorem endian_clone_spec_w : type_of% (endian_clone_spec .Little) :=
+  endian_clone_spec .Little
+
+theorem target_profile_clone_spec_w : type_of% (target_profile_clone_spec local32) :=
+  target_profile_clone_spec local32
+
+theorem power_of_two_align_clone_spec_w : type_of% (power_of_two_align_clone_spec 64#u32) :=
+  power_of_two_align_clone_spec 64#u32
+
+theorem native_abi_descriptor_clone_spec_w : type_of% (native_abi_descriptor_clone_spec word) :=
+  native_abi_descriptor_clone_spec word
+
+theorem capacity_profile_clone_spec_w : type_of% (capacity_profile_clone_spec capacity) :=
+  capacity_profile_clone_spec capacity
+
 end UpCorePlatform.NonVacuity

@@ -99,4 +99,7 @@ theorem fits_on_spec (c : platform.CapacityProfile) (p : platform.TargetProfile)
   simp only [lift, bind_ok, gt_iff_lt, UScalar.lt_equiv, UScalar.le_equiv, cast32, eo] at ha
   exact ha
 
+theorem capacity_profile_clone_spec (c : platform.CapacityProfile) :
+    platform.CapacityProfile.Insts.CoreCloneClone.clone c = ok c := rfl
+
 end UpCorePlatform

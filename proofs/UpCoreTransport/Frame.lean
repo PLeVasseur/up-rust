@@ -629,6 +629,21 @@ theorem origin_clone_spec (o : TransportOrigin) :
     frame.TransportOrigin.Insts.CoreCloneClone.clone o = ok o := rfl
 theorem mark_clone_spec (m : DrainMark) : frame.DrainMark.Insts.CoreCloneClone.clone m = ok m := rfl
 
+theorem frame_meta_ref_clone_spec (m : frame.FrameMetaRef) :
+    frame.FrameMetaRef.Insts.CoreCloneClone.clone m = ok m := by
+  unfold frame.FrameMetaRef.Insts.CoreCloneClone.clone
+  obtain ⟨ur, hur, rfl, _⟩ := attributes_ref_clone_spec m.attributes
+  rw [hur, bind_ok]
+
+theorem tx_route_clone_spec (r : frame.TxRoute) :
+    frame.TxRoute.Insts.CoreCloneClone.clone r = ok r := rfl
+
+theorem rx_route_clone_spec (r : frame.RxRoute) :
+    frame.RxRoute.Insts.CoreCloneClone.clone r = ok r := rfl
+
+theorem bidi_route_clone_spec (r : frame.BidiRoute) :
+    frame.BidiRoute.Insts.CoreCloneClone.clone r = ok r := rfl
+
 /-! ## Borrowed frame views (`FrameMetaRef`), sizing constants, widening, and validated init -/
 
 theorem frame_ref_for_len_spec (h : attributes.header.UAttributesRef) (len : Option Usize)

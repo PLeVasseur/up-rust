@@ -15,11 +15,6 @@ open UPProtocol UPProtocol.Basics
 open UpCoreStatusHex UpCoreUuid
 
 namespace UpCoreAttributes
-set_option linter.unnecessarySeqFocus false
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-- The Rust rules enum as the specification's policy function. -/
 def absRules : attributes.trace.TraceRules → TraceExtensionPolicy
   | .KnownPrefix => knownPrefixPolicy
@@ -41,16 +36,34 @@ def classPred : attributes.trace.ByteClass → Char → Bool
 
 /-! ## Bytes as characters -/
 
-set_option maxRecDepth 100000 in
 theorem lowerHex_ofNat : ∀ n, n < 256 →
-    lowerHex (Char.ofNat n) = decide ((48 ≤ n ∧ n ≤ 57) ∨ (97 ≤ n ∧ n ≤ 102)) := by decide
+    lowerHex (Char.ofNat n) = decide ((48 ≤ n ∧ n ≤ 57) ∨ (97 ≤ n ∧ n ≤ 102)) := by
+  intro n hn
+  have htn := toNat_ofNat_byte n hn
+  unfold lowerHex Char.isDigit
+  simp only [Char.le_def, UInt32.le_iff_toNat_le, Char.toNat] at htn ⊢
+  change (48 ≤ (Char.ofNat n).val.toNat && (Char.ofNat n).val.toNat ≤ 57 ||
+    97 ≤ (Char.ofNat n).val.toNat && (Char.ofNat n).val.toNat ≤ 102) = _
+  rw [htn]
+  by_cases h1 : 48 ≤ n <;> by_cases h2 : n ≤ 57 <;> by_cases h3 : 97 ≤ n <;> by_cases h4 : n ≤ 102 <;>
+    simp [h1, h2, h3, h4]
 
-set_option maxRecDepth 100000 in
 theorem visible_ofNat : ∀ n, n < 256 →
-    visible (Char.ofNat n) = decide (33 ≤ n ∧ n ≤ 126) := by decide
+    visible (Char.ofNat n) = decide (33 ≤ n ∧ n ≤ 126) := by
+  intro n hn
+  unfold visible
+  rw [toNat_ofNat_byte n hn]
+  by_cases h1 : 33 ≤ n <;> by_cases h2 : n ≤ 126 <;> simp [h1, h2]
 
-set_option maxRecDepth 100000 in
-theorem isZero_ofNat : ∀ n, n < 256 → isZero (Char.ofNat n) = decide (n = 48) := by decide
+theorem isZero_ofNat : ∀ n, n < 256 → isZero (Char.ofNat n) = decide (n = 48) := by
+  intro n hn
+  have htn := toNat_ofNat_byte n hn
+  unfold isZero
+  rw [Bool.eq_iff_iff]
+  simp only [beq_iff_eq, decide_eq_true_eq]
+  constructor
+  · intro h; rw [← htn, h]; rfl
+  · intro h; subst h; rfl
 
 /-! ## Text access -/
 

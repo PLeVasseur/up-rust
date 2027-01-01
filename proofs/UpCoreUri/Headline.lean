@@ -1013,5 +1013,28 @@ theorem UUri.to_uri_text_refines (u : UpCoreStatusHex.uri.UUri) :
         String.fromUTF8? (toByteArray (absUriText ru)) = (absUUri u).canonical?)) :=
   ok_of_spec (UUri.to_uri_text_spec u)
 
+/-- `core::str::from_utf8` accepts `v` iff its bytes are valid UTF-8, in which case parsing the
+resulting string slice as a `UPProtocol.Basics.UUri` agrees with decoding `v` via
+`String.fromUTF8?` and applying `UPProtocol.Basics.UUri.parse?`. -/
+theorem from_utf8_parse_uuri_spec (v : Slice U8) :
+    ∃ r, core.str.converts.from_utf8 v = ok r ∧
+      match r with
+      | .Ok s => ∃ h : (toByteArray (absBytes s)).IsValidUTF8,
+          s = v ∧
+          (String.fromUTF8? (toByteArray (absBytes v)) >>= UPProtocol.Basics.UUri.parse?) =
+            UPProtocol.Basics.UUri.parse? (String.fromUTF8 (toByteArray (absBytes s)) h)
+      | .Err _ => ¬ (toByteArray (absBytes v)).IsValidUTF8 ∧
+          (String.fromUTF8? (toByteArray (absBytes v)) >>= UPProtocol.Basics.UUri.parse?) = none := by
+  obtain ⟨r, hr, hp⟩ := ok_of_spec (from_utf8_spec v)
+  refine ⟨r, hr, ?_⟩
+  by_cases h : (toByteArray (absBytes v)).IsValidUTF8
+  · simp only [h, ↓reduceIte] at hp
+    subst hp
+    refine ⟨h, rfl, ?_⟩
+    simp [String.fromUTF8?, h]
+  · simp only [h, ↓reduceIte] at hp
+    subst hp
+    exact ⟨h, by simp [String.fromUTF8?, h]⟩
+
 end UpCoreUri.Headline
 end

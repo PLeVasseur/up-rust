@@ -209,6 +209,29 @@ theorem ustatus_eq_w : type_of% (ustatus_eq_refines status5 status5) :=
 theorem as_bytes_w : type_of% (as_bytes_refines msgHi) :=
   as_bytes_refines msgHi
 
+def nz5 : status.NonZeroStatusCode := { raw := 5#i32 }
+
+theorem fault_class_clone_w : type_of% (fault_class_clone_spec .Transient) :=
+  fault_class_clone_spec .Transient
+
+theorem nonzero_status_code_clone_w : type_of% (nonzero_status_code_clone_spec nz5) :=
+  nonzero_status_code_clone_spec nz5
+
+theorem nonzero_accessors_w : type_of% (nonzero_accessors_spec nz5) :=
+  nonzero_accessors_spec nz5
+
+theorem nonzero_fault_class_w : type_of% (nonzero_fault_class_spec nz5) :=
+  nonzero_fault_class_spec nz5
+
+theorem status_code_refusal_and_nonzero_w : type_of% (status_code_refusal_and_nonzero_spec code5) :=
+  status_code_refusal_and_nonzero_spec code5
+
+theorem status_code_fault_class_w : type_of% (status_code_fault_class_spec code5) :=
+  status_code_fault_class_spec code5
+
+theorem ustatus_with_code_message_w : type_of% (ustatus_with_code_message_spec code5 msgHi) :=
+  ustatus_with_code_message_spec code5 msgHi
+
 
 /-! The premise-bearing headlines, restated as `example`s with every premise discharged. -/
 

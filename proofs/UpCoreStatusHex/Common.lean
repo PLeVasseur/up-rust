@@ -275,6 +275,26 @@ theorem usize_sat_sub_val (a b : Usize) :
   apply Nat.mod_eq_of_lt
   exact Nat.lt_of_le_of_lt (Nat.sub_le a.bv.toNat b.bv.toNat) a.hBounds
 
+theorem val_sat_sub (a b : U64) : (core.num.U64.saturating_sub a b).val = a.val - b.val := by
+  change (BitVec.ofNat 64 (max 0 (a.val - b.val))).toNat = a.val - b.val
+  rw [BitVec.toNat_ofNat]
+  have : a.val < 2 ^ 64 := by scalar_tac
+  omega
+
+theorem val_sat_add (a b : U64) :
+    (core.num.U64.saturating_add a b).val = min U64.max (a.val + b.val) := by
+  change (BitVec.ofNat 64 (min (UScalar.max .U64) (a.val + b.val))).toNat = min U64.max (a.val + b.val)
+  rw [BitVec.toNat_ofNat]
+  have h1 : UScalar.max .U64 = 18446744073709551615 := by scalar_tac
+  have h2 : U64.max = 18446744073709551615 := U64.max_eq
+  omega
+
+/-- `str::as_bytes` returns the UTF-8 bytes that Aeneas uses to represent `str`. -/
+@[step]
+theorem str_as_bytes_spec (s : Str) : core.str.Str.impl.as_bytes s ⦃ r => r = s ⦄ := by
+  unfold core.str.Str.impl.as_bytes
+  exact (WP.spec_ok (x := (s : Slice U8))).mpr rfl
+
 /-! ## Shared slice update, copy, and wipe primitives -/
 
 theorem set_opt_some {α} : ∀ (l : List α) (i : Nat) (x : α), l.set_opt i (some x) = l.set i x

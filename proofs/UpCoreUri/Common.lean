@@ -14,10 +14,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 theorem ok_of_spec {α} {m : Result α} {p : α → Prop} (h : WP.spec m p) : ∃ r, m = ok r ∧ p r := by
   revert h
   refine Result.cases (motive := fun m => WP.spec m p → ∃ r, m = ok r ∧ p r) m ?_ ?_ ?_
@@ -178,11 +174,6 @@ theorem from_utf8_spec (v : Slice U8) :
     | none => ok (core.result.Result.Err ())) ⦃ _ ⦄
   by_cases h : (toByteArray (absBytes v)).IsValidUTF8 <;>
     simp only [String.fromUTF8?, h, ↓reduceDIte, ↓reduceIte] <;> exact WP.spec_ok _ |>.mpr rfl
-
-/-- The `str::as_bytes` model is the identity (`str` is modelled as its UTF-8 bytes). -/
-theorem str_as_bytes_spec (s : Str) : core.str.Str.impl.as_bytes s ⦃ r => r = s ⦄ := by
-  unfold core.str.Str.impl.as_bytes
-  exact (WP.spec_ok _).mpr rfl
 
 /-- The empty literal has no bytes. -/
 theorem absBytes_empty_str : absBytes (toStr "") = [] := by

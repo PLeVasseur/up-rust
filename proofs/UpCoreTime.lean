@@ -19,20 +19,6 @@ open UpCoreStatusHex UpCoreUuid
 
 namespace UpCoreTime
 
-private theorem val_sat_sub (a b : U64) : (core.num.U64.saturating_sub a b).val = a.val - b.val := by
-  change (BitVec.ofNat 64 (max 0 (a.val - b.val))).toNat = a.val - b.val
-  rw [BitVec.toNat_ofNat]
-  have : a.val < 2 ^ 64 := by scalar_tac
-  omega
-
-private theorem val_sat_add (a b : U64) :
-    (core.num.U64.saturating_add a b).val = min U64.max (a.val + b.val) := by
-  change (BitVec.ofNat 64 (min (UScalar.max .U64) (a.val + b.val))).toNat = min U64.max (a.val + b.val)
-  rw [BitVec.toNat_ofNat]
-  have h1 : UScalar.max .U64 = 18446744073709551615 := by scalar_tac
-  have h2 : U64.max = 18446744073709551615 := U64.max_eq
-  omega
-
 theorem time_unix_ms_limit_spec : time.UNIX_MS_LIMIT ⦃ m => m.val = 2 ^ 48 ⦄ := by
   unfold time.UNIX_MS_LIMIT; step*
 
@@ -125,12 +111,13 @@ theorem entropy62_from_u64_masked_spec (raw : U64) :
   exact ⟨trivial, Nat.mod_lt _ (by positivity)⟩
 
 theorem entropy62_from_be_bytes_spec (bytes : Array U8 8#usize) :
-    time.Entropy62.impl.from_be_bytes bytes ⦃ r => r.val < 2 ^ 62 ⦄ := by
+    time.Entropy62.impl.from_be_bytes bytes ⦃ r =>
+      r.val = beVal (absArr bytes) % 2 ^ 62 ∧ r.val < 2 ^ 62 ⦄ := by
   unfold time.Entropy62.impl.from_be_bytes
   simp only [lift, bind_ok]
   step with time_entropy62_mask_spec as ⟨mask, hmask⟩
-  simp only [UScalar.val_and, hmask, Nat.and_two_pow_sub_one_eq_mod]
-  exact Nat.mod_lt _ (by positivity)
+  simp only [UScalar.val_and, hmask, Nat.and_two_pow_sub_one_eq_mod, from_be_bytes64_val]
+  exact ⟨rfl, Nat.mod_lt _ (by positivity)⟩
 
 /-- `time::evaluate_expiry` is fail-closed: zero TTL is `Unbounded`; positive TTL with absent or
 non-UUIDv7 ID is `Expired`; positive TTL with valid UUIDv7 matches `UPProtocol.Basics.UUID.expired`
@@ -808,5 +795,157 @@ theorem owned_remaining_ttl_at_spec {N M : Usize} (a : attributes.owned.UAttribu
   obtain ⟨es, hes, -⟩ := evaluate_expiry_spec a.id a.ttl now
   rw [hes, bind_ok]
   exact ⟨_, (expiry_status_accessors_spec es).2.2.2.1, es, rfl, rfl⟩
+
+/-! ## `Clone` implementations for `up_core::time` types -/
+
+theorem epoch_ms_clone_spec (t : time.EpochMs) :
+    time.EpochMs.Insts.CoreCloneClone.clone t = ok t := rfl
+
+theorem mono_ms_clone_spec (t : time.MonoMs) :
+    time.MonoMs.Insts.CoreCloneClone.clone t = ok t := rfl
+
+theorem boot_ms_clone_spec (t : time.BootMs) :
+    time.BootMs.Insts.CoreCloneClone.clone t = ok t := rfl
+
+theorem duration_ms_clone_spec (d : time.DurationMs) :
+    time.DurationMs.Insts.CoreCloneClone.clone d = ok d := rfl
+
+theorem ttl_ms_clone_spec (t : time.TtlMs) :
+    time.TtlMs.Insts.CoreCloneClone.clone t = ok t := rfl
+
+theorem mono_deadline_clone_spec (d : time.MonoDeadline) :
+    time.MonoDeadline.Insts.CoreCloneClone.clone d = ok d := rfl
+
+theorem epoch_deadline_clone_spec (d : time.EpochDeadline) :
+    time.EpochDeadline.Insts.CoreCloneClone.clone d = ok d := rfl
+
+theorem entropy62_clone_spec (e : time.Entropy62) :
+    time.Entropy62.Insts.CoreCloneClone.clone e = ok e := rfl
+
+theorem expiry_status_clone_spec (s : time.ExpiryStatus) :
+    time.ExpiryStatus.Insts.CoreCloneClone.clone s = ok s := rfl
+
+/-! ## Concrete non-vacuity witnesses for `up_core::time` -/
+
+namespace Witness
+
+def sampleV7 : uuid.UUID :=
+  { bytes := Array.make 16#usize [1#u8, 137#u8, 199#u8, 166#u8, 138#u8, 60#u8, 113#u8, 35#u8,
+      180#u8, 86#u8, 120#u8, 154#u8, 188#u8, 222#u8, 240#u8, 18#u8] }
+
+def sampleEntropyBytes : Array U8 8#usize :=
+  Array.make 8#usize [0xFF#u8, 0x01#u8, 0x02#u8, 0x03#u8, 0x04#u8, 0x05#u8, 0x06#u8, 0x07#u8]
+
+def sampleOwned : attributes.owned.UAttributes 4#usize 4#usize :=
+  ⟨none, some sampleV7, none, none, 0#i32, 1000#u32, none,
+    UpCoreAttributes.emptyTokenSlot 4#usize, none, none, none, none⟩
+
+def sampleRef : attributes.header.UAttributesRef := UpCoreAttributes.ownedView sampleOwned
+
+theorem time_unix_ms_limit_spec_w : type_of% time_unix_ms_limit_spec := time_unix_ms_limit_spec
+theorem time_entropy62_limit_spec_w : type_of% time_entropy62_limit_spec := time_entropy62_limit_spec
+theorem time_entropy62_mask_spec_w : type_of% time_entropy62_mask_spec := time_entropy62_mask_spec
+theorem epoch_ms_fits_uuid_v7_spec_w : type_of% (epoch_ms_fits_uuid_v7_spec 1000#u64) :=
+  epoch_ms_fits_uuid_v7_spec 1000#u64
+theorem epoch_ms_saturating_add_spec_w : type_of% (epoch_ms_saturating_add_spec 1000#u64 50#u64) :=
+  epoch_ms_saturating_add_spec 1000#u64 50#u64
+theorem mono_ms_saturating_add_spec_w : type_of% (mono_ms_saturating_add_spec 1000#u64 50#u64) :=
+  mono_ms_saturating_add_spec 1000#u64 50#u64
+theorem boot_ms_saturating_add_spec_w : type_of% (boot_ms_saturating_add_spec 1000#u64 50#u64) :=
+  boot_ms_saturating_add_spec 1000#u64 50#u64
+theorem ttl_ms_new_spec_w : type_of% (ttl_ms_new_spec 1000#u32) := ttl_ms_new_spec 1000#u32
+theorem mono_deadline_is_expired_spec_w : type_of% (mono_deadline_is_expired_spec 2000#u64 2500#u64) :=
+  mono_deadline_is_expired_spec 2000#u64 2500#u64
+theorem mono_deadline_is_reached_spec_w : type_of% (mono_deadline_is_reached_spec 2000#u64 2000#u64) :=
+  mono_deadline_is_reached_spec 2000#u64 2000#u64
+theorem mono_deadline_remaining_spec_w : type_of% (mono_deadline_remaining_spec 2000#u64 1500#u64) :=
+  mono_deadline_remaining_spec 2000#u64 1500#u64
+theorem epoch_deadline_is_expired_spec_w : type_of% (epoch_deadline_is_expired_spec 2000#u64 2500#u64) :=
+  epoch_deadline_is_expired_spec 2000#u64 2500#u64
+theorem epoch_deadline_remaining_spec_w : type_of% (epoch_deadline_remaining_spec 2000#u64 1500#u64) :=
+  epoch_deadline_remaining_spec 2000#u64 1500#u64
+theorem entropy62_try_new_spec_w : type_of% (entropy62_try_new_spec 42#u64) :=
+  entropy62_try_new_spec 42#u64
+theorem entropy62_from_u64_masked_spec_w : type_of% (entropy62_from_u64_masked_spec 42#u64) :=
+  entropy62_from_u64_masked_spec 42#u64
+theorem entropy62_from_be_bytes_spec_w : type_of% (entropy62_from_be_bytes_spec sampleEntropyBytes) :=
+  entropy62_from_be_bytes_spec sampleEntropyBytes
+theorem evaluate_expiry_unbounded_w : type_of% (evaluate_expiry_spec (some sampleV7) 0#u32 1000#u64) :=
+  evaluate_expiry_spec (some sampleV7) 0#u32 1000#u64
+theorem evaluate_expiry_live_w :
+    type_of% (evaluate_expiry_spec (some sampleV7) 1000#u32 0x0189c7a68a3c#u64) :=
+  evaluate_expiry_spec (some sampleV7) 1000#u32 0x0189c7a68a3c#u64
+theorem evaluate_expiry_missing_id_w : type_of% (evaluate_expiry_spec none 1000#u32 1000#u64) :=
+  evaluate_expiry_spec none 1000#u32 1000#u64
+theorem uuid_is_expired_at_refines_w :
+    type_of% (uuid_is_expired_at_refines sampleV7 (some 1000#u32) 0x0189c7a68a3c#u64) :=
+  uuid_is_expired_at_refines sampleV7 (some 1000#u32) 0x0189c7a68a3c#u64
+theorem attributes_ref_is_expired_at_refines_w :
+    type_of% (attributes_ref_is_expired_at_refines sampleRef 0x0189c7a68a3c#u64) :=
+  attributes_ref_is_expired_at_refines sampleRef 0x0189c7a68a3c#u64
+theorem attributes_owned_is_expired_at_refines_w :
+    type_of% (attributes_owned_is_expired_at_refines sampleOwned 0x0189c7a68a3c#u64) :=
+  attributes_owned_is_expired_at_refines sampleOwned 0x0189c7a68a3c#u64
+theorem time_constants_spec_w : type_of% time_constants_spec := time_constants_spec
+theorem epoch_ms_max_uuid_v7_spec_w : type_of% epoch_ms_max_uuid_v7_spec := epoch_ms_max_uuid_v7_spec
+theorem entropy62_max_spec_w : type_of% entropy62_max_spec := entropy62_max_spec
+theorem epoch_ms_ops_spec_w : type_of% (epoch_ms_ops_spec 1000#u64 500#u64 250#u64 1000#u32) :=
+  epoch_ms_ops_spec 1000#u64 500#u64 250#u64 1000#u32
+theorem mono_ms_ops_spec_w : type_of% (mono_ms_ops_spec 1000#u64 500#u64 250#u64 1000#u32) :=
+  mono_ms_ops_spec 1000#u64 500#u64 250#u64 1000#u32
+theorem boot_ms_ops_spec_w : type_of% (boot_ms_ops_spec 1000#u64 500#u64 250#u64 1000#u32) :=
+  boot_ms_ops_spec 1000#u64 500#u64 250#u64 1000#u32
+theorem duration_ms_ops_spec_w :
+    type_of% (duration_ms_ops_spec 1000#u64 500#u64 2#u32 1000#u32 (some 100#u64) (some 200#u64)) :=
+  duration_ms_ops_spec 1000#u64 500#u64 2#u32 1000#u32 (some 100#u64) (some 200#u64)
+theorem ttl_ms_ops_spec_w : type_of% (ttl_ms_ops_spec 5#u32 1000#u32) :=
+  ttl_ms_ops_spec 5#u32 1000#u32
+theorem mono_deadline_ops_spec_w :
+    type_of% (mono_deadline_ops_spec 1000#u64 2000#u64 1500#u64 500#u64 (some 2000#u64) none) :=
+  mono_deadline_ops_spec 1000#u64 2000#u64 1500#u64 500#u64 (some 2000#u64) none
+theorem epoch_deadline_ops_spec_w :
+    type_of% (epoch_deadline_ops_spec 1000#u64 2000#u64 1500#u64 500#u64 1000#u32 (some 2000#u64) none) :=
+  epoch_deadline_ops_spec 1000#u64 2000#u64 1500#u64 500#u64 1000#u32 (some 2000#u64) none
+theorem expiry_status_accessors_spec_w :
+    type_of% (expiry_status_accessors_spec (.Live 2000#u64 500#u64)) :=
+  expiry_status_accessors_spec (.Live 2000#u64 500#u64)
+theorem uuid_created_at_spec_w : type_of% (uuid_created_at_spec sampleV7) :=
+  uuid_created_at_spec sampleV7
+theorem uuid_remaining_ttl_at_spec_w :
+    type_of% (uuid_remaining_ttl_at_spec sampleV7 (some 1000#u32) 0x0189c7a68a3c#u64) :=
+  uuid_remaining_ttl_at_spec sampleV7 (some 1000#u32) 0x0189c7a68a3c#u64
+theorem uuid_issuer_last_issued_at_spec_w :
+    type_of% (uuid_issuer_last_issued_at_spec ⟨none, 0#u64⟩) :=
+  uuid_issuer_last_issued_at_spec ⟨none, 0#u64⟩
+theorem header_ttl_ms_spec_w : type_of% (header_ttl_ms_spec sampleRef) :=
+  header_ttl_ms_spec sampleRef
+theorem header_remaining_ttl_at_spec_w :
+    type_of% (header_remaining_ttl_at_spec sampleRef 0x0189c7a68a3c#u64) :=
+  header_remaining_ttl_at_spec sampleRef 0x0189c7a68a3c#u64
+theorem owned_ttl_ms_spec_w : type_of% (owned_ttl_ms_spec sampleOwned) :=
+  owned_ttl_ms_spec sampleOwned
+theorem owned_remaining_ttl_at_spec_w :
+    type_of% (owned_remaining_ttl_at_spec sampleOwned 0x0189c7a68a3c#u64) :=
+  owned_remaining_ttl_at_spec sampleOwned 0x0189c7a68a3c#u64
+theorem epoch_ms_clone_spec_w : type_of% (epoch_ms_clone_spec 1000#u64) :=
+  epoch_ms_clone_spec 1000#u64
+theorem mono_ms_clone_spec_w : type_of% (mono_ms_clone_spec 1000#u64) :=
+  mono_ms_clone_spec 1000#u64
+theorem boot_ms_clone_spec_w : type_of% (boot_ms_clone_spec 1000#u64) :=
+  boot_ms_clone_spec 1000#u64
+theorem duration_ms_clone_spec_w : type_of% (duration_ms_clone_spec 500#u64) :=
+  duration_ms_clone_spec 500#u64
+theorem ttl_ms_clone_spec_w : type_of% (ttl_ms_clone_spec 1000#u32) :=
+  ttl_ms_clone_spec 1000#u32
+theorem mono_deadline_clone_spec_w : type_of% (mono_deadline_clone_spec 2000#u64) :=
+  mono_deadline_clone_spec 2000#u64
+theorem epoch_deadline_clone_spec_w : type_of% (epoch_deadline_clone_spec 2000#u64) :=
+  epoch_deadline_clone_spec 2000#u64
+theorem entropy62_clone_spec_w : type_of% (entropy62_clone_spec 42#u64) :=
+  entropy62_clone_spec 42#u64
+theorem expiry_status_clone_spec_w : type_of% (expiry_status_clone_spec (.Live 2000#u64 500#u64)) :=
+  expiry_status_clone_spec (.Live 2000#u64 500#u64)
+
+end Witness
 
 end UpCoreTime

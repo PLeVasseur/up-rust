@@ -7,8 +7,8 @@ import UpCoreUri.Headline
 Every hypothesis of a `uri` headline is satisfiable, and the per-function triples of the
 extracted Rust model, instantiated on concrete inputs, reach the accepting branch and several
 refusing branches of `UUri::parse`, the canonical text, both outcomes of `matches`, a refusal of
-`checked_match`, each result of `validate`, the text of `as_str`, a view round trip, and `eq`. The model's results are derived through the refinement theorems; the
-spec side is evaluated by `decide +kernel` only. IP literals are exercised by the Rust URI test suite. Rows
+`checked_match`, each result of `validate`, the text of `as_str`, a view round trip, and `eq`. The model's results are derived through the refinement theorems, and the spec side is evaluated
+directly via `parse?_eq_parseChars`, `hostOnly_eq_hostOnlyChars`, and ordinary `decide`. IP literals are exercised by the Rust URI test suite. Rows
 are from the upstream UUri feature files; `r040b` and `r064` are alternate spellings (another
 case, and the scheme-less local form of `up:/1/1/1/A1FB`) of the rows they are named after.
 -/
@@ -68,30 +68,43 @@ def upper : Slice U8 := Slice.from [47#u8, 47#u8, 86#u8, 67#u8, 85#u8, 47#u8, 49
 
 /-! ## Accepting parses, including the hypotheses `AuthorityWf` and `isHexDigit` -/
 
+private theorem parse?_eval (s : String) :
+    UPProtocol.Basics.UUri.parse? s =
+      (UPProtocol.Basics.UUri.fields? (s.toList.splitOn '/')).filter fun u =>
+        decide (u.authorityName.length ≤ 128) &&
+        (u.authorityName.isEmpty || hostOnlyChars u.authorityName.toList) &&
+        (u.instanceId != 0) &&
+        !u.authorityName.toList.contains '/' := by
+  rw [parse?_eq_parseChars]
+  unfold parseChars
+  congr 1
+  funext u
+  simp only [UPProtocol.Basics.UUri.wellFormed, hostOnly_eq_hostOnlyChars]
+
 theorem r040_accepted : ∃ u, UpCoreStatusHex.uri.parse.UUri.impl.parse r040 = ok (.Ok u) ∧
     absUUri u = ⟨"vcu.my_vin", 0xAA, 1, 1, 0xA1FB⟩ ∧ AuthorityWf u.authority_field :=
   parse_accepts r040 "//vcu.my_vin/AA/1/1/A1FB" _ (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 theorem r040b_accepted : ∃ u, UpCoreStatusHex.uri.parse.UUri.impl.parse r040b = ok (.Ok u) ∧
     absUUri u = ⟨"vcu.my_vin", 0xAA, 1, 1, 0xA1FB⟩ ∧ AuthorityWf u.authority_field :=
   parse_accepts r040b "UP://vcu.my_vin/00aa/0001/01/a1fb" _ (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 theorem r041p_accepted : ∃ u, UpCoreStatusHex.uri.parse.UUri.impl.parse r041p = ok (.Ok u) ∧
     absUUri u = ⟨"*", 0xAA, 1, 1, 0xA1FB⟩ ∧ AuthorityWf u.authority_field :=
   parse_accepts r041p "//*/AA/1/1/A1FB" _ (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 theorem r043p_accepted : ∃ u, UpCoreStatusHex.uri.parse.UUri.impl.parse r043p = ok (.Ok u) ∧
     absUUri u = ⟨"mcu1", 0xAA, 1, 1, 0xA1FB⟩ ∧ AuthorityWf u.authority_field :=
   parse_accepts r043p "//mcu1/AA/1/1/A1FB" _ (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 theorem r064_accepted : ∃ u, UpCoreStatusHex.uri.parse.UUri.impl.parse r064 = ok (.Ok u) ∧
     absUUri u = ⟨"", 1, 1, 1, 0xA1FB⟩ ∧ AuthorityWf u.authority_field :=
   parse_accepts r064 "/1/1/1/A1FB" _ (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 example : ∃ a : UpCoreStatusHex.uri.AuthorityName, AuthorityWf a := by
   obtain ⟨u, -, -, hw⟩ := r040_accepted
@@ -114,27 +127,27 @@ example : ∃ (span_len pos : Usize), span_len.val ≤ 128 ∧ pos.val + span_le
 
 example : ∃ e, UpCoreStatusHex.uri.parse.UUri.impl.parse r103 = ok (.Err e) :=
   parse_refuses r103 "/101/0/1/A1FB" (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 example : ∃ e, UpCoreStatusHex.uri.parse.UUri.impl.parse r091 = ok (.Err e) :=
   parse_refuses r091 "xy://vcu.my_vin/101/1/1/A" (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 example : ∃ e, UpCoreStatusHex.uri.parse.UUri.impl.parse r092 = ok (.Err e) :=
   parse_refuses r092 "//vcu.my_vin/101/1/1/A?foo=bar" (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 example : ∃ e, UpCoreStatusHex.uri.parse.UUri.impl.parse r106 = ok (.Err e) :=
   parse_refuses r106 "//vcu.my-vin/101/1/123/A1FB" (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 example : ∃ e, UpCoreStatusHex.uri.parse.UUri.impl.parse r090 = ok (.Err e) :=
   parse_refuses r090 "//vcu.my_vin/101/1/1/A/unexpected" (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 example : ∃ e, UpCoreStatusHex.uri.parse.UUri.impl.parse upper = ok (.Err e) :=
   parse_refuses upper "//VCU/1/1/1/1" (by rw [fromUTF8?_ascii _ (by unfold isAsciiBytes; decide)]; decide)
-    (by decide +kernel)
+    (by rw [parse?_eval]; decide)
 
 /-! ## Rendering, matching, checked matching and equality on parsed values -/
 

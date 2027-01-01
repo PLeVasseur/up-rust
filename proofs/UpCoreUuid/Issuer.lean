@@ -20,10 +20,6 @@ open UPProtocol.Basics
 
 namespace UpCoreUuid
 open UpCoreStatusHex
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-- The field widths every Rust `UuidV7State` satisfies (its fields are private and every
 constructor checks them). -/
 def V7wf (x : uuid.issuer.UuidV7State) : Prop :=
@@ -107,7 +103,6 @@ theorem to_uuid_spec (x : uuid.issuer.UuidV7State) (h : V7wf x) :
   step as ⟨a, ha, _⟩
   simp only [lift, bind_ok]
   step as ⟨c, hc, _⟩
-  try simp only [lift, bind_ok]
   step with from_words_spec as ⟨r, hr⟩
   simp only [hr, absWords, absV7, V7.pack, UUID.mk.injEq]
   have ha' : a.val = x.unix_time_ms.val * 2 ^ 16 := by
@@ -247,8 +242,12 @@ the shared borrow `Option<&UuidV7State>` by its value). -/
 theorem newest_spec (s : uuid.issuer.UuidIssuer) (log : History) (hs : Represents s log) :
     uuid.issuer.UuidIssuer.impl.newest s ⦃ r => r = s.last_issued ∧ r.map absV7 = log.head? ⦄ := by
   unfold uuid.issuer.UuidIssuer.impl.newest
-  split <;> simp only [WP.spec_ok, true_and] <;> rename_i heq <;> first | exact hs.2.1 | skip
-  rw [← heq]; exact ⟨rfl, hs.2.1⟩
+  split
+  · rename_i heq
+    simp only [WP.spec_ok]
+    rw [← heq]; exact ⟨rfl, hs.2.1⟩
+  · simp only [WP.spec_ok, true_and]
+    exact hs.2.1
 
 theorem revision_spec (s : uuid.issuer.UuidIssuer) (log : History) (hs : Represents s log) :
     uuid.issuer.UuidIssuer.impl.revision s ⦃ r => r.val = log.length ⦄ := by
@@ -317,7 +316,6 @@ theorem issue_spec (s : uuid.issuer.UuidIssuer) (log : History) (hs : Represents
             have hwf0 : V7wf { unix_time_ms := now, sequence := 0#u16, random_bits := entropy } :=
               ⟨hn, by simp, he⟩
             step with to_uuid_spec _ hwf0 as ⟨u, hu⟩
-            try simp only [WP.spec_ok]
             have hx : issue? [] rev.val now.val entropy.val =
                 some ⟨Fin.ofNat _ now.val, 0, Fin.ofNat _ entropy.val⟩ := by
               simp only [issue?, hc, and_self, ↓reduceDIte, hfn, hfe]
@@ -346,7 +344,6 @@ theorem issue_spec (s : uuid.issuer.UuidIssuer) (log : History) (hs : Represents
               | Ok st =>
                 simp only [okWf_ok] at hrw
                 step with to_uuid_spec _ hrw as ⟨u, hu⟩
-                try simp only [WP.spec_ok]
                 refine ⟨absV7 st, by rw [hx, ← hr]; rfl, hu, ?_⟩
                 have hx' : issue? (absV7 prev :: ps) rev.val now.val entropy.val = some (absV7 st) := by
                   rw [hx, ← hr]; rfl

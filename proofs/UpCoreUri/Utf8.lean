@@ -9,10 +9,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 theorem wrapping_add_usize_val (a b : Usize) (h : a.val + b.val ≤ Usize.max) :
     (core.num.Usize.wrapping_add a b).val = a.val + b.val := by
   have hlt : a.val + b.val < Usize.size := by scalar_tac

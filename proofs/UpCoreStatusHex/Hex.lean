@@ -15,10 +15,6 @@ open Aeneas Aeneas.Std Result
 open UPProtocol.Basics
 
 namespace UpCoreStatusHex
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-! ## Character facts, checked over the whole byte range -/
 
 theorem isHexDigit_ofNat : ∀ n < 256, (Char.ofNat n).isHexDigit =
@@ -261,7 +257,7 @@ theorem decode_nibble_spec (c : U8) :
   all_goals (simp only [decide_eq_true_eq] at *)
   all_goals first
     | (exfalso; scalar_tac)
-    | (refine ⟨?_, ?_⟩ <;> first | trivial | rfl | (exfalso; scalar_tac) | skip)
+    | (refine ⟨?_, ?_⟩ <;> try (first | trivial | (exfalso; scalar_tac)))
   all_goals (rw [Option.some.injEq, hv (by assumption)]; (try subst hk)
              simp only [core.num.U8.wrapping_sub_val_eq, UScalar.size, UScalarTy.numBits] at *
              split_ifs <;> scalar_tac)

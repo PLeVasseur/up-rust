@@ -47,14 +47,6 @@ def absSafetyIssuer (g : uuid.safety.SafetyIdIssuer) (h : SafetyIssuerWf g) :
   exhausted := g.exhausted
   refusals := ⟨g.refusals.val, by scalar_tac⟩
 
-private theorem val_sat_add_u64 (a b : U64) :
-    (core.num.U64.saturating_add a b).val = min U64.max (a.val + b.val) := by
-  change (BitVec.ofNat 64 (min (UScalar.max .U64) (a.val + b.val))).toNat = min U64.max (a.val + b.val)
-  rw [BitVec.toNat_ofNat]
-  have h1 : UScalar.max .U64 = 18446744073709551615 := by scalar_tac
-  have h2 : U64.max = 18446744073709551615 := U64.max_eq
-  omega
-
 theorem rand_b_mask_spec : uuid.safety.RAND_B_MASK ⦃ m => m.val = 2 ^ 62 - 1 ⦄ := by
   unfold uuid.safety.RAND_B_MASK
   step*
@@ -76,22 +68,70 @@ theorem safety_seed_try_from_parts_spec (hi : U16) (lo : U64) :
         have : (1023#u16).val = 1023 := rfl; omega))
     refine ⟨none, by simp [hle], fun h => absurd h hge, fun _ => rfl⟩
 
+private theorem list10 {α : Type} : ∀ (l : List α), l.length = 10 →
+    ∃ a0 a1 a2 a3 a4 a5 a6 a7 a8 a9, l = [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9]
+  | [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9], _ =>
+      ⟨a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, rfl⟩
+
 theorem safety_seed_from_be_bytes_spec (bytes : Array U8 10#usize) :
-    uuid.safety.SafetySeed74.impl.from_be_bytes bytes ⦃ s => SeedWf s ⦄ := by
+    uuid.safety.SafetySeed74.impl.from_be_bytes bytes ⦃ s =>
+      SeedWf s ∧
+      s.high_bits.val = (bytes.val[0]'(by simp)).val % 4 * 256 + (bytes.val[1]'(by simp)).val ∧
+      s.low_bits.val = beVal ((absArr bytes).drop 2) ∧
+      ∀ hwf : SeedWf s, (absSeed s hwf).val = beVal (absArr bytes) % 2 ^ 74 ⦄ := by
+  obtain ⟨c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, hbytes⟩ := list10 bytes.val (by simp)
   unfold uuid.safety.SafetySeed74.impl.from_be_bytes
   step*
-  have hi_lt : (b0 &&& 3#u8).val < 4 := by
+  simp only [hbytes, List.getElem_cons_zero, List.getElem_cons_succ] at b0_post b1_post b2_post b3_post b4_post b5_post b6_post b7_post b8_post b9_post
+  subst b0_post b1_post b2_post b3_post b4_post b5_post b6_post b7_post b8_post b9_post
+  have hb0_mod : (b0 &&& 3#u8).val = b0.val % 4 := by
     rw [UScalar.val_and, show (3#u8).val = 2 ^ 2 - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod]
-    exact Nat.mod_lt _ (by positivity)
+  have hi_lt : (b0 &&& 3#u8).val < 4 := by rw [hb0_mod]; exact Nat.mod_lt _ (by positivity)
+  have hb0_lt : b0.val < 256 := by scalar_tac
   have hb1_lt : b1.val < 256 := by scalar_tac
-  have hi2_val : i2.val = (b0 &&& 3#u8).val * 256 := by
-    rw [i2_post, i1_post, U8.cast_U16_val_eq, i_post, Nat.shiftLeft_eq, u16_size]
+  have hi2_val : i2.val = b0.val % 4 * 256 := by
+    rw [i2_post, i1_post, U8.cast_U16_val_eq, i_post, Nat.shiftLeft_eq, u16_size, hb0_mod]
     rw [Nat.mod_eq_of_lt (by omega)]
-  unfold SeedWf
-  simp only [high_bits_post, UScalar.val_or, hi2_val, i3_post, U8.cast_U16_val_eq]
-  rw [show (b0 &&& 3#u8).val * 256 = 2 ^ 8 * (b0 &&& 3#u8).val by ring,
-    ← Nat.two_pow_add_eq_or_of_lt hb1_lt]
-  omega
+  have hhi_val : high_bits.val = b0.val % 4 * 256 + b1.val := by
+    simp only [high_bits_post, UScalar.val_or, hi2_val, i3_post, U8.cast_U16_val_eq]
+    rw [show b0.val % 4 * 256 = 2 ^ 8 * (b0.val % 4) by omega,
+      ← Nat.two_pow_add_eq_or_of_lt hb1_lt]
+  have hwf : SeedWf { high_bits, low_bits } := by unfold SeedWf; dsimp only; omega
+  have hlo_val : low_bits.val = beVal ((absArr bytes).drop 2) := by
+    have hlo_eq : low_bits.val =
+        (core.num.U64.from_be_bytes (Array.make 8#usize [b2, b3, b4, b5, b6, b7, b8, b9] (by scalar_tac))).val :=
+      congrArg BitVec.toNat low_bits_post
+    rw [hlo_eq, from_be_bytes64_val]
+    simp [beVal, absArr, hbytes, Array.make_val]
+  have hlo_lt : beVal ((absArr bytes).drop 2) < 2 ^ 64 :=
+    beVal_lt8 _ (by simp [absArr, hbytes])
+  have hbe_split : beVal (absArr bytes) =
+      (b0.val * 256 + b1.val) * 2 ^ 64 + beVal ((absArr bytes).drop 2) := by
+    have h10 : absArr bytes =
+        [UInt8.ofNat b0.val, UInt8.ofNat b1.val] ++ (absArr bytes).drop 2 := by
+      simp [absArr, hbytes]
+    conv_lhs => rw [h10]
+    rw [beVal_append]
+    have hlen8 : ((absArr bytes).drop 2).length = 8 := by simp [absArr, hbytes]
+    rw [hlen8, show (256 : Nat) ^ 8 = 2 ^ 64 by norm_num]
+    have hpair : beVal [UInt8.ofNat b0.val, UInt8.ofNat b1.val] = b0.val * 256 + b1.val := by
+      simp only [beVal, List.reverse_cons, List.reverse_nil, List.nil_append, List.cons_append,
+        leVal, UInt8.toNat_ofNat', Nat.mod_eq_of_lt hb0_lt, Nat.mod_eq_of_lt hb1_lt]
+      omega
+    rw [hpair]
+  refine ⟨hwf, ?_, hlo_val, ?_⟩
+  · simpa [hbytes] using hhi_val
+  · intro hwf'
+    simp only [absSeed, hhi_val, hlo_val, hbe_split]
+    have hdiv : b0.val = 4 * (b0.val / 4) + b0.val % 4 := (Nat.div_add_mod b0.val 4).symm
+    have h274 : (2 : Nat) ^ 74 = 4 * 256 * 2 ^ 64 := by norm_num
+    have h74 : (b0.val * 256 + b1.val) * 2 ^ 64 + beVal ((absArr bytes).drop 2) =
+        2 ^ 74 * (b0.val / 4) +
+          ((b0.val % 4 * 256 + b1.val) * 2 ^ 64 + beVal ((absArr bytes).drop 2)) := by
+      omega
+    have hlt74 : (b0.val % 4 * 256 + b1.val) * 2 ^ 64 + beVal ((absArr bytes).drop 2) < 2 ^ 74 := by
+      omega
+    rw [h74, Nat.mul_add_mod, Nat.mod_eq_of_lt hlt74]
 
 private theorem to_be_bytes16_val (v : U16) :
     (core.num.U16.to_be_bytes v).val.map (fun x => UInt8.ofNat x.val) = (leBytes 2 v.val).reverse := by
@@ -289,7 +329,7 @@ theorem safety_issuer_next_id_refines (g : uuid.safety.SafetyIdIssuer)
     refine ⟨hwf, ?_, ?_⟩
     · unfold UPProtocol.Safety.generateId UPProtocol.Safety.SafetyIdIssuer.countRefusal
       simp only [absSafetyIssuer, hexh, ↓reduceIte]
-      have hsat := val_sat_add_u64 g.refusals 1#u64
+      have hsat := val_sat_add g.refusals 1#u64
       have hmax : U64.max = 2 ^ 64 - 1 := by rw [U64.max_eq]; norm_num
       have h1 : (1#u64).val = 1 := rfl
       have hr_lt : g.refusals.val < 2 ^ 64 := by scalar_tac
@@ -437,20 +477,22 @@ theorem uuid_issuer_issue_next_refines (s : uuid.issuer.UuidIssuer) (log : Histo
   simp only [bind_ok]
   exact issue_full_spec s log hs s.issued_count now entropy
 
-/-- `UuidIssuer::issue_from_bytes` masks 8 raw bytes to 62 bits and delegates to `issue_next`. -/
+/-- `UuidIssuer::issue_from_bytes` masks 8 raw bytes to the exact 62-bit big-endian entropy value
+and delegates to `issue_next`, preserving both the issued UUID/state and exact refusal reason. -/
 theorem uuid_issuer_issue_from_bytes_refines (s : uuid.issuer.UuidIssuer) (log : History)
     (hs : Represents s log) (now : time.EpochMs) (entropy_bytes : Array U8 8#usize) :
     uuid.issuer.UuidIssuer.impl.issue_from_bytes s now entropy_bytes ⦃ p =>
-      ∃ e : time.Entropy62, e.val < 2 ^ 62 ∧
+      let e := beVal (absArr entropy_bytes) % 2 ^ 62
       (match p.1 with
-      | .Ok u => ∃ x, issue? log s.issued_count.val now.val e.val = some x ∧
-          absUuid u = V7.pack x ∧ Represents p.2 (commit log s.issued_count.val now.val e.val)
+      | .Ok u => ∃ x, issue? log s.issued_count.val now.val e = some x ∧
+          absUuid u = V7.pack x ∧ Represents p.2 (commit log s.issued_count.val now.val e)
       | .Err _ => p.2 = s ∧
-          (issue? log s.issued_count.val now.val e.val = none ∨ s.issued_count.val = 2 ^ 64 - 1)) ⦄ := by
+          (issue? log s.issued_count.val now.val e = none ∨ s.issued_count.val = 2 ^ 64 - 1)) ∧
+      errValue p.1 = issueError log s.issued_count.val now.val e ⦄ := by
   unfold uuid.issuer.UuidIssuer.impl.issue_from_bytes
-  step with entropy62_from_be_bytes_spec entropy_bytes as ⟨e, he_lt⟩
-  step with uuid_issuer_issue_next_refines s log hs now e as ⟨p, hp, _⟩
-  exact ⟨e, he_lt, hp⟩
+  step with entropy62_from_be_bytes_spec entropy_bytes as ⟨e, he_eq, _⟩
+  step with uuid_issuer_issue_next_refines s log hs now e as ⟨p, hp, herr⟩
+  simpa only [he_eq] using And.intro hp herr
 
 /-! ## Accessors and refusal conversions for `SafetySeed74`, `SafetyIdRefusal`, and `SafetyIdIssuer` -/
 
@@ -475,5 +517,108 @@ theorem safety_issuer_accessors_spec (g : uuid.safety.SafetyIdIssuer) :
     uuid.safety.SafetyIdIssuer.impl.is_exhausted g = ok g.exhausted ∧
     uuid.safety.SafetyIdIssuer.impl.refusals g = ok g.refusals :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem safety_refusal_clone_spec (r : uuid.safety.SafetyIdRefusal) :
+    uuid.safety.SafetyIdRefusal.Insts.CoreCloneClone.clone r = ok r := rfl
+
+/-! ## Concrete non-vacuity witnesses for `SafetySeed74`, `SafetyIdIssuer`, and `UuidIssuer` -/
+
+namespace Witness
+
+def sampleSeed : uuid.safety.SafetySeed74 := ⟨0x02AB#u16, 0x0123456789ABCDEF#u64⟩
+theorem sampleSeed_wf : SeedWf sampleSeed := by unfold SeedWf sampleSeed; decide
+
+def sampleSeedBytes : Array U8 10#usize :=
+  Array.make 10#usize [0xFE#u8, 0xAB#u8, 0x01#u8, 0x23#u8, 0x45#u8, 0x67#u8, 0x89#u8, 0xAB#u8, 0xCD#u8, 0xEF#u8]
+
+def sampleEntropyBytes : Array U8 8#usize :=
+  Array.make 8#usize [0xC1#u8, 0x02#u8, 0x03#u8, 0x04#u8, 0x05#u8, 0x06#u8, 0x07#u8, 0x08#u8]
+
+def sampleSafetyIssuer : uuid.safety.SafetyIdIssuer :=
+  { seed_lo := sampleSeed.low_bits, last_good_time := 1000#u64, seq64 := 0#u64,
+    refusals := 0#u64, route := 7#u32, seed_hi := sampleSeed.high_bits, exhausted := false }
+
+theorem sampleSafetyIssuer_wf : SafetyIssuerWf sampleSafetyIssuer := by
+  unfold SafetyIssuerWf sampleSafetyIssuer sampleSeed
+  decide
+
+def exhaustedSafetyIssuer : uuid.safety.SafetyIdIssuer :=
+  { sampleSafetyIssuer with exhausted := true }
+
+theorem exhaustedSafetyIssuer_wf : SafetyIssuerWf exhaustedSafetyIssuer := sampleSafetyIssuer_wf
+
+def emptyUuidIssuer : uuid.issuer.UuidIssuer := ⟨none, 0#u64⟩
+theorem emptyUuidIssuer_rep : Represents emptyUuidIssuer [] := by simp [Represents, emptyUuidIssuer]
+
+theorem rand_b_mask_spec_w : type_of% rand_b_mask_spec := rand_b_mask_spec
+
+theorem safety_seed_try_from_parts_spec_w :
+    type_of% (safety_seed_try_from_parts_spec 0x02AB#u16 0x0123456789ABCDEF#u64) :=
+  safety_seed_try_from_parts_spec 0x02AB#u16 0x0123456789ABCDEF#u64
+
+theorem safety_seed_from_be_bytes_spec_w :
+    type_of% (safety_seed_from_be_bytes_spec sampleSeedBytes) :=
+  safety_seed_from_be_bytes_spec sampleSeedBytes
+
+theorem safety_seed_to_be_bytes_spec_w :
+    type_of% (safety_seed_to_be_bytes_spec sampleSeed) :=
+  safety_seed_to_be_bytes_spec sampleSeed
+
+theorem safety_seed_ct_eq_spec_w :
+    type_of% (safety_seed_ct_eq_spec sampleSeed sampleSeed) :=
+  safety_seed_ct_eq_spec sampleSeed sampleSeed
+
+theorem safety_seed_clear_spec_w :
+    type_of% (safety_seed_clear_spec sampleSeed) :=
+  safety_seed_clear_spec sampleSeed
+
+theorem safety_issuer_clear_spec_w :
+    type_of% (safety_issuer_clear_spec sampleSafetyIssuer) :=
+  safety_issuer_clear_spec sampleSafetyIssuer
+
+theorem safety_issuer_clear_terminal_w :
+    type_of% (safety_issuer_clear_terminal sampleSafetyIssuer (some 1500#u64)) :=
+  safety_issuer_clear_terminal sampleSafetyIssuer (some 1500#u64)
+
+theorem safety_issuer_seed_refines_w :
+    type_of% (safety_issuer_seed_refines 7#u32 sampleSeed sampleSeed_wf 1000#u64) :=
+  safety_issuer_seed_refines 7#u32 sampleSeed sampleSeed_wf 1000#u64
+
+theorem safety_issuer_carried_time_spec_w :
+    type_of% (safety_issuer_carried_time_spec sampleSafetyIssuer sampleSafetyIssuer_wf (some 1500#u64)) :=
+  safety_issuer_carried_time_spec sampleSafetyIssuer sampleSafetyIssuer_wf (some 1500#u64)
+
+theorem safety_issuer_next_id_refines_live_w :
+    type_of% (safety_issuer_next_id_refines sampleSafetyIssuer sampleSafetyIssuer_wf (some 1500#u64)) :=
+  safety_issuer_next_id_refines sampleSafetyIssuer sampleSafetyIssuer_wf (some 1500#u64)
+
+theorem safety_issuer_next_id_refines_exhausted_w :
+    type_of% (safety_issuer_next_id_refines exhaustedSafetyIssuer exhaustedSafetyIssuer_wf none) :=
+  safety_issuer_next_id_refines exhaustedSafetyIssuer exhaustedSafetyIssuer_wf none
+
+theorem uuid_issuer_issue_next_refines_w :
+    type_of% (uuid_issuer_issue_next_refines emptyUuidIssuer [] emptyUuidIssuer_rep 1000#u64 42#u64) :=
+  uuid_issuer_issue_next_refines emptyUuidIssuer [] emptyUuidIssuer_rep 1000#u64 42#u64
+
+theorem uuid_issuer_issue_from_bytes_refines_w :
+    type_of% (uuid_issuer_issue_from_bytes_refines emptyUuidIssuer [] emptyUuidIssuer_rep 1000#u64 sampleEntropyBytes) :=
+  uuid_issuer_issue_from_bytes_refines emptyUuidIssuer [] emptyUuidIssuer_rep 1000#u64 sampleEntropyBytes
+
+theorem safety_seed_accessors_spec_w : type_of% (safety_seed_accessors_spec sampleSeed) :=
+  safety_seed_accessors_spec sampleSeed
+
+theorem safety_refusal_codes_spec_w :
+    type_of% (safety_refusal_codes_spec .PeriodExhausted) :=
+  safety_refusal_codes_spec .PeriodExhausted
+
+theorem safety_issuer_accessors_spec_w :
+    type_of% (safety_issuer_accessors_spec sampleSafetyIssuer) :=
+  safety_issuer_accessors_spec sampleSafetyIssuer
+
+theorem safety_refusal_clone_spec_w :
+    type_of% (safety_refusal_clone_spec .PeriodExhausted) :=
+  safety_refusal_clone_spec .PeriodExhausted
+
+end Witness
 
 end UpCoreUuid.SafetyIssuer

@@ -17,10 +17,6 @@ open UPProtocol.Basics
 
 namespace UpCoreUuid
 open UpCoreStatusHex
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-! ## Fields -/
 
 theorem timestamp_ms_spec (u : uuid.UUID) :
@@ -540,13 +536,6 @@ theorem parse_uprotocol_spec (text : Slice U8) :
           rw [← hw]; simp only [bne_iff_ne, ne_eq, not_not] at h2; rw [h2]; rfl
         simp [h7', this]
 
-/-- `str::as_bytes` returns the UTF-8 bytes that Aeneas uses to represent `str`. Restated here (the
-proof of `UpCoreStatusHex.as_bytes_spec`) so that no UUID module imports status or wire-format
-modules, even transitively. -/
-theorem str_as_bytes_spec (s : Str) : core.str.Str.impl.as_bytes s ⦃ r => r = s ⦄ := by
-  unfold core.str.Str.impl.as_bytes
-  exact (WP.spec_ok (x := (s : Slice U8))).mpr rfl
-
 /-- `FromStr::from_str` is `parse_hyphenated` on the text's UTF-8 bytes. -/
 theorem from_str_spec (s : Str) :
     uuid.UUID.Insts.CoreStrTraitsFromStrUuidError.from_str s ⦃ r =>
@@ -638,104 +627,242 @@ private theorem array_index_u8_eq {n : Usize} (v : Array U8 n) (i : Usize) (k : 
   obtain ⟨x, hx, rfl⟩ := ok_of_spec (Array.index_usize_spec v i (by simpa [v.property] using h))
   exact hx
 
+private theorem read?_append (wa wb : Nat) (x y : List Char)
+    (hx : x.length = wa) (hy : y.length = wb) (hwa : 0 < wa) (hwb : 0 < wb) :
+    Hex.read? (wa + wb) (x ++ y) =
+      (Hex.read? wa x).bind fun p => (Hex.read? wb y).map fun q => p * 16 ^ wb + q := by
+  unfold Hex.read?
+  simp only [List.length_append, hx, hy, List.all_append]
+  by_cases ha : x.all Char.isHexDigit = true
+  · by_cases hb : y.all Char.isHexDigit = true
+    · simp only [ha, hb, Bool.and_self, and_self, hwa, hwb, show 0 < wa + wb by omega,
+        le_refl, ↓reduceIte, Option.bind_some, Option.map_some, List.foldl_append]
+      rw [hexFold_from _ y, hy]
+    · simp [ha, hb]
+  · simp [ha]
+
+private theorem beVal_u8_pair (a b : U8) :
+    beVal [UInt8.ofNat a.val, UInt8.ofNat b.val] = a.val * 256 + b.val := by
+  have ha : a.val < 256 := by scalar_tac
+  have hb : b.val < 256 := by scalar_tac
+  simp only [beVal, List.reverse_cons, List.reverse_nil, List.nil_append, List.cons_append,
+    leVal, UInt8.toNat_ofNat', Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb]
+  ring
+
+private theorem beVal_u8_quad (a b c d : U8) :
+    beVal [UInt8.ofNat a.val, UInt8.ofNat b.val, UInt8.ofNat c.val, UInt8.ofNat d.val] =
+      (a.val * 256 + b.val) * 65536 + (c.val * 256 + d.val) := by
+  have hsplit : [UInt8.ofNat a.val, UInt8.ofNat b.val, UInt8.ofNat c.val, UInt8.ofNat d.val] =
+      [UInt8.ofNat a.val, UInt8.ofNat b.val] ++ [UInt8.ofNat c.val, UInt8.ofNat d.val] := rfl
+  rw [hsplit, beVal_append, beVal_u8_pair, beVal_u8_pair]
+  simp only [List.length_cons, List.length_nil]
+  ring
+
 theorem decode_hex_quad_spec (digits : Array U8 8#usize) :
     ∃ r, uuid.decode_hex_quad digits = ok r ∧
       match r with
-      | .Err e => e = .InvalidDigit
+      | .Err e =>
+        e = .InvalidDigit ∧
+        Hex.read? 8 (absChars digits.val) = none ∧
+        (Hex.read? 4 (absChars (digits.val.take 4)) = none ∨
+          Hex.read? 4 (absChars (digits.val.drop 4)) = none)
       | .Ok out =>
-        hex.decode_byte (Array.make 2#usize [digits.val[0]'(by simp), digits.val[1]'(by simp)]) =
-          ok (.Ok (out.val[0]'(by simp))) ∧
-        hex.decode_byte (Array.make 2#usize [digits.val[2]'(by simp), digits.val[3]'(by simp)]) =
-          ok (.Ok (out.val[1]'(by simp))) ∧
-        hex.decode_byte (Array.make 2#usize [digits.val[4]'(by simp), digits.val[5]'(by simp)]) =
-          ok (.Ok (out.val[2]'(by simp))) ∧
-        hex.decode_byte (Array.make 2#usize [digits.val[6]'(by simp), digits.val[7]'(by simp)]) =
-          ok (.Ok (out.val[3]'(by simp))) := by
-  obtain ⟨r0, hr0, -⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [digits.val[0]'(by simp), digits.val[1]'(by simp)]))
-  obtain ⟨r1, hr1, -⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [digits.val[2]'(by simp), digits.val[3]'(by simp)]))
-  obtain ⟨r2, hr2, -⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [digits.val[4]'(by simp), digits.val[5]'(by simp)]))
-  obtain ⟨r3, hr3, -⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [digits.val[6]'(by simp), digits.val[7]'(by simp)]))
+        Hex.read? 4 (absChars (digits.val.take 4)) = some (beVal ((absArr out).take 2)) ∧
+        Hex.read? 4 (absChars (digits.val.drop 4)) = some (beVal ((absArr out).drop 2)) ∧
+        Hex.read? 8 (absChars digits.val) = some (beVal (absArr out)) := by
+  obtain ⟨d0, d1, d2, d3, d4, d5, d6, d7, hdig⟩ := list8 digits.val (by simp)
+  have hpair0 : absChars (Array.make 2#usize [d0, d1]).val = [Char.ofNat d0.val, Char.ofNat d1.val] := by
+    simp [absChars, Array.make_val]
+  have hpair1 : absChars (Array.make 2#usize [d2, d3]).val = [Char.ofNat d2.val, Char.ofNat d3.val] := by
+    simp [absChars, Array.make_val]
+  have hpair2 : absChars (Array.make 2#usize [d4, d5]).val = [Char.ofNat d4.val, Char.ofNat d5.val] := by
+    simp [absChars, Array.make_val]
+  have hpair3 : absChars (Array.make 2#usize [d6, d7]).val = [Char.ofNat d6.val, Char.ofNat d7.val] := by
+    simp [absChars, Array.make_val]
+  have hread4a : Hex.read? 4 (absChars (digits.val.take 4)) =
+      (Hex.read? 2 [Char.ofNat d0.val, Char.ofNat d1.val]).bind fun p =>
+        (Hex.read? 2 [Char.ofNat d2.val, Char.ofNat d3.val]).map fun q => p * 256 + q := by
+    have ht : absChars (digits.val.take 4) =
+        [Char.ofNat d0.val, Char.ofNat d1.val] ++ [Char.ofNat d2.val, Char.ofNat d3.val] := by
+      simp [absChars, hdig]
+    have h := read?_append 2 2 [Char.ofNat d0.val, Char.ofNat d1.val]
+      [Char.ofNat d2.val, Char.ofNat d3.val] rfl rfl (by decide) (by decide)
+    simpa [ht] using h
+  have hread4b : Hex.read? 4 (absChars (digits.val.drop 4)) =
+      (Hex.read? 2 [Char.ofNat d4.val, Char.ofNat d5.val]).bind fun p =>
+        (Hex.read? 2 [Char.ofNat d6.val, Char.ofNat d7.val]).map fun q => p * 256 + q := by
+    have hd : absChars (digits.val.drop 4) =
+        [Char.ofNat d4.val, Char.ofNat d5.val] ++ [Char.ofNat d6.val, Char.ofNat d7.val] := by
+      simp [absChars, hdig]
+    have h := read?_append 2 2 [Char.ofNat d4.val, Char.ofNat d5.val]
+      [Char.ofNat d6.val, Char.ofNat d7.val] rfl rfl (by decide) (by decide)
+    simpa [hd] using h
+  have hread8 : Hex.read? 8 (absChars digits.val) =
+      (Hex.read? 4 (absChars (digits.val.take 4))).bind fun p =>
+        (Hex.read? 4 (absChars (digits.val.drop 4))).map fun q => p * 65536 + q := by
+    have hs : absChars digits.val = absChars (digits.val.take 4) ++ absChars (digits.val.drop 4) := by
+      simp [absChars, hdig]
+    have hl1 : (absChars (digits.val.take 4)).length = 4 := by simp [absChars, hdig]
+    have hl2 : (absChars (digits.val.drop 4)).length = 4 := by simp [absChars, hdig]
+    have h := read?_append 4 4 (absChars (digits.val.take 4)) (absChars (digits.val.drop 4))
+      hl1 hl2 (by decide) (by decide)
+    simpa [hs] using h
+  obtain ⟨r0, hr0, hv0, _⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [d0, d1]))
+  obtain ⟨r1, hr1, hv1, _⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [d2, d3]))
+  obtain ⟨r2, hr2, hv2, _⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [d4, d5]))
+  obtain ⟨r3, hr3, hv3, _⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [d6, d7]))
+  rw [hpair0] at hv0; rw [hpair1] at hv1; rw [hpair2] at hv2; rw [hpair3] at hv3
+  have hidx0 : Array.index_usize digits 0#usize = ok d0 := by
+    simpa [hdig] using array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac)
+  have hidx1 : Array.index_usize digits 1#usize = ok d1 := by
+    simpa [hdig] using array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac)
+  have hidx2 : Array.index_usize digits 2#usize = ok d2 := by
+    simpa [hdig] using array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac)
+  have hidx3 : Array.index_usize digits 3#usize = ok d3 := by
+    simpa [hdig] using array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac)
+  have hidx4 : Array.index_usize digits 4#usize = ok d4 := by
+    simpa [hdig] using array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac)
+  have hidx5 : Array.index_usize digits 5#usize = ok d5 := by
+    simpa [hdig] using array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac)
+  have hidx6 : Array.index_usize digits 6#usize = ok d6 := by
+    simpa [hdig] using array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac)
+  have hidx7 : Array.index_usize digits 7#usize = ok d7 := by
+    simpa [hdig] using array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac)
   cases r0 with
   | Err _ =>
-    refine ⟨.Err .InvalidDigit, ?_, rfl⟩
-    unfold uuid.decode_hex_quad
-    simp only [
-      array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac),
-      array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac),
-      array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac),
-      array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac),
-      array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac),
-      array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac),
-      array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac),
-      array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac),
-      bind_ok, hr0]
+    simp only [okValue_err, Option.map_none] at hv0
+    refine ⟨.Err .InvalidDigit, ?_, rfl, ?_, Or.inl (by simp [hread4a, ← hv0])⟩
+    · unfold uuid.decode_hex_quad; simp only [hidx0, hidx1, hidx2, hidx3, hidx4, hidx5, hidx6, hidx7, bind_ok, hr0]
+    · simp [hread8, hread4a, ← hv0]
   | Ok b0 =>
+    simp only [okValue_ok, Option.map_some] at hv0
     cases r1 with
     | Err _ =>
-      refine ⟨.Err .InvalidDigit, ?_, rfl⟩
-      unfold uuid.decode_hex_quad
-      simp only [
-        array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac),
-        array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac),
-        array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac),
-        array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac),
-        array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac),
-        array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac),
-        array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac),
-        array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac),
-        bind_ok, hr0, hr1]
+      simp only [okValue_err, Option.map_none] at hv1
+      refine ⟨.Err .InvalidDigit, ?_, rfl, ?_, Or.inl (by simp [hread4a, ← hv0, ← hv1])⟩
+      · unfold uuid.decode_hex_quad; simp only [hidx0, hidx1, hidx2, hidx3, hidx4, hidx5, hidx6, hidx7, bind_ok, hr0, hr1]
+      · simp [hread8, hread4a, ← hv0, ← hv1]
     | Ok b1 =>
+      simp only [okValue_ok, Option.map_some] at hv1
       cases r2 with
       | Err _ =>
-        refine ⟨.Err .InvalidDigit, ?_, rfl⟩
-        unfold uuid.decode_hex_quad
-        simp only [
-          array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac),
-          array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac),
-          array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac),
-          array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac),
-          array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac),
-          array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac),
-          array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac),
-          array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac),
-          bind_ok, hr0, hr1, hr2]
+        simp only [okValue_err, Option.map_none] at hv2
+        refine ⟨.Err .InvalidDigit, ?_, rfl, ?_, Or.inr (by simp [hread4b, ← hv2])⟩
+        · unfold uuid.decode_hex_quad; simp only [hidx0, hidx1, hidx2, hidx3, hidx4, hidx5, hidx6, hidx7, bind_ok, hr0, hr1, hr2]
+        · simp [hread8, hread4a, hread4b, ← hv0, ← hv1, ← hv2]
       | Ok b2 =>
+        simp only [okValue_ok, Option.map_some] at hv2
         cases r3 with
         | Err _ =>
-          refine ⟨.Err .InvalidDigit, ?_, rfl⟩
-          unfold uuid.decode_hex_quad
-          simp only [
-            array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac),
-            array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac),
-            array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac),
-            array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac),
-            array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac),
-            array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac),
-            array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac),
-            array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac),
-            bind_ok, hr0, hr1, hr2, hr3]
+          simp only [okValue_err, Option.map_none] at hv3
+          refine ⟨.Err .InvalidDigit, ?_, rfl, ?_, Or.inr (by simp [hread4b, ← hv2, ← hv3])⟩
+          · unfold uuid.decode_hex_quad; simp only [hidx0, hidx1, hidx2, hidx3, hidx4, hidx5, hidx6, hidx7, bind_ok, hr0, hr1, hr2, hr3]
+          · simp [hread8, hread4a, hread4b, ← hv0, ← hv1, ← hv2, ← hv3]
         | Ok b3 =>
-          refine ⟨.Ok (Array.make 4#usize [b0, b1, b2, b3]), ?_,
-            by simpa [Array.make] using hr0, by simpa [Array.make] using hr1,
-            by simpa [Array.make] using hr2, by simpa [Array.make] using hr3⟩
-          unfold uuid.decode_hex_quad
-          simp only [
-            array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac),
-            array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac),
-            array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac),
-            array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac),
-            array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac),
-            array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac),
-            array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac),
-            array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac),
-            bind_ok, hr0, hr1, hr2, hr3]
+          simp only [okValue_ok, Option.map_some] at hv3
+          refine ⟨.Ok (Array.make 4#usize [b0, b1, b2, b3]), ?_, ?_, ?_, ?_⟩
+          · unfold uuid.decode_hex_quad; simp only [hidx0, hidx1, hidx2, hidx3, hidx4, hidx5, hidx6, hidx7, bind_ok, hr0, hr1, hr2, hr3]
+          · simp [hread4a, ← hv0, ← hv1, absArr, Array.make_val, beVal_u8_pair]
+          · simp [hread4b, ← hv2, ← hv3, absArr, Array.make_val, beVal_u8_pair]
+          · simp [hread8, hread4a, hread4b, ← hv0, ← hv1, ← hv2, ← hv3, absArr, Array.make_val, beVal_u8_quad]
+
+private theorem subl_eq_absChars (l : List U8) (i j : Nat) :
+    subl (absChars l) i j = absChars ((l.drop i).take (j - i)) := by
+  simp [subl, absChars, List.map_take, List.map_drop]
+
+private theorem list_drop_take_4 (l : List U8) (i : Nat) (hi : i + 4 ≤ l.length) :
+    (l.drop i).take 4 =
+      [l[i]'(by omega), l[i + 1]'(by omega), l[i + 2]'(by omega), l[i + 3]'(by omega)] := by
+  apply List.ext_getElem
+  · simp; omega
+  · intro k hk1 hk2
+    simp only [List.length_take, List.length_drop] at hk1
+    rcases k with _ | _ | _ | _ | k
+    · simp
+    · simp
+    · simp
+    · simp
+    · simp at hk2; omega
+
+private theorem list_drop_take_8 (l : List U8) (i : Nat) (hi : i + 8 ≤ l.length) :
+    (l.drop i).take 8 =
+      [l[i]'(by omega), l[i + 1]'(by omega), l[i + 2]'(by omega), l[i + 3]'(by omega),
+       l[i + 4]'(by omega), l[i + 5]'(by omega), l[i + 6]'(by omega), l[i + 7]'(by omega)] := by
+  apply List.ext_getElem
+  · simp; omega
+  · intro k hk1 hk2
+    simp only [List.length_take, List.length_drop] at hk1
+    rcases k with _ | _ | _ | _ | _ | _ | _ | _ | k
+    · simp
+    · simp
+    · simp
+    · simp
+    · simp
+    · simp
+    · simp
+    · simp
+    · simp at hk2; omega
+
+private theorem absUuid_from_quads (a0 a1 a2 a3 : Array U8 4#usize) :
+    let u : uuid.UUID := {
+      bytes := Array.make 16#usize [
+        a0.val[0]'(by simp), a0.val[1]'(by simp), a0.val[2]'(by simp), a0.val[3]'(by simp),
+        a1.val[0]'(by simp), a1.val[1]'(by simp), a1.val[2]'(by simp), a1.val[3]'(by simp),
+        a2.val[0]'(by simp), a2.val[1]'(by simp), a2.val[2]'(by simp), a2.val[3]'(by simp),
+        a3.val[0]'(by simp), a3.val[1]'(by simp), a3.val[2]'(by simp), a3.val[3]'(by simp)]
+    }
+    absUuid u =
+      ⟨Fin.ofNat _ (beVal (absArr a0) * 2 ^ 32 +
+        beVal ((absArr a1).take 2) * 65536 + beVal ((absArr a1).drop 2)),
+       Fin.ofNat _ (beVal ((absArr a2).take 2) * 2 ^ 48 +
+        (beVal ((absArr a2).drop 2) * 2 ^ 32 + beVal (absArr a3)))⟩ := by
+  intro u
+  have hu_msb : (absArr u.bytes).take 8 =
+      absArr a0 ++ (absArr a1).take 2 ++ (absArr a1).drop 2 := by
+    have hlen_a0 : a0.val.length = 4 := by simp
+    have hlen_a1 : a1.val.length = 4 := by simp
+    match h0l : a0.val, hlen_a0, h1l : a1.val, hlen_a1 with
+    | [x0, x1, x2, x3], _, [y0, y1, y2, y3], _ =>
+      simp [u, absArr, Array.make_val, h0l, h1l]
+  have hu_lsb : (absArr u.bytes).drop 8 =
+      (absArr a2).take 2 ++ (absArr a2).drop 2 ++ absArr a3 := by
+    have hlen_a2 : a2.val.length = 4 := by simp
+    have hlen_a3 : a3.val.length = 4 := by simp
+    match h2l : a2.val, hlen_a2, h3l : a3.val, hlen_a3 with
+    | [x0, x1, x2, x3], _, [y0, y1, y2, y3], _ =>
+      simp [u, absArr, Array.make_val, h2l, h3l]
+  have h1t : ((absArr a1).take 2).length = 2 := by simp [absArr]
+  have h1d : ((absArr a1).drop 2).length = 2 := by simp [absArr]
+  have h2d : ((absArr a2).drop 2).length = 2 := by simp [absArr]
+  have h3l : (absArr a3).length = 4 := by simp [absArr]
+  unfold absUuid
+  rw [hu_msb, hu_lsb, beVal_append, beVal_append, beVal_append, beVal_append, h1t, h1d, h2d, h3l]
+  simp only [UUID.mk.injEq]
+  have hp2 : (256 : Nat) ^ 2 = 65536 := by norm_num
+  have hp4 : (256 : Nat) ^ 4 = 2 ^ 32 := by norm_num
+  rw [hp2, hp4]
+  constructor
+  · apply Fin.ext; simp only [Fin.val_ofNat]; exact congrArg (· % 2 ^ 64) (by ring)
+  · apply Fin.ext; simp only [Fin.val_ofNat]; exact congrArg (· % 2 ^ 64) (by ring)
+
+private theorem u8_eq_45_iff_absChar_dash (text : Array U8 36#usize) (k : Nat) (hk : k < 36) :
+    (absChars text.val)[k]? = some '-' ↔ text.val[k]'(by simp; omega) = 45#u8 := by
+  have hk' : k < text.val.length := by simp; omega
+  simp only [absChars, List.getElem?_map, List.getElem?_eq_getElem hk', Option.map_some,
+    Option.some.injEq]
+  have hlt : (text.val[k]'hk').val < 256 := by scalar_tac
+  rw [hyphen_ofNat _ hlt]
+  constructor
+  · intro h; exact UScalar.eq_of_val_eq (by simpa using h)
+  · intro h; rw [h]; rfl
 
 theorem parse_hyphenated_array_spec (text : Array U8 36#usize) :
     ∃ r, uuid.UUID.impl.parse_hyphenated_array text = ok r ∧
-      ((text.val[8]'(by simp) ≠ 45#u8 ∨ text.val[13]'(by simp) ≠ 45#u8 ∨
-        text.val[18]'(by simp) ≠ 45#u8 ∨ text.val[23]'(by simp) ≠ 45#u8) →
-        r = .Err .MisplacedHyphen) ∧
-      (∀ e, r = .Err e → e = .MisplacedHyphen ∨ e = .InvalidDigit) := by
+      okUuid r = UUID.parse? (String.ofList (absChars text.val)) ∧
+      errValue r = textError (absChars text.val) := by
+  rw [parse?_eq_posParse]
+  have hlen36 : text.val.length = 36 := by simp
+  have hclen : (absChars text.val).length = 36 := by simp [absChars]
   unfold uuid.UUID.impl.parse_hyphenated_array
   simp only [
     array_index_u8_eq text 0#usize 0 rfl (by scalar_tac),
@@ -780,75 +907,191 @@ theorem parse_hyphenated_array_spec (text : Array U8 36#usize) :
     · by_cases h2 : text.val[18]'(by simp) = 45#u8
       · by_cases h3 : text.val[23]'(by simp) = 45#u8
         · simp only [h0, h1, h2, h3, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
-          obtain ⟨q0, hq0, -⟩ := decode_hex_quad_spec (Array.make 8#usize [
+          have p8 : (absChars text.val)[8]? = some '-' := (u8_eq_45_iff_absChar_dash text 8 (by decide)).mpr h0
+          have p13 : (absChars text.val)[13]? = some '-' := (u8_eq_45_iff_absChar_dash text 13 (by decide)).mpr h1
+          have p18 : (absChars text.val)[18]? = some '-' := (u8_eq_45_iff_absChar_dash text 18 (by decide)).mpr h2
+          have p23 : (absChars text.val)[23]? = some '-' := (u8_eq_45_iff_absChar_dash text 23 (by decide)).mpr h3
+          have hpok : posOK (absChars text.val) := ⟨hclen, p8, p13, p18, p23⟩
+          have hpos : posParse (absChars text.val) =
+              combine (subl (absChars text.val) 0 8) (subl (absChars text.val) 9 13)
+                (subl (absChars text.val) 14 18) (subl (absChars text.val) 19 23)
+                (subl (absChars text.val) 24 28 ++ subl (absChars text.val) 28 36) := by
+            unfold posParse; simp only [hpok, ↓reduceIte, subl_split]
+          have herr : textError (absChars text.val) =
+              if posParse (absChars text.val) = none then some .InvalidDigit else none := by
+            unfold textError
+            simp only [hclen, ne_eq, not_true_eq_false, ↓reduceIte, p8, p13, p18, p23, and_self,
+              not_true_eq_false]
+          have hl4 : (subl (absChars text.val) 24 28).length = 4 := by simp [subl, hclen]
+          have hl8 : (subl (absChars text.val) 28 36).length = 8 := by simp [subl, hclen]
+          have hpos' : posParse (absChars text.val) =
+              (Hex.read? 8 (subl (absChars text.val) 0 8)).bind fun x =>
+              (Hex.read? 4 (subl (absChars text.val) 9 13)).bind fun y =>
+              (Hex.read? 4 (subl (absChars text.val) 14 18)).bind fun z =>
+              (Hex.read? 4 (subl (absChars text.val) 19 23)).bind fun w =>
+              ((Hex.read? 4 (subl (absChars text.val) 24 28)).bind fun p =>
+                (Hex.read? 8 (subl (absChars text.val) 28 36)).map fun q => p * 2 ^ 32 + q).bind fun v =>
+                some ⟨Fin.ofNat _ (x * 2 ^ 32 + y * 65536 + z), Fin.ofNat _ (w * 2 ^ 48 + v)⟩ := by
+            rw [hpos]; unfold combine; rw [read?_split _ _ hl4 hl8]
+          let arr0 : Array U8 8#usize := Array.make 8#usize [
             text.val[0]'(by simp), text.val[1]'(by simp), text.val[2]'(by simp), text.val[3]'(by simp),
-            text.val[4]'(by simp), text.val[5]'(by simp), text.val[6]'(by simp), text.val[7]'(by simp)])
+            text.val[4]'(by simp), text.val[5]'(by simp), text.val[6]'(by simp), text.val[7]'(by simp)]
+          let arr1 : Array U8 8#usize := Array.make 8#usize [
+            text.val[9]'(by simp), text.val[10]'(by simp), text.val[11]'(by simp), text.val[12]'(by simp),
+            text.val[14]'(by simp), text.val[15]'(by simp), text.val[16]'(by simp), text.val[17]'(by simp)]
+          let arr2 : Array U8 8#usize := Array.make 8#usize [
+            text.val[19]'(by simp), text.val[20]'(by simp), text.val[21]'(by simp), text.val[22]'(by simp),
+            text.val[24]'(by simp), text.val[25]'(by simp), text.val[26]'(by simp), text.val[27]'(by simp)]
+          let arr3 : Array U8 8#usize := Array.make 8#usize [
+            text.val[28]'(by simp), text.val[29]'(by simp), text.val[30]'(by simp), text.val[31]'(by simp),
+            text.val[32]'(by simp), text.val[33]'(by simp), text.val[34]'(by simp), text.val[35]'(by simp)]
+          have hs0 : subl (absChars text.val) 0 8 = absChars arr0.val := by
+            rw [subl_eq_absChars, list_drop_take_8 text.val 0 (by omega)]
+            simp [arr0, Array.make_val]
+          have hs1a : subl (absChars text.val) 9 13 = absChars (arr1.val.take 4) := by
+            rw [subl_eq_absChars, list_drop_take_4 text.val 9 (by omega)]
+            simp [arr1, Array.make_val]
+          have hs1b : subl (absChars text.val) 14 18 = absChars (arr1.val.drop 4) := by
+            rw [subl_eq_absChars, list_drop_take_4 text.val 14 (by omega)]
+            simp [arr1, Array.make_val]
+          have hs2a : subl (absChars text.val) 19 23 = absChars (arr2.val.take 4) := by
+            rw [subl_eq_absChars, list_drop_take_4 text.val 19 (by omega)]
+            simp [arr2, Array.make_val]
+          have hs2b : subl (absChars text.val) 24 28 = absChars (arr2.val.drop 4) := by
+            rw [subl_eq_absChars, list_drop_take_4 text.val 24 (by omega)]
+            simp [arr2, Array.make_val]
+          have hs3 : subl (absChars text.val) 28 36 = absChars arr3.val := by
+            rw [subl_eq_absChars, list_drop_take_8 text.val 28 (by omega)]
+            simp [arr3, Array.make_val]
+          obtain ⟨q0, hq0, hq0p⟩ := decode_hex_quad_spec arr0
           rw [hq0, bind_ok]
           cases q0 with
-          | Err _ => exact ⟨.Err .InvalidDigit, rfl, fun hor => by simp at hor, fun e he => by cases he; exact Or.inr rfl⟩
+          | Err e =>
+            obtain ⟨rfl, hnone, _⟩ := hq0p
+            have hpn : posParse (absChars text.val) = none := by rw [hpos', hs0, hnone]; rfl
+            exact ⟨.Err .InvalidDigit, rfl, by simp [okUuid, hpn], by simp [herr, hpn]⟩
           | Ok a0 =>
+            obtain ⟨_, _, hq0_8⟩ := hq0p
             simp only [
               array_index_u8_eq a0 0#usize 0 rfl (by scalar_tac),
               array_index_u8_eq a0 1#usize 1 rfl (by scalar_tac),
               array_index_u8_eq a0 2#usize 2 rfl (by scalar_tac),
               array_index_u8_eq a0 3#usize 3 rfl (by scalar_tac),
               bind_ok]
-            obtain ⟨q1, hq1, -⟩ := decode_hex_quad_spec (Array.make 8#usize [
-              text.val[9]'(by simp), text.val[10]'(by simp), text.val[11]'(by simp), text.val[12]'(by simp),
-              text.val[14]'(by simp), text.val[15]'(by simp), text.val[16]'(by simp), text.val[17]'(by simp)])
+            obtain ⟨q1, hq1, hq1p⟩ := decode_hex_quad_spec arr1
             rw [hq1, bind_ok]
             cases q1 with
-            | Err _ => exact ⟨.Err .InvalidDigit, rfl, fun hor => by simp at hor, fun e he => by cases he; exact Or.inr rfl⟩
+            | Err e =>
+              obtain ⟨rfl, _, hnone | hnone⟩ := hq1p
+              · have hpn : posParse (absChars text.val) = none := by
+                  rw [hpos', hs0, hq0_8, hs1a, hnone]; rfl
+                exact ⟨.Err .InvalidDigit, rfl, by simp [okUuid, hpn], by simp [herr, hpn]⟩
+              · have hpn : posParse (absChars text.val) = none := by
+                  rw [hpos', hs0, hq0_8, hs1b, hnone]
+                  cases Hex.read? 4 (subl (absChars text.val) 9 13) <;> rfl
+                exact ⟨.Err .InvalidDigit, rfl, by simp [okUuid, hpn], by simp [herr, hpn]⟩
             | Ok a1 =>
+              obtain ⟨hq1_a, hq1_b, _⟩ := hq1p
               simp only [
                 array_index_u8_eq a1 0#usize 0 rfl (by scalar_tac),
                 array_index_u8_eq a1 1#usize 1 rfl (by scalar_tac),
                 array_index_u8_eq a1 2#usize 2 rfl (by scalar_tac),
                 array_index_u8_eq a1 3#usize 3 rfl (by scalar_tac),
                 bind_ok]
-              obtain ⟨q2, hq2, -⟩ := decode_hex_quad_spec (Array.make 8#usize [
-                text.val[19]'(by simp), text.val[20]'(by simp), text.val[21]'(by simp), text.val[22]'(by simp),
-                text.val[24]'(by simp), text.val[25]'(by simp), text.val[26]'(by simp), text.val[27]'(by simp)])
+              obtain ⟨q2, hq2, hq2p⟩ := decode_hex_quad_spec arr2
               rw [hq2, bind_ok]
               cases q2 with
-              | Err _ => exact ⟨.Err .InvalidDigit, rfl, fun hor => by simp at hor, fun e he => by cases he; exact Or.inr rfl⟩
+              | Err e =>
+                obtain ⟨rfl, _, hnone | hnone⟩ := hq2p
+                · have hpn : posParse (absChars text.val) = none := by
+                    rw [hpos', hs0, hq0_8, hs1a, hq1_a, hs1b, hq1_b, hs2a, hnone]; rfl
+                  exact ⟨.Err .InvalidDigit, rfl, by simp [okUuid, hpn], by simp [herr, hpn]⟩
+                · have hpn : posParse (absChars text.val) = none := by
+                    rw [hpos', hs0, hq0_8, hs1a, hq1_a, hs1b, hq1_b, hs2b, hnone]
+                    cases Hex.read? 4 (subl (absChars text.val) 19 23) <;> rfl
+                  exact ⟨.Err .InvalidDigit, rfl, by simp [okUuid, hpn], by simp [herr, hpn]⟩
               | Ok a2 =>
+                obtain ⟨hq2_a, hq2_b, _⟩ := hq2p
                 simp only [
                   array_index_u8_eq a2 0#usize 0 rfl (by scalar_tac),
                   array_index_u8_eq a2 1#usize 1 rfl (by scalar_tac),
                   array_index_u8_eq a2 2#usize 2 rfl (by scalar_tac),
                   array_index_u8_eq a2 3#usize 3 rfl (by scalar_tac),
                   bind_ok]
-                obtain ⟨q3, hq3, -⟩ := decode_hex_quad_spec (Array.make 8#usize [
-                  text.val[28]'(by simp), text.val[29]'(by simp), text.val[30]'(by simp), text.val[31]'(by simp),
-                  text.val[32]'(by simp), text.val[33]'(by simp), text.val[34]'(by simp), text.val[35]'(by simp)])
+                obtain ⟨q3, hq3, hq3p⟩ := decode_hex_quad_spec arr3
                 rw [hq3, bind_ok]
                 cases q3 with
-                | Err _ => exact ⟨.Err .InvalidDigit, rfl, fun hor => by simp at hor, fun e he => by cases he; exact Or.inr rfl⟩
+                | Err e =>
+                  obtain ⟨rfl, hnone, _⟩ := hq3p
+                  have hpn : posParse (absChars text.val) = none := by
+                    rw [hpos', hs0, hq0_8, hs1a, hq1_a, hs1b, hq1_b, hs2a, hq2_a, hs2b, hq2_b, hs3, hnone]
+                    rfl
+                  exact ⟨.Err .InvalidDigit, rfl, by simp [okUuid, hpn], by simp [herr, hpn]⟩
                 | Ok a3 =>
+                  obtain ⟨_, _, hq3_8⟩ := hq3p
                   simp only [
                     array_index_u8_eq a3 0#usize 0 rfl (by scalar_tac),
                     array_index_u8_eq a3 1#usize 1 rfl (by scalar_tac),
                     array_index_u8_eq a3 2#usize 2 rfl (by scalar_tac),
                     array_index_u8_eq a3 3#usize 3 rfl (by scalar_tac),
                     bind_ok, uuid.UUID.impl.from_be_bytes]
-                  exact ⟨.Ok _, rfl, fun hor => by simp at hor, fun _ h => by cases h⟩
-        · exact ⟨.Err .MisplacedHyphen, by simp [h0, h1, h2, h3], fun _ => rfl, fun e he => by cases he; exact Or.inl rfl⟩
-      · exact ⟨.Err .MisplacedHyphen, by simp [h0, h1, h2], fun _ => rfl, fun e he => by cases he; exact Or.inl rfl⟩
-    · exact ⟨.Err .MisplacedHyphen, by simp [h0, h1], fun _ => rfl, fun e he => by cases he; exact Or.inl rfl⟩
-  · exact ⟨.Err .MisplacedHyphen, by simp [h0], fun _ => rfl, fun e he => by cases he; exact Or.inl rfl⟩
+                  let u : uuid.UUID := {
+                    bytes := Array.make 16#usize [
+                      a0.val[0]'(by simp), a0.val[1]'(by simp), a0.val[2]'(by simp), a0.val[3]'(by simp),
+                      a1.val[0]'(by simp), a1.val[1]'(by simp), a1.val[2]'(by simp), a1.val[3]'(by simp),
+                      a2.val[0]'(by simp), a2.val[1]'(by simp), a2.val[2]'(by simp), a2.val[3]'(by simp),
+                      a3.val[0]'(by simp), a3.val[1]'(by simp), a3.val[2]'(by simp), a3.val[3]'(by simp)]
+                  }
+                  have hpos_val : posParse (absChars text.val) =
+                      some ⟨Fin.ofNat _ (beVal (absArr a0) * 2 ^ 32 +
+                              beVal ((absArr a1).take 2) * 65536 + beVal ((absArr a1).drop 2)),
+                            Fin.ofNat _ (beVal ((absArr a2).take 2) * 2 ^ 48 +
+                              (beVal ((absArr a2).drop 2) * 2 ^ 32 + beVal (absArr a3)))⟩ := by
+                    rw [hpos', hs0, hq0_8, hs1a, hq1_a, hs1b, hq1_b, hs2a, hq2_a, hs2b, hq2_b, hs3, hq3_8]
+                    rfl
+                  have hu_eq := absUuid_from_quads a0 a1 a2 a3
+                  refine ⟨.Ok u, rfl, ?_, ?_⟩
+                  · simp only [okUuid, hpos_val]; exact congrArg some hu_eq
+                  · simp only [errValue_ok, herr, hpos_val, reduceCtorEq, ↓reduceIte]
+        · have hn : (absChars text.val)[23]? ≠ some '-' := fun hm => h3 ((u8_eq_45_iff_absChar_dash text 23 (by decide)).mp hm)
+          have hbad : ¬ ((absChars text.val)[8]? = some '-' ∧ (absChars text.val)[13]? = some '-' ∧
+              (absChars text.val)[18]? = some '-' ∧ (absChars text.val)[23]? = some '-') :=
+            fun h => hn h.2.2.2
+          refine ⟨.Err .MisplacedHyphen, by simp [h0, h1, h2, h3], ?_, ?_⟩
+          · simp only [okUuid, posParse, posOK, hbad, and_false, ↓reduceIte]
+          · unfold textError; simp only [hclen, ne_eq, not_true_eq_false, ↓reduceIte, hbad, not_false_eq_true, errValue_err]
+      · have hn : (absChars text.val)[18]? ≠ some '-' := fun hm => h2 ((u8_eq_45_iff_absChar_dash text 18 (by decide)).mp hm)
+        have hbad : ¬ ((absChars text.val)[8]? = some '-' ∧ (absChars text.val)[13]? = some '-' ∧
+            (absChars text.val)[18]? = some '-' ∧ (absChars text.val)[23]? = some '-') :=
+          fun h => hn h.2.2.1
+        refine ⟨.Err .MisplacedHyphen, by simp [h0, h1, h2], ?_, ?_⟩
+        · simp only [okUuid, posParse, posOK, hbad, and_false, ↓reduceIte]
+        · unfold textError; simp only [hclen, ne_eq, not_true_eq_false, ↓reduceIte, hbad, not_false_eq_true, errValue_err]
+    · have hn : (absChars text.val)[13]? ≠ some '-' := fun hm => h1 ((u8_eq_45_iff_absChar_dash text 13 (by decide)).mp hm)
+      have hbad : ¬ ((absChars text.val)[8]? = some '-' ∧ (absChars text.val)[13]? = some '-' ∧
+          (absChars text.val)[18]? = some '-' ∧ (absChars text.val)[23]? = some '-') :=
+        fun h => hn h.2.1
+      refine ⟨.Err .MisplacedHyphen, by simp [h0, h1], ?_, ?_⟩
+      · simp only [okUuid, posParse, posOK, hbad, and_false, ↓reduceIte]
+      · unfold textError; simp only [hclen, ne_eq, not_true_eq_false, ↓reduceIte, hbad, not_false_eq_true, errValue_err]
+  · have hn : (absChars text.val)[8]? ≠ some '-' := fun hm => h0 ((u8_eq_45_iff_absChar_dash text 8 (by decide)).mp hm)
+    have hbad : ¬ ((absChars text.val)[8]? = some '-' ∧ (absChars text.val)[13]? = some '-' ∧
+        (absChars text.val)[18]? = some '-' ∧ (absChars text.val)[23]? = some '-') :=
+      fun h => hn h.1
+    refine ⟨.Err .MisplacedHyphen, by simp [h0], ?_, ?_⟩
+    · simp only [okUuid, posParse, posOK, hbad, and_false, ↓reduceIte]
+    · unfold textError; simp only [hclen, ne_eq, not_true_eq_false, ↓reduceIte, hbad, not_false_eq_true, errValue_err]
 
 theorem parse_uprotocol_array_spec (text : Array U8 36#usize) :
     ∃ r, uuid.UUID.impl.parse_uprotocol_array text = ok r ∧
-      (∀ id, r = .Ok id → (absUuid id).isV7 = true) ∧
-      (∀ id, uuid.UUID.impl.parse_hyphenated_array text = ok (.Ok id) →
-        ((absUuid id).version ≠ 7 → r = .Err .WrongVersion) ∧
-        ((absUuid id).version = 7 → (absUuid id).variant ≠ 2 → r = .Err .WrongVariant) ∧
-        ((absUuid id).isV7 = true → r = .Ok id)) := by
-  obtain ⟨r0, hr0, -, -⟩ := parse_hyphenated_array_spec text
+      okUuid r = (UUID.parse? (String.ofList (absChars text.val))).filter UUID.isV7 ∧
+      errValue r = uprotocolError (absChars text.val) := by
+  obtain ⟨r0, hr0, hok0, herr0⟩ := parse_hyphenated_array_spec text
+  unfold uprotocolError
+  rw [← hok0, ← herr0]
   cases r0 with
   | Err e =>
-    refine ⟨.Err e, ?_, (fun _ h => by cases h), (fun _ h => by rw [hr0] at h; simp only [ok.injEq] at h; cases h)⟩
+    refine ⟨.Err e, ?_, by simp [okUuid], by simp [errValue]⟩
     unfold uuid.UUID.impl.parse_uprotocol_array
     rw [hr0, bind_ok]
   | Ok id =>
@@ -865,14 +1108,12 @@ theorem parse_uprotocol_array_spec (text : Array U8 36#usize) :
       by_cases h7 : (v != 7#u8) = true
       · rw [ite_eq_left h7, ite_eq_left h7]
       · rw [ite_eq_right h7, ite_eq_right h7, hw, bind_ok]
+    simp only [okUuid, errValue_ok, Option.filter, UUID.isV7]
     by_cases h7 : v != 7#u8
     · have h7n : (absUuid id).version ≠ 7 := by
         rw [← hveq]; intro h; simp only [bne_iff_ne, ne_eq] at h7; apply h7
         apply UScalar.eq_of_val_eq; simpa using h
-      refine ⟨.Err .WrongVersion, by rw [hstep, ite_eq_left h7], (fun _ h => by cases h), fun id' hid' => ?_⟩
-      rw [hr0] at hid'; simp only [ok.injEq, core.result.Result.Ok.injEq] at hid'; subst hid'
-      exact ⟨fun _ => rfl, fun h => absurd h h7n, fun hv7 => by
-        simp [UUID.isV7] at hv7; exact absurd hv7.1 h7n⟩
+      refine ⟨.Err .WrongVersion, by rw [hstep, ite_eq_left h7], by simp [h7n], by simp [h7n]⟩
     · have h7e : (absUuid id).version = 7 := by
         rw [← hveq]; simp only [bne_iff_ne, ne_eq, not_not] at h7; rw [h7]; rfl
       by_cases h2 : w != 2#u8
@@ -880,16 +1121,10 @@ theorem parse_uprotocol_array_spec (text : Array U8 36#usize) :
           rw [← hweq]; intro h; simp only [bne_iff_ne, ne_eq] at h2; apply h2
           apply UScalar.eq_of_val_eq; simpa using h
         refine ⟨.Err .WrongVariant, by rw [hstep, ite_eq_right h7, ite_eq_left h2],
-          (fun _ h => by cases h), fun id' hid' => ?_⟩
-        rw [hr0] at hid'; simp only [ok.injEq, core.result.Result.Ok.injEq] at hid'; subst hid'
-        exact ⟨fun h => absurd h7e h, fun _ _ => rfl, fun hv7 => by
-          simp [UUID.isV7] at hv7; exact absurd hv7.2 h2n⟩
+          by simp [h7e, h2n], by simp [h7e, h2n]⟩
       · have h2e : (absUuid id).variant = 2 := by
           rw [← hweq]; simp only [bne_iff_ne, ne_eq, not_not] at h2; rw [h2]; rfl
-        have hv7 : (absUuid id).isV7 = true := by simp [UUID.isV7, h7e, h2e]
         refine ⟨.Ok id, by rw [hstep, ite_eq_right h7, ite_eq_right h2],
-          (fun id' h => by cases h; exact hv7), fun id' hid' => ?_⟩
-        rw [hr0] at hid'; simp only [ok.injEq, core.result.Result.Ok.injEq] at hid'; subst hid'
-        exact ⟨fun h => absurd h7e h, fun _ h => absurd h2e h, fun _ => rfl⟩
+          by simp [h7e, h2e], by simp [h7e, h2e]⟩
 
 end UpCoreUuid

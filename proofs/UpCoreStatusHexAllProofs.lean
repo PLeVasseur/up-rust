@@ -17,21 +17,13 @@ namespace UpCoreStatusHex.Headline
 
 /-- `hex::HexError::clone` -/
 theorem hex_error_clone_refines (e : hex.HexError) :
-    ∃ r, hex.HexError.Insts.CoreCloneClone.clone e = ok r ∧ (r = e ∧
-      ∀ w s, fieldError w s = some e → fieldError w s = some r ∧ Hex.read? w s = none) := by
-  obtain ⟨r, h, hp⟩ := ok_of_spec (hex_error_clone_spec e)
-  subst hp
-  exact ⟨r, h, rfl, fun w s hf => ⟨hf, fieldError_read? hf⟩⟩
+    ∃ r, hex.HexError.Insts.CoreCloneClone.clone e = ok r ∧ r = e :=
+  ok_of_spec (hex_error_clone_spec e)
 
 /-- `hex::HexError::eq` -/
 theorem hex_error_eq_refines (a b : hex.HexError) :
-    ∃ r, hex.HexError.Insts.CoreCmpPartialEqHexError.eq a b = ok r ∧ ((r = true ↔ a = b) ∧
-      ∀ w s, r = true → fieldError w s = some a → fieldError w s = some b ∧ Hex.read? w s = none) := by
-  obtain ⟨r, h, hp⟩ := ok_of_spec (hex_error_eq_spec a b)
-  refine ⟨r, h, hp, fun w s hr hf => ?_⟩
-  have hab := hp.mp hr
-  subst hab
-  exact ⟨hf, fieldError_read? hf⟩
+    ∃ r, hex.HexError.Insts.CoreCmpPartialEqHexError.eq a b = ok r ∧ (r = true ↔ a = b) :=
+  ok_of_spec (hex_error_eq_spec a b)
 
 /-- `hex::digit` -/
 theorem digit_refines (lower : Bool) (nibble : U8) (h : nibble.val < 16) :
@@ -145,11 +137,8 @@ theorem encode_u16_short_upper_refines (v : U16) :
 
 /-- `status::UCode::clone` -/
 theorem ucode_clone_refines (c : status.UCode) :
-    ∃ r, status.UCode.Insts.CoreCloneClone.clone c = ok r ∧ (r = c ∧
-      ofUCode (absUCode r) = ofUCode (absUCode c)) := by
-  obtain ⟨r, h, hp⟩ := ok_of_spec (ucode_clone_spec c)
-  subst hp
-  exact ⟨r, h, rfl, rfl⟩
+    ∃ r, status.UCode.Insts.CoreCloneClone.clone c = ok r ∧ r = c :=
+  ok_of_spec (ucode_clone_spec c)
 
 /-- `status::UCode::to_i32` -/
 theorem to_i32_refines (c : status.UCode) :
@@ -187,11 +176,8 @@ theorem ucode_eq_refines (a b : status.UCode) :
 
 /-- `status::UStatusCode::clone` -/
 theorem status_code_clone_refines (s : status.UStatusCode) :
-    ∃ r, status.UStatusCode.Insts.CoreCloneClone.clone s = ok r ∧ (r = s ∧
-      @Eq UStatus (codeStatus r) (codeStatus s)) := by
-  obtain ⟨r, h, hp⟩ := ok_of_spec (status_code_clone_spec s)
-  subst hp
-  exact ⟨r, h, rfl, rfl⟩
+    ∃ r, status.UStatusCode.Insts.CoreCloneClone.clone s = ok r ∧ r = s :=
+  ok_of_spec (status_code_clone_spec s)
 
 /-- `status::UStatusCode::from_raw` -/
 theorem status_code_from_raw_refines (raw : I32) :
@@ -240,11 +226,8 @@ theorem status_code_eq_refines (a b : status.UStatusCode) :
 
 /-- `status::RefusalCode::clone` -/
 theorem refusal_clone_refines (x : status.RefusalCode) :
-    ∃ r, status.RefusalCode.Insts.CoreCloneClone.clone x = ok r ∧ (r = x ∧
-      ∀ R : RefusalCode, R.val = absUCode x.refused_code → R.val = absUCode r.refused_code) := by
-  obtain ⟨r, h, hp⟩ := ok_of_spec (refusal_clone_spec x)
-  subst hp
-  exact ⟨r, h, rfl, fun _ hR => hR⟩
+    ∃ r, status.RefusalCode.Insts.CoreCloneClone.clone x = ok r ∧ r = x :=
+  ok_of_spec (refusal_clone_spec x)
 
 /-- `status::RefusalCode::from_code` -/
 theorem refusal_from_code_refines (c : status.UCode) :
@@ -254,11 +237,8 @@ theorem refusal_from_code_refines (c : status.UCode) :
 
 /-- `status::RefusalCode::code` -/
 theorem refusal_code_refines (x : status.RefusalCode) :
-    ∃ r, status.RefusalCode.impl.code x = ok r ∧ (r = x.refused_code ∧
-      ∀ R : RefusalCode, R.val = absUCode x.refused_code → R.val = absUCode r) := by
-  obtain ⟨r, h, hp⟩ := ok_of_spec (refusal_code_spec x)
-  subst hp
-  exact ⟨_, h, rfl, fun _ hR => hR⟩
+    ∃ r, status.RefusalCode.impl.code x = ok r ∧ r = x.refused_code :=
+  ok_of_spec (refusal_code_spec x)
 
 /-- `status::RefusalCode::eq` -/
 theorem refusal_eq_refines (a b : status.RefusalCode) :
@@ -273,11 +253,8 @@ theorem refusal_eq_refines (a b : status.RefusalCode) :
 
 /-- `status::UStatus::clone` -/
 theorem ustatus_clone_refines (s : status.UStatus) :
-    ∃ r, status.UStatus.Insts.CoreCloneClone.clone s = ok r ∧ (r = s ∧
-      ∀ S : UStatus, Rel s S → Rel r S) := by
-  obtain ⟨r, h, hp⟩ := ok_of_spec (ustatus_clone_spec s)
-  subst hp
-  exact ⟨r, h, rfl, fun _ hS => hS⟩
+    ∃ r, status.UStatus.Insts.CoreCloneClone.clone s = ok r ∧ r = s :=
+  ok_of_spec (ustatus_clone_spec s)
 
 /-- `status::UStatus::from_code` -/
 theorem ustatus_from_code_refines (c : status.UCode) :
@@ -388,10 +365,7 @@ theorem ustatus_eq_refines (a b : status.UStatus) :
 
 /-- `core::str::as_bytes` -/
 theorem as_bytes_refines (s : Str) :
-    ∃ r, core.str.Str.impl.as_bytes s = ok r ∧ (r = s ∧
-      ∀ S : UStatus, MsgRel (some s) S.message → MsgRel (some r) S.message) := by
-  obtain ⟨r, h, hp⟩ := ok_of_spec (as_bytes_spec s)
-  subst hp
-  exact ⟨_, h, rfl, fun _ hS => hS⟩
+    ∃ r, core.str.Str.impl.as_bytes s = ok r ∧ r = s :=
+  ok_of_spec (str_as_bytes_spec s)
 
 end UpCoreStatusHex.Headline

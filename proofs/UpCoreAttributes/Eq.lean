@@ -24,10 +24,6 @@ open UpCoreStatusHex UpCoreUuid
 open UpCoreUri (absUUri AuthorityWf)
 
 namespace UpCoreAttributes
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-- Two optional values are both absent, or both present and related by `R`. -/
 def OptRel {α : Type} (R : α → α → Prop) : Option α → Option α → Prop
   | some a, some b => R a b

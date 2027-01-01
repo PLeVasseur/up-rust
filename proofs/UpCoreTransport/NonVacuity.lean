@@ -78,26 +78,75 @@ def badCorrelation : frame.FrameMeta 4#usize 4#usize :=
     emptyTokenSlot 4#usize, some (row 0x60#u8 0x80#u8), none, none, some 1#u16⟩, some 4#u32, 3#u16⟩
 def badCorrelationRef : frame.FrameMetaRef := frameMetaRefView badCorrelation
 
-set_option maxRecDepth 8000
-set_option maxHeartbeats 4000000
+private theorem absUUri_topicUri :
+    UpCoreUri.absUUri topicUri = ⟨"", 10, 1, 1, 32769⟩ := by
+  decide
 
-theorem meta4_admitted : SendOK meta4 := by decide
+private theorem absUuid_idA :
+    UpCoreUuid.absUuid idA = ⟨0x0189c7a68a3c7123, 0xb456789abcdef012⟩ := by
+  decide
+
+private theorem badId_uuid_not_v7 : (UpCoreUuid.absUuid (row 0x60#u8 0x80#u8)).isV7 = false :=
+  gherkinRows_not_v7 _ (by simp [gherkinRows])
+
+private theorem transportId_valid_eq (x : UPProtocol.Basics.UUID) :
+    (transportId x).valid = x.isV7 := by
+  simp [transportId, Transport.Id.valid, UPProtocol.Basics.UUID.isV7,
+    UPProtocol.Basics.UUID.version, UPProtocol.Basics.UUID.variant]
+
+theorem meta4_admitted : SendOK meta4 := by
+  unfold SendOK
+  have h1 : absView (ownedView meta4.attributes) =
+      { kind := .publish, id := some ⟨0x0189c7a68a3c7123, 0xb456789abcdef012⟩,
+        source := some ⟨"", 10, 1, 1, 32769⟩, sink := none, priority := 0, ttl := 0,
+        permissionLevel := none, token := none, requestId := none, commstatus := none,
+        traceparent := none, encoding := some 1 } := by
+    simp [meta4, publish4, ownedView, absView, absKind, absI32, absU32, absU16,
+      emptyTokenSlot, tokenSlotBytes, absUuid_idA, absUUri_topicUri]
+  rw [h1]
+  simp only [meta4, publish4, Option.isSome_some, UPProtocol.Basics.valid]
+  decide
+
 theorem meta4Ref_admitted : SendOKRef meta4Ref := meta4_admitted
-theorem meta4_agrees : MessageAgrees meta4 attrs := by unfold MessageAgrees MessageAgreesRef; decide
+
+theorem meta4_agrees : MessageAgrees meta4 attrs := by
+  unfold MessageAgrees MessageAgreesRef
+  simp only [meta4, publish4, absView, absKind, absI32, absU32, emptyTokenSlot, attrs, specRoute]
+  decide
+
 theorem meta4Ref_agrees : MessageAgreesRef meta4Ref attrs := meta4_agrees
 theorem meta4Ref_token : TokenFits 4#usize meta4Ref.attributes := by intro s hs; cases hs
 theorem meta4Ref_trace : TraceFits 4#usize meta4Ref.attributes := by intro s hs; cases hs
 theorem projected_publish_valid : attrs.valid = true := by decide
 theorem projected_bad_ids_invalid : ∀ u ∈ gherkinRows,
     ({ attrs with id := transportId (UpCoreUuid.absUuid u) } :
-        Transport.Message).valid = false := by decide
+        Transport.Message).valid = false := by
+  intro u hu
+  simp only [Transport.Message.valid, transportId_valid_eq, gherkinRows_not_v7 u hu, Bool.false_and]
 theorem meta4_shape : Describes meta4 (some body4) := rfl
 theorem badId_shape : FrameWf badId ∧ Describes badId (some body4) := ⟨rfl, rfl⟩
-theorem badId_refused : ¬ SendOK badId := by decide
+theorem badId_refused : ¬ SendOK badId := by
+  intro h
+  unfold SendOK UPProtocol.Basics.valid at h
+  have hID := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).1).1
+  have yes : (UpCoreUuid.absUuid (row 0x60#u8 0x80#u8)).isV7 = true := (Bool.and_eq_true_iff.mp hID).2
+  rw [badId_uuid_not_v7] at yes; cases yes
 theorem badIdRef_refused : ¬ SendOKRef badIdRef := badId_refused
-theorem badTrace_refused : ¬ SendOK badTrace := by decide
+theorem badTrace_refused : ¬ SendOK badTrace := by
+  unfold SendOK UPProtocol.Basics.valid
+  simp only [badTrace, UpCoreAttributes.Witness.ownedHeader, ownedView, absView,
+    UpCoreAttributes.Witness.trace4, UpCoreAttributes.Witness.text4]
+  decide
 theorem badTraceRef_refused : ¬ SendOKRef badTraceRef := badTrace_refused
-theorem badCorrelation_refused : ¬ SendOK badCorrelation := by decide
+theorem badCorrelation_refused : ¬ SendOK badCorrelation := by
+  intro h
+  unfold SendOK UPProtocol.Basics.valid at h
+  have hshape := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).1).1).1).2
+  simp only [badCorrelation, ownedView, absView, absKind, UPProtocol.Basics.shape,
+    Bool.and_eq_true] at hshape
+  have hreq : (UpCoreUuid.absUuid (row 0x60#u8 0x80#u8)).isV7 = true := hshape.2
+  rw [badId_uuid_not_v7] at hreq
+  cases hreq
 theorem badCorrelationRef_refused : ¬ SendOKRef badCorrelationRef := badCorrelation_refused
 theorem badId_is_only_difference :
     { badId.attributes with id := meta4.attributes.id } = meta4.attributes ∧
@@ -250,8 +299,17 @@ theorem meta4_wellformed : EndpointsWf meta4.attributes.source meta4.attributes.
   constructor
   · intro u hu
     change u ∈ some topicUri at hu
-    cases hu
-    constructor <;> decide
+    have hu' : u = topicUri := (Option.some.inj (Option.mem_def.mp hu)).symm
+    subst hu'
+    refine ⟨?_, ?_⟩
+    · change (0#u8).val ≤ 128
+      decide
+    · have h0 : UpCoreUri.absAuthorityBytes topicUri.authority_field = [] := by
+        unfold UpCoreUri.absAuthorityBytes UpCoreUri.absArrayBytes
+        have hlen : topicUri.authority_field.byte_len.val = 0 := rfl
+        rw [hlen, List.take_zero, List.map_nil]
+      rw [h0]
+      exact UpCoreUri.isValidUTF8_of_ascii [] (fun _ h => by cases h)
   · intro u hu
     cases hu
 
@@ -519,7 +577,7 @@ theorem actual_wire_roundtrip :
   obtain ⟨frameSlice, htake, hdec⟩ :=
     encode_decode_framed_roundtrip byteCodec wire.NoEnvelope.Insts.Up_coreWireWireEnvelope
       () () 0x5A#u8 0#u8 wireBuf1 byteCodec_pair_total hcall
-      (fun head tail hdr1 body trl1 fs hhd htl hhl htl' hfs => by
+      (fun head tail hdr1 body trl1 fs hhd htl hhl htl' _ hfs => by
         change ok 0#usize = ok head at hhd; simp only [ok.injEq] at hhd; subst hhd
         change ok 0#usize = ok tail at htl; simp only [ok.injEq] at htl; subst htl
         have he1 : hdr1.val = [] := List.eq_nil_of_length_eq_zero hhl
@@ -542,5 +600,136 @@ theorem actual_wire_roundtrip :
           rw [h0]
         · simp at henc_b)
   exact ⟨out', frameSlice, hcall, htake, hdec⟩
+
+/-- A concrete non-empty `WireEnvelope` with 2-byte header `[0xAA, 0xBB]` and 1-byte trailer `[0xCC]`. -/
+def taggedEnvelope : wire.WireEnvelope Unit where
+  header_len _ := ok 2#usize
+  trailer_len _ := ok 1#usize
+  «seal» _ header _ trailer :=
+    if h1 : header.val.length = 2 then
+      if h2 : trailer.val.length = 1 then
+        ok (.Ok (),
+          Slice.from [0xAA#u8, 0xBB#u8] (by scalar_tac),
+          Slice.from [0xCC#u8] (by scalar_tac))
+      else ok (.Err (codeOf .InvalidArgument), header, trailer)
+    else ok (.Err (codeOf .InvalidArgument), header, trailer)
+  verify _ f :=
+    if h : 3 ≤ f.val.length then
+      if f.val[0]? = some 0xAA#u8 ∧ f.val[1]? = some 0xBB#u8 ∧
+          f.val[f.val.length - 1]? = some 0xCC#u8 then
+        ok (.Ok (Slice.from ((f.val.drop 2).take (f.val.length - 3))
+          (by
+            have hle : ((f.val.drop 2).take (f.val.length - 3)).length ≤ f.val.length := by
+              simp [List.length_take, List.length_drop]
+            exact Nat.le_trans hle (slice_len_le_max f))))
+      else ok (.Err (codeOf .InvalidArgument))
+    else ok (.Err (codeOf .InvalidArgument))
+
+theorem taggedPair_total : WirePairTotal byteCodec taggedEnvelope () () := by
+  refine ⟨⟨2#usize, rfl⟩, ⟨1#usize, rfl⟩, ?_, ?_, ?_, ?_⟩
+  · intro val out
+    dsimp only [byteCodec]
+    by_cases h : 1 ≤ out.val.length
+    · exact ⟨.Ok 1#usize, Slice.from (out.val.set 0 val)
+        (by rw [List.length_set]; exact slice_len_le_max out), by simp [h], by simp⟩
+    · exact ⟨.Err (codeOf .ResourceExhausted), out, by simp [h], rfl⟩
+  · intro hdr body trl
+    dsimp only [taggedEnvelope]
+    by_cases h1 : hdr.val.length = 2
+    · by_cases h2 : trl.val.length = 1
+      · exact ⟨.Ok (), Slice.from [0xAA#u8, 0xBB#u8] (by scalar_tac),
+          Slice.from [0xCC#u8] (by scalar_tac), by simp [h1, h2], by simp [h1], by simp [h2]⟩
+      · exact ⟨.Err (codeOf .InvalidArgument), hdr, trl, by simp [h1, h2], rfl, rfl⟩
+    · exact ⟨.Err (codeOf .InvalidArgument), hdr, trl, by simp [h1], rfl, rfl⟩
+  · intro f
+    dsimp only [taggedEnvelope]
+    split_ifs <;> exact ⟨_, rfl⟩
+  · intro bytes out
+    dsimp only [byteCodec]
+    cases bytes.val[0]? with
+    | some b => exact ⟨.Ok (), b, rfl⟩
+    | none => exact ⟨.Err (codeOf .InvalidArgument), out, rfl⟩
+
+/-- Concrete non-empty envelope round-trip exercising `encode_framed`, `decode_framed`, and
+`encode_decode_framed_roundtrip` with 2-byte header `[0xAA, 0xBB]` and 1-byte trailer `[0xCC]`. -/
+theorem actual_framed_envelope_roundtrip :
+    ∃ out' frameSlice,
+      wire.encode_framed byteCodec taggedEnvelope () () 0x5A#u8 wireBuf4 =
+        ok (.Ok 4#usize, out') ∧
+      frameSlice.val = [0xAA#u8, 0xBB#u8, 0x5A#u8, 0xCC#u8] ∧
+      wire.decode_framed byteCodec taggedEnvelope () () frameSlice 0#u8 =
+        ok (.Ok (), 0x5A#u8) := by
+  obtain ⟨r, out', head, tail, hh, ht, hcall, hlen, -, hpost⟩ :=
+    encode_framed_spec byteCodec taggedEnvelope () () 0x5A#u8 wireBuf4 taggedPair_total
+  have hhd : head = 2#usize := by
+    change ok 2#usize = ok head at hh; simp only [ok.injEq] at hh; exact hh.symm
+  have htl : tail = 1#usize := by
+    change ok 1#usize = ok tail at ht; simp only [ok.injEq] at ht; exact ht.symm
+  subst hhd; subst htl
+  have hbuf4 : wireBuf4.val.length = 4 := rfl
+  simp only [hbuf4, show (2#usize).val = 2 from rfl, show (1#usize).val = 1 from rfl,
+    show ¬ (4 < 2 + 1) by decide, ↓reduceIte] at hpost
+  obtain ⟨body_room, rc, body1, hbr_val, hbr_len, henc_c, hrc⟩ := hpost
+  have hbr1 : body_room.val = [0#u8] := by
+    rw [hbr_val]; rfl
+  have henc_val : byteCodec.encode () 0x5A#u8 body_room =
+      ok (.Ok 1#usize, Slice.from [0x5A#u8] (by scalar_tac)) := by
+    dsimp only [byteCodec]
+    simp [hbr1]
+  rw [henc_val] at henc_c; simp only [ok.injEq, Prod.mk.injEq] at henc_c
+  obtain ⟨rfl, rfl⟩ := henc_c
+  simp only [show (1#usize).val = 1 from rfl, show ¬ (4 - 2 - 1 < 1) by decide, ↓reduceIte] at hrc
+  obtain ⟨hdr, body, trl, rs, hdr1, trl1, -, hhl, hbd, htl', hseal, hrs⟩ := hrc
+  have hseal_val : taggedEnvelope.«seal» () hdr body trl =
+      ok (.Ok (), Slice.from [0xAA#u8, 0xBB#u8] (by scalar_tac), Slice.from [0xCC#u8] (by scalar_tac)) := by
+    dsimp only [taggedEnvelope]; simp [hhl, htl']
+  rw [hseal_val] at hseal; simp only [ok.injEq, Prod.mk.injEq] at hseal
+  obtain ⟨rfl, rfl, rfl⟩ := hseal
+  obtain ⟨total, rfl, htv, hout'⟩ := hrs
+  have htot4 : total = 4#usize := UScalar.eq_of_val_eq (by simpa using htv)
+  subst htot4
+  have hout_eq : out'.val = [0xAA#u8, 0xBB#u8, 0x5A#u8, 0xCC#u8] := by
+    rw [hout']; simp
+  obtain ⟨frameSlice, htake, hdec⟩ :=
+    encode_decode_framed_roundtrip byteCodec taggedEnvelope () () 0x5A#u8 0#u8 wireBuf4
+      taggedPair_total hcall
+      (fun head2 tail2 hdr2 body2 trl2 fs hh2 ht2 _ _ hsealed hfs => by
+        change ok 2#usize = ok head2 at hh2; simp only [ok.injEq] at hh2; subst hh2
+        change ok 1#usize = ok tail2 at ht2; simp only [ok.injEq] at ht2; subst ht2
+        obtain ⟨hdr0, trl0, hhl0, htl0, hseal0⟩ := hsealed
+        dsimp only [taggedEnvelope] at hseal0 ⊢
+        simp only [show (2#usize).val = 2 from rfl, show (1#usize).val = 1 from rfl] at hhl0 htl0
+        simp only [hhl0, htl0, ↓reduceDIte, ok.injEq, Prod.mk.injEq] at hseal0
+        obtain ⟨-, rfl, rfl⟩ := hseal0
+        have hfl : fs.val.length = 2 + body2.val.length + 1 := by
+          rw [hfs]; simp [List.length_append]; omega
+        have h3 : 3 ≤ fs.val.length := by omega
+        have h0 : fs.val[0]? = some 0xAA#u8 := by rw [hfs]; rfl
+        have h1 : fs.val[1]? = some 0xBB#u8 := by rw [hfs]; rfl
+        have hlast : fs.val[fs.val.length - 1]? = some 0xCC#u8 := by
+          rw [hfl, show 2 + body2.val.length + 1 - 1 =
+            ((Slice.from [0xAA#u8, 0xBB#u8] (by scalar_tac)).val ++ body2.val).length by
+            simp; omega, hfs, List.getElem?_append_right (Nat.le_refl _)]
+          simp
+        simp only [h3, h0, h1, hlast, and_self, ↓reduceDIte, ↓reduceIte]
+        congr 2; apply Slice.ext
+        simp only [Slice.from_val]
+        rw [hfl, hfs]
+        simp [show 2 + body2.val.length + 1 - 3 = body2.val.length by omega])
+      (fun body2 hbody2 => by
+        obtain ⟨body_room2, body12, written2, -, henc_b, hbody_eq⟩ := hbody2
+        dsimp only [byteCodec] at henc_b ⊢
+        split_ifs at henc_b with hle
+        · simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at henc_b
+          obtain ⟨rfl, rfl⟩ := henc_b
+          have h0 : body2.val[0]? = some 0x5A#u8 := by
+            rw [hbody_eq]
+            simp only [show (1#usize).val = 1 from rfl, Slice.from_val]
+            cases hbr : body_room2.val with
+            | nil => rw [hbr] at hle; simp at hle
+            | cons x xs => simp
+          rw [h0]
+        · simp at henc_b)
+  exact ⟨out', frameSlice, hcall, by rw [htake, hout_eq]; rfl, hdec⟩
 
 end UpCoreTransport.NonVacuity

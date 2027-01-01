@@ -15,10 +15,6 @@ open UPProtocol.Basics
 
 namespace UpCoreUuid
 open UpCoreStatusHex
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-- The slice `l[i..j]`. -/
 def subl (l : List Char) (i j : Nat) : List Char := (l.drop i).take (j - i)
 

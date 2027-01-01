@@ -13,11 +13,6 @@ open UPProtocol UPProtocol.Basics
 open UpCoreStatusHex UpCoreUuid
 
 namespace UpCoreAttributes
-set_option linter.unnecessarySeqFocus false
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-- The specification's lowercase hexadecimal test (`traceField`). -/
 def lowerHex (c : Char) : Bool := c.isDigit || ('a' ≤ c && c ≤ 'f')
 

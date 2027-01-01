@@ -10,11 +10,6 @@ open UPProtocol UPProtocol.Basics
 open UpCoreStatusHex UpCoreUuid
 
 namespace UpCoreAttributes
-set_option linter.unnecessarySeqFocus false
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-! ## Abstractions -/
 
 /-- Rust `Option<UMessageType>` as the specification's `UMessageType`: `None` is the unset

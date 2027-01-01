@@ -214,7 +214,36 @@ private theorem seg_all (p : Char → Bool) (l : List Char) (s e : Nat) :
     simp
   · simp [seg_of_le (Nat.le_of_not_le h), Nat.sub_eq_zero_of_le (Nat.le_of_not_le h)]
 
-set_option maxRecDepth 4096 in
+private theorem trace_cause_1 :
+    traceVerdict false "ff-00000000000000000000000000000001-2000000000000000-cf-?".toList =
+      .Err .ForbiddenVersion := by
+  simp only [traceVerdict, hexFields, seg_all]; rfl
+
+private theorem trace_cause_2 :
+    traceVerdict false "ae-00000000000000000000000000000001-0000000000000000-cf-!".toList =
+      .Err .ZeroParentId := by
+  simp only [traceVerdict, hexFields, seg_all]; rfl
+
+private theorem trace_cause_3 :
+    traceVerdict true "b7-00000000000000000000000000000000-6000000000000000-7f-!".toList =
+      .Err .ZeroTraceId := by
+  simp only [traceVerdict, hexFields, seg_all]; rfl
+
+private theorem trace_cause_4 :
+    traceVerdict true "b7-00000000000000000000000000000002-6000000000000000-7f-".toList =
+      .Err .EmptyExtension := by
+  simp only [traceVerdict, hexFields, seg_all]; rfl
+
+private theorem trace_cause_5 :
+    traceVerdict false "b7-00000000000000000000000000000002-6000000000000000-7f-".toList =
+      .Ok () := by
+  simp only [traceVerdict, hexFields, seg_all]; rfl
+
+private theorem trace_cause_6 :
+    traceVerdict true "b7-00000000000000000000000000000002-6000000000000000-7f--".toList =
+      .Ok () := by
+  simp only [traceVerdict, hexFields, seg_all]; rfl
+
 /-- The strict policy changes exactly the bare-extension verdict on these inputs.
 Version and ID failures retain different causes even with a valid suffix. -/
 theorem distinct_trace_causes :
@@ -229,9 +258,8 @@ theorem distinct_trace_causes :
     traceVerdict false "b7-00000000000000000000000000000002-6000000000000000-7f-".toList =
       .Ok () ∧
     traceVerdict true "b7-00000000000000000000000000000002-6000000000000000-7f--".toList =
-      .Ok () := by
-  simp only [traceVerdict, hexFields, seg_all]
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+      .Ok () :=
+  ⟨trace_cause_1, trace_cause_2, trace_cause_3, trace_cause_4, trace_cause_5, trace_cause_6⟩
 
 /-- With a valid publish envelope, both extracted checks expose exactly the trace verdict. -/
 def TraceRun (rules : attributes.trace.TraceRules) (t : Option (Slice U8)) (v : Verdict) : Prop :=

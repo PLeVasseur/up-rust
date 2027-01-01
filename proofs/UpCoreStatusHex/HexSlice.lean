@@ -14,10 +14,6 @@ open Aeneas Aeneas.Std Result
 open UPProtocol.Basics
 
 namespace UpCoreStatusHex
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-! ## Specification vocabulary -/
 
 /-- Read consecutive digit pairs with `Hex.read? 2`; `none` for an odd count or a non-digit. -/

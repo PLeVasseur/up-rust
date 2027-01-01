@@ -18,11 +18,6 @@ open UPProtocol UPProtocol.Basics
 open UpCoreStatusHex UpCoreUuid
 
 namespace UpCoreAttributes
-set_option linter.unnecessarySeqFocus false
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 
 /-! ## Scalars -/
 
@@ -74,8 +69,11 @@ def absPayload (s : Slice U8) : Bytes := s.val.map fun b => UInt8.ofNat b.val
 theorem u8_lt (b : U8) : b.val < 256 := by
   have := b.hBounds; simp at this; omega
 
-set_option maxRecDepth 100000 in
-theorem toNat_ofNat_byte : ∀ n, n < 256 → (Char.ofNat n).toNat = n := by decide
+theorem toNat_ofNat_byte : ∀ n, n < 256 → (Char.ofNat n).toNat = n := by
+  intro n hn
+  rw [Char.toNat_ofNat]
+  have hv : n.isValidChar := Or.inl (by omega)
+  simp [hv]
 
 theorem absByte_inj {a b : U8} : absByte a = absByte b ↔ a = b := by
   constructor

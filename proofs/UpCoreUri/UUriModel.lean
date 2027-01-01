@@ -26,10 +26,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 theorem wildcard_entity_type_id_val : UpCoreStatusHex.uri.WILDCARD_ENTITY_TYPE_ID.val = 65535 := by
   unfold UpCoreStatusHex.uri.WILDCARD_ENTITY_TYPE_ID; rfl
 
@@ -1531,6 +1527,9 @@ theorem UUri.for_authority_spec (a : UpCoreStatusHex.uri.AuthorityName) :
           r = .Err .InvalidAuthority) ∧
         (a.byte_len ≠ 0#u8 → absAuthority a ≠ UPProtocol.Basics.UUri.anyAuthority →
           ∃ u, r = .Ok u ∧ u.authority_field = a ∧
+            u.entity_field = ⟨4294967295#u32⟩ ∧
+            absEntityTypeId u.entity_field = UPProtocol.Basics.UUri.anyId ∧
+            absEntityInstanceId u.entity_field = UPProtocol.Basics.UUri.anyId ∧
             u.major_field = UpCoreStatusHex.uri.WILDCARD_VERSION_MAJOR ∧
             u.resource_field = UpCoreStatusHex.uri.WILDCARD_RESOURCE_ID)) := by
   unfold UpCoreStatusHex.uri.UUri.impl.for_authority
@@ -1557,14 +1556,19 @@ theorem UUri.for_authority_spec (a : UpCoreStatusHex.uri.AuthorityName) :
           fun _ => ⟨fun _ => rfl, fun _ hn => absurd hstar hn⟩⟩
       · have hbwf : bw = false := by rw [hbwq]; exact beq_false_of_ne hstar
         subst hbwf
-        obtain ⟨ei, hei, -⟩ := ok_of_spec EntityId.any_spec
+        obtain ⟨ei, hei, het, heinst, hpack⟩ := ok_of_spec EntityId.any_spec
+        have hei_eq : ei = ⟨4294967295#u32⟩ := by
+          cases ei with
+          | mk p =>
+            congr 1
+            exact UScalar.eq_of_val_eq hpack
         obtain ⟨u, hu, rfl⟩ := ok_of_spec (UUri.from_packed_fields_spec a ei
           UpCoreStatusHex.uri.WILDCARD_VERSION_MAJOR UpCoreStatusHex.uri.WILDCARD_RESOURCE_ID)
         exact ⟨.Ok ⟨a, ei, UpCoreStatusHex.uri.WILDCARD_VERSION_MAJOR,
           UpCoreStatusHex.uri.WILDCARD_RESOURCE_ID⟩,
           by simp [lift, hle_nat, hbe, hbw, hei, hu], fun h => by omega,
           fun _ => ⟨fun hor => hor.elim (fun h => absurd h h0) (fun h => absurd h hstar),
-            fun _ _ => ⟨_, rfl, rfl, rfl, rfl⟩⟩⟩
+            fun _ _ => ⟨_, rfl, rfl, hei_eq, het, heinst, rfl, rfl⟩⟩⟩
 
 theorem UUriRef.local_spec (tid iid : U16) (ver : U8) (res : U16) :
     ∃ r, UpCoreStatusHex.uri.UUriRef.impl.local tid iid ver res = ok r ∧
@@ -1587,7 +1591,7 @@ theorem UUriRef.from_str_parts_spec (auth : Str) (ei : UpCoreStatusHex.uri.Entit
       (auth.length ≤ 128 → r = .Ok ⟨auth, ei, ver, res⟩) := by
   unfold UpCoreStatusHex.uri.UUriRef.impl.from_str_parts
   have h128 : UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val = 128 := max_authority_len_val
-  obtain ⟨bs, hbs, rfl⟩ := ok_of_spec (str_as_bytes_spec auth)
+  obtain ⟨bs, hbs, rfl⟩ := ok_of_spec (UpCoreStatusHex.str_as_bytes_spec auth)
   rw [hbs, bind_ok]
   by_cases hgt : 128 < bs.length
   · have hgt' : UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val < bs.val.length := by

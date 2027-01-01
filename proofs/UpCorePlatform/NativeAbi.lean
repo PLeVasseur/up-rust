@@ -96,4 +96,7 @@ theorem agreement_equivalence :
     Equivalence (fun a b => platform.NativeAbiDescriptor.impl.agrees a b = ok true) := by
   constructor <;> simp only [agrees_iff] <;> intros <;> subst_vars <;> trivial
 
+theorem native_abi_descriptor_clone_spec (d : platform.NativeAbiDescriptor) :
+    platform.NativeAbiDescriptor.Insts.CoreCloneClone.clone d = ok d := rfl
+
 end UpCorePlatform

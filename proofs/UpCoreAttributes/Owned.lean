@@ -15,11 +15,6 @@ open UpCoreStatusHex UpCoreUuid
 open UpCoreUri (absUUri)
 
 namespace UpCoreAttributes
-set_option linter.unnecessarySeqFocus false
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-- The token of a borrowed header fits a capacity and `u32::MAX`. -/
 def TokenFits (N : Usize) (v : attributes.header.UAttributesRef) : Prop :=
   ∀ s ∈ v.token, TextFits N s
@@ -530,6 +525,18 @@ theorem encoding_id_clone_spec (x : attributes.encoding.EncodingId) :
 theorem encoding_class_clone_spec (x : attributes.encoding.EncodingClass) :
     ∃ r, attributes.encoding.EncodingClass.Insts.CoreCloneClone.clone x = ok r ∧ r = x ∧
       absEncodingClass r = absEncodingClass x := ⟨_, rfl, rfl, rfl⟩
+
+theorem authority_sink_clone_spec (x : attributes.endpoint.AuthoritySink) :
+    attributes.endpoint.AuthoritySink.Insts.CoreCloneClone.clone x = ok x := rfl
+
+theorem rpc_priority_clone_spec (x : attributes.endpoint.RpcPriority) :
+    attributes.endpoint.RpcPriority.Insts.CoreCloneClone.clone x = ok x := rfl
+
+theorem header_text_field_clone_spec (x : attributes.owned.HeaderTextField) :
+    attributes.owned.HeaderTextField.Insts.CoreCloneClone.clone x = ok x := rfl
+
+theorem budget_exceeded_clone_spec (x : attributes.owned.BudgetExceeded) :
+    attributes.owned.BudgetExceeded.Insts.CoreCloneClone.clone x = ok x := rfl
 
 theorem owned_empty_const_spec (N M : Usize) :
     attributes.owned.UAttributes.impl.EMPTY N M =

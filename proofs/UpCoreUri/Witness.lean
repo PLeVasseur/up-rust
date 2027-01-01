@@ -397,4 +397,7 @@ theorem UUriRef_render_into_refines_w :
 theorem UUri_to_uri_text_refines_w : type_of% (UUri.to_uri_text_refines addr) :=
   UUri.to_uri_text_refines addr
 
+theorem from_utf8_parse_uuri_spec_w : type_of% (from_utf8_parse_uuri_spec bsUri) :=
+  from_utf8_parse_uuri_spec bsUri
+
 end UpCoreUri.Witness

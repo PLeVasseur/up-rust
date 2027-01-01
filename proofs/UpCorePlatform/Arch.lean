@@ -244,4 +244,16 @@ theorem round_up_on_spec (t : TargetParams) (ht : Matches t UScalarTy.Usize.numB
   rw [eq, address_of_matches t ht, rounded_eq _ _ _ pos divides]
   simp only [roundUp?, ha, allowed, decide_true, Bool.and_self, ↓reduceIte]
 
+theorem word_width_clone_spec (w : platform.WordWidth) :
+    platform.WordWidth.Insts.CoreCloneClone.clone w = ok w := rfl
+
+theorem endian_clone_spec (e : platform.Endian) :
+    platform.Endian.Insts.CoreCloneClone.clone e = ok e := rfl
+
+theorem target_profile_clone_spec (p : platform.TargetProfile) :
+    platform.TargetProfile.Insts.CoreCloneClone.clone p = ok p := rfl
+
+theorem power_of_two_align_clone_spec (a : platform.PowerOfTwoAlign) :
+    platform.PowerOfTwoAlign.Insts.CoreCloneClone.clone a = ok a := rfl
+
 end UpCorePlatform

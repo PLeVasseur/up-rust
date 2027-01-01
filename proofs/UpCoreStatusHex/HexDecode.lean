@@ -13,10 +13,6 @@ open Aeneas Aeneas.Std Result
 open UPProtocol.Basics
 
 namespace UpCoreStatusHex
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-! ## Checking every digit -/
 
 theorem check_digits_loop_unfold (i : Usize) (text : Slice U8) :

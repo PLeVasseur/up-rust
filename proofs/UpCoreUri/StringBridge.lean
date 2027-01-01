@@ -13,10 +13,6 @@ Universal lemmas over ALL `s : String` (ASCII and non-ASCII) connecting:
 
 namespace UpCoreUri
 
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-! ## UTF-8 byte-offset model on `List Char` -/
 
 def utf8Len : List Char → Nat
@@ -232,10 +228,10 @@ theorem splitOnAux_singleton_ascii (s : String) (sepChar : Char) (hc : sepChar.t
     rw [← utf8Len_eq_utf8ByteSize, hsep_toList]
     simp [char_utf8Size_ascii sepChar hc]
   have hsep_get : String.Pos.Raw.get (String.singleton sepChar) 0 = sepChar := by
-    have := pos_raw_get_split (String.singleton sepChar) [] [sepChar] (by simpa using hsep_toList)
+    have := pos_raw_get_split (String.singleton sepChar) [] [sepChar] (by simp)
     simpa using this
   have hsep_next : String.Pos.Raw.next (String.singleton sepChar) 0 = ⟨1⟩ := by
-    have := pos_raw_next_split (String.singleton sepChar) [] sepChar [] (by simpa using hsep_toList)
+    have := pos_raw_next_split (String.singleton sepChar) [] sepChar [] (by simp)
     simpa [char_utf8Size_ascii sepChar hc] using this
   have hsep_atEnd : String.Pos.Raw.atEnd (String.singleton sepChar) ⟨1⟩ = true := by
     unfold String.Pos.Raw.atEnd; simp [hsep_size]

@@ -34,5 +34,6 @@ ordering.
 `encode_framed`, `decode_framed`, and `NoEnvelope`, `UpCoreTransport.Refine` relates the lease
 table and clean `Loopback` `Tx`/`Rx` operations to the pinned transport model,
 `UpCorePlatform.Headline` covers geometry, native descriptors, capacity and byte order,
-and `UpCoreTransport.Witness` / `UpCorePlatform.NonVacuity` aggregate the concrete
-non-vacuity witnesses across all slices into this root. -/
+and `UpCoreTransport.Witness`, `UpCorePlatform.NonVacuity`, `UpCoreProfiles.Witness`,
+`UpCoreBootDeadline.Witness`, `UpCoreTime.Witness`, and `UpCoreUuid.SafetyIssuer.Witness`
+aggregate concrete non-vacuity witnesses across every slice into this root. -/

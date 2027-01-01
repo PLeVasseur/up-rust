@@ -17,10 +17,6 @@ open UPProtocol.Basics
 
 namespace UpCoreUuid
 open UpCoreStatusHex
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-- Big-endian value of a byte list. -/
 def beVal (l : List UInt8) : Nat := leVal l.reverse
 
@@ -136,13 +132,13 @@ theorem from_words_spec (m l : U64) :
 
 theorem absUuid_bijective : Function.Bijective absUuid := by
   refine ⟨absUuid_injective, fun y => ?_⟩
-  have hm : (UScalar.ofNatCore (ty := .U64) y.msb.val (by simpa using y.msb.isLt)).val = y.msb.val :=
+  have hm : (UScalar.ofNatCore (ty := .U64) y.msb.val (by simp)).val = y.msb.val :=
     UScalar.ofNatCore_val_eq _
-  have hl : (UScalar.ofNatCore (ty := .U64) y.lsb.val (by simpa using y.lsb.isLt)).val = y.lsb.val :=
+  have hl : (UScalar.ofNatCore (ty := .U64) y.lsb.val (by simp)).val = y.lsb.val :=
     UScalar.ofNatCore_val_eq _
   obtain ⟨r, _, hr⟩ := ok_of_spec (from_words_spec
-    (UScalar.ofNatCore y.msb.val (by simpa using y.msb.isLt))
-    (UScalar.ofNatCore y.lsb.val (by simpa using y.lsb.isLt)))
+    (UScalar.ofNatCore y.msb.val (by simp))
+    (UScalar.ofNatCore y.lsb.val (by simp)))
   refine ⟨r, ?_⟩
   rw [hr]
   simp only [absWords, hm, hl]

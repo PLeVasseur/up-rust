@@ -15,11 +15,6 @@ open UpCoreStatusHex UpCoreUuid
 open UpCoreUri (absUUri)
 
 namespace UpCoreAttributes
-set_option linter.unnecessarySeqFocus false
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-! ## Address roles -/
 
 /-- `TopicAddress::new` accepts exactly the well-formed, concrete `topic` addresses, and keeps the

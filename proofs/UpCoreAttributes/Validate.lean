@@ -20,11 +20,6 @@ open UpCoreStatusHex UpCoreUuid
 open UpCoreUri (absUUri)
 
 namespace UpCoreAttributes
-set_option linter.unnecessarySeqFocus false
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-- A borrowed Rust header as the specification's `UAttributes`. -/
 def absView (v : attributes.header.UAttributesRef) : UAttributes where
   kind := absKind v.kind

@@ -21,11 +21,6 @@ open UPProtocol UPProtocol.Basics
 open UpCoreStatusHex UpCoreUuid
 
 namespace UpCoreAttributes
-set_option linter.unnecessarySeqFocus false
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 /-- A byte slice fits in `BoundedText<N>` when it fits both `N` and `u32::MAX`. -/
 abbrev TextFits (N : Usize) (text : Slice U8) : Prop :=
   text.length ≤ N.val ∧ text.length ≤ 4294967295
@@ -176,9 +171,7 @@ theorem from_bytes_loop_spec {N : Usize} (text : Slice U8) (hfit : TextFits N te
       have hmid : (text.val.take index.val ++ 0#u8 :: List.replicate (N.val - (index.val + 1)) 0#u8).set
           index.val text.val[index.val] =
           text.val.take index.val ++ text.val[index.val] :: List.replicate (N.val - (index.val + 1)) 0#u8 := by
-        simpa [htlen] using
-          set_mid (text.val.take index.val) (List.replicate (N.val - (index.val + 1)) 0#u8)
-            0#u8 text.val[index.val]
+        simp [htlen]
       rw [hmid, List.take_add_one, hget, Option.toList_some, List.append_assoc, List.singleton_append]
     have hih := ih (core.num.Usize.wrapping_add index 1#usize)
       (Array.from_slice bytes ((Array.to_slice bytes).set_opt index (some text.val[index.val])))

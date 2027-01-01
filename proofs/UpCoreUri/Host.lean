@@ -10,10 +10,6 @@ open Aeneas Aeneas.Std Result
 
 namespace UpCoreUri
 
-set_option linter.unusedTactic false
-set_option linter.unnecessarySimpa false
-set_option linter.style.multiGoal false
-
 @[simp] theorem usize_zero_val : (0#usize).val = 0 := by scalar_tac
 @[simp] theorem slice_len_val {α} (bs : Slice α) : (Slice.len bs).val = bs.length := by
   simp [Slice.len]

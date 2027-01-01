@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-name = "up-core-status-hex-proofs"
+name = "up-core-proofs"
 version = "0.1.0"
 defaultTargets = ["UpCoreAllProofs"]
 

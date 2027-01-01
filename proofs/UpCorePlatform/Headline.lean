@@ -90,42 +90,53 @@ window gives the ordinary refusal, and a valid window decodes the entire field. 
 def fieldValue (e : Endian) (pos bytes : Nat) (s : List U8) : Option Nat :=
   if pos + bytes ≤ s.length then some (decode e ((s.drop pos).take bytes)) else none
 
-open UPProtocol.Proof.Platform.AeneasBridge (TierA)
+/-- Non-empty acceptance domain for `read_u{16,32,48,64}`: every slice within `Usize.max`. -/
+def ValidReadSlice (s : Slice U8) : Prop := s.val.length ≤ Usize.max
+
+private theorem validReadSlice_inhabited : ∃ s : Slice U8, ValidReadSlice s :=
+  ⟨Slice.from [0#u8, 1#u8, 2#u8, 3#u8, 4#u8, 5#u8, 6#u8, 7#u8] (by scalar_tac),
+   by simp [ValidReadSlice]; scalar_tac⟩
+
+open UPProtocol.Proof.Platform.AeneasBridge (TierATotal)
 
 theorem read_u16_tierA (e : Endian) (p : Usize) :
-    TierA (fun s : Slice U8 => ok (fieldValue e p.val 2 s.val)) (fun _ => True)
+    TierATotal (fun s : Slice U8 => ok (fieldValue e p.val 2 s.val)) ValidReadSlice
       (fun s => do
         let r ← platform.read_u16 (order e) s p
-        ok (r.map UScalar.val)) := by
-  intro s _
-  obtain ⟨r, hr, hv⟩ := read_u16_order e s p
-  simp only [hr, bind_ok, hv, fieldValue]
+        ok (r.map UScalar.val)) where
+  inhabited := validReadSlice_inhabited
+  refine s _ := by
+    obtain ⟨r, hr, hv⟩ := read_u16_order e s p
+    simp only [hr, bind_ok, hv, fieldValue]
 
 theorem read_u32_tierA (e : Endian) (p : Usize) :
-    TierA (fun s : Slice U8 => ok (fieldValue e p.val 4 s.val)) (fun _ => True)
+    TierATotal (fun s : Slice U8 => ok (fieldValue e p.val 4 s.val)) ValidReadSlice
       (fun s => do
         let r ← platform.read_u32 (order e) s p
-        ok (r.map UScalar.val)) := by
-  intro s _
-  obtain ⟨r, hr, hv⟩ := read_u32_order e s p
-  simp only [hr, bind_ok, hv, fieldValue]
+        ok (r.map UScalar.val)) where
+  inhabited := validReadSlice_inhabited
+  refine s _ := by
+    obtain ⟨r, hr, hv⟩ := read_u32_order e s p
+    simp only [hr, bind_ok, hv, fieldValue]
 
 theorem read_u48_tierA (e : Endian) (p : Usize) :
-    TierA (fun s : Slice U8 => ok (fieldValue e p.val 6 s.val)) (fun _ => True)
+    TierATotal (fun s : Slice U8 => ok (fieldValue e p.val 6 s.val)) ValidReadSlice
       (fun s => do
         let r ← platform.read_u48 (order e) s p
-        ok (r.map UScalar.val)) := by
-  intro s _
-  obtain ⟨r, hr, hv⟩ := read_u48_order e s p
-  simp only [hr, bind_ok, hv, fieldValue]
+        ok (r.map UScalar.val)) where
+  inhabited := validReadSlice_inhabited
+  refine s _ := by
+    obtain ⟨r, hr, hv⟩ := read_u48_order e s p
+    simp only [hr, bind_ok, hv, fieldValue]
 
 theorem read_u64_tierA (e : Endian) (p : Usize) :
-    TierA (fun s : Slice U8 => ok (fieldValue e p.val 8 s.val)) (fun _ => True)
+    TierATotal (fun s : Slice U8 => ok (fieldValue e p.val 8 s.val)) ValidReadSlice
       (fun s => do
         let r ← platform.read_u64 (order e) s p
-        ok (r.map UScalar.val)) := by
-  intro s _
-  obtain ⟨r, hr, hv⟩ := read_u64_order e s p
-  simp only [hr, bind_ok, hv, fieldValue]
+        ok (r.map UScalar.val)) where
+  inhabited := validReadSlice_inhabited
+  refine s _ := by
+    obtain ⟨r, hr, hv⟩ := read_u64_order e s p
+    simp only [hr, bind_ok, hv, fieldValue]
 
 end UpCorePlatform
