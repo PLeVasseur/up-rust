@@ -648,13 +648,16 @@ mod tests {
                 initialized: size,
                 ..layout
             };
-            assert_eq!(candidate.checked().is_ok(), size <= isize::MAX as usize);
+            assert_eq!(
+                candidate.checked().is_ok(),
+                size <= isize::MAX.unsigned_abs()
+            );
         }
         #[cfg(target_pointer_width = "64")]
         for size in [
             1_usize << 32,
             (1_usize << 32) + 64,
-            isize::MAX as usize - 63,
+            isize::MAX.unsigned_abs() - 63,
         ] {
             assert!(
                 LayoutIdentity {

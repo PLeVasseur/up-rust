@@ -75,6 +75,10 @@ mod owned;
     forbid(clippy::disallowed_methods, clippy::disallowed_types)
 )]
 mod route;
+#[cfg_attr(
+    not(test),
+    forbid(clippy::disallowed_methods, clippy::disallowed_types)
+)]
 pub mod spi;
 #[cfg_attr(
     not(test),

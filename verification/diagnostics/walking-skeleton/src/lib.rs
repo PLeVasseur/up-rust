@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `#![forbid(unsafe_code)]` cross-crate walking skeleton composing `up-core`,
 //! `up-binding-core` (`SpscSlotPool::try_split`, `SlotWrite: TxBacking`, `TxEnvelope`,
-//! `SlotRead::pin`, `ZeroizeOnDrop`), `up-rust` (`UMessage`, `UAttributes`, `UUri`, `UUID`),
-//! and `up-transport-inmemory` (`InMemoryTransport`, `ListenerGuard`, `RpcWaiter`) in one
-//! end-to-end consumer using bare `?`.
+//! `SlotRead::pin`, `ZeroizeOnDrop`), `up-rust` (`UMessage`, `UAttributes`, `UUri`, `UUID`,
+//! `UTransport`, `TransportHandle`, `UListener`), and `up-transport-inmemory`
+//! (`InMemoryTransport`, `ListenerGuard`, `RpcWaiter`) in one end-to-end consumer using bare `?`.
 //!
 //! > `PRODUCTION = NO-GO` · `SILICON_QUALIFICATION = NO-GO` · `ASIL-B = NO-GO` ·
 //! > `QEMU_EMULATED_ONLY` · `PRODUCT_QUALIFICATION_PASS = false`
 #![forbid(unsafe_code)]
 
 use std::error::Error;
-use std::sync::{Arc, Barrier};
+use std::future::Future;
+use std::pin::pin;
+use std::sync::{Arc, Barrier, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::Duration;
 
@@ -24,16 +27,22 @@ use up_core::{
     UCode, UMessage as CoreMessage, UPriority, UStatusCode, UUri, UuidIssuer, local_method,
     local_reply, local_topic, local_uuri, route_setup,
 };
-use up_rust::{UAttributes as HostedAttributes, UMessage as HostedMessage};
+use up_rust::{
+    AuthToken, BoxFuture, Capability, TransportHandle, TransportIdentity,
+    UAttributes as HostedAttributes, UListener, UMessage as HostedMessage, UTransport,
+};
 use up_transport_inmemory::{InMemoryTransport, TransportConfig, TransportError};
 
 const TOPIC_URI: UUri = local_uuri!(0x10AB, 1, 1, 0x8001);
+const TOPIC_URI_2: UUri = local_uuri!(0x10AB, 1, 1, 0x8002);
+const TOPIC_URI_3: UUri = local_uuri!(0x10AB, 1, 1, 0x8003);
 const CALLER_URI: UUri = local_uuri!(0x00AA, 1, 1, 0x0000);
 const METHOD_URI: UUri = local_uuri!(0x00BB, 1, 1, 0x0007);
 const TOPIC_ADDR: TopicAddress<'static> = local_topic!(&TOPIC_URI);
 const CALLER_ADDR: ReplyAddress<'static> = local_reply!(&CALLER_URI);
 const METHOD_ADDR: MethodAddress<'static> = local_method!(&METHOD_URI);
 const SLOT_SETUP: RouteSetup = route_setup!(DirectTrustedSealed, Bidirectional, 8, 64);
+const LARGE_SLOT_SETUP: RouteSetup = route_setup!(DirectTrustedSealed, Bidirectional, 8, 1024);
 
 /// End-to-end verification summary returned by [`run_walking_skeleton`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,12 +57,79 @@ pub struct SkeletonReport {
     pub publish_deliveries: usize,
     /// True when the hosted RPC response matched the request ID and payload.
     pub rpc_round_trip_ok: bool,
+    /// True when [`InMemoryTransport`] delivered a message via [`TransportHandle`] and
+    /// [`UTransport`].
+    pub utransport_trait_round_trip_ok: bool,
     /// True when dropping `ListenerGuard` transitioned `ListenerReceiver` to `ListenerClosed`.
     pub raii_drop_closed_listener: bool,
     /// True when `ZeroizeOnDrop` scrubbed both `TokenBuf` and `SafetySeed74` on scope exit.
     pub secrets_zeroized: bool,
     /// True when `ZeroizeOnDrop` scrubbed secrets on `?` early error return.
     pub early_error_zeroized: bool,
+}
+
+/// Summary returned by [`run_multi_payload_workload`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MultiPayloadReport {
+    /// Payload size exercised across zero-copy slot, pub/sub, `UTransport`, and RPC paths.
+    pub payload_len: usize,
+    /// Number of publish messages verified across all subscribers.
+    pub verified_publishes: usize,
+    /// True when the zero-copy SPSC transfer kept identical base addresses and wiped on drop.
+    pub zero_copy_and_wiped: bool,
+    /// True when the authenticated RPC round-trip (with `AuthToken` and `traceparent`) matched.
+    pub rpc_verified: bool,
+    /// True when the [`UTransport`] trait push listener received the expected message.
+    pub utransport_verified: bool,
+}
+
+/// Minimal `UListener` using the zero-allocation `try_on_receive` fast path.
+struct CaptureListener {
+    last: Mutex<Option<HostedMessage>>,
+}
+
+impl CaptureListener {
+    fn new() -> Self {
+        Self {
+            last: Mutex::new(None),
+        }
+    }
+
+    fn take(&self) -> Result<Option<HostedMessage>, UStatusCode> {
+        let mut guard = self.last.lock().map_err(|_| UStatusCode::INTERNAL)?;
+        Ok(guard.take())
+    }
+}
+
+impl UListener for CaptureListener {
+    fn on_receive(&self, message: HostedMessage) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Ok(mut guard) = self.last.lock() {
+                *guard = Some(message);
+            }
+        })
+    }
+
+    fn try_on_receive(&self, message: HostedMessage) -> Result<(), HostedMessage> {
+        match self.last.lock() {
+            Ok(mut guard) => {
+                *guard = Some(message);
+                Ok(())
+            }
+            Err(_) => Err(message),
+        }
+    }
+}
+
+/// Polls an immediately-completing future once using `Waker::noop()`, avoiding any executor or
+/// `thread::park` dependency.
+fn poll_ready<F: Future>(future: F) -> Result<F::Output, UStatusCode> {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = pin!(future);
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(out) => Ok(out),
+        Poll::Pending => Err(UStatusCode::INTERNAL),
+    }
 }
 
 /// Helper proving `ZeroizeOnDrop` volatile-scrubs credentials even on a `?` early return.
@@ -77,7 +153,8 @@ fn early_error_scrub_path(
 ///    publishes an aligned frame and `SlotRead::pin` receives it zero-copy (`rx_base == tx_base`).
 /// 3. `up-core::UMessage` borrows the pinned slot bytes and bridges into `up-rust::UMessage`.
 /// 4. Dropping `RxPin` volatile-zeroes the slot before reuse.
-/// 5. `up-transport-inmemory` delivers both publish and correlated RPC request/response messages.
+/// 5. `up-transport-inmemory` delivers both publish and correlated RPC request/response messages,
+///    and is also driven through the real `up_rust::UTransport` + `TransportHandle` traits.
 /// 6. Dropping `ListenerGuard` unregisters the listener and surfaces `TransportError::ListenerClosed`.
 /// 7. Dropping `ZeroizeOnDrop` guards scrubs secrets on both normal completion and `?` early return.
 ///
@@ -91,6 +168,7 @@ pub fn run_walking_skeleton() -> Result<SkeletonReport, Box<dyn Error>> {
     let pub_id = issuer.issue_next(now, Entropy62::from_u64_masked(11))?;
     let req_id = issuer.issue_next(now, Entropy62::from_u64_masked(22))?;
     let resp_id = issuer.issue_next(now, Entropy62::from_u64_masked(33))?;
+    let trait_pub_id = issuer.issue_next(now, Entropy62::from_u64_masked(44))?;
 
     let mut session_token = TokenBuf::<32>::from_bytes(b"walking-skeleton-secret")?;
     let mut safety_seed =
@@ -146,7 +224,7 @@ pub fn run_walking_skeleton() -> Result<SkeletonReport, Box<dyn Error>> {
     let secrets_zeroized = session_token.is_empty() && safety_seed.to_be_bytes() == [0u8; 10];
 
     // 3. Hosted `up-transport-inmemory` publish + RPC + RAII guard drop closure.
-    let transport = InMemoryTransport::new(TransportConfig::default());
+    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
     let any_caller: UUri = "//*/FFFF/FFFF/FF/0".parse()?;
 
     let (pub_guard, pub_rx) = transport.register_listener(&TOPIC_URI, None)?;
@@ -195,7 +273,33 @@ pub fn run_walking_skeleton() -> Result<SkeletonReport, Box<dyn Error>> {
     drop(rpc_guard);
     drop(rpc_rx);
 
-    // 4. Confirm `ZeroizeOnDrop` scrubs secrets on `?` early error return too.
+    // 4. Exercise real `up_rust::UTransport` + `TransportHandle` traits on `InMemoryTransport`.
+    let handle = TransportHandle::new(transport.transport_id())
+        .with_classic(Arc::clone(&transport) as Arc<dyn UTransport>)?;
+    let capture = Arc::new(CaptureListener::new());
+    let trait_guard = poll_ready(UTransport::register_listener(
+        transport.as_ref(),
+        &TOPIC_URI,
+        None,
+        Arc::clone(&capture) as Arc<dyn UListener>,
+    ))??;
+    let trait_attrs =
+        HostedAttributes::publish(trait_pub_id, TOPIC_URI)?.with_encoding(EncodingId(1));
+    let trait_msg = HostedMessage::from_parts(trait_attrs, Some(b"via-utransport".to_vec()))?;
+    let cap_used = poll_ready(handle.send(trait_msg))??;
+    let captured = capture.take()?;
+    poll_ready(trait_guard.unregister())??;
+    let utransport_trait_round_trip_ok = cap_used == Capability::Classic
+        && captured
+            .as_ref()
+            .and_then(|m| m.try_payload().ok().flatten())
+            == Some(&b"via-utransport"[..]);
+    drop(captured);
+    drop(capture);
+    drop(handle);
+    drop(transport);
+
+    // 5. Confirm `ZeroizeOnDrop` scrubs secrets on `?` early error return too.
     let mut err_tok = TokenBuf::<32>::from_bytes(b"early-err-secret")?;
     let mut err_seed = SafetySeed74::from_be_bytes([0xAA; 10]);
     let early_res = early_error_scrub_path(&mut err_tok, &mut err_seed);
@@ -209,38 +313,192 @@ pub fn run_walking_skeleton() -> Result<SkeletonReport, Box<dyn Error>> {
         slot_wiped_on_drop,
         publish_deliveries,
         rpc_round_trip_ok,
+        utransport_trait_round_trip_ok,
         raii_drop_closed_listener,
         secrets_zeroized,
         early_error_zeroized,
     })
 }
 
+/// Exercises a realistic multi-listener, multi-payload, authenticated (`AuthToken` + W3C
+/// `traceparent`) walking-skeleton workload across `SpscSlotPool`, `up-core`, `up-rust::UTransport`,
+/// and `InMemoryTransport` without prematurely dropping the RPC request before response creation.
+///
+/// # Errors
+///
+/// Returns `INVALID_ARGUMENT` if `payload_len == 0` or `payload_len > 1024`, or propagates any
+/// transport/binding error via bare `?`.
+pub fn run_multi_payload_workload(
+    payload_len: usize,
+) -> Result<MultiPayloadReport, Box<dyn Error>> {
+    if payload_len == 0 || payload_len > 1024 {
+        return Err(Box::new(RefusalCode::INVALID_ARGUMENT));
+    }
+    let now = EpochMs::from_millis(1_800_000_001_000);
+    let mut issuer = UuidIssuer::EMPTY;
+    let payload = vec![0x5Au8; payload_len];
+    let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let token_bytes = [b'K'; 128];
+
+    // 1. Realistic-size zero-copy SPSC slot transfer + volatile drop-wipe.
+    let zero_copy_and_wiped = {
+        let pool = SpscSlotPool::<2, 1088, Align8>::new();
+        let (mut tx, mut rx) = pool.try_split()?;
+        let slot = tx.try_claim()?;
+        let tx_addr = slot.base_addr();
+        let slot_id = issuer.issue_next(now, Entropy62::from_u64_masked(101))?;
+        let mut env = slot.envelope(&LARGE_SLOT_SETUP, 16, Some(payload.len()))?;
+        env.write_metadata(slot_id.as_bytes())?;
+        let written = env.fill_payload_writer(|w| w.put_slice(&payload))?;
+        if written != payload.len() {
+            return Err(Box::new(RefusalCode::INTERNAL));
+        }
+        env.commit_no_prefix()?;
+
+        let pin = rx.try_receive().ok_or(RefusalCode::DATA_LOSS)?.pin()?;
+        let raw = pin.payload().ok_or(RefusalCode::DATA_LOSS)?;
+        let rx_addr = raw.as_ptr().addr();
+        let (id_bytes, body) = raw
+            .split_first_chunk::<16>()
+            .ok_or(RefusalCode::DATA_LOSS)?;
+        let matched = tx_addr == rx_addr && id_bytes == slot_id.as_bytes() && body == payload;
+        drop(pin);
+        let mut reclaimed = tx.try_claim()?;
+        let wiped = reclaimed.as_mut_slice().iter().all(|&b| b == 0);
+        reclaimed.abort();
+        matched && wiped
+    };
+
+    // 2. Multi-listener pub/sub + UTransport trait push + overlapping authenticated RPC.
+    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let handle = TransportHandle::new(transport.transport_id())
+        .with_classic(Arc::clone(&transport) as Arc<dyn UTransport>)?;
+    let any_caller: UUri = "//*/FFFF/FFFF/FF/0".parse()?;
+    let topics = [TOPIC_URI, TOPIC_URI_2, TOPIC_URI_3];
+
+    let (g1, rx1) = transport.register_listener(&topics[0], None)?;
+    let (g2, rx2) = transport.register_listener(&topics[1], None)?;
+    let (g3, rx3) = transport.register_listener(&topics[2], None)?;
+    let (rpc_guard, rpc_rx) = transport.register_listener(&any_caller, Some(&METHOD_URI))?;
+    let capture = Arc::new(CaptureListener::new());
+    let trait_guard = poll_ready(UTransport::register_listener(
+        transport.as_ref(),
+        &topics[0],
+        None,
+        Arc::clone(&capture) as Arc<dyn UListener>,
+    ))??;
+
+    // Queue 4 realistic messages across 3 topics (topic 0 also fans out to the UListener).
+    for i in 0u64..4 {
+        let idx = usize::try_from(i % 3).unwrap_or(0);
+        let topic = topics.get(idx).ok_or(UStatusCode::INTERNAL)?.clone();
+        let msg_id =
+            issuer.issue_next(now, Entropy62::from_u64_masked(200u64.saturating_add(i)))?;
+        let attrs = HostedAttributes::publish(msg_id, topic)?
+            .with_traceparent(traceparent)?
+            .with_encoding(EncodingId(1));
+        let msg = HostedMessage::from_parts(attrs, Some(payload.clone()))?;
+        poll_ready(handle.send(msg))??;
+    }
+
+    // Overlapping authenticated RPC (request stays live while response is constructed and sent).
+    let req_id = issuer.issue_next(now, Entropy62::from_u64_masked(300))?;
+    let resp_id = issuer.issue_next(now, Entropy62::from_u64_masked(301))?;
+    let req_attrs = HostedAttributes::request(req_id, CALLER_URI, METHOD_URI, 2_000)?
+        .with_token(AuthToken::try_new(&token_bytes)?)
+        .with_traceparent(traceparent)?
+        .with_encoding(EncodingId(1));
+    let waiter =
+        transport.send_request(HostedMessage::from_parts(req_attrs, Some(payload.clone()))?)?;
+    let received_req = rpc_rx.recv()?;
+    let resp_attrs = HostedAttributes::response(resp_id, received_req.attributes())?
+        .with_traceparent(traceparent)?
+        .with_encoding(EncodingId(1));
+    let hosted_resp = HostedMessage::from_parts(resp_attrs, Some(payload.clone()))?;
+    transport.send_response(hosted_resp)?;
+    let received_resp = waiter.recv()?;
+    let rpc_verified = received_req.try_payload()? == Some(payload.as_slice())
+        && received_resp.try_payload()? == Some(payload.as_slice())
+        && received_resp.attributes().request_id() == Some(req_id);
+    drop(received_resp);
+    drop(received_req);
+
+    let utransport_verified = capture
+        .take()?
+        .as_ref()
+        .and_then(|m| m.try_payload().ok().flatten())
+        == Some(payload.as_slice());
+
+    let mut verified_publishes = 0usize;
+    for rx in [&rx1, &rx2, &rx3] {
+        while let Some(msg) = rx.try_recv()? {
+            if msg.try_payload()? != Some(payload.as_slice()) {
+                return Err(Box::new(UStatusCode::DATA_LOSS));
+            }
+            verified_publishes = verified_publishes.saturating_add(1);
+        }
+    }
+
+    poll_ready(trait_guard.unregister())??;
+    g1.revoke()?;
+    g2.revoke()?;
+    g3.revoke()?;
+    rpc_guard.revoke()?;
+
+    Ok(MultiPayloadReport {
+        payload_len,
+        verified_publishes,
+        zero_copy_and_wiped,
+        rpc_verified,
+        utransport_verified,
+    })
+}
+
 /// Proves across OS threads that RAII dropping a [`up_transport_inmemory::ListenerGuard`]
-/// wakes a parked [`up_transport_inmemory::ListenerReceiver::recv`] promptly with
-/// [`TransportError::ListenerClosed`].
+/// wakes a parked [`up_transport_inmemory::ListenerReceiver::recv_timeout`] promptly with
+/// [`TransportError::ListenerClosed`], using deterministic priming + [`Barrier`] synchronization
+/// with zero wall-clock sleeps.
 ///
 /// # Errors
 ///
 /// Propagates transport registration or thread-join errors via bare `?`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "cross-thread wakeup verification explicitly spawns one scoped receiver thread"
+)]
 pub fn verify_raii_drop_wakes_parked_receiver() -> Result<(), Box<dyn Error>> {
     let transport = InMemoryTransport::new(TransportConfig::default());
     let (guard, rx) = transport.register_listener(&TOPIC_URI, None)?;
-    let ready = Arc::new(Barrier::new(2));
-    let worker_ready = Arc::clone(&ready);
+    let primed = Barrier::new(2);
+    let mut issuer = UuidIssuer::EMPTY;
+    let prime_id = issuer.issue_next(
+        EpochMs::from_millis(1_800_000_000_001),
+        Entropy62::from_u64_masked(55),
+    )?;
+    let prime_attrs = HostedAttributes::publish(prime_id, TOPIC_URI)?.with_encoding(EncodingId(1));
+    let prime_msg = HostedMessage::from_parts(prime_attrs, Some(b"prime".to_vec()))?;
 
-    let handle = thread::spawn(move || {
-        worker_ready.wait();
-        rx.recv_timeout(Duration::from_secs(5))
-    });
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            let first = rx.recv()?;
+            if first.id() != prime_id {
+                return Err(TransportError::InvalidMessage("unexpected prime message"));
+            }
+            primed.wait();
+            rx.recv_timeout(Duration::from_secs(5))
+        });
 
-    ready.wait();
-    // Give the worker thread a brief window to park on the condvar before RAII guard drop.
-    thread::sleep(Duration::from_millis(10));
-    drop(guard);
+        let delivered = transport.publish(prime_msg)?;
+        if delivered != 1 {
+            return Err(Box::new(UStatusCode::DATA_LOSS) as Box<dyn Error>);
+        }
+        primed.wait();
+        drop(guard);
 
-    let outcome = handle.join().map_err(|_| UStatusCode::INTERNAL)?;
-    if outcome != Err(TransportError::ListenerClosed) {
-        return Err(Box::new(UStatusCode::INTERNAL));
-    }
-    Ok(())
+        let outcome = handle.join().map_err(|_| UStatusCode::INTERNAL)?;
+        if outcome != Err(TransportError::ListenerClosed) {
+            return Err(Box::new(UStatusCode::INTERNAL));
+        }
+        Ok(())
+    })
 }

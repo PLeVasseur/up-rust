@@ -153,7 +153,7 @@ pub trait UListener: Send + Sync {
 }
 
 /// Diagnostic name of one registration, issued by its endpoint.
-/// ```compile_fail
+/// ```compile_fail,E0603
 /// let fake = up_rust::ListenerId(42);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

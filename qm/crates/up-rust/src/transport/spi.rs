@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 #[cfg(target_has_atomic = "64")]
 use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use up_core::{RouteHandle, UCode};
 
@@ -47,10 +47,31 @@ pub trait ListenerHandle: Send + Sync {
 
     /// Asynchronously unregisters `id` and waits for transport-side teardown if applicable.
     ///
-    /// Defaults to calling [`Self::revoke`] synchronously.
+    /// Defaults to calling [`Self::revoke`] lazily when polled.
     fn unregister(&self, id: ListenerId) -> BoxFuture<'_, Result<(), UStatus>> {
-        let result = self.revoke(id);
-        Box::pin(async move { result })
+        Box::pin(async move { self.revoke(id) })
+    }
+}
+
+const GUARD_ACTIVE: u8 = 0;
+const GUARD_UNREGISTERING: u8 = 1;
+const GUARD_INACTIVE: u8 = 2;
+
+struct UnregisterRollback<'a> {
+    guard: &'a ListenerGuard,
+    armed: bool,
+}
+
+impl Drop for UnregisterRollback<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.guard.state.compare_exchange(
+                GUARD_UNREGISTERING,
+                GUARD_ACTIVE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
     }
 }
 
@@ -60,6 +81,10 @@ pub trait ListenerHandle: Send + Sync {
 /// Dropping the guard invokes [`ListenerHandle::revoke`] once. Explicit [`Self::revoke`] or
 /// [`Self::unregister`] revokes early; subsequent calls return `NOT_FOUND`.
 ///
+/// [`Self::unregister`] is cancellation-safe: dropping a pending future before backend teardown
+/// completes restores the active state so retries, [`Self::revoke`], or dropping the guard still
+/// revokes the registration instead of leaking it.
+///
 /// ```compile_fail,E0599
 /// fn duplicate(guard: up_rust::ListenerGuard) -> (up_rust::ListenerGuard, up_rust::ListenerGuard) {
 ///     (guard.clone(), guard)
@@ -68,7 +93,7 @@ pub trait ListenerHandle: Send + Sync {
 #[must_use = "dropping a listener guard unregisters the listener"]
 pub struct ListenerGuard {
     id: ListenerId,
-    active: AtomicBool,
+    state: AtomicU8,
     handle: Arc<dyn ListenerHandle>,
 }
 
@@ -86,32 +111,66 @@ impl ListenerGuard {
     /// `NOT_FOUND` if this guard was already revoked or unregistered, otherwise the transport's
     /// refusal.
     pub fn revoke(&self) -> Result<(), UStatus> {
-        if !self.active.swap(false, Ordering::AcqRel) {
+        if self.state.swap(GUARD_INACTIVE, Ordering::AcqRel) == GUARD_INACTIVE {
             return Err(UStatus::from_code(UCode::NotFound));
         }
         self.handle.revoke(self.id).map_err(UStatus::for_refusal)
     }
 
-    /// Asynchronously unregisters the listener.
+    /// Asynchronously unregisters the listener with cancellation-safe rollback.
+    ///
+    /// An unpolled future has no effect. If the returned future is dropped while pending or the
+    /// transport returns a non-`NOT_FOUND` refusal, the guard remains active so retrying
+    /// [`Self::unregister`], calling [`Self::revoke`], or dropping the guard revokes the
+    /// registration without leaking it.
     ///
     /// # Errors
     ///
-    /// `NOT_FOUND` if this guard was already revoked or unregistered, otherwise the transport's
-    /// refusal.
+    /// `NOT_FOUND` if this guard was already revoked or unregistered, `FAILED_PRECONDITION` if
+    /// another `unregister` is currently in flight, otherwise the transport's refusal.
     pub async fn unregister(&self) -> Result<(), UStatus> {
-        if !self.active.swap(false, Ordering::AcqRel) {
-            return Err(UStatus::from_code(UCode::NotFound));
+        match self.state.compare_exchange(
+            GUARD_ACTIVE,
+            GUARD_UNREGISTERING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {}
+            Err(GUARD_UNREGISTERING) => {
+                return Err(UStatus::fail(
+                    UCode::FailedPrecondition,
+                    "listener unregistration already in progress",
+                ));
+            }
+            Err(_) => return Err(UStatus::from_code(UCode::NotFound)),
         }
-        self.handle
+        let mut rollback = UnregisterRollback {
+            guard: self,
+            armed: true,
+        };
+        let result = self
+            .handle
             .unregister(self.id)
             .await
-            .map_err(UStatus::for_refusal)
+            .map_err(UStatus::for_refusal);
+        match &result {
+            Ok(()) => {
+                rollback.armed = false;
+                self.state.store(GUARD_INACTIVE, Ordering::Release);
+            }
+            Err(status) if status.canonical_code() == Some(UCode::NotFound) => {
+                rollback.armed = false;
+                self.state.store(GUARD_INACTIVE, Ordering::Release);
+            }
+            Err(_) => {}
+        }
+        result
     }
 }
 
 impl Drop for ListenerGuard {
     fn drop(&mut self) {
-        if self.active.swap(false, Ordering::AcqRel) {
+        if self.state.swap(GUARD_INACTIVE, Ordering::AcqRel) != GUARD_INACTIVE {
             let _ = self.handle.revoke(self.id);
         }
     }
@@ -121,7 +180,10 @@ impl fmt::Debug for ListenerGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ListenerGuard")
             .field("id", &self.id)
-            .field("active", &self.active.load(Ordering::Acquire))
+            .field(
+                "active",
+                &(self.state.load(Ordering::Acquire) != GUARD_INACTIVE),
+            )
             .finish()
     }
 }
@@ -130,7 +192,7 @@ impl fmt::Debug for ListenerGuard {
 pub fn listener_guard(id: ListenerId, handle: Arc<dyn ListenerHandle>) -> ListenerGuard {
     ListenerGuard {
         id,
-        active: AtomicBool::new(true),
+        state: AtomicU8::new(GUARD_ACTIVE),
         handle,
     }
 }
@@ -142,10 +204,10 @@ pub enum Identity {}
 #[derive(Debug)]
 pub enum Metric {}
 /// Portable counter with disjoint identity and metric operations.
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// let _=up_rust::transport::spi::CounterU64::metric(0).issue_nonzero();
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// up_rust::transport::spi::CounterU64::new(1).saturating_add(1);
 /// ```
 pub struct CounterU64<Use = Identity>(
@@ -891,6 +953,173 @@ pub fn read_loan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::{Future, poll_fn};
+    use std::pin::pin;
+    use std::sync::atomic::AtomicUsize;
+    use std::task::{Context, Poll, Waker};
+
+    struct PendingHandle {
+        revokes: AtomicUsize,
+        unregister_polls: AtomicUsize,
+        unregister_completions: AtomicUsize,
+        pending_remaining: AtomicUsize,
+        next_error: std::sync::Mutex<Option<UCode>>,
+    }
+
+    impl PendingHandle {
+        fn new(pending_polls: usize) -> Self {
+            Self {
+                revokes: AtomicUsize::new(0),
+                unregister_polls: AtomicUsize::new(0),
+                unregister_completions: AtomicUsize::new(0),
+                pending_remaining: AtomicUsize::new(pending_polls),
+                next_error: std::sync::Mutex::new(None),
+            }
+        }
+
+        fn set_next_error(&self, code: Option<UCode>) {
+            *self.next_error.lock().expect("test mutex") = code;
+        }
+    }
+
+    impl ListenerHandle for PendingHandle {
+        fn revoke(&self, _id: ListenerId) -> Result<(), UStatus> {
+            self.revokes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn unregister(&self, _id: ListenerId) -> BoxFuture<'_, Result<(), UStatus>> {
+            Box::pin(poll_fn(|_cx| {
+                self.unregister_polls.fetch_add(1, Ordering::SeqCst);
+                let prev = self.pending_remaining.load(Ordering::SeqCst);
+                if prev > 0 {
+                    self.pending_remaining
+                        .store(prev.saturating_sub(1), Ordering::SeqCst);
+                    return Poll::Pending;
+                }
+                if let Some(code) = self.next_error.lock().expect("test mutex").take() {
+                    return Poll::Ready(Err(UStatus::from_code(code)));
+                }
+                self.unregister_completions.fetch_add(1, Ordering::SeqCst);
+                Poll::Ready(Ok(()))
+            }))
+        }
+    }
+
+    #[test]
+    fn listener_guard_unregister_cancel_safety_retry_drop_and_concurrency() -> Result<(), UStatus> {
+        let mut cx = Context::from_waker(Waker::noop());
+
+        // 1. Unpolled unregister future has zero side effects.
+        let h1 = Arc::new(PendingHandle::new(0));
+        let g1 = listener_guard(
+            ListenerId::try_issue()?,
+            Arc::clone(&h1) as Arc<dyn ListenerHandle>,
+        );
+        let unpolled = g1.unregister();
+        drop(unpolled);
+        assert_eq!(h1.unregister_polls.load(Ordering::SeqCst), 0);
+        assert_eq!(h1.revokes.load(Ordering::SeqCst), 0);
+        {
+            let mut fut1 = pin!(g1.unregister());
+            assert_eq!(fut1.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+            assert_eq!(h1.unregister_completions.load(Ordering::SeqCst), 1);
+            let mut again = pin!(g1.unregister());
+            assert_eq!(
+                again.as_mut().poll(&mut cx),
+                Poll::Ready(Err(UStatus::from_code(UCode::NotFound)))
+            );
+        }
+        drop(g1);
+        assert_eq!(h1.revokes.load(Ordering::SeqCst), 0);
+
+        // 2. Dropping a pending unregister future restores active state so retry succeeds.
+        let h2 = Arc::new(PendingHandle::new(1));
+        let g2 = listener_guard(
+            ListenerId::try_issue()?,
+            Arc::clone(&h2) as Arc<dyn ListenerHandle>,
+        );
+        {
+            let mut pending = pin!(g2.unregister());
+            assert_eq!(pending.as_mut().poll(&mut cx), Poll::Pending);
+            // Concurrent second unregister while first is pending fails with FailedPrecondition.
+            let mut concurrent = pin!(g2.unregister());
+            match concurrent.as_mut().poll(&mut cx) {
+                Poll::Ready(Err(status)) => {
+                    assert_eq!(status.canonical_code(), Some(UCode::FailedPrecondition));
+                }
+                other => panic!("expected FailedPrecondition, got {other:?}"),
+            }
+        }
+        // Retry now succeeds instead of failing with NotFound.
+        {
+            let mut retry = pin!(g2.unregister());
+            assert_eq!(retry.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+            assert_eq!(h2.unregister_completions.load(Ordering::SeqCst), 1);
+        }
+        drop(g2);
+        assert_eq!(h2.revokes.load(Ordering::SeqCst), 0);
+
+        // 3. Dropping a pending unregister future and then dropping the guard invokes revoke once.
+        let h3 = Arc::new(PendingHandle::new(2));
+        let g3 = listener_guard(
+            ListenerId::try_issue()?,
+            Arc::clone(&h3) as Arc<dyn ListenerHandle>,
+        );
+        {
+            let mut pending = pin!(g3.unregister());
+            assert_eq!(pending.as_mut().poll(&mut cx), Poll::Pending);
+        }
+        drop(g3);
+        assert_eq!(h3.revokes.load(Ordering::SeqCst), 1);
+
+        // 4. Concurrent revoke during pending unregister prevents rollback from reviving guard.
+        let h4 = Arc::new(PendingHandle::new(2));
+        let g4 = listener_guard(
+            ListenerId::try_issue()?,
+            Arc::clone(&h4) as Arc<dyn ListenerHandle>,
+        );
+        {
+            let mut pending = pin!(g4.unregister());
+            assert_eq!(pending.as_mut().poll(&mut cx), Poll::Pending);
+            g4.revoke()?;
+            assert_eq!(h4.revokes.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(
+            g4.revoke().err().and_then(|s| s.canonical_code()),
+            Some(UCode::NotFound)
+        );
+        drop(g4);
+        assert_eq!(h4.revokes.load(Ordering::SeqCst), 1);
+
+        // 5. Transient refusal keeps guard active for retry; NotFound transitions to inactive.
+        let h5 = Arc::new(PendingHandle::new(0));
+        h5.set_next_error(Some(UCode::Unavailable));
+        let g5 = listener_guard(
+            ListenerId::try_issue()?,
+            Arc::clone(&h5) as Arc<dyn ListenerHandle>,
+        );
+        {
+            let mut fail_once = pin!(g5.unregister());
+            match fail_once.as_mut().poll(&mut cx) {
+                Poll::Ready(Err(status)) => {
+                    assert_eq!(status.canonical_code(), Some(UCode::Unavailable));
+                }
+                other => panic!("expected Unavailable, got {other:?}"),
+            }
+            h5.set_next_error(Some(UCode::NotFound));
+            let mut not_found = pin!(g5.unregister());
+            match not_found.as_mut().poll(&mut cx) {
+                Poll::Ready(Err(status)) => {
+                    assert_eq!(status.canonical_code(), Some(UCode::NotFound));
+                }
+                other => panic!("expected NotFound, got {other:?}"),
+            }
+        }
+        drop(g5);
+        assert_eq!(h5.revokes.load(Ordering::SeqCst), 0);
+        Ok(())
+    }
 
     #[test]
     fn issue_nonzero_u64_issues_max_then_exhausts_without_wrapping() {
@@ -911,11 +1140,7 @@ mod tests {
             Some(UCode::ResourceExhausted)
         );
     }
-}
 
-#[cfg(test)]
-mod counter_tests {
-    use super::*;
     #[test]
     #[expect(
         clippy::disallowed_methods,
@@ -926,7 +1151,13 @@ mod counter_tests {
         assert_eq!(counter.issue_nonzero()?, u64::MAX - 1);
         assert_eq!(counter.issue_nonzero()?, u64::MAX);
         for _ in 0..2 {
-            assert!(counter.issue_nonzero().is_err());
+            assert_eq!(
+                counter
+                    .issue_nonzero()
+                    .err()
+                    .and_then(|s| s.canonical_code()),
+                Some(UCode::ResourceExhausted)
+            );
             assert_eq!(counter.load()?, 0);
         }
         let counter = CounterU64::new(1);

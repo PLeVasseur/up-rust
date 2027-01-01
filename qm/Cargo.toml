@@ -9,3 +9,13 @@ resolver = "3"
 [profile.release]
 overflow-checks = true
 panic = "abort"
+
+[workspace.lints.rust]
+dead_code = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+ignore_without_reason = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"

@@ -17,6 +17,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
+use up_rust::AuthToken;
 use up_transport_inmemory::{
     EncodingId, InMemoryTransport, TransportConfig, TransportError, UAttributes, UMessage, UUID,
     UUri,
@@ -71,10 +72,9 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() && self.tracking.load(Ordering::SeqCst) {
             self.alloc_calls.fetch_add(1, Ordering::SeqCst);
-            let prev = self
-                .live_bytes
-                .fetch_add(layout.size() as isize, Ordering::SeqCst);
-            let now = (prev + layout.size() as isize).max(0) as usize;
+            let size = isize::try_from(layout.size()).unwrap_or(isize::MAX);
+            let prev = self.live_bytes.fetch_add(size, Ordering::SeqCst);
+            let now = usize::try_from(prev.saturating_add(size).max(0)).unwrap_or(usize::MAX);
             self.peak_bytes.fetch_max(now, Ordering::SeqCst);
         }
         ptr
@@ -84,10 +84,9 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if !ptr.is_null() && self.tracking.load(Ordering::SeqCst) {
             self.alloc_calls.fetch_add(1, Ordering::SeqCst);
-            let prev = self
-                .live_bytes
-                .fetch_add(layout.size() as isize, Ordering::SeqCst);
-            let now = (prev + layout.size() as isize).max(0) as usize;
+            let size = isize::try_from(layout.size()).unwrap_or(isize::MAX);
+            let prev = self.live_bytes.fetch_add(size, Ordering::SeqCst);
+            let now = usize::try_from(prev.saturating_add(size).max(0)).unwrap_or(usize::MAX);
             self.peak_bytes.fetch_max(now, Ordering::SeqCst);
         }
         ptr
@@ -95,8 +94,8 @@ unsafe impl GlobalAlloc for CountingAlloc {
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if self.tracking.load(Ordering::SeqCst) {
-            self.live_bytes
-                .fetch_sub(layout.size() as isize, Ordering::SeqCst);
+            let size = isize::try_from(layout.size()).unwrap_or(isize::MAX);
+            self.live_bytes.fetch_sub(size, Ordering::SeqCst);
         }
         unsafe { System.dealloc(ptr, layout) };
     }
@@ -105,14 +104,13 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
         if !new_ptr.is_null() && self.tracking.load(Ordering::SeqCst) {
             self.alloc_calls.fetch_add(1, Ordering::SeqCst);
+            let new_i = isize::try_from(new_size).unwrap_or(isize::MAX);
+            let old_i = isize::try_from(layout.size()).unwrap_or(isize::MAX);
             // Conservative peak: count new buffer before releasing old buffer.
-            let prev = self
-                .live_bytes
-                .fetch_add(new_size as isize, Ordering::SeqCst);
-            let high = (prev + new_size as isize).max(0) as usize;
+            let prev = self.live_bytes.fetch_add(new_i, Ordering::SeqCst);
+            let high = usize::try_from(prev.saturating_add(new_i).max(0)).unwrap_or(usize::MAX);
             self.peak_bytes.fetch_max(high, Ordering::SeqCst);
-            self.live_bytes
-                .fetch_sub(layout.size() as isize, Ordering::SeqCst);
+            self.live_bytes.fetch_sub(old_i, Ordering::SeqCst);
         }
         new_ptr
     }
@@ -152,7 +150,7 @@ fn resp_msg(n: u64, req: &UAttributes, payload: &[u8]) -> UMessage {
     UMessage::from_parts(attrs, Some(payload.to_vec())).expect("valid resp msg")
 }
 
-/// Verifies on-demand allocation stays `<= 4,096 B` live heap on the standard
+/// Verifies on-demand allocation stays `<= 4,096 B` live heap on the minimal baseline
 /// startup + duplicate + 2-publish + RPC workload, with zero alloc on duplicate or
 /// capacity rejection and `0 B` live heap after teardown.
 #[test]
@@ -169,14 +167,12 @@ fn standard_workload_stays_within_4096b_live_heap_budget() {
     let payload_req = [0xC3u8; 64];
     let payload_resp = [0xD4u8; 64];
 
-    // Standard workload (sequential single-thread, pure transport + message heap).
     ALLOC.reset_and_arm();
     let (startup_live, dup_alloc_delta, dup_live_delta);
     {
         let transport = InMemoryTransport::new(TransportConfig::default());
         startup_live = ALLOC.live();
 
-        // Register publish listeners + duplicate rejection before alloc.
         let (pub_guard, pub_rx) = transport.register_listener(&topic, None).unwrap();
         let (named_guard, _named_rx) = transport.register_listener(&named_dup_topic, None).unwrap();
 
@@ -196,7 +192,6 @@ fn standard_workload_stays_within_4096b_live_heap_budget() {
         dup_live_delta = ALLOC.live() - live_before_dup;
         named_guard.revoke().unwrap();
 
-        // 2 publishes buffered simultaneously, then consumed.
         assert_eq!(
             transport
                 .publish(publish_msg(1, &topic, &payload_pub_1))
@@ -218,7 +213,6 @@ fn standard_workload_stays_within_4096b_live_heap_budget() {
             Some(payload_pub_2.as_slice())
         );
 
-        // RPC request/response round-trip.
         let (rpc_guard, rpc_rx) = transport
             .register_listener(&any_caller, Some(&service))
             .unwrap();
@@ -239,7 +233,6 @@ fn standard_workload_stays_within_4096b_live_heap_budget() {
     }
     let (peak_standard, end_standard, calls_standard) = ALLOC.disarm();
 
-    // Overlapping peak workload: keep both publishes queued while RPC is in-flight.
     ALLOC.reset_and_arm();
     {
         let transport = InMemoryTransport::new(TransportConfig::default());
@@ -283,7 +276,6 @@ fn standard_workload_stays_within_4096b_live_heap_budget() {
     }
     let (peak_overlap, end_overlap, calls_overlap) = ALLOC.disarm();
 
-    // Verify capacity overflow rejection also performs zero allocations.
     ALLOC.reset_and_arm();
     let cap_reject_allocs;
     {
@@ -328,4 +320,91 @@ fn standard_workload_stays_within_4096b_live_heap_budget() {
         end_overlap, 0,
         "overlapping workload leaked {end_overlap} B"
     );
+
+    // Realistic multi-payload (64 B, 256 B, 512 B, 1,024 B), multi-listener, authenticated
+    // (`AuthToken` + W3C `traceparent`), overlapping-RPC workloads run sequentially in the same
+    // GlobalAlloc harness test so no sibling test thread perturbs global allocation accounting.
+    verify_realistic_multi_payload_workloads().expect("realistic multi-payload workloads pass");
+}
+
+fn verify_realistic_multi_payload_workloads() -> Result<(), Box<dyn std::error::Error>> {
+    let any_caller = uri("//*/FFFF/FFFF/FF/0");
+    let caller = uri("/2/1/1/0");
+    let service = uri("/3/1/1/1");
+    let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let token_bytes = [b'T'; 128];
+
+    // (payload_bytes, max_expected_peak_bytes) for 4 listeners + 4 queued publishes + overlapping
+    // authenticated RPC request/response held concurrently.
+    let tiers: [(usize, usize); 4] = [(64, 16_384), (256, 20_480), (512, 24_576), (1_024, 32_768)];
+
+    for (payload_len, ceiling_bytes) in tiers {
+        let payload = vec![0x5Au8; payload_len];
+        let topics: [UUri; 3] = [uri("/1/1/1/8001"), uri("/1/1/1/8002"), uri("/1/1/1/8003")];
+        let [t0, t1, t2] = &topics;
+
+        ALLOC.reset_and_arm();
+        {
+            let transport = InMemoryTransport::new(TransportConfig::default());
+            let (g1, rx1) = transport.register_listener(t0, None)?;
+            let (g2, rx2) = transport.register_listener(t1, None)?;
+            let (g3, rx3) = transport.register_listener(t2, None)?;
+            let (rpc_guard, rpc_rx) = transport.register_listener(&any_caller, Some(&service))?;
+
+            for i in 0..4u64 {
+                let idx = usize::try_from(i % 3).unwrap_or(0);
+                let target = topics.get(idx).ok_or("topic index in bounds")?;
+                let attrs = UAttributes::publish(id(1_000 + i), target.clone())?
+                    .with_traceparent(traceparent)?
+                    .with_encoding(RAW);
+                transport.publish(UMessage::from_parts(attrs, Some(payload.clone()))?)?;
+            }
+
+            let tok = AuthToken::try_new(&token_bytes)?;
+            let req_attrs =
+                UAttributes::request(id(2_000), caller.clone(), service.clone(), 2_000)?
+                    .with_token(tok)
+                    .with_traceparent(traceparent)?
+                    .with_encoding(RAW);
+            let waiter =
+                transport.send_request(UMessage::from_parts(req_attrs, Some(payload.clone()))?)?;
+
+            // Hold `req` alive while constructing and sending the response (no premature drop).
+            let req = rpc_rx.recv()?;
+            assert_eq!(req.try_payload()?, Some(payload.as_slice()));
+            let resp_attrs = UAttributes::response(id(2_001), req.attributes())?
+                .with_traceparent(traceparent)?
+                .with_encoding(RAW);
+            let resp_msg = UMessage::from_parts(resp_attrs, Some(payload.clone()))?;
+            transport.send_response(resp_msg)?;
+            let resp = waiter.recv()?;
+            assert_eq!(resp.try_payload()?, Some(payload.as_slice()));
+            drop(resp);
+            drop(req);
+
+            for rx in [&rx1, &rx2, &rx3] {
+                while let Some(msg) = rx.try_recv()? {
+                    assert_eq!(msg.try_payload()?, Some(payload.as_slice()));
+                }
+            }
+            g1.revoke()?;
+            g2.revoke()?;
+            g3.revoke()?;
+            rpc_guard.revoke()?;
+        }
+        let (peak, end_live, calls) = ALLOC.disarm();
+        println!(
+            "REALISTIC_HEAP payload={payload_len} peak={peak} ceiling={ceiling_bytes} \
+             end_live={end_live} calls={calls}"
+        );
+        assert!(
+            peak <= ceiling_bytes,
+            "payload={payload_len} B peak {peak} B exceeded ceiling {ceiling_bytes} B"
+        );
+        assert_eq!(
+            end_live, 0,
+            "payload={payload_len} B workload leaked {end_live} B"
+        );
+    }
+    Ok(())
 }

@@ -8,23 +8,39 @@
 //! > `QEMU_EMULATED_ONLY` · `PRODUCT_QUALIFICATION_PASS = false`
 //!
 //! All transport state lives in a single `Arc<Shared>` holding one `Mutex<State>` and two
-//! `Condvar`s (`listener_cv`, `rpc_cv`). Listener registration validates filters and checks
-//! duplicates and capacity bounds before any allocation, RAII [`ListenerGuard`] drop and
-//! [`ListenerGuard::revoke`] wake parked [`ListenerReceiver`] threads promptly, single-response
-//! RPC correlation verifies endpoints and checks TTL freshness before dequeue on both waiter and
-//! listener paths, and every lock acquisition and condvar wait refuses poisoned mutexes fail-closed
-//! without recovery.
+//! `Condvar`s (`listener_cv`, `rpc_cv`). [`InMemoryTransport`] implements [`up_rust::UTransport`]
+//! and [`up_rust::TransportIdentity`] alongside its bounded synchronous loopback methods
+//! (`register_listener`, `publish`, `send_notification`, `send_request`, `send_response`, `call`).
+//! Listener registration validates filters and checks duplicates and capacity bounds before any
+//! allocation, RAII [`ListenerGuard`] drop and [`ListenerGuard::revoke`] wake parked
+//! [`ListenerReceiver`] threads promptly, single-response RPC correlation assigns monotonic waiter
+//! IDs, resolves endpoints against [`LocalAuthority`], checks TTL freshness before dequeue on both
+//! waiter and listener paths, and every lock acquisition and condvar wait refuses poisoned mutexes
+//! fail-closed without recovery.
 
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub use up_core::{EncodingId, UCode, UMessageType, UUID, UUri};
+use up_rust::transport::spi::{self, ListenerHandle};
+use up_rust::{
+    BoxFuture, CommitError, ListenerId, SendFuture, TransportId, TransportIdentity, UListener,
+    UTransport,
+};
 pub use up_rust::{
     LocalAuthority, MessageFilter, MessageFilterError, UAttributes, UMessage, UStatus,
 };
+
+/// Upper bound on any single `Condvar::wait_timeout` slice so OS `timespec` arithmetic never
+/// overflows on 32-bit or 64-bit targets even when a caller supplies `Duration::MAX`.
+const MAX_CV_WAIT_SLICE: Duration = Duration::from_secs(3_600);
+
+type PushBatch = (Vec<Arc<dyn UListener>>, Option<UMessage>);
 
 #[expect(
     clippy::disallowed_methods,
@@ -43,9 +59,44 @@ fn wait_timeout<'a>(
     guard: MutexGuard<'a, State>,
     timeout: Duration,
 ) -> Result<MutexGuard<'a, State>, TransportError> {
-    cv.wait_timeout(guard, timeout)
+    cv.wait_timeout(guard, timeout.min(MAX_CV_WAIT_SLICE))
         .map(|(state, _)| state)
         .map_err(|_| TransportError::Poisoned)
+}
+
+/// Computes a finite monotonic deadline for `now + timeout`, saturating cleanly down to the
+/// largest representable future [`Instant`] if `timeout` overflows platform `Instant` range.
+fn saturating_deadline(now: Instant, timeout: Duration) -> Instant {
+    if let Some(deadline) = now.checked_add(timeout) {
+        return deadline;
+    }
+    let mut secs = timeout.as_secs() / 2;
+    while secs > 0 {
+        if let Some(deadline) = now.checked_add(Duration::from_secs(secs)) {
+            return deadline;
+        }
+        secs /= 2;
+    }
+    now
+}
+
+/// Compares two concrete URIs after resolving any unnamed (`""`) authority against `local`.
+/// Wildcard authorities (`"*"`) are never substituted.
+fn uri_resolved_eq(lhs: &UUri, rhs: &UUri, local: &LocalAuthority) -> bool {
+    fn resolved_authority<'a>(
+        uri: &'a UUri,
+        local: &'a LocalAuthority,
+    ) -> &'a up_core::AuthorityName {
+        if uri.has_unnamed_authority() {
+            local.as_authority()
+        } else {
+            uri.authority()
+        }
+    }
+    resolved_authority(lhs, local) == resolved_authority(rhs, local)
+        && lhs.entity_id() == rhs.entity_id()
+        && lhs.uentity_major_version() == rhs.uentity_major_version()
+        && lhs.resource_id() == rhs.resource_id()
 }
 
 /// Resource bounds for [`InMemoryTransport`].
@@ -54,7 +105,7 @@ fn wait_timeout<'a>(
 pub struct TransportConfig {
     /// Maximum simultaneously registered listeners.
     pub max_listeners: usize,
-    /// Maximum queued messages per listener receiver.
+    /// Maximum queued messages per listener receiver (and unmatched pull queue).
     pub max_queue_len: usize,
     /// Maximum simultaneously pending RPC waiters.
     pub max_pending_rpcs: usize,
@@ -189,16 +240,43 @@ impl QueuedMessage {
     }
 }
 
+enum ListenerSink {
+    Queue {
+        queue: VecDeque<QueuedMessage>,
+        receiver_alive: bool,
+    },
+    Push {
+        listener: Arc<dyn UListener>,
+        refs: usize,
+    },
+}
+
+impl fmt::Debug for ListenerSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Queue {
+                queue,
+                receiver_alive,
+            } => f
+                .debug_struct("Queue")
+                .field("queued", &queue.len())
+                .field("receiver_alive", receiver_alive)
+                .finish(),
+            Self::Push { refs, .. } => f.debug_struct("Push").field("refs", refs).finish(),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ListenerSlot {
-    id: u64,
+    id: ListenerId,
     filter: MessageFilter,
-    queue: VecDeque<QueuedMessage>,
-    receiver_alive: bool,
+    sink: ListenerSink,
 }
 
 #[derive(Debug)]
 struct RpcWaiterSlot {
+    waiter_id: u64,
     request_id: UUID,
     expected_responder: UUri,
     expected_caller: UUri,
@@ -208,13 +286,16 @@ struct RpcWaiterSlot {
 
 #[derive(Debug, Default)]
 struct State {
-    next_listener_id: u64,
+    next_waiter_id: u64,
+    parked_receivers: usize,
     listeners: Vec<ListenerSlot>,
     waiters: Vec<RpcWaiterSlot>,
+    pull_queue: VecDeque<QueuedMessage>,
 }
 
 #[derive(Debug)]
 struct Shared {
+    id: TransportId,
     config: TransportConfig,
     local_authority: LocalAuthority,
     state: Mutex<State>,
@@ -228,7 +309,32 @@ impl Shared {
     }
 }
 
+impl ListenerHandle for Shared {
+    fn revoke(&self, id: ListenerId) -> Result<(), UStatus> {
+        let mut state = self.lock_state().map_err(UStatus::from)?;
+        let Some(pos) = state
+            .listeners
+            .iter()
+            .position(|slot| slot.id == id && matches!(slot.sink, ListenerSink::Push { .. }))
+        else {
+            return Err(UStatus::from_code(UCode::NotFound));
+        };
+        if let Some(slot) = state.listeners.get_mut(pos)
+            && let ListenerSink::Push { refs, .. } = &mut slot.sink
+        {
+            *refs = refs.saturating_sub(1);
+            if *refs == 0 {
+                state.listeners.swap_remove(pos);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Bounded in-memory uProtocol loopback transport with on-demand allocation.
+///
+/// Implements [`up_rust::UTransport`] and [`up_rust::TransportIdentity`] for standard SDK callers
+/// alongside direct synchronous loopback helpers.
 ///
 /// ```
 /// use up_transport_inmemory::{
@@ -262,8 +368,10 @@ impl InMemoryTransport {
 
     /// Creates a new transport bound to a validated [`LocalAuthority`] and empty tables.
     pub fn with_local_authority(config: TransportConfig, local_authority: LocalAuthority) -> Self {
+        let id = TransportId::try_issue().unwrap_or(TransportId(0));
         Self {
             shared: Arc::new(Shared {
+                id,
                 config,
                 local_authority,
                 state: Mutex::new(State::default()),
@@ -284,7 +392,8 @@ impl InMemoryTransport {
         &self.shared.local_authority
     }
 
-    /// Returns the current number of active listeners.
+    /// Returns the current number of active listeners (both synchronous queue listeners and
+    /// [`UTransport`] push listeners).
     ///
     /// # Errors
     ///
@@ -299,20 +408,25 @@ impl InMemoryTransport {
     ///
     /// [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn pending_rpc_count(&self) -> Result<usize, TransportError> {
-        let now = monotonic_now();
         let mut state = self.shared.lock_state()?;
+        let now = monotonic_now();
+        let before = state.waiters.len();
         state.waiters.retain(|w| now < w.deadline);
+        if state.waiters.len() < before {
+            self.shared.rpc_cv.notify_all();
+        }
         Ok(state.waiters.len())
     }
 
-    /// Registers a bounded listener, rejecting invalid filters, duplicates, and capacity overflow
-    /// before performing any heap allocation.
+    /// Registers a bounded synchronous queue listener, rejecting invalid filters, duplicates, and
+    /// capacity overflow before performing any heap allocation.
     ///
     /// # Errors
     ///
     /// * [`TransportError::InvalidFilter`] if `source_filter` and `sink_filter` are not a valid
     ///   uProtocol [`MessageFilter`].
-    /// * [`TransportError::DuplicateListener`] if an equivalent resolved filter is already active.
+    /// * [`TransportError::DuplicateListener`] if an equivalent resolved queue listener filter is
+    ///   already active.
     /// * [`TransportError::ListenerCapacityExceeded`] if [`TransportConfig::max_listeners`] is
     ///   reached or listener IDs are exhausted.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
@@ -325,26 +439,30 @@ impl InMemoryTransport {
             .map_err(TransportError::InvalidFilter)?;
         let mut state = self.shared.lock_state()?;
         if state.listeners.iter().any(|slot| {
-            slot.filter
-                .resolved_eq(&filter, &self.shared.local_authority)
+            matches!(slot.sink, ListenerSink::Queue { .. })
+                && slot
+                    .filter
+                    .resolved_eq(&filter, &self.shared.local_authority)
         }) {
             return Err(TransportError::DuplicateListener);
         }
         if state.listeners.len() >= self.shared.config.max_listeners {
             return Err(TransportError::ListenerCapacityExceeded);
         }
-        let id = state
-            .next_listener_id
-            .checked_add(1)
-            .ok_or(TransportError::ListenerCapacityExceeded)?;
-        state.next_listener_id = id;
+        let id = ListenerId::try_issue().map_err(|_| TransportError::ListenerCapacityExceeded)?;
 
-        reserve_bounded_vec(&mut state.listeners, self.shared.config.max_listeners);
+        try_reserve_bounded_vec(
+            &mut state.listeners,
+            self.shared.config.max_listeners,
+            TransportError::ListenerCapacityExceeded,
+        )?;
         state.listeners.push(ListenerSlot {
             id,
             filter,
-            queue: VecDeque::new(),
-            receiver_alive: true,
+            sink: ListenerSink::Queue {
+                queue: VecDeque::new(),
+                receiver_alive: true,
+            },
         });
 
         Ok((
@@ -362,6 +480,9 @@ impl InMemoryTransport {
 
     /// Publishes a `Publish` message to all matching active listeners.
     ///
+    /// Delivers to matching synchronous [`ListenerReceiver`] queues and any matching [`UListener`]
+    /// registered through [`UTransport::register_listener`] that accepts [`UListener::try_on_receive`].
+    ///
     /// # Errors
     ///
     /// * [`TransportError::PayloadTooLarge`] if payload exceeds [`TransportConfig::max_payload_bytes`].
@@ -375,6 +496,9 @@ impl InMemoryTransport {
     }
 
     /// Sends a `Notification` message to all matching active listeners.
+    ///
+    /// Delivers to matching synchronous [`ListenerReceiver`] queues and any matching [`UListener`]
+    /// registered through [`UTransport::register_listener`] that accepts [`UListener::try_on_receive`].
     ///
     /// # Errors
     ///
@@ -424,57 +548,93 @@ impl InMemoryTransport {
                 "Request message requires a positive TTL",
             ));
         }
-        let now = monotonic_now();
-        let deadline = now
-            .checked_add(Duration::from_millis(u64::from(ttl_ms)))
-            .ok_or(TransportError::InvalidMessage("TTL overflow"))?;
         let request_id = attrs.id();
         let expected_responder = sink.clone();
         let expected_caller = attrs.source().clone();
 
-        let mut state = self.shared.lock_state()?;
-        state.waiters.retain(|w| now < w.deadline);
+        let (push_targets, msg_for_push, waiter_id, deadline) = {
+            let mut state = self.shared.lock_state()?;
+            let now = monotonic_now();
+            let deadline = now
+                .checked_add(Duration::from_millis(u64::from(ttl_ms)))
+                .ok_or(TransportError::InvalidMessage("TTL overflow"))?;
 
-        if state.waiters.iter().any(|w| w.request_id == request_id) {
-            return Err(TransportError::DuplicateRequestId);
-        }
-        if state.waiters.len() >= self.shared.config.max_pending_rpcs {
-            return Err(TransportError::RpcCapacityExceeded);
-        }
+            let before = state.waiters.len();
+            state.waiters.retain(|w| now < w.deadline);
+            if state.waiters.len() < before {
+                self.shared.rpc_cv.notify_all();
+            }
 
-        let max_q = self.shared.config.max_queue_len;
-        let match_count = check_matching_queues(
-            &mut state.listeners,
-            &self.shared.local_authority,
-            attrs,
-            now,
-            max_q,
-        )?;
-        if match_count == 0 {
-            return Err(TransportError::NoMatchingListener);
-        }
+            if state.waiters.iter().any(|w| w.request_id == request_id) {
+                return Err(TransportError::DuplicateRequestId);
+            }
+            if state.waiters.len() >= self.shared.config.max_pending_rpcs {
+                return Err(TransportError::RpcCapacityExceeded);
+            }
 
-        reserve_bounded_vec(&mut state.waiters, self.shared.config.max_pending_rpcs);
-        state.waiters.push(RpcWaiterSlot {
-            request_id,
-            expected_responder,
-            expected_caller,
-            deadline,
-            response: None,
-        });
+            let max_q = self.shared.config.max_queue_len;
+            let (queue_matches, push_matches) = check_matching_listeners(
+                &mut state.listeners,
+                &self.shared.local_authority,
+                attrs,
+                now,
+                max_q,
+            )?;
+            if queue_matches == 0 && push_matches == 0 {
+                return Err(TransportError::NoMatchingListener);
+            }
 
-        enqueue_matching(
-            &mut state.listeners,
-            &self.shared.local_authority,
-            msg,
-            Some(deadline),
-            match_count,
-            max_q,
-        );
-        self.shared.listener_cv.notify_all();
+            let waiter_id = state
+                .next_waiter_id
+                .checked_add(1)
+                .ok_or(TransportError::RpcCapacityExceeded)?;
+            try_reserve_bounded_vec(
+                &mut state.waiters,
+                self.shared.config.max_pending_rpcs,
+                TransportError::RpcCapacityExceeded,
+            )?;
+            let push_targets = collect_push_targets(
+                &state.listeners,
+                &self.shared.local_authority,
+                attrs,
+                push_matches,
+            )?;
+            reserve_matching_queues(
+                &mut state.listeners,
+                &self.shared.local_authority,
+                attrs,
+                max_q,
+            )?;
+
+            state.next_waiter_id = waiter_id;
+            state.waiters.push(RpcWaiterSlot {
+                waiter_id,
+                request_id,
+                expected_responder,
+                expected_caller,
+                deadline,
+                response: None,
+            });
+
+            let remaining_msg = enqueue_matching_queues(
+                &mut state.listeners,
+                &self.shared.local_authority,
+                msg,
+                Some(deadline),
+                queue_matches,
+                !push_targets.is_empty(),
+            );
+            if queue_matches > 0 {
+                self.shared.listener_cv.notify_all();
+            }
+            (push_targets, remaining_msg, waiter_id, deadline)
+        };
+
+        deliver_push_sync(push_targets, msg_for_push);
 
         Ok(RpcWaiter {
             shared: Arc::clone(&self.shared),
+            waiter_id,
             request_id,
             deadline,
             completed: false,
@@ -482,6 +642,9 @@ impl InMemoryTransport {
     }
 
     /// Correlates a single `Response` message to a live pending RPC request.
+    ///
+    /// Endpoints are resolved against [`Self::local_authority`] before comparison so local-alias
+    /// URIs (`up:/...` vs `up://<local>/...`) correlate cleanly per uProtocol URI semantics.
     ///
     /// # Errors
     ///
@@ -508,10 +671,11 @@ impl InMemoryTransport {
                 "Response message requires a reqid",
             ));
         };
+
+        let mut state = self.shared.lock_state()?;
         let now = monotonic_now();
         let own_deadline = compute_optional_deadline(now, attrs.ttl())?;
 
-        let mut state = self.shared.lock_state()?;
         let Some(idx) = state.waiters.iter().position(|w| w.request_id == reqid) else {
             return Err(TransportError::NoMatchingRequest);
         };
@@ -526,7 +690,12 @@ impl InMemoryTransport {
         let Some(waiter) = state.waiters.get_mut(idx) else {
             return Err(TransportError::NoMatchingRequest);
         };
-        if attrs.source() != &waiter.expected_responder || sink != &waiter.expected_caller {
+        if !uri_resolved_eq(
+            attrs.source(),
+            &waiter.expected_responder,
+            &self.shared.local_authority,
+        ) || !uri_resolved_eq(sink, &waiter.expected_caller, &self.shared.local_authority)
+        {
             return Err(TransportError::CorrelationMismatch);
         }
         if waiter.response.is_some() {
@@ -585,40 +754,304 @@ impl InMemoryTransport {
                 "uncorrelated message must not carry a reqid",
             ));
         }
+        let (queue_matches, push_targets, msg_for_push) = {
+            let mut state = self.shared.lock_state()?;
+            let now = monotonic_now();
+            let deadline = compute_optional_deadline(now, attrs.ttl())?;
+            let max_q = self.shared.config.max_queue_len;
+            let (queue_matches, push_matches) = check_matching_listeners(
+                &mut state.listeners,
+                &self.shared.local_authority,
+                attrs,
+                now,
+                max_q,
+            )?;
+            if queue_matches == 0 && push_matches == 0 {
+                return Ok(0);
+            }
+            let push_targets = collect_push_targets(
+                &state.listeners,
+                &self.shared.local_authority,
+                attrs,
+                push_matches,
+            )?;
+            reserve_matching_queues(
+                &mut state.listeners,
+                &self.shared.local_authority,
+                attrs,
+                max_q,
+            )?;
+            let remaining_msg = enqueue_matching_queues(
+                &mut state.listeners,
+                &self.shared.local_authority,
+                msg,
+                deadline,
+                queue_matches,
+                !push_targets.is_empty(),
+            );
+            if queue_matches > 0 {
+                self.shared.listener_cv.notify_all();
+            }
+            (queue_matches, push_targets, remaining_msg)
+        };
+        let push_delivered = deliver_push_sync(push_targets, msg_for_push);
+        Ok(queue_matches.saturating_add(push_delivered))
+    }
+
+    fn admit_classic_send(
+        &self,
+        msg: UMessage,
+        observed: &AtomicBool,
+    ) -> Result<PushBatch, TransportError> {
+        self.validate_payload(&msg)?;
+        let attrs = msg.attributes();
+        let has_payload = msg
+            .try_payload()
+            .map_err(|_| TransportError::InvalidMessage("payload owner extent mismatch"))?
+            .is_some();
+        if attrs.validate(has_payload).is_err() {
+            return Err(TransportError::InvalidMessage("invalid message attributes"));
+        }
+
+        let mut state = self.shared.lock_state()?;
         let now = monotonic_now();
         let deadline = compute_optional_deadline(now, attrs.ttl())?;
-        let mut state = self.shared.lock_state()?;
         let max_q = self.shared.config.max_queue_len;
-        let match_count = check_matching_queues(
+
+        // If this is a Response matching a pending sync RpcWaiter, validate correlation before
+        // any state mutation so refusals remain strictly `Exposure::NotExposed`.
+        let matched_waiter_idx = if attrs.kind() == UMessageType::Response {
+            let Some(sink) = attrs.sink() else {
+                return Err(TransportError::InvalidMessage(
+                    "Response message requires a sink",
+                ));
+            };
+            let Some(reqid) = attrs.request_id() else {
+                return Err(TransportError::InvalidMessage(
+                    "Response message requires a reqid",
+                ));
+            };
+            if let Some(idx) = state.waiters.iter().position(|w| w.request_id == reqid) {
+                let is_expired = state.waiters.get(idx).is_some_and(|w| now >= w.deadline);
+                if is_expired {
+                    state.waiters.swap_remove(idx);
+                    self.shared.rpc_cv.notify_all();
+                    return Err(TransportError::Expired);
+                }
+                if let Some(waiter) = state.waiters.get(idx) {
+                    if !uri_resolved_eq(
+                        attrs.source(),
+                        &waiter.expected_responder,
+                        &self.shared.local_authority,
+                    ) || !uri_resolved_eq(
+                        sink,
+                        &waiter.expected_caller,
+                        &self.shared.local_authority,
+                    ) {
+                        return Err(TransportError::CorrelationMismatch);
+                    }
+                    if waiter.response.is_some() {
+                        return Err(TransportError::DuplicateResponse);
+                    }
+                }
+                Some(idx)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let (queue_matches, push_matches) = check_matching_listeners(
             &mut state.listeners,
             &self.shared.local_authority,
             attrs,
             now,
             max_q,
         )?;
-        if match_count == 0 {
-            return Ok(0);
+
+        if queue_matches == 0 && push_matches == 0 && matched_waiter_idx.is_none() {
+            state.pull_queue.retain(|q| !q.is_expired(now));
+            if state.pull_queue.len() >= max_q {
+                return Err(TransportError::QueueFull);
+            }
+            try_reserve_bounded_deque(&mut state.pull_queue, max_q, TransportError::QueueFull)?;
+            observed.store(true, Ordering::Release);
+            state.pull_queue.push_back(QueuedMessage {
+                message: msg,
+                deadline,
+            });
+            return Ok((Vec::new(), None));
         }
-        enqueue_matching(
+
+        let push_targets = collect_push_targets(
+            &state.listeners,
+            &self.shared.local_authority,
+            attrs,
+            push_matches,
+        )?;
+        reserve_matching_queues(
             &mut state.listeners,
             &self.shared.local_authority,
-            msg,
-            deadline,
-            match_count,
+            attrs,
             max_q,
-        );
-        self.shared.listener_cv.notify_all();
-        Ok(match_count)
+        )?;
+
+        // Linearization point: every allocation and capacity check succeeded.
+        observed.store(true, Ordering::Release);
+
+        let mut msg_opt = Some(msg);
+        if let Some(idx) = matched_waiter_idx
+            && let Some(waiter) = state.waiters.get_mut(idx)
+        {
+            let needs_more = queue_matches > 0 || !push_targets.is_empty();
+            let for_waiter = if needs_more {
+                msg_opt.clone()
+            } else {
+                msg_opt.take()
+            };
+            if let Some(waiter_msg) = for_waiter {
+                let effective_deadline =
+                    deadline.map_or(waiter.deadline, |resp_dl| resp_dl.min(waiter.deadline));
+                waiter.response = Some(QueuedMessage {
+                    message: waiter_msg,
+                    deadline: Some(effective_deadline),
+                });
+                self.shared.rpc_cv.notify_all();
+            }
+        }
+
+        let msg_for_push = if let Some(m) = msg_opt {
+            enqueue_matching_queues(
+                &mut state.listeners,
+                &self.shared.local_authority,
+                m,
+                deadline,
+                queue_matches,
+                !push_targets.is_empty(),
+            )
+        } else {
+            None
+        };
+        if queue_matches > 0 {
+            self.shared.listener_cv.notify_all();
+        }
+        Ok((push_targets, msg_for_push))
+    }
+
+    fn send_classic<'a>(
+        transport: impl Deref<Target = Self> + Send + 'a,
+        message: UMessage,
+    ) -> SendFuture<'a> {
+        let exposed = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&exposed);
+        SendFuture::new(
+            Box::pin(async move {
+                let (push_targets, msg_for_push) = transport
+                    .admit_classic_send(message, &observed)
+                    .map_err(|err| CommitError::not_exposed(UStatus::from(err)))?;
+                deliver_push_async(push_targets, msg_for_push).await;
+                Ok(())
+            }),
+            exposed,
+        )
     }
 }
 
-/// RAII listener registration guard. Revoking or dropping unregisters the listener and wakes
-/// any parked [`ListenerReceiver`] cleanly.
+impl TransportIdentity for InMemoryTransport {
+    fn transport_id(&self) -> TransportId {
+        self.shared.id
+    }
+}
+
+impl UTransport for InMemoryTransport {
+    fn send(&self, message: UMessage) -> SendFuture<'_> {
+        Self::send_classic(self, message)
+    }
+
+    fn send_owned(self: Arc<Self>, message: UMessage) -> SendFuture<'static> {
+        Self::send_classic(self, message)
+    }
+
+    fn receive<'a>(
+        &'a self,
+        source: &'a UUri,
+        sink: Option<&'a UUri>,
+    ) -> BoxFuture<'a, Result<UMessage, UStatus>> {
+        Box::pin(async move {
+            let filter = MessageFilter::new(source, sink)?;
+            let mut state = self.shared.lock_state().map_err(UStatus::from)?;
+            let now = monotonic_now();
+            state.pull_queue.retain(|q| !q.is_expired(now));
+            let pos = state
+                .pull_queue
+                .iter()
+                .position(|q| filter.accepts(&self.shared.local_authority, q.message.attributes()));
+            match pos.and_then(|idx| state.pull_queue.remove(idx)) {
+                Some(queued) => Ok(queued.message),
+                None => Err(UStatus::fail(UCode::NotFound, "no matching message queued")),
+            }
+        })
+    }
+
+    fn register_listener<'a>(
+        &'a self,
+        source: &'a UUri,
+        sink: Option<&'a UUri>,
+        listener: Arc<dyn UListener>,
+    ) -> BoxFuture<'a, Result<up_rust::ListenerGuard, UStatus>> {
+        Box::pin(async move {
+            let filter = MessageFilter::new(source, sink)?;
+            let mut state = self.shared.lock_state().map_err(UStatus::from)?;
+            if let Some(existing) = state.listeners.iter_mut().find(|slot| {
+                slot.filter
+                    .resolved_eq(&filter, &self.shared.local_authority)
+                    && matches!(
+                        &slot.sink,
+                        ListenerSink::Push { listener: cur, .. } if Arc::ptr_eq(cur, &listener)
+                    )
+            }) {
+                if let ListenerSink::Push { refs, .. } = &mut existing.sink {
+                    *refs = refs
+                        .checked_add(1)
+                        .ok_or_else(|| UStatus::from(TransportError::ListenerCapacityExceeded))?;
+                }
+                let id = existing.id;
+                return Ok(spi::listener_guard(
+                    id,
+                    Arc::clone(&self.shared) as Arc<dyn ListenerHandle>,
+                ));
+            }
+            if state.listeners.len() >= self.shared.config.max_listeners {
+                return Err(TransportError::ListenerCapacityExceeded.into());
+            }
+            let id = ListenerId::try_issue()?;
+            try_reserve_bounded_vec(
+                &mut state.listeners,
+                self.shared.config.max_listeners,
+                TransportError::ListenerCapacityExceeded,
+            )
+            .map_err(UStatus::from)?;
+            state.listeners.push(ListenerSlot {
+                id,
+                filter,
+                sink: ListenerSink::Push { listener, refs: 1 },
+            });
+            Ok(spi::listener_guard(
+                id,
+                Arc::clone(&self.shared) as Arc<dyn ListenerHandle>,
+            ))
+        })
+    }
+}
+
+/// RAII listener registration guard for synchronous [`InMemoryTransport::register_listener`].
+/// Revoking or dropping unregisters the listener and wakes any parked [`ListenerReceiver`] cleanly.
 #[derive(Debug)]
 #[must_use = "dropping ListenerGuard immediately unregisters the listener"]
 pub struct ListenerGuard {
     shared: Arc<Shared>,
-    id: u64,
+    id: ListenerId,
     active: bool,
 }
 
@@ -626,7 +1059,7 @@ impl ListenerGuard {
     /// Returns the monotonic registration ID of this listener.
     #[must_use]
     pub const fn id(&self) -> u64 {
-        self.id
+        self.id.raw()
     }
 
     /// Explicitly revokes this listener and wakes any parked receiver.
@@ -659,12 +1092,18 @@ impl Drop for ListenerGuard {
     }
 }
 
+#[derive(Clone, Copy)]
+enum WaitDeadline {
+    Unbounded,
+    Finite(Instant),
+}
+
 /// Bounded message receiver paired with a [`ListenerGuard`].
 #[derive(Debug)]
 #[must_use]
 pub struct ListenerReceiver {
     shared: Arc<Shared>,
-    id: u64,
+    id: ListenerId,
 }
 
 impl ListenerReceiver {
@@ -686,10 +1125,13 @@ impl ListenerReceiver {
     /// * [`TransportError::ListenerClosed`] if the paired [`ListenerGuard`] was dropped or revoked.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn recv(&self) -> Result<UMessage, TransportError> {
-        self.recv_until(None)
+        self.recv_with_mode(WaitDeadline::Unbounded)
     }
 
     /// Blocks up to `timeout` until a fresh message arrives or the listener is revoked.
+    ///
+    /// Overflowing durations saturate to the largest representable finite deadline rather than
+    /// downgrading to an unbounded wait.
     ///
     /// # Errors
     ///
@@ -697,28 +1139,39 @@ impl ListenerReceiver {
     /// * [`TransportError::ListenerClosed`] if the paired [`ListenerGuard`] was dropped or revoked.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<UMessage, TransportError> {
-        self.recv_until(monotonic_now().checked_add(timeout))
+        let deadline = saturating_deadline(monotonic_now(), timeout);
+        self.recv_with_mode(WaitDeadline::Finite(deadline))
     }
 
-    fn recv_until(&self, deadline: Option<Instant>) -> Result<UMessage, TransportError> {
+    fn recv_with_mode(&self, mode: WaitDeadline) -> Result<UMessage, TransportError> {
         let mut state = self.shared.lock_state()?;
         loop {
             let now = monotonic_now();
             if let Some(msg) = poll_listener_locked(&mut state, self.id, now)? {
                 return Ok(msg);
             }
-            state = match deadline {
-                None => self
-                    .shared
-                    .listener_cv
-                    .wait(state)
-                    .map_err(|_| TransportError::Poisoned)?,
-                Some(dl) if now >= dl => return Err(TransportError::Timeout),
-                Some(dl) => wait_timeout(
-                    &self.shared.listener_cv,
-                    state,
-                    dl.saturating_duration_since(now),
-                )?,
+            state = match mode {
+                WaitDeadline::Unbounded => {
+                    state.parked_receivers = state.parked_receivers.saturating_add(1);
+                    let mut next = self
+                        .shared
+                        .listener_cv
+                        .wait(state)
+                        .map_err(|_| TransportError::Poisoned)?;
+                    next.parked_receivers = next.parked_receivers.saturating_sub(1);
+                    next
+                }
+                WaitDeadline::Finite(dl) if now >= dl => return Err(TransportError::Timeout),
+                WaitDeadline::Finite(dl) => {
+                    state.parked_receivers = state.parked_receivers.saturating_add(1);
+                    let mut next = wait_timeout(
+                        &self.shared.listener_cv,
+                        state,
+                        dl.saturating_duration_since(now),
+                    )?;
+                    next.parked_receivers = next.parked_receivers.saturating_sub(1);
+                    next
+                }
             };
         }
     }
@@ -728,18 +1181,24 @@ impl Drop for ListenerReceiver {
     fn drop(&mut self) {
         if let Ok(mut state) = self.shared.state.lock()
             && let Some(slot) = state.listeners.iter_mut().find(|slot| slot.id == self.id)
+            && let ListenerSink::Queue {
+                queue,
+                receiver_alive,
+            } = &mut slot.sink
         {
-            slot.receiver_alive = false;
-            slot.queue.clear();
+            *receiver_alive = false;
+            queue.clear();
         }
     }
 }
 
-/// Single-response RPC correlation handle enforcing TTL freshness before dequeue.
+/// Single-response RPC correlation handle enforcing monotonic waiter isolation and TTL freshness
+/// before dequeue.
 #[derive(Debug)]
 #[must_use]
 pub struct RpcWaiter {
     shared: Arc<Shared>,
+    waiter_id: u64,
     request_id: UUID,
     deadline: Instant,
     completed: bool,
@@ -759,7 +1218,18 @@ impl RpcWaiter {
     /// * [`TransportError::AlreadyCompleted`] if this waiter already returned or expired.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn try_recv(&mut self) -> Result<Option<UMessage>, TransportError> {
-        self.try_recv_at(monotonic_now())
+        if self.completed {
+            return Err(TransportError::AlreadyCompleted);
+        }
+        let mut state = self.shared.lock_state()?;
+        let now = monotonic_now();
+        poll_waiter_state(
+            &mut state,
+            self.waiter_id,
+            self.deadline,
+            now,
+            &mut self.completed,
+        )
     }
 
     /// Waits up to the request TTL for a fresh correlated response.
@@ -782,9 +1252,7 @@ impl RpcWaiter {
     /// * [`TransportError::AlreadyCompleted`] if this waiter already completed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn recv_timeout(&mut self, timeout: Duration) -> Result<UMessage, TransportError> {
-        let wait_deadline = monotonic_now()
-            .checked_add(timeout)
-            .map_or(self.deadline, |d| d.min(self.deadline));
+        let wait_deadline = saturating_deadline(monotonic_now(), timeout).min(self.deadline);
         self.recv_until(wait_deadline)
     }
 
@@ -797,7 +1265,7 @@ impl RpcWaiter {
             let now = monotonic_now();
             if let Some(msg) = poll_waiter_state(
                 &mut state,
-                self.request_id,
+                self.waiter_id,
                 self.deadline,
                 now,
                 &mut self.completed,
@@ -812,6 +1280,7 @@ impl RpcWaiter {
         }
     }
 
+    #[cfg(test)]
     fn try_recv_at(&mut self, now: Instant) -> Result<Option<UMessage>, TransportError> {
         if self.completed {
             return Err(TransportError::AlreadyCompleted);
@@ -819,7 +1288,7 @@ impl RpcWaiter {
         let mut state = self.shared.lock_state()?;
         poll_waiter_state(
             &mut state,
-            self.request_id,
+            self.waiter_id,
             self.deadline,
             now,
             &mut self.completed,
@@ -833,8 +1302,10 @@ impl Drop for RpcWaiter {
             return;
         }
         self.completed = true;
-        if let Ok(mut state) = self.shared.state.lock() {
-            remove_waiter(&mut state, self.request_id);
+        if let Ok(mut state) = self.shared.state.lock()
+            && remove_waiter(&mut state, self.waiter_id)
+        {
+            self.shared.rpc_cv.notify_all();
         }
     }
 }
@@ -848,45 +1319,113 @@ fn compute_optional_deadline(now: Instant, ttl_ms: u32) -> Result<Option<Instant
         .ok_or(TransportError::InvalidMessage("TTL overflow"))
 }
 
-fn check_matching_queues(
+fn check_matching_listeners(
     listeners: &mut [ListenerSlot],
     local: &LocalAuthority,
     attrs: &UAttributes,
     now: Instant,
     max_queue_len: usize,
-) -> Result<usize, TransportError> {
-    let mut matched = 0usize;
+) -> Result<(usize, usize), TransportError> {
+    let mut queue_matches = 0usize;
+    let mut push_matches = 0usize;
     for slot in listeners.iter_mut() {
-        if slot.receiver_alive && slot.filter.accepts(local, attrs) {
-            slot.queue.retain(|q| !q.is_expired(now));
-            if slot.queue.len() >= max_queue_len {
-                return Err(TransportError::QueueFull);
+        if !slot.filter.accepts(local, attrs) {
+            continue;
+        }
+        match &mut slot.sink {
+            ListenerSink::Queue {
+                queue,
+                receiver_alive,
+            } => {
+                if *receiver_alive {
+                    queue.retain(|q| !q.is_expired(now));
+                    if queue.len() >= max_queue_len {
+                        return Err(TransportError::QueueFull);
+                    }
+                    queue_matches = queue_matches
+                        .checked_add(1)
+                        .ok_or(TransportError::ListenerCapacityExceeded)?;
+                }
             }
-            matched = matched
-                .checked_add(1)
-                .ok_or(TransportError::ListenerCapacityExceeded)?;
+            ListenerSink::Push { .. } => {
+                push_matches = push_matches
+                    .checked_add(1)
+                    .ok_or(TransportError::ListenerCapacityExceeded)?;
+            }
         }
     }
-    Ok(matched)
+    Ok((queue_matches, push_matches))
 }
 
-fn enqueue_matching(
+fn collect_push_targets(
+    listeners: &[ListenerSlot],
+    local: &LocalAuthority,
+    attrs: &UAttributes,
+    push_matches: usize,
+) -> Result<Vec<Arc<dyn UListener>>, TransportError> {
+    if push_matches == 0 {
+        return Ok(Vec::new());
+    }
+    let mut targets = Vec::new();
+    targets
+        .try_reserve_exact(push_matches)
+        .map_err(|_| TransportError::ListenerCapacityExceeded)?;
+    for slot in listeners {
+        if let ListenerSink::Push { listener, .. } = &slot.sink
+            && slot.filter.accepts(local, attrs)
+        {
+            targets.push(Arc::clone(listener));
+        }
+    }
+    Ok(targets)
+}
+
+fn reserve_matching_queues(
+    listeners: &mut [ListenerSlot],
+    local: &LocalAuthority,
+    attrs: &UAttributes,
+    max_queue_len: usize,
+) -> Result<(), TransportError> {
+    for slot in listeners.iter_mut() {
+        if let ListenerSink::Queue {
+            queue,
+            receiver_alive,
+        } = &mut slot.sink
+            && *receiver_alive
+            && slot.filter.accepts(local, attrs)
+        {
+            try_reserve_bounded_deque(queue, max_queue_len, TransportError::QueueFull)?;
+        }
+    }
+    Ok(())
+}
+
+fn enqueue_matching_queues(
     listeners: &mut [ListenerSlot],
     local: &LocalAuthority,
     msg: UMessage,
     deadline: Option<Instant>,
-    match_count: usize,
-    max_queue_len: usize,
-) {
-    let mut remaining = match_count;
+    queue_matches: usize,
+    keep_for_push: bool,
+) -> Option<UMessage> {
+    if queue_matches == 0 {
+        return keep_for_push.then_some(msg);
+    }
+    let mut remaining = queue_matches;
     let mut msg = Some(msg);
     for slot in listeners.iter_mut() {
         let Some(ref current) = msg else {
             break;
         };
-        if slot.receiver_alive && slot.filter.accepts(local, current.attributes()) {
+        if let ListenerSink::Queue {
+            queue,
+            receiver_alive,
+        } = &mut slot.sink
+            && *receiver_alive
+            && slot.filter.accepts(local, current.attributes())
+        {
             remaining = remaining.saturating_sub(1);
-            let delivered = if remaining == 0 {
+            let delivered = if remaining == 0 && !keep_for_push {
                 match msg.take() {
                     Some(m) => m,
                     None => break,
@@ -894,28 +1433,75 @@ fn enqueue_matching(
             } else {
                 current.clone()
             };
-            reserve_bounded_deque(&mut slot.queue, max_queue_len);
-            slot.queue.push_back(QueuedMessage {
+            queue.push_back(QueuedMessage {
                 message: delivered,
                 deadline,
             });
+        }
+    }
+    if keep_for_push { msg } else { None }
+}
+
+fn deliver_push_sync(push_targets: Vec<Arc<dyn UListener>>, mut msg: Option<UMessage>) -> usize {
+    let mut delivered = 0usize;
+    let mut remaining = push_targets.len();
+    for listener in push_targets {
+        let Some(ref current) = msg else {
+            break;
+        };
+        remaining = remaining.saturating_sub(1);
+        let item = if remaining == 0 {
+            match msg.take() {
+                Some(m) => m,
+                None => break,
+            }
+        } else {
+            current.clone()
+        };
+        if listener.try_on_receive(item).is_ok() {
+            delivered = delivered.saturating_add(1);
+        }
+    }
+    delivered
+}
+
+async fn deliver_push_async(push_targets: Vec<Arc<dyn UListener>>, mut msg: Option<UMessage>) {
+    let mut remaining = push_targets.len();
+    for listener in push_targets {
+        let Some(ref current) = msg else {
+            break;
+        };
+        remaining = remaining.saturating_sub(1);
+        let item = if remaining == 0 {
+            match msg.take() {
+                Some(m) => m,
+                None => break,
+            }
+        } else {
+            current.clone()
+        };
+        if let Err(returned) = listener.try_on_receive(item) {
+            listener.on_receive(returned).await;
         }
     }
 }
 
 fn poll_listener_locked(
     state: &mut State,
-    listener_id: u64,
+    listener_id: ListenerId,
     now: Instant,
 ) -> Result<Option<UMessage>, TransportError> {
     let Some(slot) = state.listeners.iter_mut().find(|l| l.id == listener_id) else {
         return Err(TransportError::ListenerClosed);
     };
-    while let Some(front) = slot.queue.front() {
+    let ListenerSink::Queue { queue, .. } = &mut slot.sink else {
+        return Err(TransportError::ListenerClosed);
+    };
+    while let Some(front) = queue.front() {
         if front.is_expired(now) {
-            slot.queue.pop_front();
+            queue.pop_front();
         } else {
-            return Ok(slot.queue.pop_front().map(|q| q.message));
+            return Ok(queue.pop_front().map(|q| q.message));
         }
     }
     Ok(None)
@@ -923,22 +1509,19 @@ fn poll_listener_locked(
 
 fn poll_waiter_state(
     state: &mut State,
-    request_id: UUID,
+    waiter_id: u64,
     request_deadline: Instant,
     now: Instant,
     completed: &mut bool,
 ) -> Result<Option<UMessage>, TransportError> {
-    // Check request TTL freshness BEFORE dequeuing any response.
+    // Check request TTL freshness BEFORE dequeuing any response, matching only this waiter's
+    // monotonic `waiter_id` so an expired waiter can never clobber a newer waiter reusing the UUID.
     if now >= request_deadline {
-        remove_waiter(state, request_id);
+        remove_waiter(state, waiter_id);
         *completed = true;
         return Err(TransportError::Expired);
     }
-    let Some(idx) = state
-        .waiters
-        .iter()
-        .position(|w| w.request_id == request_id)
-    else {
+    let Some(idx) = state.waiters.iter().position(|w| w.waiter_id == waiter_id) else {
         *completed = true;
         return Err(TransportError::AlreadyCompleted);
     };
@@ -961,41 +1544,50 @@ fn poll_waiter_state(
     }
 }
 
-fn remove_listener(state: &mut State, id: u64) {
+fn remove_listener(state: &mut State, id: ListenerId) {
     if let Some(idx) = state.listeners.iter().position(|slot| slot.id == id) {
         state.listeners.swap_remove(idx);
     }
 }
 
-fn remove_waiter(state: &mut State, request_id: UUID) {
-    if let Some(idx) = state
-        .waiters
-        .iter()
-        .position(|w| w.request_id == request_id)
-    {
+fn remove_waiter(state: &mut State, waiter_id: u64) -> bool {
+    if let Some(idx) = state.waiters.iter().position(|w| w.waiter_id == waiter_id) {
         state.waiters.swap_remove(idx);
+        true
+    } else {
+        false
     }
 }
 
-fn reserve_bounded_vec<T>(vec: &mut Vec<T>, max_cap: usize) {
+fn try_reserve_bounded_vec<T>(
+    vec: &mut Vec<T>,
+    max_cap: usize,
+    err: TransportError,
+) -> Result<(), TransportError> {
     if vec.len() == vec.capacity() {
         let add = vec.capacity().max(1).min(max_cap.saturating_sub(vec.len()));
         if add > 0 {
-            vec.reserve_exact(add);
+            vec.try_reserve_exact(add).map_err(|_| err)?;
         }
     }
+    Ok(())
 }
 
-fn reserve_bounded_deque<T>(deque: &mut VecDeque<T>, max_cap: usize) {
+fn try_reserve_bounded_deque<T>(
+    deque: &mut VecDeque<T>,
+    max_cap: usize,
+    err: TransportError,
+) -> Result<(), TransportError> {
     if deque.len() == deque.capacity() {
         let add = deque
             .capacity()
             .max(1)
             .min(max_cap.saturating_sub(deque.len()));
         if add > 0 {
-            deque.reserve_exact(add);
+            deque.try_reserve_exact(add).map_err(|_| err)?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -44,6 +44,9 @@ unimplemented = "deny"
 unreachable = "deny"
 dbg_macro = "deny"
 ignore_without_reason = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
 # Async custody: no lock is held across a suspension.
 await_holding_lock = "deny"
 # Public API shape. `qm/clippy.toml` makes these apply to exported items.

@@ -10,15 +10,46 @@
     reason = "test fixture helpers panic immediately on invalid test literals"
 )]
 
-use std::thread;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::{Arc, Barrier, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+use up_rust::{
+    BoxFuture, Capability, Exposure, TransportHandle, TransportIdentity, UListener, UTransport,
+};
 use up_transport_inmemory::{
     EncodingId, InMemoryTransport, LocalAuthority, TransportConfig, TransportError, UAttributes,
     UCode, UMessage, UStatus, UUID, UUri,
 };
 
 const RAW: EncodingId = EncodingId(1);
+
+struct ThreadWaker(Thread);
+
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = pin!(future);
+    loop {
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(out) => return out,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
 
 fn id(n: u64) -> UUID {
     UUID::from_words(0x0190_e4c3_1a2b_7000, 0x8000_0000_0000_0000 | n)
@@ -70,6 +101,56 @@ fn payload_bytes(msg: &UMessage) -> &[u8] {
         .expect("present payload")
 }
 
+#[derive(Default)]
+struct RecordingListener {
+    received: Mutex<Vec<UMessage>>,
+    use_try_fast_path: bool,
+}
+
+impl RecordingListener {
+    fn async_only() -> Self {
+        Self {
+            received: Mutex::new(Vec::new()),
+            use_try_fast_path: false,
+        }
+    }
+
+    fn sync_fast_path() -> Self {
+        Self {
+            received: Mutex::new(Vec::new()),
+            use_try_fast_path: true,
+        }
+    }
+
+    fn take(&self) -> Vec<UMessage> {
+        let mut guard = self.received.lock().expect("listener mutex not poisoned");
+        std::mem::take(&mut *guard)
+    }
+}
+
+impl UListener for RecordingListener {
+    fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.received
+                .lock()
+                .expect("listener mutex not poisoned")
+                .push(message);
+        })
+    }
+
+    fn try_on_receive(&self, message: UMessage) -> Result<(), UMessage> {
+        if self.use_try_fast_path {
+            self.received
+                .lock()
+                .expect("listener mutex not poisoned")
+                .push(message);
+            Ok(())
+        } else {
+            Err(message)
+        }
+    }
+}
+
 #[test]
 fn bounded_listener_registration_and_duplicate_rejection() {
     let transport = InMemoryTransport::new(TransportConfig {
@@ -112,24 +193,42 @@ fn guard_drop_and_revoke_wake_parked_receivers_cleanly() {
 
     let (g_drop, rx_drop) = transport.register_listener(&t_drop, None).unwrap();
     let (g_revoke, rx_revoke) = transport.register_listener(&t_revoke, None).unwrap();
+    let primed = Barrier::new(3);
 
-    let h_drop = thread::spawn(move || rx_drop.recv());
-    let h_revoke = thread::spawn(move || rx_revoke.recv_timeout(Duration::from_secs(10)));
+    thread::scope(|scope| {
+        let h_drop = scope.spawn(|| {
+            assert_eq!(payload_bytes(&rx_drop.recv().unwrap()), b"prime-drop");
+            primed.wait();
+            rx_drop.recv()
+        });
+        let h_revoke = scope.spawn(|| {
+            assert_eq!(payload_bytes(&rx_revoke.recv().unwrap()), b"prime-revoke");
+            primed.wait();
+            rx_revoke.recv_timeout(Duration::from_secs(10))
+        });
 
-    thread::sleep(Duration::from_millis(15));
-    let start = Instant::now();
-    drop(g_drop);
-    g_revoke.revoke().unwrap();
+        transport
+            .publish(publish_msg(10_001, &t_drop, b"prime-drop"))
+            .unwrap();
+        transport
+            .publish(publish_msg(10_002, &t_revoke, b"prime-revoke"))
+            .unwrap();
+        primed.wait();
 
-    assert_eq!(h_drop.join().unwrap(), Err(TransportError::ListenerClosed));
-    assert_eq!(
-        h_revoke.join().unwrap(),
-        Err(TransportError::ListenerClosed)
-    );
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "parked receivers did not wake promptly"
-    );
+        let start = Instant::now();
+        drop(g_drop);
+        g_revoke.revoke().unwrap();
+
+        assert_eq!(h_drop.join().unwrap(), Err(TransportError::ListenerClosed));
+        assert_eq!(
+            h_revoke.join().unwrap(),
+            Err(TransportError::ListenerClosed)
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "parked receivers did not wake promptly"
+        );
+    });
 }
 
 #[test]
@@ -226,6 +325,118 @@ fn rpc_single_request_response_correlation_and_guards() {
 }
 
 #[test]
+fn rpc_local_authority_alias_resolution_accepts_local_and_rejects_remote() {
+    let authority: LocalAuthority = "ecu-b".parse().unwrap();
+    let transport = InMemoryTransport::with_local_authority(TransportConfig::default(), authority);
+    let any_caller = uri("//*/FFFF/FFFF/FF/0");
+    let caller_local = uri("/1/1/1/0");
+    let caller_named = uri("//ecu-b/1/1/1/0");
+    let service_local = uri("/2/1/1/1");
+    let service_named = uri("//ecu-b/2/1/1/1");
+    let service_remote = uri("//ecu-c/2/1/1/1");
+
+    let (_svc_guard, svc_rx) = transport
+        .register_listener(&any_caller, Some(&service_local))
+        .unwrap();
+
+    // Case 1: Request uses unnamed local URIs; response uses explicit `//ecu-b/...` URIs.
+    let waiter1 = transport
+        .send_request(req_msg(110, &caller_local, &service_local, 2_000, b"q1"))
+        .unwrap();
+    let _req1 = svc_rx.recv().unwrap();
+    let remote_spoof_attrs =
+        UAttributes::request(id(110), caller_named.clone(), service_remote, 2_000).unwrap();
+    assert_eq!(
+        transport.send_response(resp_msg(111, &remote_spoof_attrs, b"bad")),
+        Err(TransportError::CorrelationMismatch)
+    );
+    let named_alias_req =
+        UAttributes::request(id(110), caller_named.clone(), service_named.clone(), 2_000).unwrap();
+    transport
+        .send_response(resp_msg(112, &named_alias_req, b"ok-named"))
+        .unwrap();
+    assert_eq!(payload_bytes(&waiter1.recv().unwrap()), b"ok-named");
+
+    // Case 2: Request uses explicit `//ecu-b/...` URIs; response uses unnamed local URIs.
+    let waiter2 = transport
+        .send_request(req_msg(113, &caller_named, &service_named, 2_000, b"q2"))
+        .unwrap();
+    let _req2 = svc_rx.recv().unwrap();
+    let local_alias_req =
+        UAttributes::request(id(113), caller_local.clone(), service_local.clone(), 2_000).unwrap();
+    transport
+        .send_response(resp_msg(114, &local_alias_req, b"ok-local"))
+        .unwrap();
+    assert_eq!(payload_bytes(&waiter2.recv().unwrap()), b"ok-local");
+
+    // Case 3: Unnamed local authority does NOT treat `//ecu-b/...` as local alias.
+    let unnamed_transport = InMemoryTransport::new(TransportConfig::default());
+    let (_u_guard, u_rx) = unnamed_transport
+        .register_listener(&any_caller, Some(&service_local))
+        .unwrap();
+    let u_waiter = unnamed_transport
+        .send_request(req_msg(115, &caller_local, &service_local, 2_000, b"q3"))
+        .unwrap();
+    let _ = u_rx.recv().unwrap();
+    let named_req = UAttributes::request(id(115), caller_named, service_named, 2_000).unwrap();
+    assert_eq!(
+        unnamed_transport.send_response(resp_msg(116, &named_req, b"nope")),
+        Err(TransportError::CorrelationMismatch)
+    );
+    drop(u_waiter);
+}
+
+#[test]
+fn rpc_concurrent_expired_waiters_never_hijack_live_waiter() {
+    let transport = InMemoryTransport::new(TransportConfig::default());
+    let any_caller = uri("//*/FFFF/FFFF/FF/0");
+    let caller = uri("/1/1/1/0");
+    let service = uri("/2/1/1/1");
+    let (_svc_guard, svc_rx) = transport
+        .register_listener(&any_caller, Some(&service))
+        .unwrap();
+
+    // First waiter uses id(120) with a short 15ms TTL and is NOT dropped until after reuse.
+    let mut stale = transport
+        .send_request(req_msg(120, &caller, &service, 15, b"old"))
+        .unwrap();
+    let _old_req = svc_rx.recv().unwrap();
+
+    // Wait past the first waiter's TTL.
+    thread::sleep(Duration::from_millis(30));
+
+    // Reuse id(120) for a live RPC running concurrently on another thread.
+    let live_waiter = transport
+        .send_request(req_msg(120, &caller, &service, 2_000, b"new"))
+        .unwrap();
+    let live_req = svc_rx.recv().unwrap();
+    let ready = Barrier::new(2);
+    let reply_transport = transport.clone();
+
+    thread::scope(|scope| {
+        let live_handle = scope.spawn(|| {
+            ready.wait();
+            live_waiter.recv()
+        });
+
+        ready.wait();
+        // Poll and drop the expired waiter concurrently while the live waiter is waiting.
+        assert_eq!(stale.try_recv(), Err(TransportError::Expired));
+        drop(stale);
+
+        reply_transport
+            .send_response(resp_msg(121, live_req.attributes(), b"live-reply"))
+            .unwrap();
+        let resp = live_handle
+            .join()
+            .unwrap()
+            .expect("live waiter must not be hijacked");
+        assert_eq!(payload_bytes(&resp), b"live-reply");
+    });
+    assert_eq!(transport.pending_rpc_count().unwrap(), 0);
+}
+
+#[test]
 fn rpc_ttl_freshness_rejects_expired_queued_response_before_dequeue() {
     let transport = InMemoryTransport::new(TransportConfig::default());
     let any_caller = uri("//*/FFFF/FFFF/FF/0");
@@ -281,6 +492,56 @@ fn listener_queue_discards_expired_messages_before_dequeue() {
     let next = rx.try_recv().unwrap().expect("fresh message survives");
     assert_eq!(next.id(), id(301));
     assert_eq!(payload_bytes(&next), b"fresh");
+}
+
+#[test]
+fn recv_timeout_handles_zero_and_duration_max_overflow_cleanly() {
+    let transport = InMemoryTransport::new(TransportConfig::default());
+    let topic = uri("/1/6/1/8001");
+    let (guard, rx) = transport.register_listener(&topic, None).unwrap();
+
+    // Zero timeout on empty queue returns Timeout immediately.
+    assert_eq!(
+        rx.recv_timeout(Duration::ZERO),
+        Err(TransportError::Timeout)
+    );
+
+    // Duration::MAX saturates instead of overflowing or turning into an invalid wait.
+    transport
+        .publish(publish_msg(350, &topic, b"queued"))
+        .unwrap();
+    let got = rx.recv_timeout(Duration::MAX).unwrap();
+    assert_eq!(payload_bytes(&got), b"queued");
+
+    // Concurrent delivery wakes a receiver waiting on Duration::MAX cleanly.
+    let ready = Barrier::new(2);
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            ready.wait();
+            transport
+                .publish(publish_msg(351, &topic, b"woken"))
+                .unwrap();
+        });
+        ready.wait();
+        let msg = rx.recv_timeout(Duration::MAX).unwrap();
+        assert_eq!(payload_bytes(&msg), b"woken");
+        sender.join().unwrap();
+    });
+
+    // Guard drop wakes a receiver waiting on Duration::MAX cleanly.
+    let close_ready = Barrier::new(2);
+    thread::scope(|scope| {
+        let receiver = scope.spawn(|| {
+            close_ready.wait();
+            rx.recv_timeout(Duration::MAX)
+        });
+        close_ready.wait();
+        drop(guard);
+        assert_eq!(
+            receiver.join().unwrap(),
+            Err(TransportError::ListenerClosed)
+        );
+    });
 }
 
 #[test]
@@ -444,4 +705,125 @@ fn notification_wildcards_local_authority_receiver_drop_and_reregister_isolation
         UStatus::from(TransportError::QueueFull).canonical_code(),
         Some(UCode::ResourceExhausted)
     );
+}
+
+#[test]
+fn utransport_trait_push_pull_dedup_handle_and_rpc_interop() {
+    let authority: LocalAuthority = "device1".parse().unwrap();
+    let transport = Arc::new(InMemoryTransport::with_local_authority(
+        TransportConfig {
+            max_listeners: 4,
+            max_queue_len: 2,
+            max_pending_rpcs: 4,
+            max_payload_bytes: 64,
+        },
+        authority,
+    ));
+    let handle = TransportHandle::new(transport.transport_id())
+        .with_classic(Arc::clone(&transport) as Arc<dyn UTransport>)
+        .unwrap();
+    assert_eq!(handle.capabilities(), [Capability::Classic]);
+
+    let topic_local = uri("/1/1/1/8001");
+    let topic_named = uri("//device1/1/1/1/8001");
+
+    // Unpolled SendFuture does nothing and stays NotExposed.
+    let unpolled = UTransport::send(transport.as_ref(), publish_msg(700, &topic_local, b"ghost"));
+    assert_eq!(unpolled.exposure(), Exposure::NotExposed);
+    assert_eq!(unpolled.cancel(), Exposure::NotExposed);
+    assert_eq!(
+        block_on(UTransport::receive(transport.as_ref(), &topic_local, None))
+            .unwrap_err()
+            .canonical_code(),
+        Some(UCode::NotFound)
+    );
+
+    // Unmatched UTransport::send buffers onto bounded pull queue, then UTransport::receive pops it.
+    block_on(handle.send(publish_msg(701, &topic_named, b"pull-me"))).unwrap();
+    let pulled = block_on(UTransport::receive(transport.as_ref(), &topic_local, None)).unwrap();
+    assert_eq!(payload_bytes(&pulled), b"pull-me");
+
+    // Oversized payload is refused with NotExposed.
+    let oversized_err =
+        block_on(handle.send_owned(publish_msg(702, &topic_local, &[0u8; 65]))).unwrap_err();
+    assert_eq!(oversized_err.exposure(), Exposure::NotExposed);
+    assert_eq!(
+        oversized_err.status().canonical_code(),
+        Some(UCode::InvalidArgument)
+    );
+
+    // Alias deduplication: registering the same Arc on resolved-equal filters returns same ListenerId
+    // and delivers each message once until both guards are unregistered.
+    let async_listener = Arc::new(RecordingListener::async_only());
+    let fast_listener = Arc::new(RecordingListener::sync_fast_path());
+    let g_short = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_local,
+        None,
+        Arc::clone(&async_listener) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let g_named = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_named,
+        None,
+        Arc::clone(&async_listener) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    assert_eq!(g_short.id(), g_named.id());
+    assert_eq!(transport.listener_count().unwrap(), 1);
+
+    // Second distinct UListener + a sync Queue listener all receive fan-out from UTransport::send.
+    let g_fast = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_local,
+        None,
+        Arc::clone(&fast_listener) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let (sync_guard, sync_rx) = transport.register_listener(&topic_local, None).unwrap();
+    assert_eq!(transport.listener_count().unwrap(), 3);
+
+    block_on(UTransport::send(
+        transport.as_ref(),
+        publish_msg(703, &topic_named, b"fanout"),
+    ))
+    .unwrap();
+    assert_eq!(async_listener.take().len(), 1);
+    assert_eq!(fast_listener.take().len(), 1);
+    assert_eq!(payload_bytes(&sync_rx.recv().unwrap()), b"fanout");
+
+    // Unregistering one alias guard keeps the ref-counted listener active until the second drops.
+    block_on(g_short.unregister()).unwrap();
+    block_on(UTransport::send_owned(
+        Arc::clone(&transport),
+        publish_msg(704, &topic_local, b"still-alive"),
+    ))
+    .unwrap();
+    assert_eq!(async_listener.take().len(), 1);
+    assert_eq!(fast_listener.take().len(), 1);
+    assert_eq!(payload_bytes(&sync_rx.recv().unwrap()), b"still-alive");
+
+    block_on(g_named.unregister()).unwrap();
+    block_on(g_fast.unregister()).unwrap();
+    sync_guard.revoke().unwrap();
+    assert_eq!(transport.listener_count().unwrap(), 0);
+
+    // Interop: sync send_request answered through UTransport::send(Response).
+    let any_caller = uri("//*/FFFF/FFFF/FF/0");
+    let caller = uri("/1/1/1/0");
+    let service = uri("/2/1/1/1");
+    let (_svc_guard, svc_rx) = transport
+        .register_listener(&any_caller, Some(&service))
+        .unwrap();
+    let waiter = transport
+        .send_request(req_msg(705, &caller, &service, 2_000, b"via-sync"))
+        .unwrap();
+    let req = svc_rx.recv().unwrap();
+    block_on(UTransport::send(
+        transport.as_ref(),
+        resp_msg(706, req.attributes(), b"via-utransport"),
+    ))
+    .unwrap();
+    assert_eq!(payload_bytes(&waiter.recv().unwrap()), b"via-utransport");
 }

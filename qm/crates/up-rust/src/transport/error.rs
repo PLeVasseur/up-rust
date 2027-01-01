@@ -36,7 +36,7 @@ impl fmt::Display for Exposure {
 
 /// A failed conversion, with the untouched input for recovery.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// fn discard(rope: up_rust::OwnedPayload) -> Result<Vec<u8>, up_rust::UStatus> {
 ///     Ok(rope.try_into_bytes()?) // recover the retained owner explicitly
 /// }
@@ -185,7 +185,7 @@ impl fmt::Display for OwnedSendError {
 ///     refusal.into()
 /// }
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// let _=up_rust::CommitError { status: up_rust::UStatus::ok(), exposure:up_rust::Exposure::NotExposed };
 /// ```
 #[must_use]

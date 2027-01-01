@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Isolated counting `GlobalAlloc` peak live heap budget (`<= 4,096 B`) test for the
-//! `#![forbid(unsafe_code)]` cross-crate walking skeleton.
+//! Isolated counting `GlobalAlloc` peak live heap budget tests for the `#![forbid(unsafe_code)]`
+//! cross-crate walking skeleton, covering both the minimal baseline (`<= 4,096 B`) and realistic
+//! multi-payload (`64 B`..`1,024 B`) authenticated multi-listener workloads.
 
 #![allow(
     unsafe_code,
@@ -11,7 +12,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
-use up_rust_diag_walking_skeleton::run_walking_skeleton;
+use up_rust_diag_walking_skeleton::{run_multi_payload_workload, run_walking_skeleton};
 
 struct CountingAlloc {
     tracking: AtomicBool,
@@ -101,9 +102,11 @@ unsafe impl GlobalAlloc for CountingAlloc {
 static ALLOC: CountingAlloc = CountingAlloc::new();
 
 #[test]
-fn walking_skeleton_stays_within_4096b_live_heap_budget() -> Result<(), Box<dyn Error>> {
-    const HEAP_BUDGET_BYTES: usize = 4_096;
+fn walking_skeleton_baseline_and_realistic_multi_payload_heap_bounds() -> Result<(), Box<dyn Error>>
+{
+    const BASELINE_BUDGET_BYTES: usize = 4_096;
 
+    // 1. Minimal baseline walking skeleton (including UTransport trait round-trip) <= 4,096 B.
     ALLOC.reset_and_arm();
     let report = run_walking_skeleton()?;
     let (peak_bytes, end_live_bytes, alloc_calls) = ALLOC.disarm();
@@ -117,16 +120,47 @@ fn walking_skeleton_stays_within_4096b_live_heap_budget() -> Result<(), Box<dyn 
     assert!(report.slot_wiped_on_drop);
     assert_eq!(report.publish_deliveries, 1);
     assert!(report.rpc_round_trip_ok);
+    assert!(report.utransport_trait_round_trip_ok);
     assert!(report.raii_drop_closed_listener);
     assert!(report.secrets_zeroized);
     assert!(report.early_error_zeroized);
     assert!(
-        peak_bytes <= HEAP_BUDGET_BYTES,
-        "walking skeleton peak live heap {peak_bytes} B exceeded {HEAP_BUDGET_BYTES} B"
+        peak_bytes <= BASELINE_BUDGET_BYTES,
+        "walking skeleton peak live heap {peak_bytes} B exceeded {BASELINE_BUDGET_BYTES} B"
     );
     assert_eq!(
         end_live_bytes, 0,
         "walking skeleton leaked {end_live_bytes} B live heap at teardown"
     );
+
+    // 2. Realistic multi-payload, multi-listener, authenticated + UTransport + overlapping-RPC
+    //    workloads (64 B, 256 B, 512 B, 1,024 B default max).
+    let tiers: [(usize, usize); 4] = [(64, 16_384), (256, 20_480), (512, 24_576), (1_024, 32_768)];
+
+    for (payload_len, ceiling_bytes) in tiers {
+        ALLOC.reset_and_arm();
+        let multi = run_multi_payload_workload(payload_len)?;
+        let (tier_peak, tier_end_live, tier_calls) = ALLOC.disarm();
+
+        println!(
+            "WALKING_SKELETON_MULTI_PAYLOAD payload={payload_len} peak_bytes={tier_peak} \
+             ceiling={ceiling_bytes} end_live_bytes={tier_end_live} alloc_calls={tier_calls}"
+        );
+
+        assert_eq!(multi.payload_len, payload_len);
+        assert_eq!(multi.verified_publishes, 4);
+        assert!(multi.zero_copy_and_wiped);
+        assert!(multi.rpc_verified);
+        assert!(multi.utransport_verified);
+        assert!(
+            tier_peak <= ceiling_bytes,
+            "multi-payload ({payload_len} B) peak {tier_peak} B exceeded ceiling {ceiling_bytes} B"
+        );
+        assert_eq!(
+            tier_end_live, 0,
+            "multi-payload ({payload_len} B) leaked {tier_end_live} B at teardown"
+        );
+    }
+
     Ok(())
 }

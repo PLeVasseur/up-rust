@@ -551,9 +551,13 @@ impl<'a> FilledLoan<'a> {
 /// }
 /// ```
 ///
-/// ```compile_fail
-/// fn escape<'a>(loan: &'a up_rust::ReadLoan<'a>) -> Option<&'a [u8]> {
-///     loan.with_payload(|payload| payload).ok().flatten() // error: borrowed data escapes
+/// ```compile_fail,E0521
+/// fn escape(loan: &up_rust::ReadLoan<'_>) -> Option<&[u8]> {
+///     let mut escaped = None;
+///     let _ = loan.with_payload(|payload| {
+///         escaped = payload;
+///     });
+///     escaped // error[E0521]: borrowed data escapes outside of closure
 /// }
 /// ```
 #[must_use = "dropping a read loan returns it"]

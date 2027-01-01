@@ -27,7 +27,7 @@ use crate::status::UStatus;
 fn checked_total(current: usize, additional: usize) -> Result<usize, UStatus> {
     current
         .checked_add(additional)
-        .filter(|&n| n <= isize::MAX as usize)
+        .filter(|&n| n <= isize::MAX.unsigned_abs())
         .ok_or_else(|| UCode::OutOfRange.into())
 }
 
@@ -102,7 +102,7 @@ impl ByteChunk {
     /// Converts an owner to stable storage once. Arbitrary `AsRef` implementations
     /// cannot change the backing region between validation and delivery.
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0277
     /// struct Rebindable;
     /// impl AsRef<[u8]> for Rebindable { fn as_ref(&self) -> &[u8] { b"x" } }
     /// let _ = up_rust::ByteChunk::from_owner(Rebindable);

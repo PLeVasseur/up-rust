@@ -5,17 +5,14 @@
 //! Run it from the repository root:
 //!
 //! ```text
-//! cargo run --manifest-path qm/Cargo.toml --example quickstart
+//! cargo run --manifest-path qm/Cargo.toml --example quickstart --features test-util
 //! ```
 
 use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::sync::{Arc, Mutex};
 
-// Compile the example executor here without enabling a runtime in the SDK.
-#[path = "../src/rt.rs"]
-pub mod rt;
-use rt::block_on;
+use up_rust::rt::block_on;
 use up_rust::transport::spi::{
     self, FillRefused, ListenerHandle, LoanPort, LoanToken, ReservationPort, ReservationTicket,
     TokenRefused,

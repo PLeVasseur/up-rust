@@ -137,25 +137,29 @@ mod release_allocator_probe {
             (
                 bad_prefix.as_slice(),
                 64,
-                SENTINEL.len() + 1,
+                SENTINEL.len().saturating_add(1),
                 TokenInputError::ControlCharacter,
             ),
             (SENTINEL.as_slice(), 64, 0, TokenInputError::Empty),
             (
                 SENTINEL.as_slice(),
                 4200,
-                AuthToken::MAX_LEN + 1,
+                AuthToken::MAX_LEN.saturating_add(1),
                 TokenInputError::TooLong,
             ),
         ];
         for (i, (prefix, cap, keep, err)) in cases.into_iter().enumerate() {
             let buf = watched_vec(black_box(prefix), cap, keep);
             assert_eq!(AuthToken::try_from(black_box(buf)), Err(err));
-            assert_eq!(deallocs(), 6 + i);
+            assert_eq!(deallocs(), 6usize.saturating_add(i));
         }
 
-        let bad_str =
-            String::from_utf8(watched_vec(&bad_prefix, 64, SENTINEL.len() + 1)).expect("ascii");
+        let bad_str = String::from_utf8(watched_vec(
+            &bad_prefix,
+            64,
+            SENTINEL.len().saturating_add(1),
+        ))
+        .expect("ascii");
         assert_eq!(
             AuthToken::try_from(black_box(bad_str)),
             Err(TokenInputError::ControlCharacter)

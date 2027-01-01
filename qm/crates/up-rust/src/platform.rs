@@ -93,27 +93,46 @@ impl MonotonicClock for StdMonotonicClock {
 mod tests {
     use super::*;
     use std::time::Duration;
+
     #[test]
     fn wall_epoch_and_range() {
         assert_eq!(epoch_ms(UNIX_EPOCH), Some(0));
-        if let Some(before) = UNIX_EPOCH.checked_sub(Duration::from_millis(1)) {
-            assert_eq!(epoch_ms(before), None);
-        }
-        if let Some(end) = UNIX_EPOCH.checked_add(Duration::from_millis(u64::MAX)) {
-            assert_eq!(epoch_ms(end), Some(u64::MAX));
-            if let Some(after) = end.checked_add(Duration::from_millis(1)) {
-                assert_eq!(epoch_ms(after), None);
-            }
-        }
+        let before = UNIX_EPOCH
+            .checked_sub(Duration::from_millis(1))
+            .expect("1ms before UNIX_EPOCH must be representable");
+        assert_eq!(epoch_ms(before), None);
+
+        let end = UNIX_EPOCH
+            .checked_add(Duration::from_millis(u64::MAX))
+            .expect("u64::MAX ms after UNIX_EPOCH must be representable on host");
+        assert_eq!(epoch_ms(end), Some(u64::MAX));
+
+        let after = end
+            .checked_add(Duration::from_millis(1))
+            .expect("1ms past u64::MAX ms must be representable on host");
+        assert_eq!(epoch_ms(after), None);
+
+        assert_eq!(
+            UnavailableEntropy.fill_u64(),
+            Err(UStatus::from(UCode::Unavailable))
+        );
     }
+
     #[test]
     fn monotone_full_precision() {
         let clock = StdMonotonicClock::new();
-        let Some(later) = clock.base.checked_add(Duration::from_micros(500)) else {
-            return;
-        };
+        let later = clock
+            .base
+            .checked_add(Duration::from_micros(500))
+            .expect("500us after clock base must fit Instant");
+        let five_ms = clock
+            .base
+            .checked_add(Duration::from_millis(5))
+            .expect("5ms after clock base must fit Instant");
         assert_eq!(clock.sample(|| later), Some(0));
         assert_eq!(clock.sample(|| clock.base), None);
         assert_eq!(clock.sample(|| later), Some(0));
+        assert_eq!(clock.sample(|| five_ms), Some(5));
+        assert_eq!(clock.sample(|| later), None);
     }
 }

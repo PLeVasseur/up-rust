@@ -118,10 +118,20 @@ jobs:
           set -euo pipefail
           cargo "+${RUST_MAIN}" fmt --manifest-path qm/Cargo.toml --check
           cargo "+${RUST_MAIN}" clippy --manifest-path qm/Cargo.toml \
+            --locked --all-targets -- \
+            -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
+          cargo "+${RUST_MAIN}" clippy --manifest-path qm/Cargo.toml \
             --locked --all-targets --all-features -- \
+            -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
+          cargo "+${RUST_MAIN}" clippy --manifest-path qm/Cargo.toml \
+            --locked --release --package up-rust --test zeroize_probe -- \
             -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
           cargo "+${RUST_MAIN}" test --manifest-path qm/Cargo.toml --locked
           cargo "+${RUST_MAIN}" test --manifest-path qm/Cargo.toml --locked --all-features
+          cargo "+${RUST_MAIN}" test --manifest-path qm/Cargo.toml --locked --release \
+            --package up-rust --test zeroize_probe -- --nocapture
+          RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MAIN}" doc \
+            --manifest-path qm/Cargo.toml --locked --no-deps
           RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MAIN}" doc \
             --manifest-path qm/Cargo.toml --locked --no-deps --all-features
 
@@ -137,6 +147,9 @@ jobs:
               -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
             cargo "+${RUST_MAIN}" test --manifest-path "$manifest" --locked -- --nocapture
           done
+          RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MAIN}" doc \
+            --manifest-path verification/diagnostics/walking-skeleton/Cargo.toml \
+            --locked --no-deps
 
       - name: Record mandatory disclosures
         if: always()

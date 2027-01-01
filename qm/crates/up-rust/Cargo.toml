@@ -50,6 +50,9 @@ unimplemented = "deny"
 unreachable = "deny"
 dbg_macro = "deny"
 ignore_without_reason = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
 # Async custody: no lock is held across a suspension.
 await_holding_lock = "deny"
 # Public API shape. `clippy.toml` makes these apply to exported items.
@@ -71,4 +74,9 @@ large_enum_variant = "deny"
 [[test]]
 name = "rt_test_util"
 path = "tests/rt_test_util.rs"
+required-features = ["test-util"]
+
+[[example]]
+name = "quickstart"
+path = "examples/quickstart.rs"
 required-features = ["test-util"]
