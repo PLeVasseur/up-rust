@@ -92,4 +92,9 @@ theorem endian_is_little_spec (e : platform.Endian) :
     platform.Endian.impl.is_little e = ok (decide (absEndian e = .littleEndian)) := by
   cases e <;> rfl
 
+theorem power_of_two_align_one_spec :
+    platform.PowerOfTwoAlign.impl.ONE = 1#u32 ∧ PowerOfTwoWf platform.PowerOfTwoAlign.impl.ONE := by
+  refine ⟨by simp [platform.PowerOfTwoAlign.impl.ONE], ⟨0, by decide, ?_⟩⟩
+  simp [platform.PowerOfTwoAlign.impl.ONE]
+
 end UpCorePlatform

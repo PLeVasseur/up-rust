@@ -176,52 +176,28 @@ theorem overwrite_step (dst bytes : List U8) (off i : Nat) (hi : i < bytes.lengt
   simp only [Option.toList_some, List.append_assoc, List.singleton_append,
     show off + i + 1 = off + (i + 1) by omega]
 
-theorem copy_into_loop_unfold (i : Usize) (dst : Slice U8) (offset : Usize) (bytes : Slice U8) :
-    transport.copy_into_loop i dst offset bytes =
-      (do let r ← transport.copy_into_loop.body offset bytes i dst
-          match r with
-          | ControlFlow.cont (j, d) => transport.copy_into_loop j d offset bytes
-          | ControlFlow.done x => ok x) := by
-  rw [transport.copy_into_loop, loop.eq_1]
-  congr 1; funext r; rcases r with ⟨j, d⟩ | x <;> rfl
-
-theorem copy_into_loop_spec (offset : Usize) (bytes dst0 : Slice U8)
-    (hfit : offset.val + bytes.val.length ≤ dst0.val.length) :
-    ∀ (m : Nat) (i : Usize) (d : Slice U8), bytes.val.length - i.val = m → i.val ≤ bytes.val.length →
-      d.val = overwrite dst0.val (bytes.val.take i.val) offset.val →
-      ∃ r, transport.copy_into_loop i d offset bytes = ok r ∧
-        r.val = overwrite dst0.val bytes.val offset.val := by
-  intro m
-  induction m with
-  | zero =>
-    intro i d hm hle hd
-    rw [copy_into_loop_unfold]; unfold transport.copy_into_loop.body
-    have hn : bytes.val[i.val]? = none := List.getElem?_eq_none (by omega)
-    refine ⟨d, by simp [core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq, hn], ?_⟩
-    rw [hd, List.take_of_length_le (by omega)]
-  | succ m ih =>
-    intro i d hm hle hd
-    rw [copy_into_loop_unfold]; unfold transport.copy_into_loop.body
-    have hi : i.val < bytes.val.length := by omega
-    have hg : bytes.val[i.val]? = some (bytes.val[i.val]'hi) := List.getElem?_eq_getElem hi
-    have hmax : dst0.val.length ≤ Usize.max := slice_len_le_max dst0
-    have hoff : (core.num.Usize.wrapping_add offset i).val = offset.val + i.val := by
-      rw [usize_wadd _ _ (by omega)]
-    have hj : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
-      rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; omega)]; rfl
-    have hdlen : d.val.length = dst0.val.length := by
-      rw [hd, overwrite_length _ _ _ (by simp; omega)]
-    have hb : offset.val + i.val < d.val.length := by omega
-    have hb' : (core.num.Usize.wrapping_add offset i).val < d.val.length := by rw [hoff]; exact hb
-    obtain ⟨r, hr, hp⟩ := ih (core.num.Usize.wrapping_add i 1#usize)
-      (d.set_opt (core.num.Usize.wrapping_add offset i) (some (bytes.val[i.val]'hi)))
-      (by rw [hj]; omega) (by rw [hj]; omega)
-      (by rw [slice_set_some, hoff, hd, hj, overwrite_step _ _ _ _ hi hfit])
-    refine ⟨r, ?_, hp⟩
-    simp only [core.slice.Slice.get, core.slice.index.Usize.get, hg, bind_ok, lift,
-      core.slice.Slice.get_mut, core.slice.index.Usize.get_mut,
-      Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hb']
-    simpa using hr
+private theorem list_setSlice_eq_overwrite (dst bytes : List U8) (off : Nat)
+    (hfit : off + bytes.length ≤ dst.length) :
+    List.setSlice! dst off bytes = overwrite dst bytes off := by
+  unfold overwrite
+  apply List.ext_getElem
+  · simp only [List.length_setSlice!, List.length_append, List.length_take, List.length_drop]; omega
+  · intro j hj1 hj2
+    have hj : j < dst.length := by rwa [List.length_setSlice!] at hj1
+    have htake : (dst.take off).length = off := by simp; omega
+    by_cases h1 : j < off
+    · have hp : (List.setSlice! dst off bytes)[j]'hj1 = dst[j]'hj := by simp_lists
+      rw [hp, List.getElem_append_left (by simp; omega), List.getElem_append_left (by omega)]
+      exact (List.getElem_take).symm
+    · by_cases h2 : j < off + bytes.length
+      · have hm : (List.setSlice! dst off bytes)[j]'hj1 = bytes[j - off]'(by omega) := by
+          simp_lists
+        rw [hm, List.getElem_append_left (by simp; omega), List.getElem_append_right (by omega)]
+        congr 1; omega
+      · have hs : (List.setSlice! dst off bytes)[j]'hj1 = dst[j]'hj := by simp_lists
+        rw [hs, List.getElem_append_right (by simp; omega)]
+        simp only [List.length_append, htake, List.getElem_drop]
+        congr 1; omega
 
 /-- `copy_into` writes `bytes` at `offset` and reports `true`, or reports `false` with `dst`
 unchanged when the range does not fit. -/
@@ -243,23 +219,29 @@ theorem copy_into_spec (dst : Slice U8) (offset : Usize) (bytes : Slice U8) :
   | some stop =>
     rw [hc] at hadd
     obtain ⟨_, hs, _⟩ := hadd
+    have hsval : stop.val = offset.val + bytes.val.length := by omega
+    simp only [lift, hc, bind_ok, core.slice.Slice.get_mut,
+      core.slice.index.SliceIndexRangeUsizeSlice.get_mut, Slice.length]
     by_cases hf : offset.val + bytes.val.length ≤ dst.val.length
-    · have hng : ¬ stop > Slice.len dst := by scalar_tac
-      have hng' : stop.val ≤ dst.val.length := by omega
-      obtain ⟨r, hr, hp⟩ := copy_into_loop_spec offset bytes dst hf _ 0#usize dst rfl (by simp)
-        (by simp [overwrite])
-      refine ⟨(true, r), by simp [lift, hc, hng', hr], ?_⟩
-      simp [hf, hp]
-    · have hg : stop > Slice.len dst := by scalar_tac
-      have hg' : dst.val.length < stop.val := by omega
-      exact ⟨(false, dst), by simp [lift, hc, hg'], by simp [hf]⟩
-
-/-- `loan::wipe_slice` zeroes every byte in place across its optimization barriers. -/
-theorem wipe_slice_spec (bytes : Slice U8) :
-    loan.wipe_slice bytes = ok (Slice.from (List.replicate bytes.val.length 0#u8) (by simp)) := by
-  unfold loan.wipe_slice
-  simp only [slice_fill_u8_eq, core.hint.black_box, core.sync.atomic.compiler_fence,
-    uncurry_apply_pair, bind_ok]
+    · have hcond : offset ≤ stop ∧ stop.val ≤ dst.val.length := ⟨by scalar_tac, by omega⟩
+      have hslice_len : (dst.val.slice offset.val stop.val).length = bytes.val.length := by
+        simp [List.slice, List.length_drop, List.length_take]; omega
+      have heq_len :
+          Slice.len (Slice.from (dst.val.slice offset.val stop.val) (by scalar_tac)) =
+            Slice.len bytes := by
+        apply UScalar.eq_of_val_eq
+        simp [hslice_len]
+      have hbytes_len : bytes.val.length = stop.val - offset.val := by omega
+      refine ⟨(true, Slice.from (List.setSlice! dst.val offset.val bytes.val) (by simp)), ?_, ?_⟩
+      · simp only [hcond, and_self, ↓reduceIte, bind_ok, uncurry_apply_pair,
+          core.slice.Slice.copy_from_slice, heq_len, hbytes_len, ↓reduceDIte]
+      · simp only [hf, ↓reduceIte, true_and, Slice.from_val]
+        exact list_setSlice_eq_overwrite dst.val bytes.val offset.val hf
+    · have hcond : ¬ (offset ≤ stop ∧ stop.val ≤ dst.val.length) := by
+        intro ⟨_, h2⟩; omega
+      refine ⟨(false, dst), ?_, by simp [hf]⟩
+      simp only [hcond, ↓reduceIte, bind_ok]
+      rfl
 
 /-- Keep the first `k` bytes of `xs` and zero every remaining byte. -/
 def zeroTailList (xs : List U8) (k : Nat) : List U8 :=
@@ -271,10 +253,10 @@ theorem zeroTailList_length (xs : List U8) (k : Nat) :
   simp only [List.length_append, List.length_take, List.length_replicate]
   omega
 
-/-- `loan::zero_tail` preserves the first `start` bytes and zeroes every trailing byte. -/
-theorem loan_zero_tail_spec (slot : Slice U8) (start : Usize) :
-    ∃ out, loan.zero_tail slot start = ok out ∧ out.val = zeroTailList slot.val start.val := by
-  unfold loan.zero_tail
+/-- `transport::zero_tail` preserves the first `start` bytes and zeroes every trailing byte. -/
+theorem zero_tail_spec (slot : Slice U8) (start : Usize) :
+    ∃ out, transport.zero_tail slot start = ok out ∧ out.val = zeroTailList slot.val start.val := by
+  unfold transport.zero_tail
   by_cases hs : start < Slice.len slot
   · have hlt : start.val < slot.val.length := by scalar_tac
     have hle : start ≤ slot.length := by simp [Slice.length]; omega
@@ -285,7 +267,7 @@ theorem loan_zero_tail_spec (slot : Slice U8) (start : Usize) :
       simp [tail1, Slice.length, htail_val, List.length_drop]
     obtain ⟨hbv, _⟩ := hback head tail1 hhead_len htail1_len
     refine ⟨back (head, tail1),
-      by simp only [hs, ↓reduceIte, hsplit, bind_ok, wipe_slice_spec, tail1]; rfl, ?_⟩
+      by simp only [hs, ↓reduceIte, hsplit, bind_ok, slice_fill_u8_eq, tail1]; rfl, ?_⟩
     rw [hbv, hhead_val]
     simp [tail1, htail_val, zeroTailList]
   · have hge : slot.val.length ≤ start.val := by scalar_tac

@@ -40,14 +40,6 @@ theorem alignment_edges :
   simp only [(power_of_two_new_spec _).1]
   exact ⟨rfl, rfl, rfl⟩
 
-def layout : wire.UpNativeLayout Unit where
-  LAYOUT_ID := ok 1#u32
-  GENERATION := ok 1#u32
-  SIZE := ok 8#usize
-  INITIALIZED := ok 8#usize
-  ALIGN := ok 8#usize
-  LITTLE_ENDIAN := ok false
-
 def word : platform.NativeAbiDescriptor :=
   ⟨1#u32, 1#u32, 8#u32, 8#u32, 8#u32, .Big, .Bits32, none⟩
 
@@ -56,29 +48,10 @@ def wide : platform.NativeAbiDescriptor :=
 
 theorem word_alignment : PowerOfTwoWf word.align := ⟨3, by decide, rfl⟩
 
-def oddAlignLayout : wire.UpNativeLayout Unit where
-  LAYOUT_ID := ok 1#u32
-  GENERATION := ok 1#u32
-  SIZE := ok 8#usize
-  INITIALIZED := ok 8#usize
-  ALIGN := ok 3#usize
-  LITTLE_ENDIAN := ok false
-
-def zstLayout : wire.UpNativeLayout Unit where
-  LAYOUT_ID := ok 1#u32
-  GENERATION := ok 1#u32
-  SIZE := ok 0#usize
-  INITIALIZED := ok 0#usize
-  ALIGN := ok 8#usize
-  LITTLE_ENDIAN := ok false
-
 def zstWord : platform.NativeAbiDescriptor :=
   ⟨1#u32, 1#u32, 0#u32, 0#u32, 8#u32, .Big, .Bits32, none⟩
 
 theorem admission_edges :
-    platform.NativeAbiDescriptor.impl.from_layout layout local32 none = ok (some word) ∧
-    platform.NativeAbiDescriptor.impl.from_layout oddAlignLayout local32 none = ok none ∧
-    platform.NativeAbiDescriptor.impl.from_layout zstLayout local32 none = ok (some zstWord) ∧
     platform.NativeAbiDescriptor.impl.admits_on word local32 8#u64 8#u32 8#u32 = ok false ∧
     platform.NativeAbiDescriptor.impl.admits_on word ⟨.Bits32, .Big⟩ 8#u64 8#u32 4#u32 = ok false ∧
     platform.NativeAbiDescriptor.impl.admits_on word ⟨.Bits32, .Big⟩ 8#u64 8#u32 8#u32 = ok true ∧
@@ -88,23 +61,9 @@ theorem admission_edges :
     platform.NativeAbiDescriptor.impl.admits_on wide local32 8192#u64 8192#u32 8192#u32 = ok true := by
   have hw : PowerOfTwoWf wide.align := ⟨13, by decide, rfl⟩
   have hz : PowerOfTwoWf zstWord.align := ⟨3, by decide, rfl⟩
-  rw [from_layout_spec layout local32 none 1#u32 1#u32 8#usize 8#usize 8#usize false
-    rfl rfl rfl rfl rfl rfl]
-  rw [from_layout_spec oddAlignLayout local32 none 1#u32 1#u32 8#usize 8#usize 3#usize false
-    rfl rfl rfl rfl rfl rfl]
-  rw [from_layout_spec zstLayout local32 none 1#u32 1#u32 0#usize 0#usize 8#usize false
-    rfl rfl rfl rfl rfl rfl]
   simp only [admits_on_spec word _ _ _ _ word_alignment,
     admits_on_spec zstWord _ _ _ _ hz, admits_on_spec wide _ _ _ _ hw]
-  have hc8 : UScalar.cast .U32 8#usize = 8#u32 := by
-    apply UScalar.eq_of_val_eq
-    simp [UScalar.cast_val_eq]
-  have hc0 : UScalar.cast .U32 0#usize = 0#u32 := by
-    apply UScalar.eq_of_val_eq
-    simp [UScalar.cast_val_eq]
-  simp only [hc8, hc0, show (8#usize).val = 8 from by simp,
-    show (3#usize).val = 3 from by simp, show (0#usize).val = 0 from by simp]
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 def capacity : platform.CapacityProfile :=
   ⟨512#u32, 128#u32, 2#u32, 32#u32, 0#u32, 0#u32, 4096#u32⟩

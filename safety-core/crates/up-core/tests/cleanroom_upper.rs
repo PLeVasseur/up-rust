@@ -448,6 +448,88 @@ fn encode_framed_wipes_buffer_on_codec_or_seal_error() {
 }
 
 #[test]
+fn wire_encode_and_decode_exact_fit_boundaries() -> Outcome {
+    struct EmptyCodec;
+    impl WireCodec for EmptyCodec {
+        type Message = ();
+        fn wire_format(&self) -> WireFormatId {
+            WireFormatId(10)
+        }
+        fn encode(&self, _msg: &(), _out: &mut [u8]) -> Result<usize, UStatusCode> {
+            Ok(0)
+        }
+        fn decode_into(&self, bytes: &[u8], _out: &mut ()) -> Result<(), UStatusCode> {
+            if bytes.is_empty() {
+                Ok(())
+            } else {
+                Err(UStatusCode::INVALID_ARGUMENT)
+            }
+        }
+    }
+
+    struct VerifyReturnsDataLoss;
+    impl WireEnvelope for VerifyReturnsDataLoss {
+        fn header_len(&self) -> usize {
+            2
+        }
+        fn trailer_len(&self) -> usize {
+            1
+        }
+        fn seal(
+            &self,
+            _header: &mut [u8],
+            _payload: &[u8],
+            _trailer: &mut [u8],
+        ) -> Result<(), UStatusCode> {
+            Ok(())
+        }
+        fn verify<'a>(&self, _frame: &'a [u8]) -> Result<&'a [u8], UStatusCode> {
+            Err(UStatusCode::DATA_LOSS)
+        }
+    }
+
+    let codec = PairCodec(WireFormatId(9));
+    let env = ChecksumEnvelope { magic: 0xA5 };
+
+    // Exact-fit non-empty payload: written == max_body (6) and total == out.len() (9).
+    let mut exact_pair = [0xFFu8; 9];
+    let n = encode_framed(&codec, &env, &(0x1357, 0x2468_ACE0), &mut exact_pair)?;
+    assert_eq!(n, 9);
+    let mut pair_out = (0u16, 0u32);
+    decode_framed(&codec, &env, &exact_pair, &mut pair_out)?;
+    assert_eq!(pair_out, (0x1357, 0x2468_ACE0));
+
+    // Exact-fit empty payload: head == payload_end (2), max_body == written == 0,
+    // and decode_framed accepts frame.len() == overhead (3).
+    let mut exact_empty = [0xFFu8; 3];
+    let empty_n = encode_framed(&EmptyCodec, &env, &(), &mut exact_empty)?;
+    assert_eq!(empty_n, 3);
+    assert_eq!(exact_empty, [0xA5, 0, 0xA5]);
+    let mut unit_out = ();
+    decode_framed(&EmptyCodec, &env, &exact_empty, &mut unit_out)?;
+
+    // Exact-fit empty buffer with NoEnvelope (overhead == 0, out.len() == 0, frame.len() == 0).
+    let mut zero_buf = [0u8; 0];
+    assert_eq!(
+        encode_framed(&EmptyCodec, &NoEnvelope, &(), &mut zero_buf),
+        Ok(0)
+    );
+    decode_framed(&EmptyCodec, &NoEnvelope, &zero_buf, &mut unit_out)?;
+
+    // Short frame (frame.len() < overhead) fails with INVALID_ARGUMENT before verify() runs.
+    assert_eq!(
+        decode_framed(
+            &EmptyCodec,
+            &VerifyReturnsDataLoss,
+            &[0u8; 2],
+            &mut unit_out
+        ),
+        Err(UStatusCode::INVALID_ARGUMENT)
+    );
+    Ok(())
+}
+
+#[test]
 fn loopback_route_directions_sizing_drain_mark_and_bss_lifecycle() -> Outcome {
     let topic: UUri = "/10AB/1/1/8001".parse()?;
     let spec = RouteSpec::new(&topic, None, WireFormatId(1));

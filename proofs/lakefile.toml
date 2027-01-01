@@ -9,16 +9,17 @@ relaxedAutoImplicit = false
 
 # Portable dependency declarations; `up proofs` passes Lake `--packages <json>` offline to resolve:
 # - `up-spec-lean4`: `UP_SPEC_DIR`, `$XDG_DATA_HOME/up/current/spec`, or sibling `../../up-spec-lean4`
-#   (pinned in `proofs/SPEC_PIN.json` to v0.11.5 / 5e6d51ce1cba1c6ea2703102c1da7db547b63a77).
+#   (pinned in `proofs/SPEC_PIN.json` to v0.12.0 / 6cf520378b293f505533ab382689bcccaa2a30d8).
 # - `aeneas`: `UP_AENEAS_LEAN_DIR`, `$XDG_DATA_HOME/up/toolchains/aeneas/backends/lean`
 #   (the `bootstrap.sh --tier 2` install path), or `$XDG_DATA_HOME/up/lean-packages-v4.36.0/aeneas`.
 # For direct `lake` invocations without `up proofs`, pass `--packages` pointing at the
 # `$XDG_DATA_HOME/up/toolchains/aeneas/backends/lean` and spec store paths (or use the sibling defaults below).
 [[require]]
 name = "up-spec-lean4"
-path = "../../up-spec-lean4"
+git = "https://github.com/PLeVasseur/up-spec-lean4"
+rev = "6cf520378b293f505533ab382689bcccaa2a30d8"
 
-# Overridden by `up proofs` to `$XDG_DATA_HOME/up/toolchains/aeneas/backends/lean` (or `UP_AENEAS_LEAN_DIR`).
+# Overridden locally via `--packages` to `$XDG_DATA_HOME/up/toolchains/aeneas/backends/lean`.
 [[require]]
 name = "aeneas"
 path = "../../aeneas/backends/lean"
@@ -62,9 +63,6 @@ name = "UpCoreBootDeadline"
 
 [[lean_lib]]
 name = "UpCoreTime"
-
-[[lean_lib]]
-name = "UpCoreDiag"
 
 [[lean_lib]]
 name = "UpCoreAllProofs"

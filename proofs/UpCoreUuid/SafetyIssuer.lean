@@ -444,4 +444,28 @@ theorem uuid_issuer_issue_from_bytes_refines (s : uuid.issuer.UuidIssuer) (log :
   step with uuid_issuer_issue_next_refines s log hs now e as ⟨p, hp, _⟩
   exact ⟨e, he_lt, hp⟩
 
+/-! ## Accessors and refusal conversions for `SafetySeed74`, `SafetyIdRefusal`, and `SafetyIdIssuer` -/
+
+theorem safety_seed_accessors_spec (s : uuid.safety.SafetySeed74) :
+    uuid.safety.SafetySeed74.impl.high_bits s = ok s.high_bits ∧
+    uuid.safety.SafetySeed74.impl.low_bits s = ok s.low_bits :=
+  ⟨rfl, rfl⟩
+
+theorem safety_refusal_codes_spec (r : uuid.safety.SafetyIdRefusal) :
+    uuid.safety.SafetyIdRefusal.impl.refusal_code r = ok status.RefusalCode.impl.RESOURCE_EXHAUSTED ∧
+    uuid.safety.SafetyIdRefusal.impl.to_status_code r = ok ⟨8#i32⟩ := by
+  refine ⟨rfl, ?_⟩
+  simp [uuid.safety.SafetyIdRefusal.impl.to_status_code,
+    uuid.safety.SafetyIdRefusal.impl.refusal_code, status.RefusalCode.impl.to_status_code,
+    status.RefusalCode.impl.RESOURCE_EXHAUSTED, status.UStatusCode.impl.from_code,
+    status.UCode.impl.to_i32]
+
+theorem safety_issuer_accessors_spec (g : uuid.safety.SafetyIdIssuer) :
+    uuid.safety.SafetyIdIssuer.impl.route g = ok g.route ∧
+    uuid.safety.SafetyIdIssuer.impl.last_good_time g = ok g.last_good_time ∧
+    uuid.safety.SafetyIdIssuer.impl.sequence g = ok g.seq64 ∧
+    uuid.safety.SafetyIdIssuer.impl.is_exhausted g = ok g.exhausted ∧
+    uuid.safety.SafetyIdIssuer.impl.refusals g = ok g.refusals :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end UpCoreUuid.SafetyIssuer

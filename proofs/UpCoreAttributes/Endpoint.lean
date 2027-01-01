@@ -409,4 +409,290 @@ theorem response_spec (i : uuid.UUID) (q : attributes.header.UAttributesRef) :
         exact (verdict_ok_iff .KnownPrefix q q.encoding.isSome).mp hv
       · simp only [hc, ↓reduceIte] at h; cases h
 
+theorem request_typed_spec (i : uuid.UUID) (source : attributes.endpoint.ReplyAddress)
+    (sink : attributes.endpoint.MethodAddress) (ttl : time.TtlMs)
+    (hs : HoldsRole .Reply source.address) (hk : HoldsRole .Method sink.address) :
+    ∃ r, attributes.endpoint.UAttributesRef.impl.request_typed i source sink ttl = ok r ∧
+      r = (if ttl.val = 0 then .Err .MissingTtl
+        else if (absUuid i).isV7 then .Ok (requestRef i source.address sink.address ttl)
+        else .Err .InvalidId) ∧
+      ∀ v, r = .Ok v → valid (absView v) false = true ∧ (absView v).kind = .request ∧
+        (absView v).id = some (absUuid i) ∧
+        (absView v).source = some (absUUri source.address) ∧
+        (absView v).sink = some (absUUri sink.address) ∧
+        (absView v).priority = originatePriority none ∧ (absView v).ttl = absU32 ttl := by
+  simpa [attributes.endpoint.UAttributesRef.impl.request_typed, time.TtlMs.impl.as_millis] using
+    request_spec i source sink ttl hs hk
+
+theorem umessage_publish_spec (i : uuid.UUID) (source : attributes.endpoint.TopicAddress)
+    (hs : HoldsRole .Topic source.address) :
+    ∃ r, attributes.header.UMessage.impl.publish i source = ok r ∧
+      r = (if (absUuid i).isV7 then .Ok ⟨some (publishRef i source.address), none⟩
+        else .Err .InvalidId) ∧
+      ∀ m, r = .Ok m → canSend (absMessage m) = true := by
+  obtain ⟨r0, hr0, heq, hok⟩ := publish_spec i source hs
+  unfold attributes.header.UMessage.impl.publish
+  rw [hr0, bind_ok]
+  cases h7 : (absUuid i).isV7 with
+  | false =>
+    have hr0' : r0 = .Err .InvalidId := by simpa [h7] using heq
+    subst hr0'; exact ⟨_, rfl, by simp, by simp⟩
+  | true =>
+    have hr0' : r0 = .Ok (publishRef i source.address) := by simpa [h7] using heq
+    have hv := (hok (publishRef i source.address) hr0').1
+    subst hr0'
+    refine ⟨.Ok ⟨some (publishRef i source.address), none⟩,
+      by simp [attributes.header.UMessage.impl.new], by simp, ?_⟩
+    intro m hm; cases hm
+    simp [canSend, absMessage, hv]
+
+theorem umessage_notification_spec (i : uuid.UUID) (source : attributes.endpoint.TopicAddress)
+    (sink : attributes.endpoint.ReplyAddress) (hs : HoldsRole .Topic source.address)
+    (hk : HoldsRole .Reply sink.address) :
+    ∃ r, attributes.header.UMessage.impl.notification i source sink = ok r ∧
+      r = (if (absUuid i).isV7 then .Ok ⟨some (notificationRef i source.address sink.address), none⟩
+        else .Err .InvalidId) ∧
+      ∀ m, r = .Ok m → canSend (absMessage m) = true := by
+  obtain ⟨r0, hr0, heq, hok⟩ := notification_spec i source sink hs hk
+  unfold attributes.header.UMessage.impl.notification
+  rw [hr0, bind_ok]
+  cases h7 : (absUuid i).isV7 with
+  | false =>
+    have hr0' : r0 = .Err .InvalidId := by simpa [h7] using heq
+    subst hr0'; exact ⟨_, rfl, by simp, by simp⟩
+  | true =>
+    have hr0' : r0 = .Ok (notificationRef i source.address sink.address) := by simpa [h7] using heq
+    have hv := (hok (notificationRef i source.address sink.address) hr0').1
+    subst hr0'
+    refine ⟨.Ok ⟨some (notificationRef i source.address sink.address), none⟩,
+      by simp [attributes.header.UMessage.impl.new], by simp, ?_⟩
+    intro m hm; cases hm
+    simp [canSend, absMessage, hv]
+
+theorem umessage_request_spec (i : uuid.UUID) (source : attributes.endpoint.ReplyAddress)
+    (sink : attributes.endpoint.MethodAddress) (ttl : time.TtlMs)
+    (hs : HoldsRole .Reply source.address) (hk : HoldsRole .Method sink.address) :
+    ∃ r, attributes.header.UMessage.impl.request i source sink ttl = ok r ∧
+      r = (if ttl.val = 0 then .Err .MissingTtl
+        else if (absUuid i).isV7 then .Ok ⟨some (requestRef i source.address sink.address ttl), none⟩
+        else .Err .InvalidId) ∧
+      ∀ m, r = .Ok m → canSend (absMessage m) = true := by
+  obtain ⟨r0, hr0, heq, hok⟩ := request_typed_spec i source sink ttl hs hk
+  unfold attributes.header.UMessage.impl.request
+  rw [hr0, bind_ok]
+  by_cases hz : ttl.val = 0
+  · have hr0' : r0 = .Err .MissingTtl := by simpa [hz] using heq
+    subst hr0'; exact ⟨_, rfl, by simp [hz], by simp⟩
+  · cases h7 : (absUuid i).isV7 with
+    | false =>
+      have hr0' : r0 = .Err .InvalidId := by simpa [hz, h7] using heq
+      subst hr0'; exact ⟨_, rfl, by simp [hz], by simp⟩
+    | true =>
+      have hr0' : r0 = .Ok (requestRef i source.address sink.address ttl) := by
+        simpa [hz, h7] using heq
+      have hv := (hok (requestRef i source.address sink.address ttl) hr0').1
+      subst hr0'
+      refine ⟨.Ok ⟨some (requestRef i source.address sink.address ttl), none⟩,
+        by simp [attributes.header.UMessage.impl.new], by simp [hz], ?_⟩
+      intro m hm; cases hm
+      simp [canSend, absMessage, hv]
+
+theorem umessage_response_spec (i : uuid.UUID) (q : attributes.header.UAttributesRef) :
+    ∃ r, attributes.header.UMessage.impl.response i q = ok r ∧
+      (∀ m, r = .Ok m → m = ⟨some (responseRef i q), none⟩ ∧ canSend (absMessage m) = true) ∧
+      (∀ e, r = .Err e → attributes.endpoint.UAttributesRef.impl.response i q = ok (.Err e)) := by
+  obtain ⟨r0, hr0, heq, hok⟩ := response_spec i q
+  unfold attributes.header.UMessage.impl.response
+  cases r0 with
+  | Err e =>
+    exact ⟨.Err e, by simp [hr0], by simp, fun e' h => by cases h; exact hr0⟩
+  | Ok v =>
+    have hv := hok v rfl
+    have hvr : v = responseRef i q := by
+      rcases hk : q.kind with _ | k <;> rw [hk] at heq
+      · cases heq
+      · cases k <;> try cases heq
+        cases hva : verdict .KnownPrefix q q.encoding.isSome with
+        | Err _ => rw [hva] at heq; cases heq
+        | Ok _ =>
+          rw [hva] at heq
+          by_cases hc : (absUuid i).isV7 = true ∧ some (absUuid i) ≠ q.id.map absUuid
+          · rw [ite_eq_left hc] at heq
+            exact core.result.Result.Ok.inj heq
+          · rw [ite_eq_right hc] at heq
+            cases heq
+    subst hvr
+    refine ⟨.Ok ⟨some (responseRef i q), none⟩,
+      by simp [hr0, attributes.header.UMessage.impl.new], ?_, by simp⟩
+    intro m hm; cases hm
+    exact ⟨rfl, by simp [canSend, absMessage, hv.2.1]⟩
+
+theorem umessage_response_to_spec (m : attributes.header.UMessage) (i : uuid.UUID) :
+    ∃ r, attributes.header.UMessage.impl.response_to m i = ok r ∧
+      (m.attributes = none → r = .Err .MissingAttributes) ∧
+      (∀ q, m.attributes = some q →
+        attributes.header.UMessage.impl.response i q = ok r) := by
+  unfold attributes.header.UMessage.impl.response_to
+  cases hm : m.attributes with
+  | none =>
+    exact ⟨.Err .MissingAttributes, rfl, fun _ => rfl, fun _ h => by cases h⟩
+  | some q =>
+    obtain ⟨r, hr, -, -⟩ := umessage_response_spec i q
+    refine ⟨r, hr, (fun h => by cases h), ?_⟩
+    intro q' hq; cases hq; exact hr
+
+theorem endpoint_error_refusal_code_spec (e : attributes.endpoint.EndpointError) :
+    attributes.endpoint.EndpointError.impl.refusal_code e =
+      ok status.RefusalCode.impl.INVALID_ARGUMENT := rfl
+
+theorem endpoint_error_to_status_code_spec (e : attributes.endpoint.EndpointError) :
+    attributes.endpoint.EndpointError.impl.to_status_code e = ok ⟨3#i32⟩ := by
+  simp [attributes.endpoint.EndpointError.impl.to_status_code,
+    attributes.endpoint.EndpointError.impl.refusal_code,
+    status.RefusalCode.impl.to_status_code, status.RefusalCode.impl.INVALID_ARGUMENT,
+    status.UStatusCode.impl.from_code, status.UCode.impl.to_i32]
+
+/-- Exact verdict of `check_local_endpoint`. -/
+def localEndpointVerdict (role : attributes.endpoint.EndpointRole) (u : uri.UUri) :
+    core.result.Result Unit attributes.endpoint.EndpointError :=
+  if u.authority_field.byte_len.val = 0 then
+    if (absUUri u).instanceId ≠ 0 then
+      if (absUUri u).concrete then
+        if roleHolds role (absUUri u) then .Ok () else .Err (roleRefusal role)
+      else .Err .Wildcard
+    else .Err (.Malformed .ZeroInstanceId)
+  else .Err (.Malformed .InvalidAuthority)
+
+theorem check_local_endpoint_spec (u : uri.UUri) (role : attributes.endpoint.EndpointRole) :
+    ∃ r, attributes.endpoint.check_local_endpoint u role = ok r ∧
+      r = localEndpointVerdict role u ∧
+      (r = .Ok () ↔ u.authority_field.byte_len.val = 0 ∧
+        (absUUri u).instanceId ≠ 0 ∧ (absUUri u).concrete ∧ roleHolds role (absUUri u) = true) := by
+  unfold attributes.endpoint.check_local_endpoint localEndpointVerdict
+  obtain ⟨b0, hb0, hb0_eq, -⟩ := ok_of_spec (UpCoreUri.UUri.has_unnamed_authority_spec u)
+  rw [hb0, bind_ok]
+  by_cases hlen : u.authority_field.byte_len.val = 0
+  · have hb0t : b0 = true := by rw [hb0_eq]; simp [hlen]
+    rw [hb0t, ite_eq_left rfl]
+    obtain ⟨ei, hei, hei_eq⟩ := ok_of_spec (UpCoreUri.UUri.entity_id_spec u)
+    rw [hei, bind_ok, hei_eq]
+    obtain ⟨b1, hb1, hb1_eq⟩ := ok_of_spec (UpCoreUri.EntityId.is_valid_spec u.entity_field)
+    rw [hb1, bind_ok]
+    have hinst_eq : UpCoreUri.absEntityInstanceId u.entity_field = (absUUri u).instanceId := rfl
+    rw [hinst_eq] at hb1_eq
+    by_cases hinst : (absUUri u).instanceId ≠ 0
+    · have hb1t : b1 = true := by rw [hb1_eq]; simp [hinst]
+      rw [hb1t, ite_eq_left rfl, uuri_is_concrete_eq, bind_ok]
+      by_cases hconc : (absUUri u).concrete
+      · rw [decide_eq_true hconc, ite_eq_left rfl, check_role_eq]
+        by_cases hrole : roleHolds role (absUUri u) = true
+        · exact ⟨.Ok (), by simp [hrole], by simp [hlen, hinst, hconc, hrole],
+            ⟨fun _ => ⟨hlen, hinst, hconc, hrole⟩, fun _ => rfl⟩⟩
+        · exact ⟨.Err (roleRefusal role), by simp [hrole], by simp [hlen, hinst, hconc, hrole],
+            by simp [hrole]⟩
+      · exact ⟨.Err .Wildcard, by simp [hconc], by simp [hlen, hinst, hconc], by simp [hconc]⟩
+    · have hb1f : b1 = false := by
+        rw [hb1_eq]; simp [Classical.not_not.mp hinst]
+      exact ⟨.Err (.Malformed .ZeroInstanceId), by simp [hb1f], by simp [hlen, hinst],
+        by simp [hinst]⟩
+  · have hb0f : b0 = false := by rw [hb0_eq]; simp [hlen]
+    exact ⟨.Err (.Malformed .InvalidAuthority), by simp [hb0f], by simp [hlen], by simp [hlen]⟩
+
+theorem topic_local_spec (u : uri.UUri) :
+    ∃ r, attributes.endpoint.TopicAddress.impl.local u = ok r ∧
+      (r = .Ok ⟨u⟩ ↔ u.authority_field.byte_len.val = 0 ∧
+        (absUUri u).instanceId ≠ 0 ∧ (absUUri u).concrete ∧ (absUUri u).topic) ∧
+      (∀ e, r = .Err e → localEndpointVerdict .Topic u = .Err e) := by
+  unfold attributes.endpoint.TopicAddress.impl.local
+  obtain ⟨r0, hr0, heq, hok⟩ := check_local_endpoint_spec u .Topic
+  rw [hr0, bind_ok]
+  cases r0 with
+  | Ok _ =>
+    have h := hok.mp rfl
+    simp only [roleHolds, decide_eq_true_eq] at h
+    exact ⟨.Ok ⟨u⟩, rfl, ⟨fun _ => h, fun _ => rfl⟩, fun _ he => by cases he⟩
+  | Err e =>
+    refine ⟨.Err e, rfl, ⟨by simp, fun hh => ?_⟩, fun e' he => by cases he; exact heq.symm⟩
+    have := hok.mpr ⟨hh.1, hh.2.1, hh.2.2.1, by simp [roleHolds, hh.2.2.2]⟩
+    cases this
+
+theorem method_local_spec (u : uri.UUri) :
+    ∃ r, attributes.endpoint.MethodAddress.impl.local u = ok r ∧
+      (r = .Ok ⟨u⟩ ↔ u.authority_field.byte_len.val = 0 ∧
+        (absUUri u).instanceId ≠ 0 ∧ (absUUri u).concrete ∧ (absUUri u).method) ∧
+      (∀ e, r = .Err e → localEndpointVerdict .Method u = .Err e) := by
+  unfold attributes.endpoint.MethodAddress.impl.local
+  obtain ⟨r0, hr0, heq, hok⟩ := check_local_endpoint_spec u .Method
+  rw [hr0, bind_ok]
+  cases r0 with
+  | Ok _ =>
+    have h := hok.mp rfl
+    simp only [roleHolds, decide_eq_true_eq] at h
+    exact ⟨.Ok ⟨u⟩, rfl, ⟨fun _ => h, fun _ => rfl⟩, fun _ he => by cases he⟩
+  | Err e =>
+    refine ⟨.Err e, rfl, ⟨by simp, fun hh => ?_⟩, fun e' he => by cases he; exact heq.symm⟩
+    have := hok.mpr ⟨hh.1, hh.2.1, hh.2.2.1, by simp [roleHolds, hh.2.2.2]⟩
+    cases this
+
+theorem reply_local_spec (u : uri.UUri) :
+    ∃ r, attributes.endpoint.ReplyAddress.impl.local u = ok r ∧
+      (r = .Ok ⟨u⟩ ↔ u.authority_field.byte_len.val = 0 ∧
+        (absUUri u).instanceId ≠ 0 ∧ (absUUri u).concrete ∧ (absUUri u).reply) ∧
+      (∀ e, r = .Err e → localEndpointVerdict .Reply u = .Err e) := by
+  unfold attributes.endpoint.ReplyAddress.impl.local
+  obtain ⟨r0, hr0, heq, hok⟩ := check_local_endpoint_spec u .Reply
+  rw [hr0, bind_ok]
+  cases r0 with
+  | Ok _ =>
+    have h := hok.mp rfl
+    simp only [roleHolds, decide_eq_true_eq] at h
+    exact ⟨.Ok ⟨u⟩, rfl, ⟨fun _ => h, fun _ => rfl⟩, fun _ he => by cases he⟩
+  | Err e =>
+    refine ⟨.Err e, rfl, ⟨by simp, fun hh => ?_⟩, fun e' he => by cases he; exact heq.symm⟩
+    have := hok.mpr ⟨hh.1, hh.2.1, hh.2.2.1, by simpa [roleHolds] using hh.2.2.2⟩
+    cases this
+
+theorem authority_sink_new_spec (u : uri.UUri) :
+    ∃ r, attributes.endpoint.AuthoritySink.impl.new u = ok r ∧
+      (r = .Ok ⟨u⟩ ↔ publishSink (some (absUUri u)) = true) ∧
+      (∀ e, r = .Err e → publishSinkCheck (some u) = .Err e) := by
+  unfold attributes.endpoint.AuthoritySink.impl.new
+  obtain ⟨r0, hr0, heq, hok⟩ := check_publish_sink_spec u
+  rw [hr0, bind_ok]
+  cases r0 with
+  | Ok _ =>
+    exact ⟨.Ok ⟨u⟩, rfl, ⟨fun _ => hok.mp rfl, fun _ => rfl⟩, fun _ he => by cases he⟩
+  | Err e =>
+    exact ⟨.Err e, rfl, ⟨by simp, fun hh => by cases (hok.mpr hh)⟩,
+      fun e' he => by cases he; exact heq.symm⟩
+
+theorem authority_sink_uri_spec (s : attributes.endpoint.AuthoritySink) :
+    attributes.endpoint.AuthoritySink.impl.uri s = ok s.address := rfl
+
+theorem rpc_priority_to_priority_spec (p : attributes.endpoint.RpcPriority) :
+    attributes.endpoint.RpcPriority.impl.to_priority p = ok (match p with
+      | .CS4 => .CS4 | .CS5 => .CS5 | .CS6 => .CS6) := by
+  cases p <;> rfl
+
+theorem rpc_priority_to_i32_spec (p : attributes.endpoint.RpcPriority) :
+    ∃ r, attributes.endpoint.RpcPriority.impl.to_i32 p = ok r ∧
+      rpcPriority (absI32 r) = true ∧
+      absI32 r = Int32.ofNat (absPriority (some (match p with
+        | .CS4 => .CS4 | .CS5 => .CS5 | .CS6 => .CS6))).rank := by
+  cases p <;>
+    simp only [attributes.endpoint.RpcPriority.impl.to_i32,
+      attributes.endpoint.RpcPriority.impl.to_priority,
+      attributes.kind.UPriority.impl.to_i32, attributes.kind.UPriority.impl.rank, bind_ok] <;>
+    exact ⟨_, rfl, by decide, by decide⟩
+
+theorem rpc_priority_from_priority_spec (p : attributes.kind.UPriority) :
+    ∃ r, attributes.endpoint.RpcPriority.impl.from_priority p = ok r ∧
+      (r.isSome = (absPriority (some p)).isRpcEligible) ∧
+      (∀ rp, r = some rp → attributes.endpoint.RpcPriority.impl.to_priority rp = ok p) := by
+  cases p <;> exact ⟨_, rfl, by decide, by simp [attributes.endpoint.RpcPriority.impl.to_priority]⟩
+
+theorem response_to_spec (q : attributes.header.UAttributesRef) (i : uuid.UUID) :
+    attributes.endpoint.UAttributesRef.impl.response_to q i =
+      attributes.endpoint.UAttributesRef.impl.response i q := rfl
+
 end UpCoreAttributes

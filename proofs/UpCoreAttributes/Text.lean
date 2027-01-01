@@ -820,4 +820,68 @@ theorem trace_empty_const_spec (N : Usize) :
     (attributes.trace.TraceParent.impl.EMPTY N).text = attributes.text.BoundedText.impl.ZERO N := by
   simp [attributes.trace.TraceParent.impl.EMPTY]
 
+theorem uattributes_error_refusal_code_spec (e : attributes.UAttributesError) :
+    attributes.UAttributesError.impl.refusal_code e = ok (match e with
+      | .TokenTooLong | .TraceParentTooLong => status.RefusalCode.impl.RESOURCE_EXHAUSTED
+      | _ => status.RefusalCode.impl.INVALID_ARGUMENT) := by
+  cases e <;> rfl
+
+theorem uattributes_error_to_status_code_spec (e : attributes.UAttributesError) :
+    attributes.UAttributesError.impl.to_status_code e = ok (match e with
+      | .TokenTooLong | .TraceParentTooLong => ⟨8#i32⟩
+      | _ => ⟨3#i32⟩) := by
+  cases e <;>
+    simp [attributes.UAttributesError.impl.to_status_code,
+      attributes.UAttributesError.impl.refusal_code,
+      status.RefusalCode.impl.to_status_code, status.RefusalCode.impl.RESOURCE_EXHAUSTED,
+      status.RefusalCode.impl.INVALID_ARGUMENT,
+      status.UStatusCode.impl.from_code, status.UCode.impl.to_i32]
+
+theorem token_copy_from_bytes_spec {N : Usize} (self : attributes.text.TokenBuf N)
+    (text : Slice U8) :
+    ∃ r out, attributes.text.TokenBuf.impl.copy_from_bytes self text = ok (r, out) ∧
+      (∀ h : TextFits N text, r = .Ok () ∧ out = ⟨canonBounded text h.1⟩ ∧ tokenBytes out = text) ∧
+      (¬ TextFits N text → r = .Err .TokenTooLong ∧ out = self) := by
+  unfold attributes.text.TokenBuf.impl.copy_from_bytes
+  by_cases h1 : Slice.len text > N
+  · have h1' : N.val < text.length := by scalar_tac
+    exact ⟨.Err .TokenTooLong, self, by simp [h1], fun h => by omega, fun _ => ⟨rfl, rfl⟩⟩
+  · by_cases h2 : Slice.len text > attributes.text.MAX_TEXT_LEN
+    · have h2' : 4294967295 < text.length := by have := max_text_len_val; scalar_tac
+      exact ⟨.Err .TokenTooLong, self, by simp [h1, h2], fun h => by omega, fun _ => ⟨rfl, rfl⟩⟩
+    · have hfit : TextFits N text := by
+        have := max_text_len_val
+        constructor <;> scalar_tac
+      have hcp := (bounded_copy_from_bytes_spec self.text text).1 hfit
+      refine ⟨.Ok (), ⟨canonBounded text hfit.1⟩, by simp [h1, h2, hcp], ?_,
+        fun hn => absurd hfit hn⟩
+      intro _
+      exact ⟨rfl, rfl, by simpa [tokenBytes] using stored_canonBounded text hfit⟩
+
+theorem trace_clear_spec {N : Usize} (t : attributes.trace.TraceParent N) :
+    attributes.trace.TraceParent.impl.clear t = ok (attributes.trace.TraceParent.impl.EMPTY N) := by
+  unfold attributes.trace.TraceParent.impl.clear
+  simp [bounded_clear_spec, attributes.trace.TraceParent.impl.EMPTY]
+
+theorem trace_copy_from_bytes_spec {N : Usize} (self : attributes.trace.TraceParent N)
+    (text : Slice U8) :
+    ∃ r out, attributes.trace.TraceParent.impl.copy_from_bytes self text = ok (r, out) ∧
+      (∀ h : TextFits N text, r = .Ok () ∧ out = ⟨canonBounded text h.1⟩ ∧ traceBytes out = text) ∧
+      (¬ TextFits N text → r = .Err .TraceParentTooLong ∧ out = self) := by
+  unfold attributes.trace.TraceParent.impl.copy_from_bytes
+  by_cases h1 : Slice.len text > N
+  · have h1' : N.val < text.length := by scalar_tac
+    exact ⟨.Err .TraceParentTooLong, self, by simp [h1], fun h => by omega, fun _ => ⟨rfl, rfl⟩⟩
+  · by_cases h2 : Slice.len text > attributes.text.MAX_TEXT_LEN
+    · have h2' : 4294967295 < text.length := by have := max_text_len_val; scalar_tac
+      exact ⟨.Err .TraceParentTooLong, self, by simp [h1, h2], fun h => by omega, fun _ => ⟨rfl, rfl⟩⟩
+    · have hfit : TextFits N text := by
+        have := max_text_len_val
+        constructor <;> scalar_tac
+      have hcp := (bounded_copy_from_bytes_spec self.text text).1 hfit
+      refine ⟨.Ok (), ⟨canonBounded text hfit.1⟩, by simp [h1, h2, hcp], ?_,
+        fun hn => absurd hfit hn⟩
+      intro _
+      exact ⟨rfl, rfl, by simpa [traceBytes] using stored_canonBounded text hfit⟩
+
 end UpCoreAttributes

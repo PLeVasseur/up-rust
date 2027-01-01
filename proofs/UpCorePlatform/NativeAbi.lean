@@ -10,66 +10,6 @@ namespace UpCorePlatform
 theorem same_opt_spec (x y : Option U64) : platform.same_opt_u64 x y = ok (decide (x = y)) := by
   cases x <;> cases y <;> simp [platform.same_opt_u64]
 
-/-- `NativeAbiDescriptor::from_layout` admits valid layouts including ZSTs (`SIZE == 0,
-INITIALIZED == 0`), deriving `endian` from `L::LITTLE_ENDIAN` and `width` from `local.width`. -/
-theorem from_layout_spec {L : Type} (u : wire.UpNativeLayout L) (p : platform.TargetProfile)
-    (abi : Option U64) (id gen : U32) (size init al : Usize) (little : Bool)
-    (h1 : u.LAYOUT_ID = ok id) (h2 : u.GENERATION = ok gen)
-    (h3 : u.SIZE = ok size) (h4 : u.INITIALIZED = ok init)
-    (h5 : u.ALIGN = ok al) (h6 : u.LITTLE_ENDIAN = ok little) :
-    platform.NativeAbiDescriptor.impl.from_layout u p abi =
-      ok (if id.val ≠ 0 ∧ gen.val ≠ 0 ∧ size.val < 2^32 ∧ init.val < 2^32 ∧
-          init.val = size.val ∧ al.val < 2^32 ∧ isPow2 al.val ∧ size.val % al.val = 0 ∧
-          abi ≠ some 0#u64 then
-        some ⟨id, gen, UScalar.cast .U32 size, UScalar.cast .U32 init, UScalar.cast .U32 al,
-          (if little then .Little else .Big), p.width, abi⟩ else none) := by
-  unfold platform.NativeAbiDescriptor.impl.from_layout
-  simp only [h1, h2, h3, h4, h5, h6, bind_ok, UScalar.eq_equiv, show (0#u32).val = 0 from rfl]
-  by_cases hid : id.val = 0
-  · simp [hid]
-  simp only [hid, ↓reduceIte]
-  by_cases hgen : gen.val = 0
-  · simp [hgen]
-  simp only [hgen, ↓reduceIte, (usize_to_u32_spec size).1, bind_ok]
-  by_cases hs : size.val < 2^32
-  · simp only [hs, ↓reduceIte, (usize_to_u32_spec init).1, bind_ok]
-    by_cases hi : init.val < 2^32
-    · have hszv := (usize_to_u32_spec size).2 hs
-      have hinv := (usize_to_u32_spec init).2 hi
-      simp only [hi, ↓reduceIte, bne_iff_ne, ne_eq, UScalar.eq_equiv, hszv, hinv]
-      by_cases heq : init.val = size.val
-      swap
-      · simp [heq]
-      simp only [heq, not_true_eq_false, ↓reduceIte, (usize_to_u32_spec al).1, bind_ok]
-      by_cases ha : al.val < 2^32
-      · have halv := (usize_to_u32_spec al).2 ha
-        simp only [ha, ↓reduceIte, (power_of_two_new_spec (UScalar.cast .U32 al)).1, halv, bind_ok]
-        by_cases hp : isPow2 al.val = true
-        · have hwf : PowerOfTwoWf (UScalar.cast .U32 al) :=
-            (power_of_two_new_spec (UScalar.cast .U32 al)).2.mp (by rw [halv]; exact hp)
-          obtain ⟨k, _, hk⟩ := hwf
-          have hmask : (core.num.U32.wrapping_sub (UScalar.cast .U32 al) 1#u32).val =
-              (UScalar.cast .U32 al).val - 1 := by
-            rw [sub32 _ _ (by rw [hk]; change 0 < 2^k; positivity)]; rfl
-          have hmod : (UScalar.cast .U32 size &&&
-              core.num.U32.wrapping_sub (UScalar.cast .U32 al) 1#u32).val = size.val % al.val := by
-            rw [UScalar.val_and, hmask, hszv, hk, Nat.and_two_pow_sub_one_eq_mod, ← hk, halv]
-          simp only [hp, ↓reduceIte, alignment_bytes_spec, lift, bind_ok, hmod,
-            show (0#u32).val = 0 from rfl]
-          by_cases hdiv : size.val % al.val = 0
-          swap
-          · simp [hdiv]
-          simp only [hdiv, not_true_eq_false, ↓reduceIte, same_opt_spec, bind_ok, decide_eq_true_eq]
-          by_cases habi : abi = some 0#u64
-          · simp [habi]
-          · simp only [hid, hgen, habi, not_false_eq_true, ↓reduceIte, and_true,
-              platform.Endian.impl.from_little_endian]
-            cases little <;> simp
-        · simp only [hp, Bool.false_eq_true, ↓reduceIte, false_and, and_false]
-      · simp only [ha, ↓reduceIte, false_and, and_false]
-    · simp only [hi, ↓reduceIte, false_and, and_false]
-  · simp only [hs, ↓reduceIte, false_and, and_false]
-
 theorem ifRight (p : Prop) [Decidable p] (b : Bool) :
     (if p then ok b else ok false) = ok (decide p && b) := by by_cases h : p <;> simp [h]
 

@@ -322,4 +322,15 @@ theorem accepts_optional_eq (rules : attributes.trace.TraceRules) (t : Slice U8)
       simp [absString, String.ofList_eq_empty_iff, h']
     simp [h, hs]
 
+theorem trace_parent_error_refusal_code_spec (e : attributes.trace.TraceParentError) :
+    attributes.trace.TraceParentError.impl.refusal_code e =
+      ok status.RefusalCode.impl.INVALID_ARGUMENT := rfl
+
+theorem trace_parent_error_to_status_code_spec (e : attributes.trace.TraceParentError) :
+    attributes.trace.TraceParentError.impl.to_status_code e = ok ⟨3#i32⟩ := by
+  simp [attributes.trace.TraceParentError.impl.to_status_code,
+    attributes.trace.TraceParentError.impl.refusal_code,
+    status.RefusalCode.impl.to_status_code, status.RefusalCode.impl.INVALID_ARGUMENT,
+    status.UStatusCode.impl.from_code, status.UCode.impl.to_i32]
+
 end UpCoreAttributes

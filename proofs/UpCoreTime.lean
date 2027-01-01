@@ -738,4 +738,75 @@ theorem expiry_status_accessors_spec (s : time.ExpiryStatus) :
       by simp [time.ExpiryStatus.impl.wake_at, time.EpochDeadline.impl.wake_at_expiry, lift], ?_⟩⟩
     simp [val_sat_add]
 
+/-! ## Additional `time` bridges on `UUID`, `UuidIssuer`, `UAttributesRef`, and `UAttributes` -/
+
+theorem uuid_created_at_spec (u : uuid.UUID) :
+    ∃ r, uuid.UUID.impl.created_at u = ok r ∧
+      ((UpCoreUuid.absUuid u).isV7 = false → r = none) ∧
+      ((UpCoreUuid.absUuid u).isV7 = true →
+        ∃ em, r = some em ∧ em.val = (UpCoreUuid.absUuid u).timestamp) := by
+  unfold uuid.UUID.impl.created_at
+  obtain ⟨b, hb, hbeq⟩ := ok_of_spec (UpCoreUuid.is_uprotocol_spec u)
+  rw [hb, bind_ok]
+  cases hv7 : (UpCoreUuid.absUuid u).isV7 with
+  | false =>
+    rw [hv7] at hbeq; subst hbeq
+    exact ⟨none, rfl, fun _ => rfl, fun h => by cases h⟩
+  | true =>
+    rw [hv7] at hbeq; subst hbeq
+    obtain ⟨ts, hts, htseq⟩ := ok_of_spec (UpCoreUuid.timestamp_ms_spec u)
+    refine ⟨some ts, by simp [hts, time.EpochMs.impl.from_millis],
+      (fun h => by cases h), fun _ => ⟨ts, rfl, htseq⟩⟩
+
+theorem uuid_remaining_ttl_at_spec (u : uuid.UUID) (ttl : Option time.TtlMs) (now : time.EpochMs) :
+    ∃ r, uuid.UUID.impl.remaining_ttl_at u ttl now = ok r ∧
+      ∃ es, uuid.UUID.impl.expiry_status_at u ttl now = ok es ∧
+        r = match es with | .Live _ rem => some rem | _ => none := by
+  unfold uuid.UUID.impl.remaining_ttl_at uuid.UUID.impl.expiry_status_at
+  cases ttl with
+  | none =>
+    exact ⟨none, by simp [time.evaluate_expiry, time.ExpiryStatus.impl.remaining],
+      .Unbounded, by simp [time.evaluate_expiry], rfl⟩
+  | some t =>
+    obtain ⟨es, hes, -⟩ := evaluate_expiry_spec (some u) t now
+    refine ⟨_, ?_, es, by simp [time.TtlMs.impl.as_millis, hes], rfl⟩
+    simp [time.TtlMs.impl.as_millis, hes, (expiry_status_accessors_spec es).2.2.2.1]
+
+theorem uuid_issuer_last_issued_at_spec (s : uuid.issuer.UuidIssuer) :
+    uuid.issuer.UuidIssuer.impl.last_issued_at s =
+      ok (s.last_issued.map (·.unix_time_ms)) := by
+  unfold uuid.issuer.UuidIssuer.impl.last_issued_at
+  cases s.last_issued <;> simp [time.EpochMs.impl.from_millis]
+
+theorem header_ttl_ms_spec (v : attributes.header.UAttributesRef) :
+    ∃ r, attributes.header.UAttributesRef.impl.ttl_ms v = ok r ∧
+      (r = none ↔ v.ttl.val = 0) ∧ (∀ t, r = some t → t = v.ttl ∧ 0 < t.val) :=
+  ttl_ms_new_spec v.ttl
+
+theorem header_remaining_ttl_at_spec (v : attributes.header.UAttributesRef) (now : time.EpochMs) :
+    ∃ r, attributes.header.UAttributesRef.impl.remaining_ttl_at v now = ok r ∧
+      ∃ es, attributes.header.UAttributesRef.impl.expiry_status_at v now = ok es ∧
+        r = match es with | .Live _ rem => some rem | _ => none := by
+  unfold attributes.header.UAttributesRef.impl.remaining_ttl_at
+    attributes.header.UAttributesRef.impl.expiry_status_at
+  obtain ⟨es, hes, -⟩ := evaluate_expiry_spec v.id v.ttl now
+  rw [hes, bind_ok]
+  exact ⟨_, (expiry_status_accessors_spec es).2.2.2.1, es, rfl, rfl⟩
+
+theorem owned_ttl_ms_spec {N M : Usize} (a : attributes.owned.UAttributes N M) :
+    ∃ r, attributes.owned.UAttributes.impl.ttl_ms a = ok r ∧
+      (r = none ↔ a.ttl.val = 0) ∧ (∀ t, r = some t → t = a.ttl ∧ 0 < t.val) :=
+  ttl_ms_new_spec a.ttl
+
+theorem owned_remaining_ttl_at_spec {N M : Usize} (a : attributes.owned.UAttributes N M)
+    (now : time.EpochMs) :
+    ∃ r, attributes.owned.UAttributes.impl.remaining_ttl_at a now = ok r ∧
+      ∃ es, attributes.owned.UAttributes.impl.expiry_status_at a now = ok es ∧
+        r = match es with | .Live _ rem => some rem | _ => none := by
+  unfold attributes.owned.UAttributes.impl.remaining_ttl_at
+    attributes.owned.UAttributes.impl.expiry_status_at
+  obtain ⟨es, hes, -⟩ := evaluate_expiry_spec a.id a.ttl now
+  rw [hes, bind_ok]
+  exact ⟨_, (expiry_status_accessors_spec es).2.2.2.1, es, rfl, rfl⟩
+
 end UpCoreTime

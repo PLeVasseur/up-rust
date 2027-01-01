@@ -324,48 +324,6 @@ theorem ownedView_canonAttrs {N M : Usize} (dst a : attributes.owned.UAttributes
     ownedView (canonAttrs dst a) = ownedView a :=
   ownedView_canonFromView dst (ownedView a) _ _
 
-theorem snapshot_into_spec {N M : Usize} (a dst : attributes.owned.UAttributes N M) :
-    attributes.owned.UAttributes.impl.snapshot_into a dst = ok (canonAttrs dst a) ∧
-      ownedView (canonAttrs dst a) = ownedView a := by
-  refine ⟨?_, ownedView_canonAttrs dst a⟩
-  rcases a with ⟨kind, id, source, sink, priority, ttl, pl, token, rid, cs, tp, enc⟩
-  unfold attributes.owned.UAttributes.impl.snapshot_into canonAttrs canonFromView ownedView
-  have htok_fits : ∀ s ∈ tokenSlotBytes token, TextFits N s := by
-    intro s hs'
-    change tokenSlotBytes token = some s at hs'
-    unfold tokenSlotBytes at hs'
-    cases hp : token.present with
-    | false => simp [hp] at hs'
-    | true =>
-      simp only [hp, ↓reduceIte, Option.some.injEq] at hs'
-      subst hs'
-      exact stored_fits token.text
-  have hs : attributes.owned.UAttributes.impl.source
-      (attributes.owned.UAttributes.mk (TOKEN_CAP := N) (TRACE_CAP := M)
-        kind id source sink priority ttl pl token rid cs tp enc) = ok source := by
-    unfold attributes.owned.UAttributes.impl.source; cases source <;> rfl
-  have hk : attributes.owned.UAttributes.impl.sink
-      (attributes.owned.UAttributes.mk (TOKEN_CAP := N) (TRACE_CAP := M)
-        kind id source sink priority ttl pl token rid cs tp enc) = ok sink := by
-    unfold attributes.owned.UAttributes.impl.sink; cases sink <;> rfl
-  cases tp with
-  | none =>
-    have htr : attributes.owned.UAttributes.impl.traceparent
-        (attributes.owned.UAttributes.mk (TOKEN_CAP := N) (TRACE_CAP := M)
-          kind id source sink priority ttl pl token rid cs none enc) = ok none := rfl
-    simp [token_slot_as_bytes_eq, token_slot_put_into_spec dst.token (tokenSlotBytes token) htok_fits,
-      htr, (trace_put_into_spec dst.traceparent none).1 rfl, hs, hk, copy_uuri_into_eq]
-  | some t =>
-    have htr : attributes.owned.UAttributes.impl.traceparent
-        (attributes.owned.UAttributes.mk (TOKEN_CAP := N) (TRACE_CAP := M)
-          kind id source sink priority ttl pl token rid cs (some t) enc) =
-        ok (some (traceBytes t)) := by
-      unfold attributes.owned.UAttributes.impl.traceparent
-      simp [trace_as_bytes_eq]
-    simp [token_slot_as_bytes_eq, token_slot_put_into_spec dst.token (tokenSlotBytes token) htok_fits,
-      htr, (trace_put_into_spec dst.traceparent (some (traceBytes t))).2 (traceBytes t) (stored_fits t.text) rfl,
-      hs, hk, copy_uuri_into_eq]
-
 /-! ## Borrowing back -/
 
 theorem source_eq {N M : Usize} (a : attributes.owned.UAttributes N M) :
@@ -707,5 +665,53 @@ theorem owned_widen_from_spec {N M ST SR : Usize}
   obtain ⟨r, out, hcp, hok, -⟩ := copy_from_profile_spec self src
   obtain ⟨rfl, -, hview⟩ := hok (owned_token_fits_of_le src ht) (owned_trace_fits_of_le src hr)
   exact ⟨out, by simp [hcp], hview⟩
+
+theorem owned_init_validated_spec {N M : Usize}
+    (self : attributes.owned.UAttributes N M) (v : attributes.header.UAttributesRef)
+    (rules : attributes.trace.TraceRules) (has_payload : Bool) :
+    ∃ r out, attributes.owned.UAttributes.impl.init_validated self v rules has_payload = ok (r, out) ∧
+      (verdict rules v has_payload = .Ok () → ∀ (ht : TokenFits N v) (hp : TraceFits M v),
+        r = .Ok () ∧ out = canonFromView self v ht hp ∧ ownedView out = v ∧
+          validWith (absRules rules) (absView (ownedView out)) has_payload = true) ∧
+      (verdict rules v has_payload ≠ .Ok () →
+        r = .Err ⟨3#i32⟩ ∧ out = self) ∧
+      (verdict rules v has_payload = .Ok () → ¬ (TokenFits N v ∧ TraceFits M v) →
+        r = .Err ⟨8#i32⟩ ∧ out = self) := by
+  unfold attributes.owned.UAttributes.impl.init_validated
+  rw [validate_with_eq, bind_ok]
+  cases hv : verdict rules v has_payload with
+  | Err err =>
+    refine ⟨.Err ⟨3#i32⟩, self,
+      by simp [uattributes_validation_error_to_status_code_spec],
+      (fun h => by cases h), fun _ => ⟨rfl, rfl⟩, fun h => by cases h⟩
+  | Ok _ =>
+    obtain ⟨r1, out1, hcp, hok, hnt, hnp⟩ := copy_from_raw_ref_spec self v
+    rw [hcp, bind_ok]
+    by_cases ht : TokenFits N v
+    · by_cases hp : TraceFits M v
+      · obtain ⟨rfl, rfl, hview, -⟩ := hok ht hp
+        refine ⟨.Ok (), canonFromView self v ht hp, rfl, ?_,
+          fun h => absurd rfl h, fun _ h => absurd ⟨ht, hp⟩ h⟩
+        intro _ _ _
+        refine ⟨rfl, rfl, hview, ?_⟩
+        rw [hview]
+        exact (verdict_ok_iff rules v has_payload).mp hv
+      · obtain ⟨rfl, hout1⟩ := hnp ht hp
+        rw [hout1]
+        exact ⟨.Err ⟨8#i32⟩, self,
+          by simp [uattributes_error_to_status_code_spec],
+          fun _ _ h => absurd h hp, fun h => absurd rfl h, fun _ _ => ⟨rfl, rfl⟩⟩
+    · obtain ⟨rfl, hout1⟩ := hnt ht
+      rw [hout1]
+      exact ⟨.Err ⟨8#i32⟩, self,
+        by simp [uattributes_error_to_status_code_spec],
+        fun _ h _ => absurd h ht, fun h => absurd rfl h, fun _ _ => ⟨rfl, rfl⟩⟩
+
+theorem owned_priority_class_spec {N M : Usize} (self : attributes.owned.UAttributes N M) :
+    ∃ r, attributes.owned.UAttributes.impl.priority_class self = ok r ∧
+      (okValue r).isSome = priorityInDomain (absI32 self.priority) ∧
+      (∀ p, r = .Ok p → Int32.ofNat (absPriority p).rank = absI32 self.priority) ∧
+      ∀ e, r = .Err e → e = attributes.UAttributesError.UnknownPriority :=
+  priority_from_i32_spec self.priority
 
 end UpCoreAttributes

@@ -1,6 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreAttributes.Endpoint
-import UpCoreAttributes.Send
 import UpCoreAttributes.Eq
 import UpCoreUri.NonVacuity
 import UpCoreUri.Witness
@@ -49,11 +48,6 @@ theorem internal_refusal :
   cases r with
   | none => simp [refusal?, absUCode] at hp
   | some c => exact ⟨c, hr, refusal_nonzero _ c hr⟩
-
-example : ∃ (s : attributes.send.SendRefusal) (c : RefusalCode) (n : Nat),
-    CauseRel (some s) (some (c, n)) := by
-  obtain ⟨c, _, h⟩ := internal_refusal
-  exact ⟨⟨c, 7#u64⟩, _, _, causeRel_of_wf ⟨c, 7#u64⟩ h⟩
 
 theorem idA_isV7 : (absUuid idA).isV7 = true := by decide
 theorem idB_isV7 : (absUuid idB).isV7 = true := by decide
@@ -146,36 +140,31 @@ theorem gherkinRows_not_v7 : ∀ u ∈ gherkinRows, (absUuid u).isV7 = false := 
 /-- The accepted control row `00000000-0001-7000-8000-0000000000ab`. -/
 theorem gherkin_control_v7 : (absUuid (row 0x70#u8 0x80#u8)).isV7 = true := by decide
 
-/-- `SendOutcomes::accepted()`. -/
-def accepted : attributes.send.SendOutcomes := ⟨none, true, none⟩
-
-/-- Any message whose identifier is not a UUIDv7 is refused by the extracted `decide`, whatever its
-other fields, with `UCode::InvalidArgument`. -/
-theorem decide_refuses_non_v7 (a : attributes.header.UAttributesRef) (u : uuid.UUID)
+/-- Any message whose identifier is not a UUIDv7 is refused by `UMessage::validate`. -/
+theorem message_validate_refuses_non_v7 (a : attributes.header.UAttributesRef) (u : uuid.UUID)
     (payload : Option (Slice U8)) (hid : a.id = some u) (hv : (absUuid u).isV7 = false) :
-    ∃ e, attributes.send.SendDecision.impl.decide ⟨some a, payload⟩ accepted = ok (.Invalid e) ∧
-      ∃ c, attributes.send.SendDecision.impl.code (.Invalid e) = ok c ∧
-        absUCode c = .invalidArgument := by
-  obtain ⟨r, hr, hrel, _⟩ := decide_spec ⟨some a, payload⟩ accepted none none trivial trivial
-  have hs : send (absMessage ⟨some a, payload⟩) none true none = .invalid := by
-    simp [send, sendWith, canSendWith, absMessage, validWith, absView, hid, hv]
-  have hrel' : DecisionRel r (send (absMessage ⟨some a, payload⟩) none true none) := hrel
-  rw [hs] at hrel'
-  cases r <;> simp only [DecisionRel] at hrel'
-  exact ⟨_, hr, decision_code_spec (.Invalid _) .invalid trivial⟩
+    ∃ e, attributes.validate.UMessage.impl.validate ⟨some a, payload⟩ = ok (.Err e) := by
+  obtain ⟨r, hr, _, hi⟩ := message_validate_spec ⟨some a, payload⟩
+  have hbad : canSend (absMessage ⟨some a, payload⟩) = false := by
+    simp [canSend, valid, absMessage, absView, hid, hv]
+  cases r with
+  | Ok x =>
+    cases x
+    have htrue := hi.mp rfl
+    rw [hbad] at htrue; cases htrue
+  | Err e => exact ⟨e, hr⟩
 
 /-- A Publish that is wrong only in its identifier is refused with `InvalidId`. -/
 theorem gherkin_rows_refused : ∀ u ∈ gherkinRows,
     attributes.endpoint.UAttributesRef.impl.publish u ⟨topicUri⟩ = ok (.Err .InvalidId) ∧
-    ∃ e, attributes.send.SendDecision.impl.decide ⟨some (publishRef u topicUri), none⟩ accepted =
-      ok (.Invalid e) := by
+    ∃ e, attributes.validate.UMessage.impl.validate ⟨some (publishRef u topicUri), none⟩ =
+      ok (.Err e) := by
   intro u hu
   have hv := gherkinRows_not_v7 u hu
   constructor
   · obtain ⟨r, hr, hp, _⟩ := publish_spec u ⟨topicUri⟩ topicUri_role
     rw [hr, hp, hv]; rfl
-  · obtain ⟨e, he, _⟩ := decide_refuses_non_v7 (publishRef u topicUri) u none rfl hv
-    exact ⟨e, he⟩
+  · exact message_validate_refuses_non_v7 (publishRef u topicUri) u none rfl hv
 
 example : gherkinRows.length = 18 := rfl
 
@@ -187,8 +176,8 @@ theorem publish_r040 :
       attributes.validate.UAttributesRef.impl.validate (publishRef idA u) false = ok (.Ok ()) ∧
       attributes.validate.UAttributesRef.impl.validate (publishRef idA u) true =
         ok (.Err .MissingEncoding) ∧
-      attributes.send.SendDecision.impl.decide ⟨some (publishRef idA u), none⟩ accepted =
-        ok (.Handed ⟨some (publishRef idA u), none⟩) := by
+      attributes.validate.UMessage.impl.validate ⟨some (publishRef idA u), none⟩ =
+        ok (.Ok ()) := by
   obtain ⟨u, hp, habs, hwf⟩ := UpCoreUri.NonVacuity.r040_accepted
   have hrole : HoldsRole .Topic u := by
     unfold HoldsRole; rw [habs]
@@ -208,12 +197,9 @@ theorem publish_r040 :
     rfl
   refine ⟨u, hp, ⟨by simpa [publishRef, emptyRef] using hwf, by simp [publishRef, emptyRef]⟩,
     by rw [validate_eq, hv], by rw [validate_eq, hv2], ?_⟩
-  unfold attributes.send.SendDecision.impl.decide attributes.send.SendDecision.impl.decide_with
+  unfold attributes.validate.UMessage.impl.validate
   rw [message_validate_with_eq]
-  have hm : messageVerdict .KnownPrefix ⟨some (publishRef idA u), none⟩ = .Ok () := hv
-  rw [hm]
-  simp only [bind_ok]
-  rfl
+  exact congrArg ok hv
 
 /-! ## Standalone trace diagnostics -/
 

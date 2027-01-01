@@ -93,6 +93,13 @@ fn address_ref(address: &Option<UUri>) -> Option<&UUri> {
     }
 }
 
+const fn payload_len_or_zero(len: Option<u32>) -> u32 {
+    match len {
+        Some(value) => value,
+        None => 0,
+    }
+}
+
 /// Check that every byte in `bytes[start..]` is zero without `RangeFrom` slicing.
 fn slice_all_zero(bytes: &[u8], start: usize) -> bool {
     let mut diff: u8 = 0;
@@ -254,18 +261,18 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         clean
     }
 
-    /// Verify that every byte past the committed payload length of `lease`
+    /// Verify that every byte past the committed payload length of `loan`
     /// (`written..MTU`) is zeroed.
     #[must_use]
-    pub fn verify_loan_tail_wiped(&self, lease: &RxLease) -> bool {
-        let written = match self.lanes.ready_len(lease) {
+    pub fn verify_loan_tail_wiped(&self, loan: &RxLease) -> bool {
+        let written = match self.lanes.ready_len(loan) {
             Ok(len) => len as usize,
             Err(_) => return false,
         };
         if written > MTU {
             return false;
         }
-        match self.slots.get(lease.slot() as usize) {
+        match self.slots.get(loan.slot() as usize) {
             Some(slot) => slice_all_zero(&slot.bytes, written),
             None => false,
         }
@@ -326,10 +333,22 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             && attrs.encoding().is_none()
     }
 
-    fn wipe(&mut self, index: usize) {
+    fn wipe_bytes(&mut self, index: usize) {
         if let Some(slot) = self.slots.get_mut(index) {
             slot.bytes.fill(0);
         }
+    }
+
+    fn set_meta_ref(&mut self, index: usize, meta: &FrameMetaRef<'_>) {
+        if let (Some(dst), Some(present)) =
+            (self.metas.get_mut(index), self.meta_present.get_mut(index))
+        {
+            FrameMeta::write_slot_ref(meta, dst, present);
+        }
+    }
+
+    fn wipe(&mut self, index: usize) {
+        self.wipe_bytes(index);
         if let Some(meta) = self.metas.get_mut(index) {
             meta.clear();
         }
@@ -407,6 +426,36 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         ))
     }
 
+    fn check_send_route(
+        &self,
+        route: RouteHandle,
+        meta: &FrameMetaRef<'_>,
+    ) -> Result<u32, UStatusCode> {
+        let entry = match self.route(route) {
+            Ok(entry) => entry,
+            Err(status) => return Err(status),
+        };
+        if !entry.direction.allows_send() {
+            return Err(UStatusCode::FAILED_PRECONDITION);
+        }
+        match meta.validate_for_send() {
+            Ok(()) => {}
+            Err(status) => return Err(status),
+        }
+        if !entry.accepts_frame_ref(meta) {
+            return Err(UStatusCode::INVALID_ARGUMENT);
+        }
+        let max_payload_len = entry.max_payload_len;
+        let cap = payload_len_or_zero(meta.payload_len());
+        if cap > max_payload_len || cap as usize > MTU {
+            return Err(UStatusCode::OUT_OF_RANGE);
+        }
+        match UAttributes::<TOKEN_CAP, TRACE_CAP>::fits_ref(meta.attributes()) {
+            Ok(()) => Ok(cap),
+            Err(_) => Err(UStatusCode::RESOURCE_EXHAUSTED),
+        }
+    }
+
     fn retire_route(&mut self, route: RouteHandle) -> Result<(), UStatusCode> {
         if route.origin() != self.lanes.origin() {
             return Err(UStatusCode::NOT_FOUND);
@@ -462,44 +511,17 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         route: RouteHandle,
         meta: &FrameMetaRef<'_>,
     ) -> Result<TxReservation, UStatusCode> {
-        let entry = match self.route(route) {
-            Ok(entry) => entry,
+        let cap = match self.check_send_route(route, meta) {
+            Ok(cap) => cap,
             Err(status) => return Err(status),
         };
-        if !entry.direction.allows_send() {
-            return Err(UStatusCode::FAILED_PRECONDITION);
-        }
-        match meta.validate_for_send() {
-            Ok(()) => {}
-            Err(status) => return Err(status),
-        }
-        if !entry.accepts_frame_ref(meta) {
-            return Err(UStatusCode::INVALID_ARGUMENT);
-        }
-        let cap = match meta.payload_len() {
-            Some(len) => len,
-            None => 0,
-        };
-        if cap > entry.max_payload_len || cap as usize > MTU {
-            return Err(UStatusCode::OUT_OF_RANGE);
-        }
-        if UAttributes::<TOKEN_CAP, TRACE_CAP>::fits_ref(meta.attributes()).is_err() {
-            return Err(UStatusCode::RESOURCE_EXHAUSTED);
-        }
         let reservation = match self.lanes.reserve(route, cap) {
             Ok(token) => token,
             Err(status) => return Err(status),
         };
         let slot_idx = reservation.slot() as usize;
-        if let Some(slot) = self.slots.get_mut(slot_idx) {
-            slot.bytes.fill(0);
-        }
-        if let (Some(dst), Some(present)) = (
-            self.metas.get_mut(slot_idx),
-            self.meta_present.get_mut(slot_idx),
-        ) {
-            FrameMeta::write_slot_ref(meta, dst, present);
-        }
+        self.wipe_bytes(slot_idx);
+        self.set_meta_ref(slot_idx, meta);
         Ok(reservation)
     }
 
@@ -621,24 +643,24 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         Ok(self.lanes.take_ready(route, mark))
     }
 
-    fn meta(&self, lease: &RxLease) -> Result<FrameMetaRef<'_>, UStatusCode> {
-        match self.lanes.ready_len(lease) {
+    fn meta(&self, loan: &RxLease) -> Result<FrameMetaRef<'_>, UStatusCode> {
+        match self.lanes.ready_len(loan) {
             Ok(_) => {}
             Err(status) => return Err(status),
         }
-        let slot_idx = lease.slot() as usize;
+        let slot_idx = loan.slot() as usize;
         match (self.meta_present.get(slot_idx), self.metas.get(slot_idx)) {
             (Some(true), Some(meta)) => Ok(meta.as_frame_ref()),
             _ => Err(UStatusCode::INTERNAL),
         }
     }
 
-    fn payload(&self, lease: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
-        match self.lanes.ready_len(lease) {
+    fn payload(&self, loan: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+        match self.lanes.ready_len(loan) {
             Ok(_) => {}
             Err(status) => return Err(status),
         }
-        let slot_idx = lease.slot() as usize;
+        let slot_idx = loan.slot() as usize;
         let len = match (self.meta_present.get(slot_idx), self.metas.get(slot_idx)) {
             (Some(true), Some(meta)) => meta.payload_len(),
             _ => return Err(UStatusCode::INTERNAL),
@@ -655,9 +677,9 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
     }
 
-    fn release(&mut self, lease: RxLease) -> Result<(), LeaseError<RxLease>> {
-        let slot_idx = lease.slot() as usize;
-        match self.lanes.release(lease) {
+    fn release(&mut self, loan: RxLease) -> Result<(), LeaseError<RxLease>> {
+        let slot_idx = loan.slot() as usize;
+        match self.lanes.release(loan) {
             Ok(()) => {
                 self.wipe(slot_idx);
                 Ok(())

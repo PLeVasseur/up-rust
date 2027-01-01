@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCoreTransport.Lease
+import UpCoreAttributes.Header
+import UpCoreTime
 import UPProtocol.Spec.Transport.ZeroCopy
 
 /-!
@@ -317,14 +319,6 @@ theorem owned_fits {N M : Usize} (a : attributes.owned.UAttributes N M) :
     obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp hs
     exact stored_fits t.text
 
-/-- Canonical zero-padded copy of a frame header written into `out`. -/
-def canonFrame {N M : Usize} (out m : FrameMeta N M) : FrameMeta N M :=
-  { m with attributes := canonAttrs out.attributes m.attributes }
-
-theorem SameFrame_canonFrame {N M : Usize} (out m : FrameMeta N M) :
-    SameFrame (canonFrame out m) m :=
-  ⟨ownedView_canonAttrs out.attributes m.attributes, rfl, rfl⟩
-
 theorem frame_empty_raw_spec (N M : Usize) :
     ∃ m, frame.FrameMeta.impl.empty_raw N M = ok m ∧
       ownedView m.attributes =
@@ -369,15 +363,6 @@ theorem frame_copy_from_raw_ref_spec {N M : Usize} (self : FrameMeta N M)
     · obtain ⟨rfl, rfl⟩ := htok ht
       exact ⟨.Err (codeOf .ResourceExhausted), self, .Ok l, by simp [from_code_eq], ho,
         fun hh => absurd hh.1 ht, fun _ => ⟨rfl, rfl⟩⟩
-
-theorem write_to_spec {N M : Usize} (m out : FrameMeta N M) :
-    frame.FrameMeta.impl.write_to m out = ok (canonFrame out m) := by
-  simp [frame.FrameMeta.impl.write_to, (snapshot_into_spec m.attributes out.attributes).1,
-    canonFrame]
-
-theorem write_slot_spec {N M : Usize} (m dst : FrameMeta N M) (present : Bool) :
-    frame.FrameMeta.impl.write_slot m dst present = ok (canonFrame dst m, true) := by
-  simp [frame.FrameMeta.impl.write_slot, write_to_spec]
 
 /-- Result of clearing a frame metadata slot in place. -/
 def clearedFrame {N M : Usize} (self : FrameMeta N M) : FrameMeta N M :=
@@ -948,5 +933,492 @@ theorem bidi_route_ne_spec (a b : BidiRoute) :
       ok (decide (a ≠ b)) := by
   simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, bidi_route_eq_spec]
   by_cases h : a = b <;> simp [h]
+
+/-! ## `UMessage::to_frame_meta_ref`, `RouteSpec`, `RxHeader`, and `FrameMeta::decode_attributes_into` -/
+
+theorem umessage_to_frame_meta_ref_spec (m : attributes.header.UMessage) (fmt : WireFormatId) :
+    ∃ r, attributes.header.UMessage.impl.to_frame_meta_ref m fmt = ok r ∧
+      match m.attributes with
+      | none => r = .Err (codeOf .InvalidArgument)
+      | some h => ∃ lr, LenOut (absView h).encoding (m.payload.map Slice.len) lr ∧
+          match lr with
+          | .Err e => r = .Err e
+          | .Ok l => r = .Ok { attributes := h, payload_len := l, format := fmt } := by
+  unfold attributes.header.UMessage.impl.to_frame_meta_ref
+  cases hm : m.attributes with
+  | none =>
+    exact ⟨.Err (codeOf .InvalidArgument),
+      by simp [status.UStatusCode.impl.INVALID_ARGUMENT, from_code_eq], rfl⟩
+  | some h =>
+    obtain ⟨r, lr, hr, ho, hp⟩ := frame_ref_describe_spec h m.payload fmt
+    exact ⟨r, hr, lr, ho, hp⟩
+
+theorem route_spec_clone_spec (s : RouteSpec) :
+    frame.RouteSpec.Insts.CoreCloneClone.clone s = ok s := rfl
+
+theorem route_spec_new_spec (src : uri.UUri) (dst : Option uri.UUri) (fmt : WireFormatId) :
+    frame.RouteSpec.impl.new src dst fmt = ok ⟨src, dst, fmt⟩ := rfl
+
+theorem route_spec_as_frame_meta_ref_spec (s : RouteSpec) :
+    ∃ r, frame.RouteSpec.impl.as_frame_meta_ref s = ok r ∧
+      r.attributes.source = some s.source ∧ r.attributes.sink = s.sink ∧
+      r.payload_len = none ∧ r.format = s.format := by
+  unfold frame.RouteSpec.impl.as_frame_meta_ref
+  simp only [empty_eq, bind_ok]
+  exact ⟨_, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Bitmask encoding presence flags in `RxHeader`. -/
+def rxFlags (bId bPerm bReq bCs bEnc bLen : Bool) : U8 :=
+  (if bId then frame.RX_FLAG_ID else 0#u8) |||
+  (if bPerm then frame.RX_FLAG_PERMISSION else 0#u8) |||
+  (if bReq then frame.RX_FLAG_REQUEST_ID else 0#u8) |||
+  (if bCs then frame.RX_FLAG_COMMSTATUS else 0#u8) |||
+  (if bEnc then frame.RX_FLAG_ENCODING else 0#u8) |||
+  (if bLen then frame.RX_FLAG_PAYLOAD else 0#u8)
+
+private theorem rxFlags_bits (b0 b1 b2 b3 b4 b5 : Bool) :
+    ((rxFlags b0 b1 b2 b3 b4 b5 &&& frame.RX_FLAG_ID) != 0#u8) = b0 ∧
+    ((rxFlags b0 b1 b2 b3 b4 b5 &&& frame.RX_FLAG_PERMISSION) != 0#u8) = b1 ∧
+    ((rxFlags b0 b1 b2 b3 b4 b5 &&& frame.RX_FLAG_REQUEST_ID) != 0#u8) = b2 ∧
+    ((rxFlags b0 b1 b2 b3 b4 b5 &&& frame.RX_FLAG_COMMSTATUS) != 0#u8) = b3 ∧
+    ((rxFlags b0 b1 b2 b3 b4 b5 &&& frame.RX_FLAG_ENCODING) != 0#u8) = b4 ∧
+    ((rxFlags b0 b1 b2 b3 b4 b5 &&& frame.RX_FLAG_PAYLOAD) != 0#u8) = b5 := by
+  unfold rxFlags
+  simp only [frame.RX_FLAG_ID, frame.RX_FLAG_PERMISSION, frame.RX_FLAG_REQUEST_ID,
+    frame.RX_FLAG_COMMSTATUS, frame.RX_FLAG_ENCODING, frame.RX_FLAG_PAYLOAD]
+  cases b0 <;> cases b1 <;> cases b2 <;> cases b3 <;> cases b4 <;> cases b5 <;> decide
+
+theorem rx_header_clone_spec (h : RxHeader) :
+    frame.RxHeader.Insts.CoreCloneClone.clone h = ok h := rfl
+
+theorem rx_header_kind_spec (h : RxHeader) :
+    frame.RxHeader.impl.kind h = ok h.kind := rfl
+
+theorem rx_header_priority_spec (h : RxHeader) :
+    frame.RxHeader.impl.priority h = ok h.priority := rfl
+
+theorem rx_header_ttl_spec (h : RxHeader) :
+    frame.RxHeader.impl.ttl h = ok h.ttl := rfl
+
+theorem rx_header_ttl_ms_spec (h : RxHeader) :
+    ∃ r, frame.RxHeader.impl.ttl_ms h = ok r ∧
+      (r = none ↔ h.ttl.val = 0) ∧ (∀ t, r = some t → t = h.ttl ∧ 0 < t.val) :=
+  UpCoreTime.ttl_ms_new_spec h.ttl
+
+theorem rx_header_id_spec (h : RxHeader) :
+    frame.RxHeader.impl.id h =
+      ok (if (h.flags &&& frame.RX_FLAG_ID) != 0#u8 then some h.id else none) := by
+  unfold frame.RxHeader.impl.id; simp only [lift, bind_ok]; split_ifs <;> rfl
+
+theorem rx_header_permission_level_spec (h : RxHeader) :
+    frame.RxHeader.impl.permission_level h =
+      ok (if (h.flags &&& frame.RX_FLAG_PERMISSION) != 0#u8 then some h.permission_level else none) := by
+  unfold frame.RxHeader.impl.permission_level; simp only [lift, bind_ok]; split_ifs <;> rfl
+
+theorem rx_header_request_id_spec (h : RxHeader) :
+    frame.RxHeader.impl.request_id h =
+      ok (if (h.flags &&& frame.RX_FLAG_REQUEST_ID) != 0#u8 then some h.request_id else none) := by
+  unfold frame.RxHeader.impl.request_id; simp only [lift, bind_ok]; split_ifs <;> rfl
+
+theorem rx_header_commstatus_spec (h : RxHeader) :
+    frame.RxHeader.impl.commstatus h =
+      ok (if (h.flags &&& frame.RX_FLAG_COMMSTATUS) != 0#u8 then some h.commstatus else none) := by
+  unfold frame.RxHeader.impl.commstatus; simp only [lift, bind_ok]; split_ifs <;> rfl
+
+theorem rx_header_encoding_spec (h : RxHeader) :
+    frame.RxHeader.impl.encoding h =
+      ok (if (h.flags &&& frame.RX_FLAG_ENCODING) != 0#u8 then some h.encoding else none) := by
+  unfold frame.RxHeader.impl.encoding; simp only [lift, bind_ok]; split_ifs <;> rfl
+
+theorem rx_header_payload_len_spec (h : RxHeader) :
+    frame.RxHeader.impl.payload_len h =
+      ok (if (h.flags &&& frame.RX_FLAG_PAYLOAD) != 0#u8 then some h.payload_len else none) := by
+  unfold frame.RxHeader.impl.payload_len; simp only [lift, bind_ok]; split_ifs <;> rfl
+
+theorem rx_header_wire_format_spec (h : RxHeader) :
+    frame.RxHeader.impl.wire_format h = ok h.format := rfl
+
+theorem rx_header_empty_spec :
+    ∃ h, frame.RxHeader.impl.EMPTY = ok h ∧
+      h.kind = none ∧ h.flags = 0#u8 ∧ h.priority = 0#i32 ∧ h.ttl = 0#u32 ∧ h.format = 0#u16 ∧
+      frame.RxHeader.impl.id h = ok none ∧
+      frame.RxHeader.impl.permission_level h = ok none ∧
+      frame.RxHeader.impl.request_id h = ok none ∧
+      frame.RxHeader.impl.commstatus h = ok none ∧
+      frame.RxHeader.impl.encoding h = ok none ∧
+      frame.RxHeader.impl.payload_len h = ok none := by
+  obtain ⟨z, hz, _⟩ := ok_of_spec (UpCoreUuid.from_words_spec 0#u64 0#u64)
+  let h : RxHeader := {
+    id := z, request_id := z, priority := 0#i32, ttl := 0#u32, permission_level := 0#u32,
+    commstatus := codeOf .Ok, payload_len := 0#u32, encoding := 0#u16, format := 0#u16,
+    kind := none, flags := 0#u8
+  }
+  refine ⟨h, by simp [frame.RxHeader.impl.EMPTY, hz, status.UStatusCode.impl.OK, from_code_eq, h],
+    rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  all_goals simp [h, rx_header_id_spec, rx_header_permission_level_spec, rx_header_request_id_spec,
+    rx_header_commstatus_spec, rx_header_encoding_spec, rx_header_payload_len_spec,
+    frame.RX_FLAG_ID, frame.RX_FLAG_PERMISSION, frame.RX_FLAG_REQUEST_ID,
+    frame.RX_FLAG_COMMSTATUS, frame.RX_FLAG_ENCODING, frame.RX_FLAG_PAYLOAD]
+
+/-- `pack_rx_header` preserves every packed field losslessly across the 6 presence flag bits. -/
+theorem pack_rx_header_spec
+    (kind : Option attributes.kind.UMessageType) (id : Option uuid.UUID)
+    (prio : I32) (ttl : U32) (perm : Option U32)
+    (req : Option uuid.UUID) (cs : Option status.UStatusCode)
+    (enc : Option attributes.encoding.EncodingId) (plen : Option U32) (fmt : WireFormatId) :
+    ∃ h, frame.pack_rx_header (kind, id, prio, ttl, perm) (req, cs, enc, plen, fmt) = ok h ∧
+      h.kind = kind ∧ h.priority = prio ∧ h.ttl = ttl ∧ h.format = fmt ∧
+      h.flags = rxFlags id.isSome perm.isSome req.isSome cs.isSome enc.isSome plen.isSome ∧
+      frame.RxHeader.impl.id h = ok id ∧
+      frame.RxHeader.impl.permission_level h = ok perm ∧
+      frame.RxHeader.impl.request_id h = ok req ∧
+      frame.RxHeader.impl.commstatus h = ok cs ∧
+      frame.RxHeader.impl.encoding h = ok enc ∧
+      frame.RxHeader.impl.payload_len h = ok plen := by
+  obtain ⟨z, hz, _⟩ := ok_of_spec (UpCoreUuid.from_words_spec 0#u64 0#u64)
+  have hok : status.UStatusCode.impl.OK = ok (codeOf .Ok) := by
+    simp [status.UStatusCode.impl.OK, from_code_eq]
+  have hid : (match id with
+      | none => do let u ← uuid.UUID.impl.from_words 0#u64 0#u64; ok (u, 0#u8)
+      | some v => ok (v, frame.RX_FLAG_ID)) =
+      ok (id.getD z, if id.isSome then frame.RX_FLAG_ID else 0#u8) := by
+    cases id <;> simp [hz]
+  have hperm : (match perm with
+      | none => ok (0#u32, 0#u8)
+      | some v => ok (v, frame.RX_FLAG_PERMISSION)) =
+      ok (perm.getD 0#u32, if perm.isSome then frame.RX_FLAG_PERMISSION else 0#u8) := by
+    cases perm <;> rfl
+  have hreq : (match req with
+      | none => do let u ← uuid.UUID.impl.from_words 0#u64 0#u64; ok (u, 0#u8)
+      | some v => ok (v, frame.RX_FLAG_REQUEST_ID)) =
+      ok (req.getD z, if req.isSome then frame.RX_FLAG_REQUEST_ID else 0#u8) := by
+    cases req <;> simp [hz]
+  have hcs : (match cs with
+      | none => do let uc ← status.UStatusCode.impl.OK; ok (uc, 0#u8)
+      | some v => ok (v, frame.RX_FLAG_COMMSTATUS)) =
+      ok (cs.getD (codeOf .Ok), if cs.isSome then frame.RX_FLAG_COMMSTATUS else 0#u8) := by
+    cases cs <;> simp [hok]
+  have henc : (match enc with
+      | none => ok (0#u16, 0#u8)
+      | some v => ok (v, frame.RX_FLAG_ENCODING)) =
+      ok (enc.getD 0#u16, if enc.isSome then frame.RX_FLAG_ENCODING else 0#u8) := by
+    cases enc <;> rfl
+  have hplen : (match plen with
+      | none => ok (0#u32, 0#u8)
+      | some v => ok (v, frame.RX_FLAG_PAYLOAD)) =
+      ok (plen.getD 0#u32, if plen.isSome then frame.RX_FLAG_PAYLOAD else 0#u8) := by
+    cases plen <;> rfl
+  let h : RxHeader := {
+    id := id.getD z,
+    request_id := req.getD z,
+    priority := prio,
+    ttl := ttl,
+    permission_level := perm.getD 0#u32,
+    commstatus := cs.getD (codeOf .Ok),
+    payload_len := plen.getD 0#u32,
+    encoding := enc.getD 0#u16,
+    format := fmt,
+    kind := kind,
+    flags := rxFlags id.isSome perm.isSome req.isSome cs.isSome enc.isSome plen.isSome
+  }
+  have hbits := rxFlags_bits id.isSome perm.isSome req.isSome cs.isSome enc.isSome plen.isSome
+  refine ⟨h, ?_, rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · unfold frame.pack_rx_header
+    simp only [bind_ok, lift]
+    change (do
+      let (id_v, f_id) ← match id with
+        | none => do let u ← uuid.UUID.impl.from_words 0#u64 0#u64; ok (u, 0#u8)
+        | some v => ok (v, frame.RX_FLAG_ID)
+      let (perm_v, f_perm) ← match perm with
+        | none => ok (0#u32, 0#u8)
+        | some v => ok (v, frame.RX_FLAG_PERMISSION)
+      let (req_v, f_req) ← match req with
+        | none => do let u ← uuid.UUID.impl.from_words 0#u64 0#u64; ok (u, 0#u8)
+        | some v => ok (v, frame.RX_FLAG_REQUEST_ID)
+      let (cs_v, f_cs) ← match cs with
+        | none => do let uc ← status.UStatusCode.impl.OK; ok (uc, 0#u8)
+        | some v => ok (v, frame.RX_FLAG_COMMSTATUS)
+      let (enc_v, f_enc) ← match enc with
+        | none => ok (0#u16, 0#u8)
+        | some v => ok (v, frame.RX_FLAG_ENCODING)
+      let (plen_v, f_len) ← match plen with
+        | none => ok (0#u32, 0#u8)
+        | some v => ok (v, frame.RX_FLAG_PAYLOAD)
+      ok { id := id_v, request_id := req_v, priority := prio, ttl := ttl,
+           permission_level := perm_v, commstatus := cs_v, payload_len := plen_v,
+           encoding := enc_v, format := fmt, kind := kind,
+           flags := f_id ||| f_perm ||| f_req ||| f_cs ||| f_enc ||| f_len }) = ok h
+    simp only [hid, hperm, hreq, hcs, henc, hplen, bind_ok]
+    rfl
+  · rw [rx_header_id_spec]; simp only [h, hbits.1]; cases id <;> rfl
+  · rw [rx_header_permission_level_spec]; simp only [h, hbits.2.1]; cases perm <;> rfl
+  · rw [rx_header_request_id_spec]; simp only [h, hbits.2.2.1]; cases req <;> rfl
+  · rw [rx_header_commstatus_spec]; simp only [h, hbits.2.2.2.1]; cases cs <;> rfl
+  · rw [rx_header_encoding_spec]; simp only [h, hbits.2.2.2.2.1]; cases enc <;> rfl
+  · rw [rx_header_payload_len_spec]; simp only [h, hbits.2.2.2.2.2]; cases plen <;> rfl
+
+theorem rx_header_from_meta_ref_spec (m : FrameMetaRef) :
+    ∃ h, frame.RxHeader.impl.from_meta_ref m = ok h ∧
+      h.kind = m.attributes.kind ∧ h.priority = m.attributes.priority ∧
+      h.ttl = m.attributes.ttl ∧ h.format = m.format ∧
+      frame.RxHeader.impl.id h = ok m.attributes.id ∧
+      frame.RxHeader.impl.permission_level h = ok m.attributes.permission_level ∧
+      frame.RxHeader.impl.request_id h = ok m.attributes.request_id ∧
+      frame.RxHeader.impl.commstatus h = ok m.attributes.commstatus ∧
+      frame.RxHeader.impl.encoding h = ok m.attributes.encoding ∧
+      frame.RxHeader.impl.payload_len h = ok m.payload_len := by
+  unfold frame.RxHeader.impl.from_meta_ref
+  simp only [frame_ref_attributes_spec, frame_ref_payload_len_spec, frame_ref_wire_format_spec,
+    bind_ok]
+  obtain ⟨h, hh, h1, h2, h3, h4, -, h5, h6, h7, h8, h9, h10⟩ :=
+    pack_rx_header_spec m.attributes.kind m.attributes.id m.attributes.priority m.attributes.ttl
+      m.attributes.permission_level m.attributes.request_id m.attributes.commstatus
+      m.attributes.encoding m.payload_len m.format
+  exact ⟨h, hh, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
+
+theorem rx_header_from_meta_spec {N M : Usize} (m : FrameMeta N M) :
+    ∃ h, frame.RxHeader.impl.from_meta m = ok h ∧
+      frame.RxHeader.impl.from_meta_ref (frameMetaRefView m) = ok h := by
+  obtain ⟨h, hh, -⟩ := rx_header_from_meta_ref_spec (frameMetaRefView m)
+  refine ⟨h, ?_, hh⟩
+  unfold frame.RxHeader.impl.from_meta
+  unfold frame.RxHeader.impl.from_meta_ref at hh
+  simpa [frame_attributes_spec, frame_payload_len_spec, frame_wire_format_spec,
+    frame_ref_attributes_spec, frame_ref_payload_len_spec, frame_ref_wire_format_spec,
+    frameMetaRefView, ownedView, attributes.owned.UAttributes.impl.kind,
+    attributes.owned.UAttributes.impl.id, attributes.owned.UAttributes.impl.priority,
+    attributes.owned.UAttributes.impl.ttl, attributes.owned.UAttributes.impl.permission_level,
+    attributes.owned.UAttributes.impl.request_id, attributes.owned.UAttributes.impl.commstatus,
+    attributes.owned.UAttributes.impl.encoding] using hh
+
+theorem rx_header_expiry_status_at_spec (h : RxHeader) (now : time.EpochMs) :
+    ∃ s, frame.RxHeader.impl.expiry_status_at h now = ok s ∧
+      let optId := if (h.flags &&& frame.RX_FLAG_ID) != 0#u8 then some h.id else none
+      time.evaluate_expiry optId h.ttl now = ok s := by
+  unfold frame.RxHeader.impl.expiry_status_at
+  rw [rx_header_id_spec, bind_ok]
+  obtain ⟨s, hs, -⟩ := UpCoreTime.evaluate_expiry_spec
+    (if (h.flags &&& frame.RX_FLAG_ID) != 0#u8 then some h.id else none) h.ttl now
+  exact ⟨s, hs, hs⟩
+
+theorem rx_header_is_expired_at_spec (h : RxHeader) (now : time.EpochMs) :
+    ∃ b, frame.RxHeader.impl.is_expired_at h now = ok b ∧
+      (h.ttl.val = 0 → b = false) ∧
+      (∀ u, (if (h.flags &&& frame.RX_FLAG_ID) != 0#u8 then some h.id else none) = some u →
+        b = (UpCoreUuid.absUuid u).expired (some (UpCoreUuid.absTtl h.ttl)) now.val) := by
+  unfold frame.RxHeader.impl.is_expired_at
+  obtain ⟨s, hs, hev⟩ := rx_header_expiry_status_at_spec h now
+  obtain ⟨s', hs', hz, -, -, -, hsome⟩ := UpCoreTime.evaluate_expiry_spec
+    (if (h.flags &&& frame.RX_FLAG_ID) != 0#u8 then some h.id else none) h.ttl now
+  rw [hev] at hs'; simp only [ok.injEq] at hs'; subst hs'
+  rw [hs, bind_ok]
+  cases hsc : s with
+  | Unbounded =>
+    refine ⟨false, rfl, fun _ => rfl, ?_⟩
+    intro u hu
+    have he := hsome u hu
+    rw [hsc] at he; simp [time.ExpiryStatus.impl.is_expired] at he; exact he.symm
+  | Live dl rem =>
+    refine ⟨false, rfl, fun _ => rfl, ?_⟩
+    intro u hu
+    have he := hsome u hu
+    rw [hsc] at he; simp [time.ExpiryStatus.impl.is_expired] at he; exact he.symm
+  | Expired =>
+    refine ⟨true, rfl, (fun h0 => by have := hz h0; rw [hsc] at this; cases this), ?_⟩
+    intro u hu
+    have he := hsome u hu
+    rw [hsc] at he; simp [time.ExpiryStatus.impl.is_expired] at he; exact he.symm
+
+theorem rx_header_remaining_ttl_at_spec (h : RxHeader) (now : time.EpochMs) :
+    ∃ r, frame.RxHeader.impl.remaining_ttl_at h now = ok r ∧
+      ∃ s, frame.RxHeader.impl.expiry_status_at h now = ok s ∧
+        time.ExpiryStatus.impl.remaining s = ok r := by
+  unfold frame.RxHeader.impl.remaining_ttl_at
+  obtain ⟨s, hs, -⟩ := rx_header_expiry_status_at_spec h now
+  cases s with
+  | Unbounded => exact ⟨none, by simp [hs, time.ExpiryStatus.impl.remaining], .Unbounded, hs, rfl⟩
+  | Expired => exact ⟨none, by simp [hs, time.ExpiryStatus.impl.remaining], .Expired, hs, rfl⟩
+  | Live dl rem => exact ⟨some rem, by simp [hs, time.ExpiryStatus.impl.remaining], .Live dl rem, hs, rfl⟩
+
+private theorem codeOf_ne_zero (c : status.UCode) (hc : c ≠ .Ok) : (codeOf c).raw ≠ 0#i32 := by
+  cases c <;> simp_all [codeOf]
+
+/-- `FrameMeta::decode_attributes_into`: rejects `payload_len > MAX_FRAME_LEN` with `OutOfRange`
+before calling the codec (leaving `self` untouched); fails closed (`refusalStatus` + cleared frame)
+on codec refusal or encoding/payload mismatch; on success records `checked_len` and `codec.wire_format`
+and establishes `FrameWf`. -/
+theorem frame_decode_attributes_into_spec {W : Type} {N M : Usize}
+    (inst : wire.WireCodec W (attributes.owned.UAttributes N M))
+    (self : FrameMeta N M) (codec : W) (bytes : Slice U8) (payload_len : Option Usize)
+    (hdec : ∃ r u, inst.decode_into codec bytes self.attributes = ok (r, u))
+    (hfmt : ∃ fmt, inst.wire_format codec = ok fmt) :
+    ∃ r out, frame.FrameMeta.impl.decode_attributes_into inst self codec bytes payload_len =
+        ok (r, out) ∧
+      ((∃ n ∈ payload_len, 4294967295 < n.val) →
+        r = .Err (codeOf .OutOfRange) ∧ out = self) ∧
+      (∀ e, r = .Err e → e.raw ≠ 0#i32) ∧
+      (r = .Ok () → FrameWf out ∧ out.payload_len.map (·.val) = payload_len.map (·.val)) := by
+  have hmax := max_frame_len_val
+  have hbody : ∀ (hover : ¬ ∃ n ∈ payload_len, 4294967295 < n.val),
+      ∃ r out,
+        (do
+          let (r, u) ← inst.decode_into codec bytes self.attributes
+          match r with
+          | core.result.Result.Ok _ =>
+            let o ← attributes.owned.UAttributes.impl.encoding u
+            let b := core.option.Option.is_some o
+            let r1 ← frame.checked_len payload_len b
+            match r1 with
+            | core.result.Result.Ok checked =>
+              let wfi ← inst.wire_format codec
+              ok (core.result.Result.Ok (),
+                ({ attributes := u, payload_len := checked, format := wfi } : FrameMeta N M))
+            | core.result.Result.Err refusal =>
+              let self1 ← frame.FrameMeta.impl.clear { self with attributes := u }
+              ok (core.result.Result.Err refusal, self1)
+          | core.result.Result.Err refusal =>
+            let self1 ← frame.FrameMeta.impl.clear { self with attributes := u }
+            let b ← status.UStatusCode.impl.is_ok refusal
+            if b then do
+              let st ← status.UStatusCode.impl.INTERNAL
+              ok (core.result.Result.Err st, self1)
+            else ok (r, self1)) = ok (r, out) ∧
+        ((∃ n ∈ payload_len, 4294967295 < n.val) →
+          r = .Err (codeOf .OutOfRange) ∧ out = self) ∧
+        (∀ e, r = .Err e → e.raw ≠ 0#i32) ∧
+        (r = .Ok () → FrameWf out ∧ out.payload_len.map (·.val) = payload_len.map (·.val)) := by
+    intro hover
+    obtain ⟨rd, u, hrd⟩ := hdec
+    cases rd with
+    | Err refusal =>
+      by_cases hok : refusal.raw = 0#i32
+      · refine ⟨.Err (codeOf .Internal), clearedFrame { self with attributes := u },
+          by simp [hrd, frame_clear_spec, status.UStatusCode.impl.is_ok, hok,
+            status.UStatusCode.impl.INTERNAL, from_code_eq],
+          fun h => absurd h hover,
+          (fun e he => by cases he; exact codeOf_ne_zero .Internal (fun h => by cases h)),
+          (fun h => by cases h)⟩
+      · refine ⟨.Err refusal, clearedFrame { self with attributes := u },
+          by simp [hrd, frame_clear_spec, status.UStatusCode.impl.is_ok, hok],
+          fun h => absurd h hover,
+          (fun e he => by cases he; exact hok),
+          (fun h => by cases h)⟩
+    | Ok a =>
+      cases a
+      obtain ⟨lr, hlr, ho⟩ := checked_len_spec payload_len (u.encoding.map absU16)
+      rw [Option.isSome_map] at hlr
+      cases lr with
+      | Err refusal =>
+        have hne : refusal.raw ≠ 0#i32 := by
+          unfold LenOut at ho
+          by_cases h1 : ∃ n ∈ payload_len, 4294967295 < n.val
+          · rw [ite_eq_left h1] at ho; cases ho; exact codeOf_ne_zero .OutOfRange (fun h => by cases h)
+          · rw [ite_eq_right h1] at ho
+            by_cases h2 : (bodyOf (Option.map absU16 u.encoding) (Option.map (·.val) payload_len)).bodyValid = true
+            · rw [ite_eq_left h2] at ho; obtain ⟨_, hbad, _⟩ := ho; cases hbad
+            · rw [ite_eq_right h2] at ho; cases ho; exact codeOf_ne_zero .InvalidArgument (fun h => by cases h)
+        exact ⟨.Err refusal, clearedFrame { self with attributes := u },
+          by simp [hrd, attributes.owned.UAttributes.impl.encoding, hlr, frame_clear_spec],
+          fun h => absurd h hover,
+          (fun e he => by cases he; exact hne),
+          (fun h => by cases h)⟩
+      | Ok checked =>
+        obtain ⟨fmt, hfm⟩ := hfmt
+        refine ⟨.Ok (), { attributes := u, payload_len := checked, format := fmt },
+          by simp [hrd, attributes.owned.UAttributes.impl.encoding, hlr, hfm],
+          fun h => absurd h hover,
+          (fun _ h => by cases h),
+          fun _ => ?_⟩
+        refine ⟨?_, ?_⟩
+        · unfold FrameWf
+          have := ho.wf
+          simpa [ownedView, absView] using this
+        · unfold LenOut at ho
+          rw [ite_eq_right hover] at ho
+          split_ifs at ho with hb
+          · obtain ⟨l', hl', he⟩ := ho; cases hl'; exact he
+  unfold frame.FrameMeta.impl.decode_attributes_into
+  cases payload_len with
+  | none =>
+    simp only [bind_ok, Bool.false_eq_true, ↓reduceIte]
+    exact hbody (by simp)
+  | some len =>
+    by_cases hgt : len > frame.MAX_FRAME_LEN
+    · refine ⟨.Err (codeOf .OutOfRange), self,
+        by simp [hgt, from_code_eq],
+        fun _ => ⟨rfl, rfl⟩,
+        (fun e he => by cases he; exact codeOf_ne_zero .OutOfRange (fun h => by cases h)),
+        (fun h => by cases h)⟩
+    · simp only [bind_ok, hgt, decide_false, Bool.false_eq_true, ↓reduceIte]
+      exact hbody (by
+        rintro ⟨n, hn, hlt⟩
+        cases hn
+        have : len.val ≤ 4294967295 := by scalar_tac
+        omega)
+
+theorem response_from_header_spec (id : uuid.UUID) (request : RxHeader)
+    (method : attributes.endpoint.MethodAddress) (caller : attributes.endpoint.ReplyAddress) :
+    ∃ r, attributes.endpoint.UAttributesRef.impl.response_from_header id request method caller = ok r ∧
+      ∀ v, r = .Ok v →
+        request.kind = some .Request ∧
+        rpcPriority (absI32 request.priority) = true ∧
+        request.ttl ≠ 0#u32 ∧
+        (request.flags &&& frame.RX_FLAG_ID) != 0#u8 ∧
+        (UpCoreUuid.absUuid request.id).isV7 = true ∧
+        (UpCoreUuid.absUuid id).isV7 = true ∧
+        UpCoreUuid.absUuid id ≠ UpCoreUuid.absUuid request.id ∧
+        (absView v).kind = .response ∧
+        (absView v).id = some (UpCoreUuid.absUuid id) ∧
+        (absView v).requestId = some (UpCoreUuid.absUuid request.id) ∧
+        (absView v).source = some (UpCoreUri.absUUri method.address) ∧
+        (absView v).sink = some (UpCoreUri.absUUri caller.address) ∧
+        (absView v).priority = absI32 request.priority ∧
+        (absView v).ttl = absU32 request.ttl := by
+  unfold attributes.endpoint.UAttributesRef.impl.response_from_header
+  rw [rx_header_kind_spec, bind_ok]
+  cases hk : request.kind with
+  | none => exact ⟨.Err .NotRequest, rfl, fun _ h => by cases h⟩
+  | some ut =>
+    cases ut with
+    | Publish => exact ⟨.Err .NotRequest, rfl, fun _ h => by cases h⟩
+    | Response => exact ⟨.Err .NotRequest, rfl, fun _ h => by cases h⟩
+    | Notification => exact ⟨.Err .NotRequest, rfl, fun _ h => by cases h⟩
+    | Request =>
+      dsimp only
+      rw [rx_header_priority_spec, bind_ok, is_rpc_priority_eq, bind_ok]
+      by_cases hprio : rpcPriority (absI32 request.priority) = true
+      · rw [hprio, ite_eq_left rfl, rx_header_ttl_spec, bind_ok]
+        by_cases httl : request.ttl = 0#u32
+        · rw [ite_eq_left httl]
+          exact ⟨.Err .MissingTtl, rfl, fun _ h => by cases h⟩
+        · rw [ite_eq_right httl, rx_header_id_spec, bind_ok]
+          by_cases hfid : ((request.flags &&& frame.RX_FLAG_ID) != 0#u8) = true
+          · rw [ite_eq_left hfid]
+            dsimp only
+            rw [uuid_is_uprotocol_eq request.id, bind_ok]
+            by_cases hreqid : (UpCoreUuid.absUuid request.id).isV7 = true
+            · rw [hreqid, ite_eq_left rfl, uuid_is_uprotocol_eq id, bind_ok]
+              by_cases hid : (UpCoreUuid.absUuid id).isV7 = true
+              · rw [hid, ite_eq_left rfl, same_uuid_const_spec, bind_ok]
+                by_cases hsame : UpCoreUuid.absUuid id = UpCoreUuid.absUuid request.id
+                · rw [decide_eq_true hsame, ite_eq_left rfl]
+                  exact ⟨.Err .InvalidId, rfl, fun _ h => by cases h⟩
+                · rw [decide_eq_false hsame, ite_eq_right Bool.false_ne_true]
+                  simp only [attributes.header.UAttributesRef.impl.empty, bind_ok]
+                  refine ⟨_, rfl, ?_⟩
+                  intro v hv
+                  cases hv
+                  exact ⟨trivial, trivial, httl, hfid, trivial, trivial, hsame, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+              · rw [Bool.not_eq_true] at hid
+                rw [hid, ite_eq_right Bool.false_ne_true]
+                exact ⟨.Err .InvalidId, rfl, fun _ h => by cases h⟩
+            · rw [Bool.not_eq_true] at hreqid
+              rw [hreqid, ite_eq_right Bool.false_ne_true]
+              exact ⟨.Err .InvalidRequestId, rfl, fun _ h => by cases h⟩
+          · rw [ite_eq_right hfid]
+            exact ⟨.Err .MissingRequestId, rfl, fun _ h => by cases h⟩
+      · rw [Bool.not_eq_true] at hprio
+        rw [hprio, ite_eq_right Bool.false_ne_true]
+        exact ⟨.Err .PriorityBelowRpc, rfl, fun _ h => by cases h⟩
 
 end UpCoreTransport

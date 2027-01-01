@@ -55,11 +55,11 @@ use crate::lease::{LeaseError, RxLease, TxReservation};
 use crate::status::UStatusCode;
 
 /// Normalize a raw `OK` refusal fail-closed to `INTERNAL`.
-const fn fail_closed(status: UStatusCode) -> UStatusCode {
-    if status.is_ok() {
+const fn fail_closed(code: UStatusCode) -> UStatusCode {
+    if code.is_ok() {
         UStatusCode::INTERNAL
     } else {
-        status
+        code
     }
 }
 
@@ -75,6 +75,44 @@ pub(crate) fn copy_into(dst: &mut [u8], offset: usize, src: &[u8]) -> bool {
             true
         }
         None => false,
+    }
+}
+
+/// Copy an optional payload into `slot`, returning bytes written.
+fn write_optional_payload(slot: &mut [u8], payload: Option<&[u8]>) -> Result<usize, UStatusCode> {
+    match payload {
+        None => Ok(0),
+        Some(bytes) => {
+            if copy_into(slot, 0, bytes) {
+                Ok(bytes.len())
+            } else {
+                Err(UStatusCode::RESOURCE_EXHAUSTED)
+            }
+        }
+    }
+}
+
+/// Validate a written byte count against `expected_len` fail-closed.
+const fn checked_commit_len(
+    expected_len: Option<u32>,
+    outcome: Result<usize, UStatusCode>,
+) -> Result<Option<u32>, UStatusCode> {
+    let written = match outcome {
+        Ok(len) => len,
+        Err(code) => return Err(fail_closed(code)),
+    };
+    if written > 0xFFFF_FFFF {
+        return Err(UStatusCode::OUT_OF_RANGE);
+    }
+    match expected_len {
+        Some(_) => Ok(Some(written as u32)),
+        None => {
+            if written == 0 {
+                Ok(None)
+            } else {
+                Err(UStatusCode::INVALID_ARGUMENT)
+            }
+        }
     }
 }
 
@@ -184,6 +222,10 @@ pub trait Tx {
     ///
     /// Returns any reservation, slot-access, closure, length-validation, or
     /// commit refusal (normalizing a bogus `OK` closure error to `INTERNAL`).
+    // Upstream Aeneas (`core.ops.function.FnOnce`) lacks `&mut` argument backward
+    // returns; the post-write length/fail-closed check lives in `checked_commit_len`
+    // and the reserve/slot_mut/abort/commit flow is extracted and proved via `Tx::send`.
+    #[cfg(not(charon))]
     #[must_use = "handle zero-copy send failures"]
     fn send_with<F>(
         &mut self,
@@ -196,34 +238,20 @@ pub trait Tx {
     {
         let reservation = match self.reserve(route, meta) {
             Ok(token) => token,
-            Err(status) => return Err(status),
+            Err(code) => return Err(code),
         };
-        let written = match self.slot_mut(&reservation) {
-            Ok(slot) => match write(slot) {
-                Ok(len) => len,
-                Err(status) => {
-                    let _ = self.abort(reservation);
-                    return Err(fail_closed(status));
-                }
-            },
-            Err(status) => {
+        let outcome = match self.slot_mut(&reservation) {
+            Ok(slot) => write(slot),
+            Err(code) => {
                 let _ = self.abort(reservation);
-                return Err(status);
+                return Err(code);
             }
         };
-        if written > 0xFFFF_FFFF {
-            let _ = self.abort(reservation);
-            return Err(UStatusCode::OUT_OF_RANGE);
-        }
-        let commit_len = match meta.payload_len() {
-            Some(_) => Some(written as u32),
-            None => {
-                if written == 0 {
-                    None
-                } else {
-                    let _ = self.abort(reservation);
-                    return Err(UStatusCode::INVALID_ARGUMENT);
-                }
+        let commit_len = match checked_commit_len(meta.payload_len(), outcome) {
+            Ok(len) => len,
+            Err(code) => {
+                let _ = self.abort(reservation);
+                return Err(code);
             }
         };
         match self.commit(reservation, commit_len) {
@@ -251,23 +279,34 @@ pub trait Tx {
     ) -> Result<(), UStatusCode> {
         let meta = match msg.to_frame_meta_ref(format) {
             Ok(meta) => meta,
-            Err(status) => return Err(status),
+            Err(code) => return Err(code),
         };
         match meta.validate_for_send() {
             Ok(()) => {}
-            Err(status) => return Err(status),
+            Err(code) => return Err(code),
         }
-        let payload = msg.payload;
-        self.send_with(route, &meta, |slot| match payload {
-            None => Ok(0),
-            Some(bytes) => {
-                if copy_into(slot, 0, bytes) {
-                    Ok(bytes.len())
-                } else {
-                    Err(UStatusCode::RESOURCE_EXHAUSTED)
-                }
+        let reservation = match self.reserve(route, &meta) {
+            Ok(token) => token,
+            Err(code) => return Err(code),
+        };
+        let outcome = match self.slot_mut(&reservation) {
+            Ok(slot) => write_optional_payload(slot, msg.payload),
+            Err(code) => {
+                let _ = self.abort(reservation);
+                return Err(code);
             }
-        })
+        };
+        let commit_len = match checked_commit_len(meta.payload_len(), outcome) {
+            Ok(len) => len,
+            Err(code) => {
+                let _ = self.abort(reservation);
+                return Err(code);
+            }
+        };
+        match self.commit(reservation, commit_len) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(error.status()),
+        }
     }
 }
 

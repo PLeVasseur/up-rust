@@ -104,6 +104,24 @@ theorem hex_error_clone_spec (e : hex.HexError) :
     hex.HexError.Insts.CoreCloneClone.clone e ⦃ r => r = e ⦄ := by
   simp [hex.HexError.Insts.CoreCloneClone.clone]
 
+theorem hex_error_refusal_code_spec (e : hex.HexError) :
+    hex.HexError.impl.refusal_code e =
+      ok (match e with
+          | .OutputTooSmall => status.RefusalCode.impl.OUT_OF_RANGE
+          | _ => status.RefusalCode.impl.INVALID_ARGUMENT) := by
+  cases e <;> rfl
+
+theorem hex_error_to_status_code_spec (e : hex.HexError) :
+    hex.HexError.impl.to_status_code e =
+      ok (match e with
+          | .OutputTooSmall => ⟨11#i32⟩
+          | _ => ⟨3#i32⟩) := by
+  cases e <;>
+    simp [hex.HexError.impl.to_status_code, hex.HexError.impl.refusal_code,
+      status.RefusalCode.impl.to_status_code, status.UStatusCode.impl.from_code,
+      status.UCode.impl.to_i32, status.RefusalCode.impl.OUT_OF_RANGE,
+      status.RefusalCode.impl.INVALID_ARGUMENT]
+
 /-! ## Digits -/
 
 @[step]

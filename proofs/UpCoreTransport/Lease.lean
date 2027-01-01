@@ -70,21 +70,6 @@ theorem codeOf_inj {a b : status.UCode} (h : codeOf a = codeOf b) : a = b := by
 
 theorem refused_eq : lease.refused = ok (codeOf .FailedPrecondition) := from_code_eq _
 
-/-- The public constructor checks the open signed status without canonicalizing it. -/
-theorem commit_new_spec (e : status.UStatusCode) (x : transport.Exposure) :
-    transport.CommitRefused.impl.new e x =
-      ok (if e.raw = 0#i32 then none else some ⟨e, x, none⟩) := by
-  by_cases h : e.raw = 0#i32 <;>
-    simp [transport.CommitRefused.impl.new, status.UStatusCode.impl.is_ok, h]
-
-theorem commit_invariant (e : status.UStatusCode) (x : transport.Exposure)
-    (r : transport.CommitRefused) (h : transport.CommitRefused.impl.new e x = ok (some r)) :
-    r.status.raw ≠ 0#i32 ∧ r.status = e ∧ r.exposure = x ∧ r.reservation = none := by
-  rw [commit_new_spec] at h
-  by_cases he : e.raw = 0#i32 <;> simp [he] at h
-  subst r
-  exact ⟨he, rfl, rfl, rfl⟩
-
 /-- An erroneous success in a transport's error channel fails closed. -/
 def refusalStatus (e : status.UStatusCode) : status.UStatusCode :=
   if e.raw = 0#i32 then codeOf .Internal else e
@@ -95,33 +80,81 @@ theorem refusal_nonzero (e : status.UStatusCode) : (refusalStatus e).raw ≠ 0#i
   · decide
   · assumption
 
-def notExposed (e : status.UStatusCode) : transport.CommitRefused :=
-  ⟨refusalStatus e, .NotExposed, none⟩
-
-theorem not_exposed_spec (e : status.UStatusCode) :
-    transport.CommitRefused.impl.not_exposed e = ok (notExposed e) := by
+theorem normalize_refusal_spec (e : status.UStatusCode) :
+    lease.normalize_refusal e = ok (refusalStatus e) := by
   by_cases h : e.raw = 0#i32 <;>
-    simp [transport.CommitRefused.impl.not_exposed, commit_new_spec, h, from_code_eq,
-      notExposed, refusalStatus]
+    simp [lease.normalize_refusal, status.UStatusCode.impl.is_ok,
+      status.UStatusCode.impl.INTERNAL, from_code_eq, refusalStatus, h]
 
+/-- `LeaseError::new` fails closed on `OK` and keeps any optional returned token. -/
+theorem lease_error_new_spec {T : Type _} (e : status.UStatusCode) (tok : Option T) :
+    lease.LeaseError.impl.new e tok = ok ⟨refusalStatus e, tok⟩ ∧
+      (refusalStatus e).raw ≠ 0#i32 :=
+  ⟨by simp [lease.LeaseError.impl.new, normalize_refusal_spec], refusal_nonzero e⟩
 
-def rejectTx (o : frame.TransportOrigin) (r : TxReservation) : transport.CommitRefused :=
-  ⟨codeOf .FailedPrecondition, .NotExposed, if r.origin = o then none else some r⟩
+/-- A `LeaseError` whose token was consumed (not returned). -/
+def leaseConsumed {T : Type _} (e : status.UStatusCode) : lease.LeaseError T :=
+  ⟨refusalStatus e, none⟩
 
-def rejectRx (o : frame.TransportOrigin) (r : RxLease) : transport.ReturnRefused :=
+theorem lease_error_consumed_spec (T : Type _) (e : status.UStatusCode) :
+    lease.LeaseError.impl.consumed T e = ok (leaseConsumed (T := T) e) := by
+  simp [lease.LeaseError.impl.consumed, lease_error_new_spec, leaseConsumed]
+
+theorem lease_error_returned_spec {T : Type _} (e : status.UStatusCode) (tok : T) :
+    lease.LeaseError.impl.returned e tok = ok ⟨refusalStatus e, some tok⟩ := by
+  simp [lease.LeaseError.impl.returned, lease_error_new_spec]
+
+theorem lease_error_status_spec {T : Type _} (err : lease.LeaseError T) :
+    lease.LeaseError.impl.status err = ok err.status := rfl
+
+theorem lease_error_token_spec {T : Type _} (err : lease.LeaseError T) :
+    lease.LeaseError.impl.token err = ok err.token := by
+  unfold lease.LeaseError.impl.token
+  cases err.token <;> rfl
+
+theorem lease_error_into_token_spec {T : Type _} (err : lease.LeaseError T) :
+    lease.LeaseError.impl.into_token err = ok err.token := rfl
+
+theorem lease_error_from_spec {T : Type _} (err : lease.LeaseError T) :
+    status.UStatusCode.Insts.CoreConvertFromLeaseError.from err = ok err.status ∧
+      (status.UStatusCode.Insts.CoreConvertFromLeaseError T).1 err = ok err.status :=
+  ⟨rfl, rfl⟩
+
+theorem origin_eq_eq (a b : frame.TransportOrigin) :
+    frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin.eq a b = ok (decide (a = b)) := rfl
+
+theorem origin_ne_eq (a b : frame.TransportOrigin) :
+    core.cmp.PartialEq.ne.trait_default frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin
+      a b = ok (decide (a ≠ b)) := by
+  simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+    origin_eq_eq]
+  by_cases h : a = b <;> simp [h]
+
+def rejectTx (o : frame.TransportOrigin) (r : TxReservation) : lease.LeaseError TxReservation :=
+  ⟨codeOf .FailedPrecondition, if r.origin = o then none else some r⟩
+
+def rejectRx (o : frame.TransportOrigin) (r : RxLease) : lease.LeaseError RxLease :=
   ⟨codeOf .FailedPrecondition, if r.origin = o then none else some r⟩
 
 theorem reject_tx_spec (o : frame.TransportOrigin) (r : TxReservation) :
-    transport.CommitRefused.impl.rejected o r = ok (rejectTx o r) := by
-  by_cases h : r.origin = o <;>
-    simp [transport.CommitRefused.impl.rejected, TxReservation.impl.origin, from_code_eq, rejectTx, h]
-  exact fun e => h (UScalar.eq_of_val_eq e)
+    lease.LeaseErrorTxReservation.impl.rejected_tx o r = ok (rejectTx o r) := by
+  unfold lease.LeaseErrorTxReservation.impl.rejected_tx rejectTx
+  simp only [lease.TxReservation.impl.origin, origin_ne_eq, bind_ok]
+  by_cases h : r.origin = o
+  · simp [h, status.UStatusCode.impl.FAILED_PRECONDITION, from_code_eq,
+      lease_error_consumed_spec, leaseConsumed, refusalStatus, codeOf]
+  · simp [h, status.UStatusCode.impl.FAILED_PRECONDITION, from_code_eq,
+      lease_error_returned_spec, refusalStatus, codeOf]
 
 theorem reject_rx_spec (o : frame.TransportOrigin) (r : RxLease) :
-    transport.ReturnRefused.impl.rejected o r = ok (rejectRx o r) := by
-  by_cases h : r.origin = o <;>
-    simp [transport.ReturnRefused.impl.rejected, RxLease.impl.origin, from_code_eq, rejectRx, h]
-  exact fun e => h (UScalar.eq_of_val_eq e)
+    lease.LeaseErrorRxLease.impl.rejected_rx o r = ok (rejectRx o r) := by
+  unfold lease.LeaseErrorRxLease.impl.rejected_rx rejectRx
+  simp only [lease.RxLease.impl.origin, origin_ne_eq, bind_ok]
+  by_cases h : r.origin = o
+  · simp [h, status.UStatusCode.impl.FAILED_PRECONDITION, from_code_eq,
+      lease_error_consumed_spec, leaseConsumed, refusalStatus, codeOf]
+  · simp [h, status.UStatusCode.impl.FAILED_PRECONDITION, from_code_eq,
+      lease_error_returned_spec, refusalStatus, codeOf]
 
 /-! ## Equality, copies and getters -/
 
@@ -135,16 +168,6 @@ theorem lease_state_ne_eq (a b : LeaseState) :
   simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
     lease_state_eq_eq]
   cases a <;> cases b <;> simp
-
-theorem origin_eq_eq (a b : frame.TransportOrigin) :
-    frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin.eq a b = ok (decide (a = b)) := rfl
-
-theorem origin_ne_eq (a b : frame.TransportOrigin) :
-    core.cmp.PartialEq.ne.trait_default frame.TransportOrigin.Insts.CoreCmpPartialEqTransportOrigin
-      a b = ok (decide (a ≠ b)) := by
-  simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
-    origin_eq_eq]
-  by_cases h : a = b <;> simp [h]
 
 theorem route_handle_eq_eq (a b : frame.RouteHandle) :
     frame.RouteHandle.Insts.CoreCmpPartialEqRouteHandle.eq a b = ok (decide (a = b)) := by
@@ -480,10 +503,10 @@ theorem commit_spec {N : Usize} (t : LeaseTable N) (res : TxReservation) (len : 
       | none => r = .Err (rejectTx t.origin res) ∧ t' = t
       | some c =>
         if c.capacity.val < len.val then
-          r = .Err (notExposed (codeOf .InvalidArgument)) ∧ ∃ c', Recycled c c' ∧
+          r = .Err (leaseConsumed (codeOf .InvalidArgument)) ∧ ∃ c', Recycled c c' ∧
             t'.cells.val = t.cells.val.set res.slot.val c' ∧ t'.next_sequence = t.next_sequence ∧ t'.origin = t.origin
         else if t.next_sequence.val = U64.max then
-          r = .Err (notExposed (codeOf .ResourceExhausted)) ∧ ∃ c', Recycled c c' ∧
+          r = .Err (leaseConsumed (codeOf .ResourceExhausted)) ∧ ∃ c', Recycled c c' ∧
             t'.cells.val = t.cells.val.set res.slot.val c' ∧ t'.next_sequence = t.next_sequence ∧ t'.origin = t.origin
         else
           r = .Ok () ∧
@@ -500,7 +523,7 @@ theorem commit_spec {N : Usize} (t : LeaseTable N) (res : TxReservation) (len : 
     · have hgt : len > c.capacity := by scalar_tac
       obtain ⟨c', hc', hr⟩ := recycled_spec c
       obtain ⟨t', ht', hcells, hseq, horig⟩ := store_spec t res.slot c'
-      refine ⟨.Err (notExposed (codeOf .InvalidArgument)), t', by simp [hgt, hc', ht', from_code_eq, not_exposed_spec], ?_⟩
+      refine ⟨.Err (leaseConsumed (codeOf .InvalidArgument)), t', by simp [hgt, hc', ht', from_code_eq, lease_error_consumed_spec], ?_⟩
       simp only [hl, ↓reduceIte]
       exact ⟨trivial, c', hr, hcells, hseq, horig⟩
     · have hgt : ¬ len > c.capacity := by scalar_tac
@@ -512,7 +535,7 @@ theorem commit_spec {N : Usize} (t : LeaseTable N) (res : TxReservation) (len : 
           have := t.next_sequence.hBounds; scalar_tac
         obtain ⟨c', hc', hr⟩ := recycled_spec c
         obtain ⟨t', ht', hcells, hseq, horig⟩ := store_spec t res.slot c'
-        refine ⟨.Err (notExposed (codeOf .ResourceExhausted)), t', by simp [hgt, lift, hc', ht', from_code_eq, not_exposed_spec], ?_⟩
+        refine ⟨.Err (leaseConsumed (codeOf .ResourceExhausted)), t', by simp [hgt, lift, hc', ht', from_code_eq, lease_error_consumed_spec], ?_⟩
         simp only [hl, ↓reduceIte, hmax]
         exact ⟨trivial, c', hr, hcells, hseq, horig⟩
       | some z =>

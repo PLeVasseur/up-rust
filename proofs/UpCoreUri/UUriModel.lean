@@ -1481,4 +1481,241 @@ theorem filter.UUri.checked_match_spec (p c : UpCoreStatusHex.uri.UUri) :
       rw [hb2 hwp hwc]
       simp [hwf_p, hwf_c]
 
+/-! ## 6. Remaining `UUriError`, `UUri`, and `UUriRef` constructors, predicates, and `checked_match` -/
+
+theorem uuri_error_refusal_and_status_spec (e : UpCoreStatusHex.uri.UUriError) :
+    UpCoreStatusHex.uri.UUriError.impl.refusal_code e = ok UpCoreStatusHex.status.RefusalCode.impl.INVALID_ARGUMENT ∧
+    UpCoreStatusHex.uri.UUriError.impl.to_status_code e = ok ⟨3#i32⟩ := by
+  refine ⟨rfl, ?_⟩
+  simp [UpCoreStatusHex.uri.UUriError.impl.to_status_code,
+    UpCoreStatusHex.uri.UUriError.impl.refusal_code,
+    UpCoreStatusHex.status.RefusalCode.impl.to_status_code,
+    UpCoreStatusHex.status.RefusalCode.impl.INVALID_ARGUMENT,
+    UpCoreStatusHex.status.UStatusCode.impl.from_code,
+    UpCoreStatusHex.status.UCode.impl.to_i32]
+
+theorem UUri.local_spec (tid iid : U16) (ver : U8) (res : U16) :
+    ∃ r, UpCoreStatusHex.uri.UUri.impl.local tid iid ver res = ok r ∧
+      (iid = 0#u16 → r = .Err .ZeroInstanceId) ∧
+      (iid ≠ 0#u16 → ∃ u, r = .Ok u ∧ (absUUri u).wellFormed = true ∧
+        (absUUri u).authorityName = "" ∧ (absUUri u).typeId.val = tid.val ∧
+        (absUUri u).instanceId.val = iid.val ∧ (absUUri u).major.val = ver.val ∧
+        (absUUri u).resourceId.val = res.val) := by
+  unfold UpCoreStatusHex.uri.UUri.impl.local
+  by_cases hz : iid = 0#u16
+  · exact ⟨.Err .ZeroInstanceId, by simp [hz], fun _ => rfl, fun h => absurd hz h⟩
+  · obtain ⟨a, ha, hwf, h0, hab, hstr⟩ := ok_of_spec AuthorityName.empty_spec
+    obtain ⟨ei, hei, heit, heii⟩ := ok_of_spec (EntityId.from_parts_spec tid iid)
+    obtain ⟨u, hu, hueq⟩ := ok_of_spec (UUri.from_packed_fields_spec a ei ver res)
+    subst hueq
+    have hi_ne : iid.val ≠ 0 := fun h => hz (UScalar.eq_of_val_eq h)
+    refine ⟨.Ok ⟨a, ei, ver, res⟩, by simp [hz, ha, hei, hu], fun h => absurd h hz, fun _ => ?_⟩
+    refine ⟨⟨a, ei, ver, res⟩, rfl, ?_, hstr, ?_, ?_, rfl, rfl⟩
+    · rw [wellFormed_eq]
+      have hauth : authorityOk (absUUri ⟨a, ei, ver, res⟩).authorityName = true := by
+        show authorityOk (absAuthority a) = true; rw [hstr]; rfl
+      have hinst : (absUUri ⟨a, ei, ver, res⟩).instanceId ≠ 0 := by
+        intro h; apply hi_ne
+        have := congrArg Fin.val h; simpa [absUUri, heii] using this
+      simp [hauth, hinst]
+    · simpa [absUUri] using heit
+    · simpa [absUUri] using heii
+
+theorem UUri.for_authority_spec (a : UpCoreStatusHex.uri.AuthorityName) :
+    ∃ r, UpCoreStatusHex.uri.UUri.impl.for_authority a = ok r ∧
+      (128 < a.byte_len.val → r = .Err .AuthorityTooLong) ∧
+      (a.byte_len.val ≤ 128 →
+        (a.byte_len = 0#u8 ∨ absAuthority a = UPProtocol.Basics.UUri.anyAuthority →
+          r = .Err .InvalidAuthority) ∧
+        (a.byte_len ≠ 0#u8 → absAuthority a ≠ UPProtocol.Basics.UUri.anyAuthority →
+          ∃ u, r = .Ok u ∧ u.authority_field = a ∧
+            u.major_field = UpCoreStatusHex.uri.WILDCARD_VERSION_MAJOR ∧
+            u.resource_field = UpCoreStatusHex.uri.WILDCARD_RESOURCE_ID)) := by
+  unfold UpCoreStatusHex.uri.UUri.impl.for_authority
+  have h128 : UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val = 128 := max_authority_len_val
+  by_cases hgt : 128 < a.byte_len.val
+  · have hgt_nat : ¬ a.byte_len.val ≤ UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val := by omega
+    exact ⟨.Err .AuthorityTooLong, by simp [lift, hgt_nat], fun _ => rfl, fun h => by omega⟩
+  · have hle : a.byte_len.val ≤ 128 := by omega
+    have hle_nat : a.byte_len.val ≤ UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val := by omega
+    obtain ⟨be, hbe, hbeq⟩ := ok_of_spec (AuthorityName.is_empty_spec a)
+    obtain ⟨bw, hbw, hbwq⟩ := ok_of_spec (AuthorityName.is_wildcard_spec a)
+    by_cases h0 : a.byte_len = 0#u8
+    · have hbt : be = true := by rw [hbeq.1, h0]; rfl
+      subst hbt
+      exact ⟨.Err .InvalidAuthority, by simp [lift, hle_nat, hbe], fun h => by omega,
+        fun _ => ⟨fun _ => rfl, fun hn => absurd h0 hn⟩⟩
+    · have h0v : a.byte_len.val ≠ 0 := fun h => h0 (UScalar.eq_of_val_eq h)
+      have hbf : be = false := by rw [hbeq.1]; simp [h0v]
+      subst hbf
+      by_cases hstar : absAuthority a = UPProtocol.Basics.UUri.anyAuthority
+      · have hbwt : bw = true := by rw [hbwq, hstar]; rfl
+        subst hbwt
+        exact ⟨.Err .InvalidAuthority, by simp [lift, hle_nat, hbe, hbw], fun h => by omega,
+          fun _ => ⟨fun _ => rfl, fun _ hn => absurd hstar hn⟩⟩
+      · have hbwf : bw = false := by rw [hbwq]; exact beq_false_of_ne hstar
+        subst hbwf
+        obtain ⟨ei, hei, -⟩ := ok_of_spec EntityId.any_spec
+        obtain ⟨u, hu, rfl⟩ := ok_of_spec (UUri.from_packed_fields_spec a ei
+          UpCoreStatusHex.uri.WILDCARD_VERSION_MAJOR UpCoreStatusHex.uri.WILDCARD_RESOURCE_ID)
+        exact ⟨.Ok ⟨a, ei, UpCoreStatusHex.uri.WILDCARD_VERSION_MAJOR,
+          UpCoreStatusHex.uri.WILDCARD_RESOURCE_ID⟩,
+          by simp [lift, hle_nat, hbe, hbw, hei, hu], fun h => by omega,
+          fun _ => ⟨fun hor => hor.elim (fun h => absurd h h0) (fun h => absurd h hstar),
+            fun _ _ => ⟨_, rfl, rfl, rfl, rfl⟩⟩⟩
+
+theorem UUriRef.local_spec (tid iid : U16) (ver : U8) (res : U16) :
+    ∃ r, UpCoreStatusHex.uri.UUriRef.impl.local tid iid ver res = ok r ∧
+      (iid = 0#u16 → r = .Err .ZeroInstanceId) ∧
+      (iid ≠ 0#u16 → ∃ v, r = .Ok v ∧ v.authority_slice.val = [] ∧
+        (absUUriRef v).typeId.val = tid.val ∧ (absUUriRef v).instanceId.val = iid.val ∧
+        (absUUriRef v).major.val = ver.val ∧ (absUUriRef v).resourceId.val = res.val) := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.local
+  by_cases hz : iid = 0#u16
+  · exact ⟨.Err .ZeroInstanceId, by simp [hz], fun _ => rfl, fun h => absurd hz h⟩
+  · obtain ⟨ei, hei, heit, heii⟩ := ok_of_spec (EntityId.from_parts_spec tid iid)
+    refine ⟨.Ok ⟨Array.to_slice (Std.Array.empty U8), ei, ver, res⟩,
+      by simp [hz, lift, hei], fun h => absurd h hz, fun _ => ?_⟩
+    exact ⟨_, rfl, rfl, by simpa [absUUriRef] using heit, by simpa [absUUriRef] using heii, rfl, rfl⟩
+
+theorem UUriRef.from_str_parts_spec (auth : Str) (ei : UpCoreStatusHex.uri.EntityId)
+    (ver : U8) (res : U16) :
+    ∃ r, UpCoreStatusHex.uri.UUriRef.impl.from_str_parts auth ei ver res = ok r ∧
+      (128 < auth.length → r = .Err .AuthorityTooLong) ∧
+      (auth.length ≤ 128 → r = .Ok ⟨auth, ei, ver, res⟩) := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.from_str_parts
+  have h128 : UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val = 128 := max_authority_len_val
+  obtain ⟨bs, hbs, rfl⟩ := ok_of_spec (str_as_bytes_spec auth)
+  rw [hbs, bind_ok]
+  by_cases hgt : 128 < bs.length
+  · have hgt' : UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val < bs.val.length := by
+      simpa [Slice.length, h128] using hgt
+    exact ⟨.Err .AuthorityTooLong, by simp [hgt'], fun _ => rfl, fun h => by omega⟩
+  · have hle' : bs.val.length ≤ UpCoreStatusHex.uri.MAX_AUTHORITY_LEN.val := by
+      have : bs.length ≤ 128 := by omega
+      simpa [Slice.length, h128] using this
+    exact ⟨.Ok ⟨bs, ei, ver, res⟩, by simp [hle'], fun h => by omega, fun _ => rfl⟩
+
+theorem UUriRef.authority_str_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    ∃ s, UpCoreStatusHex.uri.UUriRef.impl.authority_str v = ok s ∧
+      ((toByteArray (absBytes v.authority_slice)).IsValidUTF8 → s = v.authority_slice) ∧
+      (¬ (toByteArray (absBytes v.authority_slice)).IsValidUTF8 → s = toStr "") := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.authority_str
+  obtain ⟨r, hr, hp⟩ := ok_of_spec (from_utf8_spec v.authority_slice)
+  rw [hr, bind_ok]
+  by_cases hv : (toByteArray (absBytes v.authority_slice)).IsValidUTF8
+  · rw [ite_eq_left hv] at hp; subst hp
+    exact ⟨v.authority_slice, rfl, fun _ => rfl, fun hn => absurd hv hn⟩
+  · rw [ite_eq_right hv] at hp; subst hp
+    exact ⟨toStr "", rfl, fun h => absurd h hv, fun _ => rfl⟩
+
+theorem UUriRef.uentity_id_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.UUriRef.impl.uentity_id v = ok v.entity_field.packed := rfl
+
+theorem UUriRef.has_unnamed_authority_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.UUriRef.impl.has_unnamed_authority v =
+      ok (decide (v.authority_slice.length = 0)) := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.has_unnamed_authority core.slice.Slice.is_empty
+  rfl
+
+theorem UUriRef.is_wildcard_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.UUriRef.impl.is_wildcard v =
+      ok ((absUUriRef v).authorityName == UPProtocol.Basics.UUri.anyAuthority ||
+          (absUUriRef v).typeId == UPProtocol.Basics.UUri.anyId ||
+          (absUUriRef v).instanceId == UPProtocol.Basics.UUri.anyId ||
+          (absUUriRef v).major == UPProtocol.Basics.UUri.anyVersion ||
+          (absUUriRef v).resourceId == UPProtocol.Basics.UUri.anyId) := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.is_wildcard
+  obtain ⟨b0, hb0, h0⟩ := ok_of_spec (UUriRef.has_wildcard_authority_spec v)
+  obtain ⟨b1, hb1, h1⟩ := ok_of_spec (UUriRef.has_wildcard_entity_type_spec v)
+  obtain ⟨b2, hb2, h2⟩ := ok_of_spec (UUriRef.has_wildcard_entity_instance_spec v)
+  obtain ⟨b3, hb3, h3⟩ := ok_of_spec (UUriRef.has_wildcard_version_spec v)
+  obtain ⟨b4, hb4, h4⟩ := ok_of_spec (UUriRef.has_wildcard_resource_id_spec v)
+  rw [hb0, bind_ok, h0]
+  cases ((absUUriRef v).authorityName == UPProtocol.Basics.UUri.anyAuthority)
+  · simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or, hb1, bind_ok, h1]
+    cases ((absUUriRef v).typeId == UPProtocol.Basics.UUri.anyId)
+    · simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or, hb2, bind_ok, h2]
+      cases ((absUUriRef v).instanceId == UPProtocol.Basics.UUri.anyId)
+      · simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or, hb3, bind_ok, h3]
+        cases ((absUUriRef v).major == UPProtocol.Basics.UUri.anyVersion)
+        · simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or, hb4, h4]
+        · simp
+      · simp
+    · simp
+  · simp
+
+theorem UUriRef.is_concrete_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.UUriRef.impl.is_concrete v =
+      ok (decide (absUUriRef v).concrete) := by
+  unfold UpCoreStatusHex.uri.UUriRef.impl.is_concrete
+  rw [UUriRef.is_wildcard_spec, bind_ok]
+  unfold UPProtocol.Basics.UUri.concrete
+  congr 1
+  by_cases ha : (absUUriRef v).authorityName = UPProtocol.Basics.UUri.anyAuthority <;>
+  by_cases ht : (absUUriRef v).typeId = UPProtocol.Basics.UUri.anyId <;>
+  by_cases hi : (absUUriRef v).instanceId = UPProtocol.Basics.UUri.anyId <;>
+  by_cases hm : (absUUriRef v).major = UPProtocol.Basics.UUri.anyVersion <;>
+  by_cases hr : (absUUriRef v).resourceId = UPProtocol.Basics.UUri.anyId <;>
+    simp [ha, ht, hi, hm, hr]
+
+theorem UUriRef.resource_predicates_spec (v : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.UUriRef.impl.is_rpc_method v =
+      ok (decide (1 ≤ v.resource_field.val ∧ v.resource_field.val ≤ 32767)) ∧
+    UpCoreStatusHex.uri.UUriRef.impl.is_rpc_response v = ok (decide (v.resource_field.val = 0)) ∧
+    UpCoreStatusHex.uri.UUriRef.impl.is_event v =
+      ok (decide (32768 ≤ v.resource_field.val ∧ v.resource_field.val ≤ 65534)) ∧
+    UpCoreStatusHex.uri.UUriRef.impl.is_notification_destination v =
+      ok (decide (v.resource_field.val = 0)) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · unfold UpCoreStatusHex.uri.UUriRef.impl.is_rpc_method
+    by_cases h1 : 1#u16 ≤ v.resource_field <;> by_cases h2 : v.resource_field ≤ 32767#u16 <;>
+      simp [h1, h2] <;> scalar_tac
+  · unfold UpCoreStatusHex.uri.UUriRef.impl.is_rpc_response
+    by_cases h0 : v.resource_field = 0#u16
+    · simp [h0]
+    · have h0' : v.resource_field.val ≠ 0 := fun h => h0 (UScalar.eq_of_val_eq h)
+      simp [h0, h0']
+  · unfold UpCoreStatusHex.uri.UUriRef.impl.is_event
+    by_cases h1 : 32768#u16 ≤ v.resource_field <;> by_cases h2 : v.resource_field ≤ 65534#u16 <;>
+      simp [h1, h2] <;> scalar_tac
+  · unfold UpCoreStatusHex.uri.UUriRef.impl.is_notification_destination
+    by_cases h0 : v.resource_field = 0#u16
+    · simp [h0]
+    · have h0' : v.resource_field.val ≠ 0 := fun h => h0 (UScalar.eq_of_val_eq h)
+      simp [h0, h0']
+
+theorem filter.UUriRef.checked_match_spec (p c : UpCoreStatusHex.uri.UUriRef) :
+    UpCoreStatusHex.uri.filter.UUriRef.impl.checked_match p c ⦃ r =>
+      match r with
+      | .Ok b =>
+        (absUUriRef p).wellFormed = true ∧ (absUUriRef c).wellFormed = true ∧
+        (ViewWf p → ViewWf c → some b = (absUUriRef p).checkedMatch (absUUriRef c))
+      | .Err _ =>
+        ((absUUriRef p).wellFormed = false ∨ (absUUriRef c).wellFormed = false) ∧
+        (absUUriRef p).checkedMatch (absUUriRef c) = none ⦄ := by
+  unfold UpCoreStatusHex.uri.filter.UUriRef.impl.checked_match UPProtocol.Basics.UUri.checkedMatch
+  step with UUriRef.validate_spec p as ⟨rp, _, hpi⟩
+  cases rp with
+  | Err e =>
+    have hrp : (absUUriRef p).wellFormed = false := by
+      rw [Bool.eq_false_iff]; intro h; cases hpi.mpr h
+    simp [hrp]
+  | Ok _ =>
+    have hwf_p := hpi.mp rfl
+    simp only
+    step with UUriRef.validate_spec c as ⟨rc, _, hci⟩
+    cases rc with
+    | Err e =>
+      have hrc : (absUUriRef c).wellFormed = false := by
+        rw [Bool.eq_false_iff]; intro h; cases hci.mpr h
+      simp [hrc]
+    | Ok _ =>
+      have hwf_c := hci.mp rfl
+      simp only
+      step with UUriRef.matches_spec p c as ⟨b, hb1, hb2⟩
+      refine ⟨hwf_p, hwf_c, fun hwp hwc => ?_⟩
+      rw [hb2 hwp hwc]
+      simp [hwf_p, hwf_c]
+
 end UpCoreUri

@@ -53,11 +53,11 @@
 use crate::frame::{DrainMark, RouteHandle, TransportOrigin};
 use crate::status::{UCode, UStatusCode};
 
-const fn normalize_refusal(status: UStatusCode) -> UStatusCode {
-    if status.is_ok() {
+const fn normalize_refusal(code: UStatusCode) -> UStatusCode {
+    if code.is_ok() {
         UStatusCode::INTERNAL
     } else {
-        status
+        code
     }
 }
 

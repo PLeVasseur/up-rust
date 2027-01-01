@@ -801,4 +801,335 @@ theorem ustatus_eq_spec (a b : status.UStatus) :
     symm; simp only [decide_eq_false_iff_not]
     rw [key A B hA hB]; tauto
 
+/-! ## Fault classification, `NonZeroStatusCode`, `RefusalCode`, and canonical constants -/
+
+instance : DecidableEq status.FaultClass := fun a b => by
+  cases a <;> cases b <;> first | exact isTrue rfl | exact isFalse (fun h => by cases h)
+
+theorem fault_class_as_u8_spec (f : status.FaultClass) :
+    status.FaultClass.impl.as_u8 f =
+      ok (match f with
+          | .Transient => 1#u8
+          | .Capacity => 2#u8
+          | .ProtocolViolation => 3#u8
+          | .Security => 4#u8
+          | .Unsupported => 5#u8
+          | .Integrity => 6#u8) := by
+  cases f <;> rfl
+
+theorem fault_class_predicates_spec (f : status.FaultClass) :
+    status.FaultClass.impl.is_retryable f = ok (decide (f = .Transient ∨ f = .Capacity)) ∧
+    status.FaultClass.impl.is_capacity f = ok (decide (f = .Capacity)) ∧
+    status.FaultClass.impl.is_protocol_violation f = ok (decide (f = .ProtocolViolation)) ∧
+    status.FaultClass.impl.is_security f = ok (decide (f = .Security)) ∧
+    status.FaultClass.impl.is_integrity_fault f = ok (decide (f = .Integrity)) := by
+  cases f <;> refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;>
+    simp [status.FaultClass.impl.is_retryable, status.FaultClass.impl.is_capacity,
+      status.FaultClass.impl.is_protocol_violation, status.FaultClass.impl.is_security,
+      status.FaultClass.impl.is_integrity_fault]
+
+/-- Canonical fault class for each `UCode` (`none` for `Ok`). -/
+def ucodeFaultClass : status.UCode → Option status.FaultClass
+  | .Ok => none
+  | .Cancelled | .Unimplemented => some .Unsupported
+  | .Unknown | .Internal | .DataLoss => some .Integrity
+  | .InvalidArgument | .NotFound | .AlreadyExists | .FailedPrecondition | .OutOfRange =>
+      some .ProtocolViolation
+  | .DeadlineExceeded | .Aborted | .Unavailable => some .Transient
+  | .PermissionDenied | .Unauthenticated => some .Security
+  | .ResourceExhausted => some .Capacity
+
+theorem ucode_fault_class_spec (c : status.UCode) :
+    status.UCode.impl.fault_class c = ok (ucodeFaultClass c) := by
+  cases c <;> rfl
+
+theorem ucode_fault_predicates_spec (c : status.UCode) :
+    status.UCode.impl.is_retryable c =
+      ok (decide (ucodeFaultClass c = some .Transient ∨ ucodeFaultClass c = some .Capacity)) ∧
+    status.UCode.impl.is_capacity c = ok (decide (ucodeFaultClass c = some .Capacity)) ∧
+    status.UCode.impl.is_protocol_violation c =
+      ok (decide (ucodeFaultClass c = some .ProtocolViolation)) ∧
+    status.UCode.impl.is_security c = ok (decide (ucodeFaultClass c = some .Security)) ∧
+    status.UCode.impl.is_integrity_fault c = ok (decide (ucodeFaultClass c = some .Integrity)) := by
+  cases c <;> refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;>
+    simp [status.UCode.impl.is_retryable, status.UCode.impl.is_capacity,
+      status.UCode.impl.is_protocol_violation, status.UCode.impl.is_security,
+      status.UCode.impl.is_integrity_fault, status.UCode.impl.fault_class,
+      status.FaultClass.impl.is_retryable, status.FaultClass.impl.is_capacity,
+      status.FaultClass.impl.is_protocol_violation, status.FaultClass.impl.is_security,
+      status.FaultClass.impl.is_integrity_fault, ucodeFaultClass]
+
+theorem ustatus_code_constants_spec :
+    status.UStatusCode.impl.CANCELLED = ok ⟨1#i32⟩ ∧
+    status.UStatusCode.impl.UNKNOWN = ok ⟨2#i32⟩ ∧
+    status.UStatusCode.impl.DEADLINE_EXCEEDED = ok ⟨4#i32⟩ ∧
+    status.UStatusCode.impl.ALREADY_EXISTS = ok ⟨6#i32⟩ ∧
+    status.UStatusCode.impl.PERMISSION_DENIED = ok ⟨7#i32⟩ ∧
+    status.UStatusCode.impl.ABORTED = ok ⟨10#i32⟩ ∧
+    status.UStatusCode.impl.UNIMPLEMENTED = ok ⟨12#i32⟩ ∧
+    status.UStatusCode.impl.UNAVAILABLE = ok ⟨14#i32⟩ ∧
+    status.UStatusCode.impl.DATA_LOSS = ok ⟨15#i32⟩ ∧
+    status.UStatusCode.impl.UNAUTHENTICATED = ok ⟨16#i32⟩ := by
+  simp [status.UStatusCode.impl.CANCELLED, status.UStatusCode.impl.UNKNOWN,
+    status.UStatusCode.impl.DEADLINE_EXCEEDED, status.UStatusCode.impl.ALREADY_EXISTS,
+    status.UStatusCode.impl.PERMISSION_DENIED, status.UStatusCode.impl.ABORTED,
+    status.UStatusCode.impl.UNIMPLEMENTED, status.UStatusCode.impl.UNAVAILABLE,
+    status.UStatusCode.impl.DATA_LOSS, status.UStatusCode.impl.UNAUTHENTICATED,
+    status.UStatusCode.impl.from_code, status.UCode.impl.to_i32]
+
+theorem refusal_code_constants_spec :
+    status.RefusalCode.impl.CANCELLED = ⟨.Cancelled⟩ ∧
+    status.RefusalCode.impl.UNKNOWN = ⟨.Unknown⟩ ∧
+    status.RefusalCode.impl.INVALID_ARGUMENT = ⟨.InvalidArgument⟩ ∧
+    status.RefusalCode.impl.DEADLINE_EXCEEDED = ⟨.DeadlineExceeded⟩ ∧
+    status.RefusalCode.impl.NOT_FOUND = ⟨.NotFound⟩ ∧
+    status.RefusalCode.impl.ALREADY_EXISTS = ⟨.AlreadyExists⟩ ∧
+    status.RefusalCode.impl.PERMISSION_DENIED = ⟨.PermissionDenied⟩ ∧
+    status.RefusalCode.impl.RESOURCE_EXHAUSTED = ⟨.ResourceExhausted⟩ ∧
+    status.RefusalCode.impl.FAILED_PRECONDITION = ⟨.FailedPrecondition⟩ ∧
+    status.RefusalCode.impl.ABORTED = ⟨.Aborted⟩ ∧
+    status.RefusalCode.impl.OUT_OF_RANGE = ⟨.OutOfRange⟩ ∧
+    status.RefusalCode.impl.UNIMPLEMENTED = ⟨.Unimplemented⟩ ∧
+    status.RefusalCode.impl.INTERNAL = ⟨.Internal⟩ ∧
+    status.RefusalCode.impl.UNAVAILABLE = ⟨.Unavailable⟩ ∧
+    status.RefusalCode.impl.DATA_LOSS = ⟨.DataLoss⟩ ∧
+    status.RefusalCode.impl.UNAUTHENTICATED = ⟨.Unauthenticated⟩ := by
+  simp [status.RefusalCode.impl.CANCELLED, status.RefusalCode.impl.UNKNOWN,
+    status.RefusalCode.impl.INVALID_ARGUMENT, status.RefusalCode.impl.DEADLINE_EXCEEDED,
+    status.RefusalCode.impl.NOT_FOUND, status.RefusalCode.impl.ALREADY_EXISTS,
+    status.RefusalCode.impl.PERMISSION_DENIED, status.RefusalCode.impl.RESOURCE_EXHAUSTED,
+    status.RefusalCode.impl.FAILED_PRECONDITION, status.RefusalCode.impl.ABORTED,
+    status.RefusalCode.impl.OUT_OF_RANGE, status.RefusalCode.impl.UNIMPLEMENTED,
+    status.RefusalCode.impl.INTERNAL, status.RefusalCode.impl.UNAVAILABLE,
+    status.RefusalCode.impl.DATA_LOSS, status.RefusalCode.impl.UNAUTHENTICATED]
+
+theorem nonzero_status_code_constants_spec :
+    status.NonZeroStatusCode.impl.CANCELLED = ⟨1#i32⟩ ∧
+    status.NonZeroStatusCode.impl.UNKNOWN = ⟨2#i32⟩ ∧
+    status.NonZeroStatusCode.impl.INVALID_ARGUMENT = ⟨3#i32⟩ ∧
+    status.NonZeroStatusCode.impl.DEADLINE_EXCEEDED = ⟨4#i32⟩ ∧
+    status.NonZeroStatusCode.impl.NOT_FOUND = ⟨5#i32⟩ ∧
+    status.NonZeroStatusCode.impl.ALREADY_EXISTS = ⟨6#i32⟩ ∧
+    status.NonZeroStatusCode.impl.PERMISSION_DENIED = ⟨7#i32⟩ ∧
+    status.NonZeroStatusCode.impl.RESOURCE_EXHAUSTED = ⟨8#i32⟩ ∧
+    status.NonZeroStatusCode.impl.FAILED_PRECONDITION = ⟨9#i32⟩ ∧
+    status.NonZeroStatusCode.impl.ABORTED = ⟨10#i32⟩ ∧
+    status.NonZeroStatusCode.impl.OUT_OF_RANGE = ⟨11#i32⟩ ∧
+    status.NonZeroStatusCode.impl.UNIMPLEMENTED = ⟨12#i32⟩ ∧
+    status.NonZeroStatusCode.impl.INTERNAL = ⟨13#i32⟩ ∧
+    status.NonZeroStatusCode.impl.UNAVAILABLE = ⟨14#i32⟩ ∧
+    status.NonZeroStatusCode.impl.DATA_LOSS = ⟨15#i32⟩ ∧
+    status.NonZeroStatusCode.impl.UNAUTHENTICATED = ⟨16#i32⟩ := by
+  simp [status.NonZeroStatusCode.impl.CANCELLED, status.NonZeroStatusCode.impl.UNKNOWN,
+    status.NonZeroStatusCode.impl.INVALID_ARGUMENT, status.NonZeroStatusCode.impl.DEADLINE_EXCEEDED,
+    status.NonZeroStatusCode.impl.NOT_FOUND, status.NonZeroStatusCode.impl.ALREADY_EXISTS,
+    status.NonZeroStatusCode.impl.PERMISSION_DENIED, status.NonZeroStatusCode.impl.RESOURCE_EXHAUSTED,
+    status.NonZeroStatusCode.impl.FAILED_PRECONDITION, status.NonZeroStatusCode.impl.ABORTED,
+    status.NonZeroStatusCode.impl.OUT_OF_RANGE, status.NonZeroStatusCode.impl.UNIMPLEMENTED,
+    status.NonZeroStatusCode.impl.INTERNAL, status.NonZeroStatusCode.impl.UNAVAILABLE,
+    status.NonZeroStatusCode.impl.DATA_LOSS, status.NonZeroStatusCode.impl.UNAUTHENTICATED]
+
+theorem nonzero_from_raw_spec (raw : I32) :
+    status.NonZeroStatusCode.impl.from_raw raw =
+      ok (if raw = 0#i32 then none else some ⟨raw⟩) := by
+  unfold status.NonZeroStatusCode.impl.from_raw
+  split_ifs <;> rfl
+
+theorem nonzero_from_code_spec (c : status.UCode) :
+    ∃ r, status.NonZeroStatusCode.impl.from_code c = ok r ∧
+      (c = .Ok → r = none) ∧
+      (c ≠ .Ok → ∃ nz, r = some nz ∧ absI32 nz.raw = ofUCode (absUCode c) ∧ nz.raw ≠ 0#i32) := by
+  cases c <;>
+    simp only [status.NonZeroStatusCode.impl.from_code, status.UCode.impl.is_ok,
+      status.UCode.impl.to_i32, bind_ok, ↓reduceIte, Bool.false_eq_true]
+  · exact ⟨none, rfl, fun _ => rfl, fun h => absurd rfl h⟩
+  all_goals
+    exact ⟨_, rfl, (fun h => by cases h), fun _ => ⟨_, rfl, by decide, by decide⟩⟩
+
+theorem nonzero_from_refusal_spec (rc : status.RefusalCode) :
+    ∃ nz, status.NonZeroStatusCode.impl.from_refusal rc = ok nz ∧
+      absI32 nz.raw = ofUCode (absUCode rc.refused_code) := by
+  rcases rc with ⟨c⟩
+  cases c <;>
+    simp only [status.NonZeroStatusCode.impl.from_refusal, status.RefusalCode.impl.code,
+      status.UCode.impl.to_i32, bind_ok, ok.injEq, exists_eq_left'] <;>
+    decide
+
+theorem nonzero_from_status_spec (s : status.UStatusCode) :
+    status.NonZeroStatusCode.impl.from_status s =
+      ok (if s.raw = 0#i32 then none else some ⟨s.raw⟩) :=
+  nonzero_from_raw_spec s.raw
+
+theorem nonzero_from_status_or_internal_spec (s : status.UStatusCode) :
+    ∃ nz, status.NonZeroStatusCode.impl.from_status_or_internal s = ok nz ∧
+      nz.raw = (if s.raw = 0#i32 then 13#i32 else s.raw) ∧ nz.raw ≠ 0#i32 := by
+  unfold status.NonZeroStatusCode.impl.from_status_or_internal status.UStatusCode.impl.is_ok
+  by_cases h : s.raw = 0#i32
+  · exact ⟨⟨13#i32⟩, by simp [h, status.NonZeroStatusCode.impl.INTERNAL], by simp [h], by decide⟩
+  · exact ⟨⟨s.raw⟩, by simp [h], by simp [h], h⟩
+
+theorem nonzero_accessors_spec (nz : status.NonZeroStatusCode) :
+    status.NonZeroStatusCode.impl.raw_code nz = ok nz.raw ∧
+    status.NonZeroStatusCode.impl.as_status_code nz = ok ⟨nz.raw⟩ ∧
+    (∃ c, status.NonZeroStatusCode.impl.canonical_code nz = ok c ∧
+      c.map absUCode = ({ code := absI32 nz.raw } : UStatus).ucode?) ∧
+    (∃ rc, status.NonZeroStatusCode.impl.refusal_code nz = ok rc ∧
+      (∀ r, rc = some r → r.refused_code ≠ .Ok)) := by
+  obtain ⟨c, hc, hcm⟩ := ok_of_spec (from_i32_spec nz.raw)
+  refine ⟨rfl, rfl, ⟨c, hc, hcm⟩, ?_⟩
+  unfold status.NonZeroStatusCode.impl.refusal_code
+  rw [hc, bind_ok]
+  cases c with
+  | none => exact ⟨none, rfl, fun _ h => by cases h⟩
+  | some code =>
+    cases code <;>
+      simp only [status.RefusalCode.impl.from_code, status.UCode.impl.is_ok,
+        bind_ok, ↓reduceIte, Bool.false_eq_true]
+    · exact ⟨none, rfl, fun _ h => by cases h⟩
+    all_goals exact ⟨_, rfl, fun r hr => by cases hr; intro h; cases h⟩
+
+theorem nonzero_fault_class_spec (nz : status.NonZeroStatusCode) :
+    ∃ fc, status.NonZeroStatusCode.impl.fault_class nz = ok fc ∧
+      status.NonZeroStatusCode.impl.is_retryable nz =
+        ok (decide (fc = .Transient ∨ fc = .Capacity)) ∧
+      status.NonZeroStatusCode.impl.is_capacity nz = ok (decide (fc = .Capacity)) ∧
+      status.NonZeroStatusCode.impl.is_protocol_violation nz =
+        ok (decide (fc = .ProtocolViolation)) ∧
+      status.NonZeroStatusCode.impl.is_security nz = ok (decide (fc = .Security)) ∧
+      status.NonZeroStatusCode.impl.is_integrity_fault nz = ok (decide (fc = .Integrity)) := by
+  obtain ⟨c, hc, -⟩ := ok_of_spec (from_i32_spec nz.raw)
+  have hfc : ∃ fc, status.NonZeroStatusCode.impl.fault_class nz = ok fc := by
+    unfold status.NonZeroStatusCode.impl.fault_class
+    rw [hc, bind_ok]
+    cases c with
+    | none => exact ⟨.Integrity, rfl⟩
+    | some code =>
+      dsimp only
+      rw [ucode_fault_class_spec, bind_ok]
+      cases ucodeFaultClass code with
+      | none => exact ⟨.Integrity, rfl⟩
+      | some fc => exact ⟨fc, rfl⟩
+  obtain ⟨fc, hfc⟩ := hfc
+  obtain ⟨h1, h2, h3, h4, h5⟩ := fault_class_predicates_spec fc
+  refine ⟨fc, hfc, ?_, ?_, ?_, ?_, ?_⟩
+  · unfold status.NonZeroStatusCode.impl.is_retryable; rw [hfc, bind_ok]; exact h1
+  · unfold status.NonZeroStatusCode.impl.is_capacity; rw [hfc, bind_ok]; exact h2
+  · unfold status.NonZeroStatusCode.impl.is_protocol_violation; rw [hfc, bind_ok]; exact h3
+  · unfold status.NonZeroStatusCode.impl.is_security; rw [hfc, bind_ok]; exact h4
+  · unfold status.NonZeroStatusCode.impl.is_integrity_fault; rw [hfc, bind_ok]; exact h5
+
+theorem refusal_code_to_nonzero_and_faults_spec (rc : status.RefusalCode) :
+    (∃ nz, status.RefusalCode.impl.to_nonzero rc = ok nz ∧
+      absI32 nz.raw = ofUCode (absUCode rc.refused_code)) ∧
+    status.RefusalCode.impl.fault_class rc =
+      ok ((ucodeFaultClass rc.refused_code).getD .Integrity) ∧
+    status.RefusalCode.impl.is_retryable rc =
+      ok (decide (ucodeFaultClass rc.refused_code = some .Transient ∨
+        ucodeFaultClass rc.refused_code = some .Capacity)) ∧
+    status.RefusalCode.impl.is_capacity rc =
+      ok (decide (ucodeFaultClass rc.refused_code = some .Capacity)) ∧
+    status.RefusalCode.impl.is_protocol_violation rc =
+      ok (decide (ucodeFaultClass rc.refused_code = some .ProtocolViolation)) ∧
+    status.RefusalCode.impl.is_security rc =
+      ok (decide (ucodeFaultClass rc.refused_code = some .Security)) ∧
+    status.RefusalCode.impl.is_integrity_fault rc =
+      ok (decide (ucodeFaultClass rc.refused_code = some .Integrity)) := by
+  refine ⟨nonzero_from_refusal_spec rc, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · unfold status.RefusalCode.impl.fault_class
+    rw [ucode_fault_class_spec, bind_ok]
+    cases ucodeFaultClass rc.refused_code <;> rfl
+  · exact (ucode_fault_predicates_spec rc.refused_code).1
+  · exact (ucode_fault_predicates_spec rc.refused_code).2.1
+  · exact (ucode_fault_predicates_spec rc.refused_code).2.2.1
+  · exact (ucode_fault_predicates_spec rc.refused_code).2.2.2.1
+  · exact (ucode_fault_predicates_spec rc.refused_code).2.2.2.2
+
+theorem status_code_refusal_and_nonzero_spec (s : status.UStatusCode) :
+    status.UStatusCode.impl.to_nonzero s =
+      ok (if s.raw = 0#i32 then none else some ⟨s.raw⟩) ∧
+    (∃ rc, status.UStatusCode.impl.refusal_code s = ok rc ∧
+      (∀ r, rc = some r → r.refused_code ≠ .Ok)) := by
+  refine ⟨nonzero_from_raw_spec s.raw, ?_⟩
+  obtain ⟨c, hc, -⟩ := ok_of_spec (status_code_canonical_code_spec s)
+  unfold status.UStatusCode.impl.refusal_code
+  rw [hc, bind_ok]
+  cases c with
+  | none => exact ⟨none, rfl, fun _ h => by cases h⟩
+  | some code =>
+    cases code <;>
+      simp only [status.RefusalCode.impl.from_code, status.UCode.impl.is_ok,
+        bind_ok, ↓reduceIte, Bool.false_eq_true]
+    · exact ⟨none, rfl, fun _ h => by cases h⟩
+    all_goals exact ⟨_, rfl, fun r hr => by cases hr; intro h; cases h⟩
+
+theorem status_code_fault_class_spec (s : status.UStatusCode) :
+    ∃ fc, status.UStatusCode.impl.fault_class s = ok fc ∧
+      (s.raw = 0#i32 → fc = none) ∧
+      (s.raw ≠ 0#i32 → fc.isSome = true) ∧
+      status.UStatusCode.impl.is_retryable s =
+        ok (decide (fc = some .Transient ∨ fc = some .Capacity)) ∧
+      status.UStatusCode.impl.is_capacity s = ok (decide (s.raw = 8#i32)) ∧
+      status.UStatusCode.impl.is_protocol_violation s =
+        ok (decide (fc = some .ProtocolViolation)) ∧
+      status.UStatusCode.impl.is_security s = ok (decide (fc = some .Security)) ∧
+      status.UStatusCode.impl.is_integrity_fault s = ok (decide (fc = some .Integrity)) := by
+  obtain ⟨c, hc, -⟩ := ok_of_spec (status_code_canonical_code_spec s)
+  have hfc : ∃ fc, status.UStatusCode.impl.fault_class s = ok fc ∧
+      (s.raw = 0#i32 → fc = none) ∧ (s.raw ≠ 0#i32 → fc.isSome = true) := by
+    unfold status.UStatusCode.impl.fault_class
+    by_cases h0 : s.raw = 0#i32
+    · exact ⟨none, by simp [h0], fun _ => rfl, fun hn => absurd h0 hn⟩
+    · simp only [h0, ↓reduceIte, hc, bind_ok]
+      cases c with
+      | none => exact ⟨some .Integrity, rfl, fun h => False.elim h, fun _ => rfl⟩
+      | some code =>
+        dsimp only
+        rw [ucode_fault_class_spec]
+        cases hcode : code with
+        | Ok =>
+          exfalso
+          have h1 := ok_of_spec (status_code_canonical_code_spec s)
+          rw [hc] at h1
+          have h2 : some (absUCode code) = ({ code := absI32 s.raw } : UStatus).ucode? := by
+            obtain ⟨_, heq, hmap⟩ := h1
+            simp only [ok.injEq] at heq; subst heq; simpa using hmap
+          rw [hcode] at h2
+          have := (ucode?_eq_ok_iff s.raw).mp h2.symm
+          exact h0 (IScalar.eq_of_val_eq ((absI32_eq_zero s.raw).mp this))
+        | Cancelled | Unknown | InvalidArgument | DeadlineExceeded | NotFound | AlreadyExists
+        | PermissionDenied | ResourceExhausted | FailedPrecondition | Aborted | OutOfRange
+        | Unimplemented | Internal | Unavailable | DataLoss | Unauthenticated =>
+          exact ⟨ucodeFaultClass code, by rw [hcode], fun h => False.elim h,
+            by simp [hcode, ucodeFaultClass]⟩
+  obtain ⟨fc, hfc, h0, hne⟩ := hfc
+  refine ⟨fc, hfc, h0, hne, ?_, rfl, ?_, ?_, ?_⟩
+  · unfold status.UStatusCode.impl.is_retryable
+    rw [hfc, bind_ok]
+    cases fc with
+    | none => rfl
+    | some f => simpa using (fault_class_predicates_spec f).1
+  · unfold status.UStatusCode.impl.is_protocol_violation
+    rw [hfc, bind_ok]
+    cases fc with
+    | none => rfl
+    | some f => simpa using (fault_class_predicates_spec f).2.2.1
+  · unfold status.UStatusCode.impl.is_security
+    rw [hfc, bind_ok]
+    cases fc with
+    | none => rfl
+    | some f => simpa using (fault_class_predicates_spec f).2.2.2.1
+  · unfold status.UStatusCode.impl.is_integrity_fault
+    rw [hfc, bind_ok]
+    cases fc with
+    | none => rfl
+    | some f => simpa using (fault_class_predicates_spec f).2.2.2.2
+
+theorem ustatus_with_code_message_spec (code : status.UStatusCode) (msg : Str) :
+    ∃ r, status.UStatus.impl.with_code_message code msg = ok r ∧
+      r.status_code = code ∧ r.developer_message = some msg ∧ r.detail_payloads.val = [] := by
+  let d : Slice (Slice U8) := Array.to_slice (Std.Array.empty (Slice U8))
+  let r0 : status.UStatus := { status_code := code, developer_message := some msg, detail_payloads := d }
+  refine ⟨r0, by simp [r0, d, status.UStatus.impl.with_code_message, lift], rfl, rfl, ?_⟩
+  simp [r0, d, Array.to_slice, Std.Array.empty]
+
 end UpCoreStatusHex

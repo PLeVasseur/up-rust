@@ -583,3 +583,198 @@ jobs:
         run: |
           printf '### ci (mutants)\n> %s\n' "$UP_DISCLOSURES" \
             >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  lean:
+    name: Lean 4.36 proofs, UpLeanCheck, Nanoda replay & paranoid 6-kernel check
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LAKE_NO_CACHE: "1"
+      LAKE_ARTIFACT_CACHE: "false"
+      LAKE_RESTORE_ARTIFACTS: "false"
+      ELAN_AUTO_INSTALL: "0"
+      UV_USE_IO_URING: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: "PLeVasseur/up-verify-harness"
+          ref: "ad770347f787d953c022ef660fbef0dfca4170c2"
+          path: tools
+          persist-credentials: false
+
+      # Cache elan, Aeneas backend, and Lake packages only; omit .lake/build so stale .olean files never leak.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.elan
+            aeneas
+            repo/proofs/.lake/packages
+          key: >-
+            lean-up-rust-${{ runner.os }}-${{ runner.arch }}-${{
+            hashFiles('repo/proofs/lean-toolchain', 'repo/proofs/lakefile.toml',
+            'repo/proofs/lake-manifest.json', 'tools/UpLeanCheck/lean-toolchain') }}
+
+      - name: Install elan, pinned Lean 4.36 toolchain, and Aeneas Lean backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          case "$(uname -m)" in
+            x86_64)
+              triple=x86_64-unknown-linux-gnu
+              esha=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+              aarch=x86_64
+              asha=95f26748677273e24d451bc9e2e02367343121b0a6011b6f842f9f166b40ee97
+              ;;
+            aarch64 | arm64)
+              triple=aarch64-unknown-linux-gnu
+              esha=bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695
+              aarch=aarch64
+              asha=aef707d18c55927b5fc3f9bcf9b5f4d996827d8fbc97d18e3f446af4c4c7db77
+              ;;
+            *)
+              echo "::error::Unsupported arch: $(uname -m)"
+              exit 1
+              ;;
+          esac
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          if ! command -v elan >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 --proto-redir '=https' \
+              --connect-timeout 30 --max-time 300 --retry 2 \
+              -fsSL -o "$tmp/elan.tgz" \
+              "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-${triple}.tar.gz"
+            printf '%s  %s\n' "$esha" "$tmp/elan.tgz" | sha256sum -c --strict -
+            tar -xzf "$tmp/elan.tgz" -C "$tmp" --no-same-owner --no-same-permissions
+            "$tmp/elan-init" -y --no-modify-path --default-toolchain none
+          fi
+          proj_tc="$(tr -d '[:space:]' <repo/proofs/lean-toolchain)"
+          tools_tc="$(tr -d '[:space:]' <tools/UpLeanCheck/lean-toolchain)"
+          elan toolchain install "$proj_tc"
+          if [ "$tools_tc" != "$proj_tc" ]; then
+            elan toolchain install "$tools_tc"
+          fi
+          elan default "$proj_tc"
+          printf '%s\n' "$HOME/.elan/bin" >>"$GITHUB_PATH"
+          if [ ! -f aeneas/backends/lean/lakefile.lean ]; then
+            curl --proto '=https' --tlsv1.2 --proto-redir '=https' \
+              --connect-timeout 30 --max-time 300 --retry 2 \
+              -fsSL -o "$tmp/aeneas.tgz" \
+              "https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.12.21-6aaefc2/aeneas-linux-${aarch}.tar.gz"
+            printf '%s  %s\n' "$asha" "$tmp/aeneas.tgz" | sha256sum -c --strict -
+            mkdir -p aeneas
+            tar -xzf "$tmp/aeneas.tgz" -C aeneas --no-same-owner --no-same-permissions
+          fi
+
+      - name: Build UpCoreAllProofs, run UpLeanCheck, module-wide Nanoda replay, and scoped paranoid check
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          (
+            cd repo/proofs
+            env -u LAKE_NO_CACHE -u LAKE_ARTIFACT_CACHE -u LAKE_RESTORE_ARTIFACTS \
+              lake exe cache get
+            lake --no-cache --wfail build UpCoreAllProofs
+          )
+          (
+            cd tools/UpLeanCheck
+            lake --no-cache --wfail build
+          )
+
+          roots_file="$tmp/nanoda_roots.txt"
+          json_out="$tmp/audit.json"
+          repo_proofs="$(pwd)/repo/proofs"
+          spec_dir="${repo_proofs}/.lake/packages/up-spec-lean4"
+          ulc_args=(proofs)
+          if [ -d "$spec_dir" ]; then
+            ulc_args+=(--spec "$spec_dir")
+          fi
+          ulc_args+=(
+            --project "$repo_proofs"
+            --root UpCoreAllProofs
+            --export-roots "$roots_file"
+            --json
+          )
+          if ! (
+            cd "$repo_proofs"
+            lake env ../../tools/UpLeanCheck/.lake/build/bin/up-lean-check "${ulc_args[@]}"
+          ) >"$json_out"; then
+            cat "$json_out" >&2
+            exit 1
+          fi
+          cat "$json_out"
+
+          sysroot="$(cd "$repo_proofs" && lean --print-prefix)"
+          leanexport="${sysroot}/bin/leanexport"
+          nanoda_bin="${sysroot}/bin/nanoda_bin"
+          proj_lean_path="$(cd "$repo_proofs" && lake env printenv LEAN_PATH)"
+          if [ -d "$spec_dir/.lake/build/lib/lean" ]; then
+            export_lean_path="${spec_dir}/.lake/build/lib/lean:${proj_lean_path}"
+          else
+            export_lean_path="${proj_lean_path}"
+          fi
+
+          mapfile -t decl_roots <"$roots_file"
+          if [ "${#decl_roots[@]}" -eq 0 ]; then
+            echo "::error::up-lean-check produced zero Nanoda declaration roots"
+            exit 1
+          fi
+          LEAN_PATH="$export_lean_path" "$leanexport" UpCoreAllProofs -- "${decl_roots[@]}" >"$tmp/full.ndjson"
+          cat <<'EOF' >"$tmp/nanoda.json"
+          {
+            "use_stdin": true,
+            "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"],
+            "unpermitted_axiom_hard_error": true,
+            "nat_extension": true,
+            "string_extension": true,
+            "num_threads": 2,
+            "stack_size_bytes": 134217728,
+            "print_success_message": false
+          }
+          EOF
+          "$nanoda_bin" "$tmp/nanoda.json" <"$tmp/full.ndjson"
+
+          # GitHub ubuntu-24.04 AppArmor blocks unprivileged bwrap network loopback.
+          # Run `--inadvisably-no-sandbox` inside the ephemeral GitHub runner VM only;
+          # local runs keep default bwrap sandboxing.
+          LEAN_PATH="$export_lean_path" "$leanexport" UpCoreAllProofs -- \
+            UpCoreTransport.encode_framed_spec \
+            UpCoreTransport.decode_framed_spec \
+            UpCoreTransport.encode_decode_framed_roundtrip \
+            UpCoreTransport.no_envelope_seal_spec \
+            UpCoreTransport.no_envelope_verify_spec \
+            UpCoreTransport.NonVacuity.actual_wire_roundtrip \
+            UpCoreTransport.tx_commit_and_submit \
+            UpCoreTransport.tx_reserve_refines_grant \
+            UpCoreTransport.rx_poll_refines_takeNext \
+            UpCoreTransport.rx_release_refines_reclaim \
+            UpCoreTransport.lb_commit_wf \
+            UpCoreTransport.response_from_header_spec \
+            UpCoreTransport.Witness.tx_send_default_spec_w \
+            UpCoreTransport.Witness.rx_recv_default_spec_w \
+            UpCoreAttributes.owned_init_validated_spec \
+            UpCoreStatusHex.ustatus_with_code_message_spec \
+            UpCoreUuid.parse_uprotocol_array_spec \
+            UpCoreUri.UUri.local_spec \
+            UpCoreTime.uuid_created_at_spec \
+            UpCorePlatform.power_of_two_align_one_spec \
+            >"$tmp/scoped.ndjson"
+          (
+            cd repo/proofs
+            lake check --from-export="$tmp/scoped.ndjson" --paranoid --inadvisably-no-sandbox
+          )
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (lean)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"

@@ -181,6 +181,13 @@ pub struct UMessage<'a> {
     pub payload: Option<&'a [u8]>,
 }
 
+const fn optional_payload_len(payload: Option<&[u8]>) -> Option<usize> {
+    match payload {
+        Some(bytes) => Some(bytes.len()),
+        None => None,
+    }
+}
+
 impl<'a> UMessage<'a> {
     /// An empty message with neither attributes nor payload.
     #[must_use = "a message with unset attributes and payload"]
@@ -193,9 +200,9 @@ impl<'a> UMessage<'a> {
 
     /// Construct a message from a borrowed header and optional payload slice.
     #[must_use = "use the constructed message"]
-    pub const fn new(attributes: UAttributesRef<'a>, payload: Option<&'a [u8]>) -> Self {
+    pub const fn new(header: UAttributesRef<'a>, payload: Option<&'a [u8]>) -> Self {
         UMessage {
-            attributes: Some(attributes),
+            attributes: Some(header),
             payload,
         }
     }
@@ -375,10 +382,7 @@ impl<'a> UMessage<'a> {
     /// Length of the payload in bytes, or `None` when no payload is present.
     #[must_use]
     pub const fn payload_len(&self) -> Option<usize> {
-        match self.payload {
-            Some(bytes) => Some(bytes.len()),
-            None => None,
-        }
+        optional_payload_len(self.payload)
     }
 
     /// Message kind from the header, if present.

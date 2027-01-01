@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 import UpCorePlatform.Common
-import UpCoreTransport.Generic
+import UpCoreTransport.Lease
 import UpCoreUuid.Bytes
 
 open Aeneas Aeneas.Std Result UpCoreStatusHex UpCoreTransport

@@ -567,4 +567,329 @@ theorem uuid_error_eq_spec (a b : uuid.UuidError) :
     uuid.UuidError.Insts.CoreCmpPartialEqUuidError.eq a b ⦃ r => (r = true ↔ a = b) ⦄ := by
   cases a <;> cases b <;> simp [uuid.UuidError.Insts.CoreCmpPartialEqUuidError.eq]
 
+theorem uuid_error_refusal_code_spec (e : uuid.UuidError) :
+    uuid.UuidError.impl.refusal_code e =
+      ok (match e with
+          | .InvalidLength | .MisplacedHyphen | .InvalidDigit | .WrongVersion | .WrongVariant =>
+              status.RefusalCode.impl.INVALID_ARGUMENT
+          | .OutOfRange => status.RefusalCode.impl.OUT_OF_RANGE
+          | .StaleRevision => status.RefusalCode.impl.ABORTED
+          | .ClockRollback => status.RefusalCode.impl.FAILED_PRECONDITION
+          | .CounterExhausted => status.RefusalCode.impl.RESOURCE_EXHAUSTED) := by
+  cases e <;> rfl
+
+theorem uuid_error_to_status_code_spec (e : uuid.UuidError) :
+    uuid.UuidError.impl.to_status_code e =
+      ok (match e with
+          | .InvalidLength | .MisplacedHyphen | .InvalidDigit | .WrongVersion | .WrongVariant => ⟨3#i32⟩
+          | .OutOfRange => ⟨11#i32⟩
+          | .StaleRevision => ⟨10#i32⟩
+          | .ClockRollback => ⟨9#i32⟩
+          | .CounterExhausted => ⟨8#i32⟩) := by
+  cases e <;>
+    simp [uuid.UuidError.impl.to_status_code, uuid.UuidError.impl.refusal_code,
+      status.RefusalCode.impl.to_status_code, status.UStatusCode.impl.from_code,
+      status.UCode.impl.to_i32, status.RefusalCode.impl.INVALID_ARGUMENT,
+      status.RefusalCode.impl.OUT_OF_RANGE, status.RefusalCode.impl.ABORTED,
+      status.RefusalCode.impl.FAILED_PRECONDITION, status.RefusalCode.impl.RESOURCE_EXHAUSTED]
+
+/-! ## `NIL`, `as_bytes`, `from_u128`, `encode_hyphenated_into`, and array parsers -/
+
+theorem uuid_nil_spec :
+    uuid.UUID.impl.NIL = ⟨Array.repeat 16#usize 0#u8⟩ ∧ absUuid uuid.UUID.impl.NIL = ⟨0, 0⟩ := by
+  refine ⟨by simp [uuid.UUID.impl.NIL], ?_⟩
+  simp [uuid.UUID.impl.NIL, absUuid, beVal, Array.repeat]
+  decide
+
+theorem uuid_as_bytes_spec (u : uuid.UUID) :
+    uuid.UUID.impl.as_bytes u = ok u.bytes := rfl
+
+theorem uuid_from_u128_spec (v : U128) :
+    uuid.UUID.impl.from_u128 v = ok ⟨core.num.U128.to_be_bytes v⟩ := by
+  simp [uuid.UUID.impl.from_u128, lift]
+
+theorem uuid_encode_hyphenated_into_spec (u : uuid.UUID) (out : Slice U8) :
+    ∃ r out', uuid.UUID.impl.encode_hyphenated_into u out = ok (r, out') ∧
+      (out.val.length < 36 → r = .Err .OutputTooSmall ∧ out' = out) ∧
+      (36 ≤ out.val.length →
+        ∃ text, uuid.UUID.impl.to_hyphenated u = ok text ∧
+          String.ofList (absChars text.val) = (absUuid u).text ∧
+          r = .Ok uuid.TEXT_LEN ∧ out'.val = overwrite out.val text.val 0) := by
+  unfold uuid.UUID.impl.encode_hyphenated_into
+  have htl : uuid.TEXT_LEN = 36#usize := by unfold uuid.TEXT_LEN; rfl
+  have hlen : (Slice.len out).val = out.val.length := Slice.len_val out
+  by_cases hlt : Slice.len out < uuid.TEXT_LEN
+  · have hlt' : out.val.length < 36 := by rw [htl] at hlt; scalar_tac
+    exact ⟨.Err .OutputTooSmall, out, by simp [hlt], fun _ => ⟨rfl, rfl⟩, fun h => by omega⟩
+  · have hge' : 36 ≤ out.val.length := by rw [htl] at hlt; scalar_tac
+    obtain ⟨text, htext, hstr⟩ := ok_of_spec (to_hyphenated_spec u)
+    obtain ⟨⟨b, out1⟩, hcp, hcpp⟩ := copy_into_spec out 0#usize (Array.to_slice text)
+    have hfit : (0#usize).val + (Array.to_slice text).val.length ≤ out.val.length := by
+      simp [Array.to_slice]; omega
+    simp only [hfit, ↓reduceIte] at hcpp
+    obtain ⟨rfl, hout1⟩ := hcpp
+    refine ⟨.Ok uuid.TEXT_LEN, out1, by simp [hlt, htext, lift, hcp],
+      fun h => by omega, fun _ => ⟨text, htext, hstr, rfl, by simpa [Array.to_slice] using hout1⟩⟩
+
+private theorem array_index_u8_eq {n : Usize} (v : Array U8 n) (i : Usize) (k : Nat)
+    (hi : i.val = k) (h : k < n.val) :
+    Array.index_usize v i = ok (v.val[k]'(by rw [v.property]; exact h)) := by
+  subst hi
+  obtain ⟨x, hx, rfl⟩ := ok_of_spec (Array.index_usize_spec v i (by simpa [v.property] using h))
+  exact hx
+
+theorem decode_hex_quad_spec (digits : Array U8 8#usize) :
+    ∃ r, uuid.decode_hex_quad digits = ok r ∧
+      match r with
+      | .Err e => e = .InvalidDigit
+      | .Ok out =>
+        hex.decode_byte (Array.make 2#usize [digits.val[0]'(by simp), digits.val[1]'(by simp)]) =
+          ok (.Ok (out.val[0]'(by simp))) ∧
+        hex.decode_byte (Array.make 2#usize [digits.val[2]'(by simp), digits.val[3]'(by simp)]) =
+          ok (.Ok (out.val[1]'(by simp))) ∧
+        hex.decode_byte (Array.make 2#usize [digits.val[4]'(by simp), digits.val[5]'(by simp)]) =
+          ok (.Ok (out.val[2]'(by simp))) ∧
+        hex.decode_byte (Array.make 2#usize [digits.val[6]'(by simp), digits.val[7]'(by simp)]) =
+          ok (.Ok (out.val[3]'(by simp))) := by
+  obtain ⟨r0, hr0, -⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [digits.val[0]'(by simp), digits.val[1]'(by simp)]))
+  obtain ⟨r1, hr1, -⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [digits.val[2]'(by simp), digits.val[3]'(by simp)]))
+  obtain ⟨r2, hr2, -⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [digits.val[4]'(by simp), digits.val[5]'(by simp)]))
+  obtain ⟨r3, hr3, -⟩ := ok_of_spec (decode_byte_spec (Array.make 2#usize [digits.val[6]'(by simp), digits.val[7]'(by simp)]))
+  cases r0 with
+  | Err _ =>
+    refine ⟨.Err .InvalidDigit, ?_, rfl⟩
+    unfold uuid.decode_hex_quad
+    simp only [
+      array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac),
+      array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac),
+      array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac),
+      array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac),
+      array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac),
+      array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac),
+      array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac),
+      array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac),
+      bind_ok, hr0]
+  | Ok b0 =>
+    cases r1 with
+    | Err _ =>
+      refine ⟨.Err .InvalidDigit, ?_, rfl⟩
+      unfold uuid.decode_hex_quad
+      simp only [
+        array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac),
+        array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac),
+        array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac),
+        array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac),
+        array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac),
+        array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac),
+        array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac),
+        array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac),
+        bind_ok, hr0, hr1]
+    | Ok b1 =>
+      cases r2 with
+      | Err _ =>
+        refine ⟨.Err .InvalidDigit, ?_, rfl⟩
+        unfold uuid.decode_hex_quad
+        simp only [
+          array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac),
+          array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac),
+          array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac),
+          array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac),
+          array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac),
+          array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac),
+          array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac),
+          array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac),
+          bind_ok, hr0, hr1, hr2]
+      | Ok b2 =>
+        cases r3 with
+        | Err _ =>
+          refine ⟨.Err .InvalidDigit, ?_, rfl⟩
+          unfold uuid.decode_hex_quad
+          simp only [
+            array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac),
+            array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac),
+            array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac),
+            array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac),
+            array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac),
+            array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac),
+            array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac),
+            array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac),
+            bind_ok, hr0, hr1, hr2, hr3]
+        | Ok b3 =>
+          refine ⟨.Ok (Array.make 4#usize [b0, b1, b2, b3]), ?_,
+            by simpa [Array.make] using hr0, by simpa [Array.make] using hr1,
+            by simpa [Array.make] using hr2, by simpa [Array.make] using hr3⟩
+          unfold uuid.decode_hex_quad
+          simp only [
+            array_index_u8_eq digits 0#usize 0 rfl (by scalar_tac),
+            array_index_u8_eq digits 1#usize 1 rfl (by scalar_tac),
+            array_index_u8_eq digits 2#usize 2 rfl (by scalar_tac),
+            array_index_u8_eq digits 3#usize 3 rfl (by scalar_tac),
+            array_index_u8_eq digits 4#usize 4 rfl (by scalar_tac),
+            array_index_u8_eq digits 5#usize 5 rfl (by scalar_tac),
+            array_index_u8_eq digits 6#usize 6 rfl (by scalar_tac),
+            array_index_u8_eq digits 7#usize 7 rfl (by scalar_tac),
+            bind_ok, hr0, hr1, hr2, hr3]
+
+theorem parse_hyphenated_array_spec (text : Array U8 36#usize) :
+    ∃ r, uuid.UUID.impl.parse_hyphenated_array text = ok r ∧
+      ((text.val[8]'(by simp) ≠ 45#u8 ∨ text.val[13]'(by simp) ≠ 45#u8 ∨
+        text.val[18]'(by simp) ≠ 45#u8 ∨ text.val[23]'(by simp) ≠ 45#u8) →
+        r = .Err .MisplacedHyphen) ∧
+      (∀ e, r = .Err e → e = .MisplacedHyphen ∨ e = .InvalidDigit) := by
+  unfold uuid.UUID.impl.parse_hyphenated_array
+  simp only [
+    array_index_u8_eq text 0#usize 0 rfl (by scalar_tac),
+    array_index_u8_eq text 1#usize 1 rfl (by scalar_tac),
+    array_index_u8_eq text 2#usize 2 rfl (by scalar_tac),
+    array_index_u8_eq text 3#usize 3 rfl (by scalar_tac),
+    array_index_u8_eq text 4#usize 4 rfl (by scalar_tac),
+    array_index_u8_eq text 5#usize 5 rfl (by scalar_tac),
+    array_index_u8_eq text 6#usize 6 rfl (by scalar_tac),
+    array_index_u8_eq text 7#usize 7 rfl (by scalar_tac),
+    array_index_u8_eq text 8#usize 8 rfl (by scalar_tac),
+    array_index_u8_eq text 9#usize 9 rfl (by scalar_tac),
+    array_index_u8_eq text 10#usize 10 rfl (by scalar_tac),
+    array_index_u8_eq text 11#usize 11 rfl (by scalar_tac),
+    array_index_u8_eq text 12#usize 12 rfl (by scalar_tac),
+    array_index_u8_eq text 13#usize 13 rfl (by scalar_tac),
+    array_index_u8_eq text 14#usize 14 rfl (by scalar_tac),
+    array_index_u8_eq text 15#usize 15 rfl (by scalar_tac),
+    array_index_u8_eq text 16#usize 16 rfl (by scalar_tac),
+    array_index_u8_eq text 17#usize 17 rfl (by scalar_tac),
+    array_index_u8_eq text 18#usize 18 rfl (by scalar_tac),
+    array_index_u8_eq text 19#usize 19 rfl (by scalar_tac),
+    array_index_u8_eq text 20#usize 20 rfl (by scalar_tac),
+    array_index_u8_eq text 21#usize 21 rfl (by scalar_tac),
+    array_index_u8_eq text 22#usize 22 rfl (by scalar_tac),
+    array_index_u8_eq text 23#usize 23 rfl (by scalar_tac),
+    array_index_u8_eq text 24#usize 24 rfl (by scalar_tac),
+    array_index_u8_eq text 25#usize 25 rfl (by scalar_tac),
+    array_index_u8_eq text 26#usize 26 rfl (by scalar_tac),
+    array_index_u8_eq text 27#usize 27 rfl (by scalar_tac),
+    array_index_u8_eq text 28#usize 28 rfl (by scalar_tac),
+    array_index_u8_eq text 29#usize 29 rfl (by scalar_tac),
+    array_index_u8_eq text 30#usize 30 rfl (by scalar_tac),
+    array_index_u8_eq text 31#usize 31 rfl (by scalar_tac),
+    array_index_u8_eq text 32#usize 32 rfl (by scalar_tac),
+    array_index_u8_eq text 33#usize 33 rfl (by scalar_tac),
+    array_index_u8_eq text 34#usize 34 rfl (by scalar_tac),
+    array_index_u8_eq text 35#usize 35 rfl (by scalar_tac),
+    bind_ok]
+  by_cases h0 : text.val[8]'(by simp) = 45#u8
+  · by_cases h1 : text.val[13]'(by simp) = 45#u8
+    · by_cases h2 : text.val[18]'(by simp) = 45#u8
+      · by_cases h3 : text.val[23]'(by simp) = 45#u8
+        · simp only [h0, h1, h2, h3, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+          obtain ⟨q0, hq0, -⟩ := decode_hex_quad_spec (Array.make 8#usize [
+            text.val[0]'(by simp), text.val[1]'(by simp), text.val[2]'(by simp), text.val[3]'(by simp),
+            text.val[4]'(by simp), text.val[5]'(by simp), text.val[6]'(by simp), text.val[7]'(by simp)])
+          rw [hq0, bind_ok]
+          cases q0 with
+          | Err _ => exact ⟨.Err .InvalidDigit, rfl, fun hor => by simp at hor, fun e he => by cases he; exact Or.inr rfl⟩
+          | Ok a0 =>
+            simp only [
+              array_index_u8_eq a0 0#usize 0 rfl (by scalar_tac),
+              array_index_u8_eq a0 1#usize 1 rfl (by scalar_tac),
+              array_index_u8_eq a0 2#usize 2 rfl (by scalar_tac),
+              array_index_u8_eq a0 3#usize 3 rfl (by scalar_tac),
+              bind_ok]
+            obtain ⟨q1, hq1, -⟩ := decode_hex_quad_spec (Array.make 8#usize [
+              text.val[9]'(by simp), text.val[10]'(by simp), text.val[11]'(by simp), text.val[12]'(by simp),
+              text.val[14]'(by simp), text.val[15]'(by simp), text.val[16]'(by simp), text.val[17]'(by simp)])
+            rw [hq1, bind_ok]
+            cases q1 with
+            | Err _ => exact ⟨.Err .InvalidDigit, rfl, fun hor => by simp at hor, fun e he => by cases he; exact Or.inr rfl⟩
+            | Ok a1 =>
+              simp only [
+                array_index_u8_eq a1 0#usize 0 rfl (by scalar_tac),
+                array_index_u8_eq a1 1#usize 1 rfl (by scalar_tac),
+                array_index_u8_eq a1 2#usize 2 rfl (by scalar_tac),
+                array_index_u8_eq a1 3#usize 3 rfl (by scalar_tac),
+                bind_ok]
+              obtain ⟨q2, hq2, -⟩ := decode_hex_quad_spec (Array.make 8#usize [
+                text.val[19]'(by simp), text.val[20]'(by simp), text.val[21]'(by simp), text.val[22]'(by simp),
+                text.val[24]'(by simp), text.val[25]'(by simp), text.val[26]'(by simp), text.val[27]'(by simp)])
+              rw [hq2, bind_ok]
+              cases q2 with
+              | Err _ => exact ⟨.Err .InvalidDigit, rfl, fun hor => by simp at hor, fun e he => by cases he; exact Or.inr rfl⟩
+              | Ok a2 =>
+                simp only [
+                  array_index_u8_eq a2 0#usize 0 rfl (by scalar_tac),
+                  array_index_u8_eq a2 1#usize 1 rfl (by scalar_tac),
+                  array_index_u8_eq a2 2#usize 2 rfl (by scalar_tac),
+                  array_index_u8_eq a2 3#usize 3 rfl (by scalar_tac),
+                  bind_ok]
+                obtain ⟨q3, hq3, -⟩ := decode_hex_quad_spec (Array.make 8#usize [
+                  text.val[28]'(by simp), text.val[29]'(by simp), text.val[30]'(by simp), text.val[31]'(by simp),
+                  text.val[32]'(by simp), text.val[33]'(by simp), text.val[34]'(by simp), text.val[35]'(by simp)])
+                rw [hq3, bind_ok]
+                cases q3 with
+                | Err _ => exact ⟨.Err .InvalidDigit, rfl, fun hor => by simp at hor, fun e he => by cases he; exact Or.inr rfl⟩
+                | Ok a3 =>
+                  simp only [
+                    array_index_u8_eq a3 0#usize 0 rfl (by scalar_tac),
+                    array_index_u8_eq a3 1#usize 1 rfl (by scalar_tac),
+                    array_index_u8_eq a3 2#usize 2 rfl (by scalar_tac),
+                    array_index_u8_eq a3 3#usize 3 rfl (by scalar_tac),
+                    bind_ok, uuid.UUID.impl.from_be_bytes]
+                  exact ⟨.Ok _, rfl, fun hor => by simp at hor, fun _ h => by cases h⟩
+        · exact ⟨.Err .MisplacedHyphen, by simp [h0, h1, h2, h3], fun _ => rfl, fun e he => by cases he; exact Or.inl rfl⟩
+      · exact ⟨.Err .MisplacedHyphen, by simp [h0, h1, h2], fun _ => rfl, fun e he => by cases he; exact Or.inl rfl⟩
+    · exact ⟨.Err .MisplacedHyphen, by simp [h0, h1], fun _ => rfl, fun e he => by cases he; exact Or.inl rfl⟩
+  · exact ⟨.Err .MisplacedHyphen, by simp [h0], fun _ => rfl, fun e he => by cases he; exact Or.inl rfl⟩
+
+theorem parse_uprotocol_array_spec (text : Array U8 36#usize) :
+    ∃ r, uuid.UUID.impl.parse_uprotocol_array text = ok r ∧
+      (∀ id, r = .Ok id → (absUuid id).isV7 = true) ∧
+      (∀ id, uuid.UUID.impl.parse_hyphenated_array text = ok (.Ok id) →
+        ((absUuid id).version ≠ 7 → r = .Err .WrongVersion) ∧
+        ((absUuid id).version = 7 → (absUuid id).variant ≠ 2 → r = .Err .WrongVariant) ∧
+        ((absUuid id).isV7 = true → r = .Ok id)) := by
+  obtain ⟨r0, hr0, -, -⟩ := parse_hyphenated_array_spec text
+  cases r0 with
+  | Err e =>
+    refine ⟨.Err e, ?_, (fun _ h => by cases h), (fun _ h => by rw [hr0] at h; simp only [ok.injEq] at h; cases h)⟩
+    unfold uuid.UUID.impl.parse_uprotocol_array
+    rw [hr0, bind_ok]
+  | Ok id =>
+    obtain ⟨v, hv, hveq⟩ := ok_of_spec (version_spec id)
+    obtain ⟨w, hw, hweq⟩ := ok_of_spec (variant_spec id)
+    have hstep : uuid.UUID.impl.parse_uprotocol_array text =
+        (if v != 7#u8 then ok (.Err .WrongVersion)
+         else if w != 2#u8 then ok (.Err .WrongVariant)
+         else ok (.Ok id)) := by
+      unfold uuid.UUID.impl.parse_uprotocol_array
+      rw [hr0, bind_ok]
+      dsimp only
+      rw [hv, bind_ok]
+      by_cases h7 : (v != 7#u8) = true
+      · rw [ite_eq_left h7, ite_eq_left h7]
+      · rw [ite_eq_right h7, ite_eq_right h7, hw, bind_ok]
+    by_cases h7 : v != 7#u8
+    · have h7n : (absUuid id).version ≠ 7 := by
+        rw [← hveq]; intro h; simp only [bne_iff_ne, ne_eq] at h7; apply h7
+        apply UScalar.eq_of_val_eq; simpa using h
+      refine ⟨.Err .WrongVersion, by rw [hstep, ite_eq_left h7], (fun _ h => by cases h), fun id' hid' => ?_⟩
+      rw [hr0] at hid'; simp only [ok.injEq, core.result.Result.Ok.injEq] at hid'; subst hid'
+      exact ⟨fun _ => rfl, fun h => absurd h h7n, fun hv7 => by
+        simp [UUID.isV7] at hv7; exact absurd hv7.1 h7n⟩
+    · have h7e : (absUuid id).version = 7 := by
+        rw [← hveq]; simp only [bne_iff_ne, ne_eq, not_not] at h7; rw [h7]; rfl
+      by_cases h2 : w != 2#u8
+      · have h2n : (absUuid id).variant ≠ 2 := by
+          rw [← hweq]; intro h; simp only [bne_iff_ne, ne_eq] at h2; apply h2
+          apply UScalar.eq_of_val_eq; simpa using h
+        refine ⟨.Err .WrongVariant, by rw [hstep, ite_eq_right h7, ite_eq_left h2],
+          (fun _ h => by cases h), fun id' hid' => ?_⟩
+        rw [hr0] at hid'; simp only [ok.injEq, core.result.Result.Ok.injEq] at hid'; subst hid'
+        exact ⟨fun h => absurd h7e h, fun _ _ => rfl, fun hv7 => by
+          simp [UUID.isV7] at hv7; exact absurd hv7.2 h2n⟩
+      · have h2e : (absUuid id).variant = 2 := by
+          rw [← hweq]; simp only [bne_iff_ne, ne_eq, not_not] at h2; rw [h2]; rfl
+        have hv7 : (absUuid id).isV7 = true := by simp [UUID.isV7, h7e, h2e]
+        refine ⟨.Ok id, by rw [hstep, ite_eq_right h7, ite_eq_right h2],
+          (fun id' h => by cases h; exact hv7), fun id' hid' => ?_⟩
+        rw [hr0] at hid'; simp only [ok.injEq, core.result.Result.Ok.injEq] at hid'; subst hid'
+        exact ⟨fun h => absurd h7e h, fun _ h => absurd h2e h, fun _ => rfl⟩
+
 end UpCoreUuid

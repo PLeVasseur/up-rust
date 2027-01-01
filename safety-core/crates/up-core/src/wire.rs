@@ -49,11 +49,11 @@ use crate::frame::WireFormatId;
 use crate::status::UStatusCode;
 
 /// Normalize a raw `OK` refusal fail-closed to `INTERNAL`.
-const fn fail_closed(status: UStatusCode) -> UStatusCode {
-    if status.is_ok() {
+const fn fail_closed(code: UStatusCode) -> UStatusCode {
+    if code.is_ok() {
         UStatusCode::INTERNAL
     } else {
-        status
+        code
     }
 }
 
@@ -205,13 +205,10 @@ where
 {
     let head = envelope.header_len();
     let tail = envelope.trailer_len();
-    let Some(overhead) = head.checked_add(tail) else {
-        return Err(UStatusCode::RESOURCE_EXHAUSTED);
-    };
     let Some(payload_end) = out.len().checked_sub(tail) else {
         return Err(UStatusCode::RESOURCE_EXHAUSTED);
     };
-    if overhead > out.len() || head > payload_end {
+    if head > payload_end {
         return Err(UStatusCode::RESOURCE_EXHAUSTED);
     }
     let (prefix_and_body, _trailing) = out.split_at_mut(payload_end);
@@ -225,9 +222,9 @@ where
             }
             written
         }
-        Err(status) => {
+        Err(code) => {
             out.fill(0);
-            return Err(fail_closed(status));
+            return Err(fail_closed(code));
         }
     };
     let Some(body_end) = head.checked_add(body_len) else {
@@ -238,19 +235,15 @@ where
         out.fill(0);
         return Err(UStatusCode::INTERNAL);
     };
-    if total > out.len() {
-        out.fill(0);
-        return Err(UStatusCode::INTERNAL);
-    }
     let (used, rest) = out.split_at_mut(total);
     rest.fill(0);
     let (before_trailer, trailer) = used.split_at_mut(body_end);
     let (header, body) = before_trailer.split_at_mut(head);
     match envelope.seal(header, body, trailer) {
         Ok(()) => Ok(total),
-        Err(status) => {
+        Err(code) => {
             out.fill(0);
-            Err(fail_closed(status))
+            Err(fail_closed(code))
         }
     }
 }
@@ -285,10 +278,10 @@ where
     }
     let inner = match envelope.verify(frame) {
         Ok(payload) => payload,
-        Err(status) => return Err(fail_closed(status)),
+        Err(code) => return Err(fail_closed(code)),
     };
     match codec.decode_into(inner, out) {
         Ok(()) => Ok(()),
-        Err(status) => Err(fail_closed(status)),
+        Err(code) => Err(fail_closed(code)),
     }
 }

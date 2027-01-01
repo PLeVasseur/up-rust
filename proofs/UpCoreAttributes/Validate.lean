@@ -654,4 +654,17 @@ theorem can_send_eq (m : attributes.header.UMessage) :
     attributes.validate.UMessage.impl.can_send m = ok (canSend (absMessage m)) :=
   can_send_with_eq m .KnownPrefix
 
+theorem uattributes_validation_error_refusal_code_spec
+    (e : attributes.validate.UAttributesValidationError) :
+    attributes.validate.UAttributesValidationError.impl.refusal_code e =
+      ok status.RefusalCode.impl.INVALID_ARGUMENT := rfl
+
+theorem uattributes_validation_error_to_status_code_spec
+    (e : attributes.validate.UAttributesValidationError) :
+    attributes.validate.UAttributesValidationError.impl.to_status_code e = ok ⟨3#i32⟩ := by
+  simp [attributes.validate.UAttributesValidationError.impl.to_status_code,
+    attributes.validate.UAttributesValidationError.impl.refusal_code,
+    status.RefusalCode.impl.to_status_code, status.RefusalCode.impl.INVALID_ARGUMENT,
+    status.UStatusCode.impl.from_code, status.UCode.impl.to_i32]
+
 end UpCoreAttributes

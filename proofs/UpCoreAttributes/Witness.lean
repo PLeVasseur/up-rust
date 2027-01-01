@@ -18,7 +18,7 @@ open UPProtocol UPProtocol.Basics
 
 namespace UpCoreAttributes.Witness
 open UpCoreStatusHex UpCoreUuid UpCoreAttributes UpCoreAttributes.NonVacuity
-open UpCoreStatusHex.Witness (code0 code5 refusalAborted)
+open UpCoreStatusHex.Witness (code0 code5)
 open UpCoreUuid.Witness (idA idB)
 open UpCoreUri.Witness (bsHost bsV6)
 
@@ -37,9 +37,6 @@ def ownedHeader : attributes.owned.UAttributes 4#usize 4#usize :=
   ⟨some .Request, some idA, some replyUri, some methodUri, 5#i32, 1000#u32, none, tokenSlot4,
     none, none, some trace4, some 1#u16⟩
 def msg : attributes.header.UMessage := ⟨some view, some bsHost⟩
-def refusal7 : attributes.send.SendRefusal := ⟨refusalAborted, 7#u64⟩
-theorem refusal7_wf : RefusalWf refusal7.code := by unfold RefusalWf; decide
-def outcomes : attributes.send.SendOutcomes := ⟨some refusal7, true, none⟩
 
 theorem message_type_clone_spec_w : type_of% (message_type_clone_spec .Request) :=
   message_type_clone_spec .Request
@@ -471,29 +468,6 @@ theorem can_send_with_eq_w : type_of% (can_send_with_eq msg .KnownPrefix) :=
 
 theorem can_send_eq_w : type_of% (can_send_eq msg) :=
   can_send_eq msg
-
-theorem send_refusal_clone_spec_w : type_of% (send_refusal_clone_spec refusal7) :=
-  send_refusal_clone_spec refusal7
-
-theorem send_outcomes_clone_spec_w : type_of% (send_outcomes_clone_spec outcomes) :=
-  send_outcomes_clone_spec outcomes
-
-theorem accepted_spec_w : type_of% accepted_spec := accepted_spec
-
-theorem send_decision_clone_spec_w : type_of% (send_decision_clone_spec (.Runtime refusal7)) :=
-  send_decision_clone_spec (.Runtime refusal7)
-
-theorem own_code_spec_w : type_of% (own_code_spec .OutOfRange .outOfRange trivial (by simp) (by simp)) :=
-  own_code_spec .OutOfRange .outOfRange trivial (by simp) (by simp)
-
-theorem decision_code_spec_w : type_of% (decision_code_spec (.Runtime refusal7) (.runtime (absRefusal refusal7.code refusal7_wf) 7) ⟨rfl, rfl⟩) :=
-  decision_code_spec (.Runtime refusal7) (.runtime (absRefusal refusal7.code refusal7_wf) 7) ⟨rfl, rfl⟩
-
-theorem decide_with_spec_w : type_of% (decide_with_spec .KnownPrefix msg outcomes (some (absRefusal refusal7.code refusal7_wf, 7)) none ⟨rfl, rfl⟩ trivial) :=
-  decide_with_spec .KnownPrefix msg outcomes (some (absRefusal refusal7.code refusal7_wf, 7)) none ⟨rfl, rfl⟩ trivial
-
-theorem decide_spec_w : type_of% (decide_spec msg outcomes (some (absRefusal refusal7.code refusal7_wf, 7)) none ⟨rfl, rfl⟩ trivial) :=
-  decide_spec msg outcomes (some (absRefusal refusal7.code refusal7_wf, 7)) none ⟨rfl, rfl⟩ trivial
 
 theorem message_type_as_wire_u8_spec_w : type_of% (message_type_as_wire_u8_spec .Publish) :=
   message_type_as_wire_u8_spec .Publish
