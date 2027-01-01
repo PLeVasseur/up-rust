@@ -335,11 +335,50 @@ fn pending_success_cancel_and_issued_refusal_preserve_exposure() -> TestResult {
         let refused = block_on(&mut receipt).err().ok_or("unexpected success")?;
         assert_eq!(
             (refused.exposure(), refused.status().canonical_code()),
-            (Exposure::Uncertain, Some(UCode::PermissionDenied))
+            (Exposure::Uncertain, Some(UCode::Unknown))
+        );
+        assert!(!refused.status().code().is_retryable());
+        assert_eq!(
+            refused.raw_status_for_diagnostics().canonical_code(),
+            Some(UCode::PermissionDenied)
         );
     }
     assert_eq!(receipt.cancel(), Some(Exposure::Uncertain));
     assert_eq!(witness.exposure(), Exposure::Uncertain);
+
+    // Late witness upgrades mask every retryable status class to non-retryable `UNKNOWN`.
+    for code in [
+        UCode::Unavailable,
+        UCode::ResourceExhausted,
+        UCode::DeadlineExceeded,
+        UCode::Aborted,
+    ] {
+        let raw = UStatus::fail(code, "retryable after handoff");
+        let issued_flag = Arc::new(AtomicBool::new(true));
+        let raw_for_fut = raw.clone();
+        let upgraded = block_on(SendFuture::new(
+            Box::pin(async move { Err(CommitError::not_exposed(raw_for_fut)) }),
+            issued_flag,
+        ))
+        .err()
+        .ok_or("expected upgraded refusal")?;
+        assert_eq!(upgraded.exposure(), Exposure::Uncertain);
+        assert_eq!(upgraded.status().canonical_code(), Some(UCode::Unknown));
+        assert!(!upgraded.status().code().is_retryable());
+        assert_eq!(upgraded.raw_status_for_diagnostics(), &raw);
+
+        let clean_flag = Arc::new(AtomicBool::new(false));
+        let raw_for_clean = raw.clone();
+        let pre_handoff = block_on(SendFuture::new(
+            Box::pin(async move { Err(CommitError::not_exposed(raw_for_clean)) }),
+            clean_flag,
+        ))
+        .err()
+        .ok_or("expected pre-handoff refusal")?;
+        assert_eq!(pre_handoff.exposure(), Exposure::NotExposed);
+        assert_eq!(pre_handoff.status(), &raw);
+        assert!(pre_handoff.status().code().is_retryable());
+    }
     Ok(())
 }
 

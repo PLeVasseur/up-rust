@@ -16,6 +16,9 @@ use crate::message::Length;
 pub(crate) static INTERNAL_REFUSAL: LazyLock<UStatus> =
     LazyLock::new(|| UStatus::from_code(UCode::Internal));
 
+pub(crate) static UNCERTAIN_REFUSAL: LazyLock<UStatus> =
+    LazyLock::new(|| UStatus::from_code(UCode::Unknown));
+
 pub(crate) struct RefusalDisplay<'a>(&'a UStatus);
 
 impl fmt::Display for RefusalDisplay<'_> {

@@ -695,7 +695,9 @@ impl<'a> ReadLoan<'a> {
     /// # Errors
     ///
     /// [`LoanAdoptError`], with any retained loan. Cross-domain adoption returns
-    /// `FAILED_PRECONDITION`. Treat lost custody as uncertain publication.
+    /// `FAILED_PRECONDITION`. Lost custody (`into_loan()` is `None`) represents
+    /// uncertain publication and masks [`LoanAdoptError::status`] and
+    /// [`LoanAdoptError::abandon`] to non-retryable `UNKNOWN`.
     pub fn try_adopt(
         mut self,
         target: &dyn UZeroCopyByteTransport,
@@ -774,11 +776,11 @@ async fn forward_received<'a>(
         return match loan.try_adopt(target, route) {
             Ok(()) => Ok(ForwardPath::Adopted),
             Err(refused) => {
-                let status = refused.status().clone();
+                let raw_status = refused.raw_status_for_diagnostics().clone();
                 Err(match refused.into_loan() {
-                    Some(loan) => ForwardError::holding(status, loan),
+                    Some(loan) => ForwardError::holding(raw_status, loan),
                     None => ForwardError::after_return(CommitError::refused(
-                        status,
+                        raw_status,
                         Exposure::Uncertain,
                     )),
                 })

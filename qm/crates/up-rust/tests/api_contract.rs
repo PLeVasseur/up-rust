@@ -25,11 +25,11 @@ use up_rust::{
     LeaseError, ListenerId, LoanAdoptError, LoanRequest, LoanReturnError, LocalAuthority,
     LocalAuthorityError, MessageFilter, MessageFilterError, NoEnvelope, OwnedBudget, OwnedFrame,
     OwnedFrameError, OwnedPayload, OwnedReservation, OwnedRouteConfig, OwnedRouteError,
-    OwnedSendError, PayloadSizing, ReadLoan, RouteBinding, RouteDirection, RouteForwardError,
-    RouteHandle, RouteSetup, RouteSpec, Rx, ServiceReport, TokenInputError, TransportHandle,
-    TransportId, TransportIdentity, Tx, TypedRoute, TypedWrite, UAttributes,
+    OwnedSendError, PayloadSizing, ReadLoan, RefusalCode, RouteBinding, RouteDirection,
+    RouteForwardError, RouteHandle, RouteSetup, RouteSpec, Rx, ServiceReport, TokenInputError,
+    TransportHandle, TransportId, TransportIdentity, Tx, TypedRoute, TypedWrite, UAttributes,
     UAttributesImportError, UCode, UListener, UMessage, UMessageType, UOwnedTransport, UStatus,
-    UTransport, UTypedZeroCopyTransport, UUri, UZeroCopyByteTransport, UpNativeLayout,
+    UStatusCode, UTransport, UTypedZeroCopyTransport, UUri, UZeroCopyByteTransport, UpNativeLayout,
     UuidGenerator, WireCodec, WireDecoder, WireEncoder, WireEnvelope, WireFormatId, WriteLoan,
     ZeroCopyDomain,
 };
@@ -204,6 +204,24 @@ assert_not_impl!(UStatus => From<ForwardError<'static>>);
 assert_not_impl!(UStatus => From<RouteForwardError<'static>>);
 assert_not_impl!(UStatus => From<FillCause<UCode>>);
 assert_not_impl!(UStatus => From<FillCause<UStatus>>);
+
+// Bare statuses and refusal codes never silently fabricate an `Exposure`.
+assert_not_impl!(CommitError => From<UStatus>);
+assert_not_impl!(CommitError => From<UCode>);
+assert_not_impl!(CommitError => From<UStatusCode>);
+assert_not_impl!(CommitError => From<RefusalCode>);
+assert_not_impl!(OwnedSendError => From<UStatus>);
+assert_not_impl!(OwnedSendError => From<UCode>);
+assert_not_impl!(OwnedSendError => From<UStatusCode>);
+assert_not_impl!(OwnedSendError => From<RefusalCode>);
+assert_not_impl!(ForwardError<'static> => From<UStatus>);
+assert_not_impl!(ForwardError<'static> => From<RefusalCode>);
+assert_not_impl!(RouteForwardError<'static> => From<UStatus>);
+assert_not_impl!(RouteForwardError<'static> => From<RefusalCode>);
+assert_not_impl!(up_rust::OwnedSendFailure => From<UStatus>);
+assert_not_impl!(up_rust::OwnedSendFailure => From<RefusalCode>);
+assert_not_impl!(LoanAdoptError<'static> => From<UStatus>);
+assert_not_impl!(LoanAdoptError<'static> => From<RefusalCode>);
 
 // The capability matrix, for transports offering distinct subsets and up-core v2 traits.
 assert_impl!(NetworkTransport => UTransport + UOwnedTransport);
@@ -639,6 +657,43 @@ fn display_sources_and_raw_ok_refusal_projections() -> TestResult {
     assert_eq!(
         refused.source().ok_or("the status")?.to_string(),
         "UNAVAILABLE: link down"
+    );
+
+    let uncertain = CommitError::try_new(
+        UStatus::fail(UCode::Unavailable, "link down"),
+        Exposure::Uncertain,
+    )
+    .map_err(|s| s.to_string())?;
+    assert_eq!(uncertain.status().canonical_code(), Some(UCode::Unknown));
+    assert!(!uncertain.status().code().is_retryable());
+    assert_eq!(
+        uncertain.raw_status_for_diagnostics().canonical_code(),
+        Some(UCode::Unavailable)
+    );
+    assert_eq!(
+        uncertain.to_string(),
+        "commit refused with UNKNOWN (diagnostic cause: UNAVAILABLE: link down): a receiver may have seen the frame"
+    );
+    assert_eq!(
+        uncertain
+            .source()
+            .ok_or("the diagnostic status")?
+            .to_string(),
+        "UNAVAILABLE: link down"
+    );
+    let uncertain_owned = OwnedSendError::new(
+        UStatus::fail(UCode::Unavailable, "link down"),
+        Exposure::Uncertain,
+        OwnedFrame::from_parts(header(1, false)?, None)?,
+    );
+    assert_eq!(
+        uncertain_owned.status().canonical_code(),
+        Some(UCode::Unknown)
+    );
+    assert!(!uncertain_owned.status().code().is_retryable());
+    assert_eq!(
+        uncertain_owned.to_string(),
+        "owned commit refused with UNKNOWN (diagnostic cause: UNAVAILABLE: link down): a receiver may have seen the frame, the frame is returned"
     );
 
     let ok_msg = UStatus::with_details(UCode::Ok, Some("broken".to_owned()), Vec::new());

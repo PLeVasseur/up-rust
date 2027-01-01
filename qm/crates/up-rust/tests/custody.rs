@@ -28,6 +28,7 @@ use up_rust::{
     TransportId, TransportIdentity, TransportOrigin, Tx, UAttributes, UCode, UMessage,
     UOwnedTransport, UStatus, UTransport, UUID, UUri, UZeroCopyByteTransport, WireCodec,
     WireEnvelope, WireFormatId, WriteLoan, ZeroCopyDomain, forward_loan, forward_loan_into,
+    forward_route,
 };
 
 fn setup(align: u32, max_payload_len: u32) -> Result<RouteSetup, UStatus> {
@@ -1434,7 +1435,18 @@ fn refusals_preserve_parts_and_uncertainty() -> TestResult {
             );
             assert_eq!(err.exposure(), exposure);
             if raw == 0 {
-                assert_eq!(err.status().canonical_code(), Some(UCode::Internal));
+                let expected_raw = UStatus::with_details(
+                    UCode::Internal,
+                    Some(String::new()),
+                    vec![vec![1], vec![], vec![2]],
+                );
+                assert_eq!(err.raw_status_for_diagnostics(), &expected_raw);
+                if exposure == Exposure::Uncertain {
+                    assert_eq!(err.status().canonical_code(), Some(UCode::Unknown));
+                    assert!(!err.status().code().is_retryable());
+                } else {
+                    assert_eq!(err.status().canonical_code(), Some(UCode::Internal));
+                }
                 assert_eq!(err.into_parts().1.id(), id(101));
                 assert_eq!(
                     CommitError::try_new(status.clone(), exposure),
@@ -1445,10 +1457,34 @@ fn refusals_preserve_parts_and_uncertainty() -> TestResult {
                     Some(UCode::Internal)
                 );
             } else {
-                assert_eq!(err.status(), &status);
-                let reason = err.abandon();
-                assert!(std::error::Error::source(&reason).is_some());
-                assert_eq!(reason.into_parts(), (status, exposure));
+                assert_eq!(err.raw_status_for_diagnostics(), &status);
+                if exposure == Exposure::Uncertain {
+                    assert_eq!(err.status().canonical_code(), Some(UCode::Unknown));
+                    assert!(!err.status().code().is_retryable());
+                    let reason = err.abandon();
+                    assert_eq!(reason.status().canonical_code(), Some(UCode::Unknown));
+                    assert!(!reason.status().code().is_retryable());
+                    assert_eq!(reason.raw_status_for_diagnostics(), &status);
+                    assert_eq!(
+                        std::error::Error::source(&reason)
+                            .and_then(|src| src.downcast_ref::<UStatus>()),
+                        Some(&status)
+                    );
+                    assert!(reason.to_string().contains("diagnostic cause:"));
+                    assert_eq!(
+                        reason.into_parts(),
+                        (UStatus::from_code(UCode::Unknown), Exposure::Uncertain)
+                    );
+                } else {
+                    assert_eq!(err.status(), &status);
+                    let reason = err.abandon();
+                    assert_eq!(
+                        std::error::Error::source(&reason)
+                            .and_then(|src| src.downcast_ref::<UStatus>()),
+                        Some(&status)
+                    );
+                    assert_eq!(reason.into_parts(), (status, Exposure::NotExposed));
+                }
             }
         }
     }
@@ -1562,5 +1598,252 @@ fn up_core_v2_tx_rx_wire_codec_envelope_umessage_and_lease_error() -> TestResult
     let err = LeaseError::returned(UStatusCode::FAILED_PRECONDITION, foreign);
     assert_eq!(err.status(), UStatusCode::FAILED_PRECONDITION);
     assert!(err.into_token().is_some());
+    Ok(())
+}
+
+#[test]
+fn forwarding_and_adoption_mask_uncertain_retryable_codes() -> TestResult {
+    struct ForwardFaultTarget {
+        id: TransportId,
+        domain: ZeroCopyDomain,
+        status: UStatus,
+        spend_adopt: bool,
+        uncertain_commit: bool,
+        slot: Mutex<[u8; 4]>,
+    }
+
+    impl TransportIdentity for ForwardFaultTarget {
+        fn transport_id(&self) -> TransportId {
+            self.id
+        }
+    }
+
+    impl LoanPort for ForwardFaultTarget {
+        fn fill_slot(
+            &self,
+            _: &LoanToken,
+            fill: &mut dyn FnMut(&mut [u8]),
+        ) -> Result<(), FillRefused> {
+            fill(&mut *lock(&self.slot));
+            Ok(())
+        }
+
+        fn commit_slot(
+            &self,
+            _: LoanToken,
+            _: Option<usize>,
+        ) -> Result<up_rust::CommitReceipt<'_>, CommitError> {
+            let exposure = if self.uncertain_commit {
+                Exposure::Uncertain
+            } else {
+                Exposure::NotExposed
+            };
+            let err = CommitError::try_new(self.status.clone(), exposure)
+                .map_err(CommitError::not_exposed)?;
+            Err(err)
+        }
+
+        fn commit_slot_owned(
+            self: Arc<Self>,
+            token: LoanToken,
+            written: Option<usize>,
+        ) -> Result<up_rust::CommitReceipt<'static>, CommitError> {
+            let exposure = if self.uncertain_commit {
+                Exposure::Uncertain
+            } else {
+                Exposure::NotExposed
+            };
+            let _ = (token, written);
+            let err = CommitError::try_new(self.status.clone(), exposure)
+                .map_err(CommitError::not_exposed)?;
+            Err(err)
+        }
+
+        fn abort_slot(&self, _: LoanToken) {}
+
+        fn read_slot(
+            &self,
+            _: &LoanToken,
+            visit: &mut dyn FnMut(Option<&[u8]>),
+        ) -> Result<(), UStatus> {
+            visit(Some(&*lock(&self.slot)));
+            Ok(())
+        }
+
+        fn return_slot(&self, _: LoanToken) -> Result<(), TokenRefused> {
+            Ok(())
+        }
+
+        fn defer_return_slot(&self, _: LoanToken) {}
+
+        fn adopt_slot(
+            &self,
+            _: ZeroCopyDomain,
+            token: LoanToken,
+            _: RouteHandle,
+        ) -> Result<(), TokenRefused> {
+            Err(TokenRefused {
+                status: self.status.clone(),
+                token: (!self.spend_adopt).then_some(token),
+            })
+        }
+    }
+
+    impl UZeroCopyByteTransport for ForwardFaultTarget {
+        fn domain(&self) -> ZeroCopyDomain {
+            self.domain
+        }
+
+        fn try_reserve_loan<'a>(
+            &'a self,
+            request: LoanRequest<'_>,
+        ) -> Result<WriteLoan<'a>, UStatus> {
+            let token = LoanToken::try_issue(0, 0)?;
+            Ok(spi::write_loan(self, token, &request))
+        }
+
+        fn reserve_loan<'a: 'r, 'r>(
+            &'a self,
+            request: LoanRequest<'r>,
+        ) -> BoxFuture<'r, Result<WriteLoan<'a>, UStatus>> {
+            Box::pin(async move { self.try_reserve_loan(request) })
+        }
+
+        fn receive_loan(&self, _: RouteHandle) -> BoxFuture<'_, Result<ReadLoan<'_>, UStatus>> {
+            let status = self.status.clone();
+            Box::pin(async move { Err(status) })
+        }
+    }
+
+    let retryable = [
+        UCode::Unavailable,
+        UCode::ResourceExhausted,
+        UCode::DeadlineExceeded,
+        UCode::Aborted,
+    ];
+    let target_route = RouteHandle::new(TransportOrigin(200), 0, 0);
+
+    for code_val in retryable {
+        let raw = UStatus::fail(code_val, "downstream transient fault");
+        assert!(raw.code().is_retryable());
+
+        // 1. Direct ReadLoan::try_adopt: spent token (uncertain publication) masks; held keeps raw.
+        let (src, src_route) = bus(6)?;
+        publish(&src, src_route, b"once")?;
+        let same_domain_spent = ForwardFaultTarget {
+            id: TransportId(201),
+            domain: src.domain(),
+            status: raw.clone(),
+            spend_adopt: true,
+            uncertain_commit: true,
+            slot: Mutex::new([0; 4]),
+        };
+        let adopt_err = block_on(src.receive_loan(src_route))?
+            .try_adopt(&same_domain_spent, target_route)
+            .err()
+            .ok_or("expected spent adopt refusal")?;
+        assert_eq!(adopt_err.status().canonical_code(), Some(UCode::Unknown));
+        assert!(!adopt_err.status().code().is_retryable());
+        assert_eq!(adopt_err.raw_status_for_diagnostics(), &raw);
+        let abandoned_adopt = adopt_err.abandon();
+        assert_eq!(abandoned_adopt.canonical_code(), Some(UCode::Unknown));
+        assert!(!abandoned_adopt.code().is_retryable());
+
+        publish(&src, src_route, b"held")?;
+        let same_domain_held = ForwardFaultTarget {
+            id: TransportId(202),
+            domain: src.domain(),
+            status: raw.clone(),
+            spend_adopt: false,
+            uncertain_commit: false,
+            slot: Mutex::new([0; 4]),
+        };
+        let held_err = block_on(src.receive_loan(src_route))?
+            .try_adopt(&same_domain_held, target_route)
+            .err()
+            .ok_or("expected held adopt refusal")?;
+        assert_eq!(held_err.status(), &raw);
+        assert!(held_err.status().code().is_retryable());
+        let recovered = held_err.into_loan().ok_or("expected retained loan")?;
+        recovered.return_loan().map_err(|e| e.abandon())?;
+
+        // 2. forward_loan & forward_route via same-domain spent adoption -> ForwardError / RouteForwardError Uncertain.
+        publish(&src, src_route, b"adpt")?;
+        let fwd_err = block_on(forward_loan(
+            block_on(src.receive_loan(src_route))?,
+            &same_domain_spent,
+            target_route,
+        ))
+        .err()
+        .ok_or("expected forward adopt failure")?;
+        assert_eq!(fwd_err.exposure(), Exposure::Uncertain);
+        assert_eq!(fwd_err.status().canonical_code(), Some(UCode::Unknown));
+        assert!(!fwd_err.status().code().is_retryable());
+        assert_eq!(fwd_err.raw_status_for_diagnostics(), &raw);
+        assert!(fwd_err.into_loan().is_none());
+
+        publish(&src, src_route, b"rtad")?;
+        let route_err = block_on(forward_route(
+            &src,
+            src_route,
+            &same_domain_spent,
+            target_route,
+        ))
+        .err()
+        .ok_or("expected route forward failure")?;
+        assert_eq!(route_err.exposure(), Exposure::Uncertain);
+        assert_eq!(route_err.status().canonical_code(), Some(UCode::Unknown));
+        assert!(!route_err.status().code().is_retryable());
+        assert_eq!(route_err.raw_status_for_diagnostics(), &raw);
+
+        // 3. Cross-domain forward_loan & forward_route with Uncertain commit failure vs NotExposed control.
+        let cross_uncertain = ForwardFaultTarget {
+            id: TransportId(203),
+            domain: ZeroCopyDomain::try_issue()?,
+            status: raw.clone(),
+            spend_adopt: false,
+            uncertain_commit: true,
+            slot: Mutex::new([0; 4]),
+        };
+        publish(&src, src_route, b"xunc")?;
+        let x_route_err = block_on(forward_route(
+            &src,
+            src_route,
+            &cross_uncertain,
+            target_route,
+        ))
+        .err()
+        .ok_or("expected cross-domain uncertain commit failure")?;
+        assert_eq!(x_route_err.exposure(), Exposure::Uncertain);
+        assert_eq!(x_route_err.status().canonical_code(), Some(UCode::Unknown));
+        assert!(!x_route_err.status().code().is_retryable());
+        assert_eq!(x_route_err.raw_status_for_diagnostics(), &raw);
+
+        let cross_safe = ForwardFaultTarget {
+            id: TransportId(204),
+            domain: ZeroCopyDomain::try_issue()?,
+            status: raw.clone(),
+            spend_adopt: false,
+            uncertain_commit: false,
+            slot: Mutex::new([0; 4]),
+        };
+        publish(&src, src_route, b"xsaf")?;
+        let x_safe_err = block_on(forward_route(&src, src_route, &cross_safe, target_route))
+            .err()
+            .ok_or("expected cross-domain not-exposed failure")?;
+        assert_eq!(x_safe_err.exposure(), Exposure::NotExposed);
+        assert_eq!(x_safe_err.status(), &raw);
+        assert!(x_safe_err.status().code().is_retryable());
+        assert_eq!(x_safe_err.raw_status_for_diagnostics(), &raw);
+
+        // 4. RouteForwardError::Receive control preserves retryable status under NotExposed.
+        let rx_err = block_on(forward_route(&cross_safe, target_route, &src, src_route))
+            .err()
+            .ok_or("expected receive failure")?;
+        assert_eq!(rx_err.exposure(), Exposure::NotExposed);
+        assert_eq!(rx_err.status(), &raw);
+        assert!(rx_err.status().code().is_retryable());
+        assert_eq!(rx_err.raw_status_for_diagnostics(), &raw);
+    }
     Ok(())
 }

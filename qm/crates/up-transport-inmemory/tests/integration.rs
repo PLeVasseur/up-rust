@@ -2083,7 +2083,12 @@ fn failed_clock_at_claim_or_advance_never_strands_timeless_or_ttl_messages() {
     ))
     .unwrap_err();
     assert_eq!(err.exposure(), Exposure::Uncertain);
-    assert_eq!(err.status().canonical_code(), Some(UCode::Unavailable));
+    assert_eq!(err.status().canonical_code(), Some(UCode::Unknown));
+    assert!(!err.status().code().is_retryable());
+    assert_eq!(
+        err.raw_status_for_diagnostics().canonical_code(),
+        Some(UCode::Unavailable)
+    );
     assert!(rec_b.take().is_empty());
 
     clock_b.set_steady(Some(105));
@@ -2178,7 +2183,12 @@ fn failed_clock_at_claim_or_advance_never_strands_timeless_or_ttl_messages() {
     block_on(s1).unwrap();
     let s2_err = block_on(s2).unwrap_err();
     assert_eq!(s2_err.exposure(), Exposure::Uncertain);
-    assert_eq!(s2_err.status().canonical_code(), Some(UCode::Unavailable));
+    assert_eq!(s2_err.status().canonical_code(), Some(UCode::Unknown));
+    assert!(!s2_err.status().code().is_retryable());
+    assert_eq!(
+        s2_err.raw_status_for_diagnostics().canonical_code(),
+        Some(UCode::Unavailable)
+    );
     block_on(s3).unwrap();
     first_gate.wait_done(2);
 
@@ -2596,4 +2606,151 @@ fn concurrent_unregister_and_revoke_on_guard_one_preserves_sibling_guard_message
 
     block_on(g2.unregister()).unwrap();
     assert_eq!(transport.listener_count().unwrap(), 0);
+}
+
+#[test]
+fn partial_fanout_clock_failure_masks_retryable_status_and_blocks_duplicate_delivery() {
+    struct FailOnSampleClock {
+        calls: AtomicUsize,
+        fail_at: usize,
+    }
+
+    impl MonotonicClock for FailOnSampleClock {
+        fn tick_ms(&self) -> Option<u64> {
+            (self.calls.fetch_add(1, Ordering::SeqCst) != self.fail_at).then_some(100)
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingSink(Mutex<Vec<UMessage>>);
+
+    impl UListener for CountingSink {
+        fn try_on_receive(&self, msg: UMessage) -> Result<(), UMessage> {
+            self.0.lock().expect("sink lock").push(msg);
+            Ok(())
+        }
+
+        fn on_receive(&self, msg: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                self.0.lock().expect("sink lock").push(msg);
+            })
+        }
+    }
+
+    // Two push listeners on the same topic: clock succeeds at admission (#0) and the first
+    // listener claim (#1), fails at the second listener claim (#2), then recovers (#3+).
+    let transport = Arc::new(InMemoryTransport::with_clock(
+        TransportConfig::default(),
+        Arc::new(FailOnSampleClock {
+            calls: AtomicUsize::new(0),
+            fail_at: 2,
+        }),
+    ));
+    let topic = uri("/39/1/1/8004");
+    let a = Arc::new(CountingSink::default());
+    let b = Arc::new(CountingSink::default());
+    let ga = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&a) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let gb = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&b) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    let msg = publish_msg_ttl(9_901, &topic, 500, b"deliver-once");
+    let deliveries = || {
+        let mut counts = [
+            a.0.lock().expect("sink a").len(),
+            b.0.lock().expect("sink b").len(),
+        ];
+        counts.sort();
+        counts
+    };
+
+    let err = block_on(UTransport::send(transport.as_ref(), msg.clone())).unwrap_err();
+    assert_eq!(err.exposure(), Exposure::Uncertain);
+    assert_eq!(deliveries(), [0, 1]);
+
+    // Status-driven retry caller must NOT resend after partial fan-out.
+    if err.status().code().is_retryable() {
+        let _ = block_on(UTransport::send(transport.as_ref(), msg.clone()));
+    }
+    assert_eq!(
+        deliveries(),
+        [0, 1],
+        "uncertain partial fan-out must never trigger a status-driven duplicate delivery"
+    );
+    assert_eq!(err.status().canonical_code(), Some(UCode::Unknown));
+    assert!(!err.status().code().is_retryable());
+    assert_eq!(
+        err.raw_status_for_diagnostics().canonical_code(),
+        Some(UCode::Unavailable)
+    );
+    for sink in [&a, &b] {
+        assert!(sink.0.lock().expect("sink").iter().all(|m| m == &msg));
+    }
+    block_on(ga.unregister()).unwrap();
+    block_on(gb.unregister()).unwrap();
+
+    // Control: pre-handoff clock failure at admission (#0) is `NotExposed`, keeps retryable
+    // `Unavailable`, delivers to 0 listeners initially, and retries cleanly once the clock recovers.
+    let pre_transport = Arc::new(InMemoryTransport::with_clock(
+        TransportConfig::default(),
+        Arc::new(FailOnSampleClock {
+            calls: AtomicUsize::new(0),
+            fail_at: 0,
+        }),
+    ));
+    let pre_a = Arc::new(CountingSink::default());
+    let pre_b = Arc::new(CountingSink::default());
+    let pre_ga = block_on(UTransport::register_listener(
+        pre_transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&pre_a) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let pre_gb = block_on(UTransport::register_listener(
+        pre_transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&pre_b) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let pre_deliveries = || {
+        let mut counts = [
+            pre_a.0.lock().expect("pre sink a").len(),
+            pre_b.0.lock().expect("pre sink b").len(),
+        ];
+        counts.sort();
+        counts
+    };
+
+    let pre_msg = publish_msg_ttl(9_902, &topic, 500, b"safe-retry");
+    let pre_err = block_on(UTransport::send(pre_transport.as_ref(), pre_msg.clone())).unwrap_err();
+    assert_eq!(pre_err.exposure(), Exposure::NotExposed);
+    assert_eq!(pre_deliveries(), [0, 0]);
+    assert_eq!(pre_err.status().canonical_code(), Some(UCode::Unavailable));
+    assert!(pre_err.status().code().is_retryable());
+    assert_eq!(
+        pre_err.raw_status_for_diagnostics().canonical_code(),
+        Some(UCode::Unavailable)
+    );
+
+    if pre_err.status().code().is_retryable() {
+        block_on(UTransport::send(pre_transport.as_ref(), pre_msg.clone())).unwrap();
+    }
+    assert_eq!(pre_deliveries(), [1, 1]);
+    for sink in [&pre_a, &pre_b] {
+        assert_eq!(*sink.0.lock().expect("pre sink"), vec![pre_msg.clone()]);
+    }
+    block_on(pre_ga.unregister()).unwrap();
+    block_on(pre_gb.unregister()).unwrap();
 }
