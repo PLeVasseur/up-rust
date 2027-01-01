@@ -52,7 +52,7 @@
 //! ```
 
 use crate::frame::{DrainMark, RouteHandle, TransportOrigin};
-use crate::status::{UCode, UStatusCode};
+use crate::status::{FaultClass, NonZeroStatusCode, RefusalCode, UCode, UStatusCode};
 
 const fn normalize_refusal(code: UStatusCode) -> UStatusCode {
     if code.is_ok() {
@@ -123,6 +123,148 @@ impl core::fmt::Display for ReleaseOutcome {
     }
 }
 
+/// Settled transmit/commit refusal with no remaining live slot custody.
+///
+/// Preserves both the open nonzero [`UStatusCode`] and [`CommitExposure`].
+/// Implements [`core::error::Error`] so callers can propagate settled failures
+/// with `?` without losing [`CommitExposure::Uncertain`].
+///
+/// Bare [`UStatusCode`] and [`NonZeroStatusCode`] intentionally do **not**
+/// implement `Into<SettledCommitError>`, so a bare status without exposure
+/// provenance can never silently fabricate [`CommitExposure::NotExposed`]:
+///
+/// ```compile_fail,E0277
+/// use up_core::{SettledCommitError, UStatusCode};
+///
+/// let _: SettledCommitError = UStatusCode::UNAVAILABLE.into();
+/// ```
+///
+/// Converting a [`SettledCommitError`] into a bare [`UStatusCode`] fails
+/// closed to non-retryable [`UStatusCode::UNKNOWN`] whenever exposure is
+/// [`CommitExposure::Uncertain`].
+#[must_use = "handle the settled commit refusal"]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub struct SettledCommitError {
+    status: NonZeroStatusCode,
+    exposure: CommitExposure,
+}
+
+impl SettledCommitError {
+    /// Reject [`UStatusCode::OK`]; preserve every nonzero signed status and
+    /// [`CommitExposure`].
+    #[must_use]
+    pub const fn new(code: UStatusCode, exposure: CommitExposure) -> Option<Self> {
+        match NonZeroStatusCode::from_status(code) {
+            Some(status) => Some(Self { status, exposure }),
+            None => None,
+        }
+    }
+
+    /// Construct directly from a proven-nonzero status and [`CommitExposure`].
+    #[must_use = "handle the settled commit refusal"]
+    pub const fn from_nonzero(status: NonZeroStatusCode, exposure: CommitExposure) -> Self {
+        Self { status, exposure }
+    }
+
+    /// Construct a settled pre-exposure refusal, normalizing raw
+    /// [`UStatusCode::OK`] fail-closed to [`UStatusCode::INTERNAL`].
+    #[must_use = "handle the settled pre-exposure refusal"]
+    pub const fn not_exposed(code: UStatusCode) -> Self {
+        Self {
+            status: NonZeroStatusCode::from_status_or_internal(code),
+            exposure: CommitExposure::NotExposed,
+        }
+    }
+
+    /// Construct a settled post-exposure/uncertain refusal, normalizing raw
+    /// [`UStatusCode::OK`] fail-closed to [`UStatusCode::INTERNAL`].
+    #[must_use = "handle the settled uncertain-exposure refusal"]
+    pub const fn uncertain(code: UStatusCode) -> Self {
+        Self {
+            status: NonZeroStatusCode::from_status_or_internal(code),
+            exposure: CommitExposure::Uncertain,
+        }
+    }
+
+    /// The open nonzero status reported by the transport.
+    pub const fn status(self) -> UStatusCode {
+        self.status.as_status_code()
+    }
+
+    /// The proven-nonzero status reported by the transport.
+    pub const fn nonzero_status(self) -> NonZeroStatusCode {
+        self.status
+    }
+
+    /// Whether a receiver may have seen the frame.
+    pub const fn exposure(self) -> CommitExposure {
+        self.exposure
+    }
+
+    /// Whether exposure is [`CommitExposure::Uncertain`] (callers must not retry).
+    #[must_use]
+    pub const fn is_uncertain(self) -> bool {
+        match self.exposure {
+            CommitExposure::NotExposed => false,
+            CommitExposure::Uncertain => true,
+        }
+    }
+
+    /// True ONLY when the status is retryable AND no receiver could have seen
+    /// the frame.
+    ///
+    /// Prevents accidental duplicate delivery or actuation after
+    /// [`CommitExposure::Uncertain`].
+    #[must_use]
+    pub const fn is_safe_to_retry(self) -> bool {
+        match self.exposure {
+            CommitExposure::NotExposed => self.status.is_retryable(),
+            CommitExposure::Uncertain => false,
+        }
+    }
+
+    /// Actionable [`FaultClass`], escalating [`CommitExposure::Uncertain`] to
+    /// [`FaultClass::Integrity`] regardless of the underlying status code.
+    pub const fn fault_class(self) -> FaultClass {
+        match self.exposure {
+            CommitExposure::Uncertain => FaultClass::Integrity,
+            CommitExposure::NotExposed => self.status.fault_class(),
+        }
+    }
+}
+
+impl From<RefusalCode> for SettledCommitError {
+    fn from(code: RefusalCode) -> Self {
+        Self::from_nonzero(code.to_nonzero(), CommitExposure::NotExposed)
+    }
+}
+
+impl From<SettledCommitError> for UStatusCode {
+    fn from(error: SettledCommitError) -> Self {
+        match error.exposure {
+            CommitExposure::NotExposed => error.status(),
+            CommitExposure::Uncertain => UStatusCode::UNKNOWN,
+        }
+    }
+}
+
+#[cfg(not(charon))]
+impl core::fmt::Display for SettledCommitError {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "commit refused with {}: {}",
+            self.status(),
+            self.exposure
+        )
+    }
+}
+
+#[cfg(not(charon))]
+impl core::error::Error for SettledCommitError {}
+
 /// Linear custody refusal for a [`TxReservation`] or [`RxLease`].
 ///
 /// When a foreign transport refuses a token issued by another origin,
@@ -131,8 +273,12 @@ impl core::fmt::Display for ReleaseOutcome {
 /// failures, [`Self::exposure`] distinguishes pre-send refusals
 /// ([`CommitExposure::NotExposed`]) from post-handoff failures where a
 /// receiver may already have seen the frame ([`CommitExposure::Uncertain`]).
-/// Converting via `From<LeaseError<T>> for UStatusCode` propagates the refusal
-/// status directly with `?`.
+///
+/// Converting via `From<LeaseError<T>> for SettledCommitError` (or
+/// [`Self::settled`] / [`Self::into_settled`]) preserves both the nonzero
+/// status and [`CommitExposure`]. Converting via `From<LeaseError<T>> for
+/// UStatusCode` fails closed to non-retryable [`UStatusCode::UNKNOWN`]
+/// whenever exposure is [`CommitExposure::Uncertain`].
 #[must_use = "inspect the refusal status, exposure, or recover a foreign token"]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct LeaseError<T> {
@@ -196,6 +342,23 @@ impl<T> LeaseError<T> {
         }
     }
 
+    /// Project this custody refusal into a [`SettledCommitError`], preserving
+    /// both the nonzero status and [`CommitExposure`] without consuming any
+    /// retained foreign token.
+    pub const fn settled(&self) -> SettledCommitError {
+        SettledCommitError::from_nonzero(
+            NonZeroStatusCode::from_status_or_internal(self.status),
+            self.exposure,
+        )
+    }
+
+    /// Consume this custody refusal (dropping any retained foreign token) and
+    /// return a [`SettledCommitError`] preserving both status and
+    /// [`CommitExposure`].
+    pub fn into_settled(self) -> SettledCommitError {
+        self.settled()
+    }
+
     /// Borrow the recovered foreign token, if any.
     #[must_use]
     pub const fn token(&self) -> Option<&T> {
@@ -234,9 +397,18 @@ impl LeaseError<RxLease> {
     }
 }
 
+impl<T> From<LeaseError<T>> for SettledCommitError {
+    fn from(error: LeaseError<T>) -> Self {
+        error.settled()
+    }
+}
+
 impl<T> From<LeaseError<T>> for UStatusCode {
     fn from(error: LeaseError<T>) -> Self {
-        error.status
+        match error.exposure {
+            CommitExposure::NotExposed => error.status,
+            CommitExposure::Uncertain => UStatusCode::UNKNOWN,
+        }
     }
 }
 

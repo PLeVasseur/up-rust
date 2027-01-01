@@ -122,8 +122,10 @@ assert_impl!(
     Result<(), PublishError<u32>> => ResultCustodyExt<(), SettledCommitError>
 );
 assert_impl!(
-    Result<(), LeaseError<u32>> => ResultCustodyExt<(), UStatusCode>
+    Result<(), LeaseError<u32>> => ResultCustodyExt<(), SettledCommitError>
 );
+assert_not_impl!(SettledCommitError => From<UStatusCode>);
+assert_not_impl!(SettledCommitError => From<up_core::status::NonZeroStatusCode>);
 
 assert_not_impl!(
     CustodyRefused<RefusalCode, u32>, CustodyRefused<UStatusCode, u32>, PublishError<u32>
@@ -305,12 +307,21 @@ fn spsc_pool_composes_with_up_core_wire_codec_envelope_and_tx_rx_loopback(
         assert_eq!(seen, Some(Some(id)));
         assert_eq!(snap.payload(), Some(&b"rpm=2450"[..]));
 
-        // Foreign lease abandonment through ResultCustodyExt.
+        // Foreign lease abandonment through ResultCustodyExt preserves SettledCommitError.
         let foreign = up_core::lease::TxReservation::issue(TransportOrigin(99), 0, 0, 8);
         assert_eq!(
             bus.abort(foreign).abandon_err(),
-            Err(UStatusCode::FAILED_PRECONDITION)
+            Err(SettledCommitError::not_exposed(
+                UStatusCode::FAILED_PRECONDITION
+            ))
         );
+        let uncertain: Result<(), LeaseError<up_core::lease::TxReservation>> =
+            Err(LeaseError::uncertain(UStatusCode::UNAVAILABLE));
+        let settled_unc = uncertain.abandon_err().expect_err("uncertain");
+        assert_eq!(settled_unc.status(), UStatusCode::UNAVAILABLE);
+        assert_eq!(settled_unc.exposure(), Exposure::Uncertain);
+        assert!(!settled_unc.is_safe_to_retry());
+        assert_eq!(UStatusCode::from(settled_unc), UStatusCode::UNKNOWN);
     }
     assert!(token.is_empty());
     Ok(())
@@ -329,11 +340,13 @@ fn ecu_walking_skeleton_pinned_owner_envelope_pin_and_umessage() -> Result<(), S
         .issue_next(now, Entropy62::from_u64_masked(42))
         .map_err(|_| RefusalCode::INTERNAL)?;
     let view = UAttributesRef::publish(id, TOPIC)
-        .map_err(UStatusCode::from)?
+        .map_err(|e| SettledCommitError::not_exposed(UStatusCode::from(e)))?
         .with_ttl_ms(TtlMs::MS_500)
         .with_encoding(EncodingId(1));
     let mut attrs = UAttributes::<0, 0>::EMPTY;
-    attrs.init_validated(&view, up_core::attributes::TraceRules::KnownPrefix, true)?;
+    attrs
+        .init_validated(&view, up_core::attributes::TraceRules::KnownPrefix, true)
+        .map_err(SettledCommitError::not_exposed)?;
 
     let owner = Pin::static_ref(&OWNER);
     owner.try_install_default()?;

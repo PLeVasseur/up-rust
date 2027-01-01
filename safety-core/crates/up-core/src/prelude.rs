@@ -52,7 +52,7 @@ pub use crate::frame::{
     RxRoute, TransportOrigin, TxRoute, WireFormatId,
 };
 pub use crate::hex::HexError;
-pub use crate::lease::{CommitExposure, LeaseError, ReleaseOutcome};
+pub use crate::lease::{CommitExposure, LeaseError, ReleaseOutcome, SettledCommitError};
 pub use crate::platform::PowerOfTwoAlign;
 pub use crate::profiles::{
     capacity_profile, widen_attributes_into, widen_frame_into, HeaderProfile, WidensTo,

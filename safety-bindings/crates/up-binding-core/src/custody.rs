@@ -5,145 +5,10 @@
 
 use crate::tx_envelope::PublishError;
 use core::fmt;
-use up_core::status::{FaultClass, NonZeroStatusCode};
+use up_core::status::NonZeroStatusCode;
 use up_core::{LeaseError, RefusalCode, UStatusCode};
 
-/// Whether peers or receivers may have observed a frame whose publication failed.
-#[must_use]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Exposure {
-    /// No receiver can observe the frame; retrying is safe after scrubbing.
-    NotExposed,
-    /// A receiver may have observed the frame; retrying may duplicate actuation and slot memory
-    /// MUST NOT be read or wiped.
-    Uncertain,
-}
-
-impl fmt::Display for Exposure {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::NotExposed => "no receiver has seen the frame",
-            Self::Uncertain => "a receiver may have seen the frame",
-        })
-    }
-}
-
-/// Settled transmit/commit refusal with no remaining live slot custody.
-///
-/// Preserves both the open nonzero [`UStatusCode`] and [`Exposure`]. Implements
-/// [`core::error::Error`] so callers can propagate settled failures with `?` without losing
-/// [`Exposure::Uncertain`].
-#[must_use = "handle the settled commit refusal"]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct SettledCommitError {
-    status: NonZeroStatusCode,
-    exposure: Exposure,
-}
-
-impl SettledCommitError {
-    /// Reject [`UStatusCode::OK`]; preserve every nonzero signed status and [`Exposure`].
-    #[must_use]
-    pub const fn new(code: UStatusCode, exposure: Exposure) -> Option<Self> {
-        match code.to_nonzero() {
-            Some(status) => Some(Self { status, exposure }),
-            None => None,
-        }
-    }
-
-    /// Construct directly from a proven-nonzero status and [`Exposure`].
-    #[must_use = "handle the settled commit refusal"]
-    pub const fn from_nonzero(status: NonZeroStatusCode, exposure: Exposure) -> Self {
-        Self { status, exposure }
-    }
-
-    /// Construct a settled pre-exposure refusal, normalizing raw [`UStatusCode::OK`] fail-closed
-    /// to [`UStatusCode::INTERNAL`].
-    #[must_use = "handle the settled pre-exposure refusal"]
-    pub const fn not_exposed(code: UStatusCode) -> Self {
-        Self {
-            status: NonZeroStatusCode::from_status_or_internal(code),
-            exposure: Exposure::NotExposed,
-        }
-    }
-
-    /// Construct a settled post-exposure/uncertain refusal, normalizing raw [`UStatusCode::OK`]
-    /// fail-closed to [`UStatusCode::INTERNAL`].
-    #[must_use = "handle the settled uncertain-exposure refusal"]
-    pub const fn uncertain(code: UStatusCode) -> Self {
-        Self {
-            status: NonZeroStatusCode::from_status_or_internal(code),
-            exposure: Exposure::Uncertain,
-        }
-    }
-
-    /// The open nonzero status reported by the transport.
-    pub const fn status(self) -> UStatusCode {
-        self.status.as_status_code()
-    }
-
-    /// The proven-nonzero status reported by the transport.
-    pub const fn nonzero_status(self) -> NonZeroStatusCode {
-        self.status
-    }
-
-    /// Whether a receiver may have seen the frame.
-    pub const fn exposure(self) -> Exposure {
-        self.exposure
-    }
-
-    /// True ONLY when the status is retryable AND no receiver could have seen the frame.
-    ///
-    /// Prevents accidental duplicate actuation after [`Exposure::Uncertain`].
-    #[must_use]
-    pub const fn is_safe_to_retry(self) -> bool {
-        matches!(self.exposure, Exposure::NotExposed) && self.status.is_retryable()
-    }
-
-    /// Actionable [`FaultClass`], escalating [`Exposure::Uncertain`] to
-    /// [`FaultClass::Integrity`] regardless of the underlying status code.
-    pub const fn fault_class(self) -> FaultClass {
-        match self.exposure {
-            Exposure::Uncertain => FaultClass::Integrity,
-            Exposure::NotExposed => self.status.fault_class(),
-        }
-    }
-}
-
-impl From<UStatusCode> for SettledCommitError {
-    #[inline]
-    fn from(code: UStatusCode) -> Self {
-        Self::not_exposed(code)
-    }
-}
-
-impl From<RefusalCode> for SettledCommitError {
-    #[inline]
-    fn from(code: RefusalCode) -> Self {
-        Self::from_nonzero(code.to_nonzero(), Exposure::NotExposed)
-    }
-}
-
-impl From<NonZeroStatusCode> for SettledCommitError {
-    #[inline]
-    fn from(status: NonZeroStatusCode) -> Self {
-        Self::from_nonzero(status, Exposure::NotExposed)
-    }
-}
-
-impl fmt::Display for SettledCommitError {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "commit refused with {}: {}",
-            self.status(),
-            self.exposure
-        )
-    }
-}
-
-impl core::error::Error for SettledCommitError {}
+pub use up_core::lease::{CommitExposure as Exposure, SettledCommitError};
 
 /// Move-only custody refusal returning an unconsumed resource `T` alongside a settled error `E`.
 ///
@@ -312,8 +177,9 @@ impl<E: fmt::Display, T> fmt::Display for CustodyRefused<E, T> {
 pub trait ResultCustodyExt<Ok, Settled> {
     /// Explicitly drop any retained resource on `Err` and return the settled error.
     ///
-    /// For [`PublishError`], returns [`SettledCommitError`] preserving [`Exposure::Uncertain`]
-    /// so post-exposure uncertainty is never collapsed into a retryable pre-exposure status.
+    /// For [`PublishError`] and [`LeaseError`], returns [`SettledCommitError`]
+    /// preserving [`Exposure::Uncertain`] so post-exposure uncertainty is never
+    /// collapsed into a retryable pre-exposure status.
     ///
     /// # Errors
     ///
@@ -351,16 +217,12 @@ impl<Ok, H> ResultCustodyExt<Ok, SettledCommitError> for Result<Ok, PublishError
     }
 }
 
-impl<Ok, T> ResultCustodyExt<Ok, UStatusCode> for Result<Ok, LeaseError<T>> {
+impl<Ok, T> ResultCustodyExt<Ok, SettledCommitError> for Result<Ok, LeaseError<T>> {
     #[inline]
-    fn abandon_err(self) -> Result<Ok, UStatusCode> {
+    fn abandon_err(self) -> Result<Ok, SettledCommitError> {
         match self {
             Ok(value) => Ok(value),
-            Err(error) => {
-                let status = error.status();
-                drop(error);
-                Err(status)
-            }
+            Err(error) => Err(error.into_settled()),
         }
     }
 }
@@ -369,6 +231,7 @@ impl<Ok, T> ResultCustodyExt<Ok, UStatusCode> for Result<Ok, LeaseError<T>> {
 mod tests {
     use super::*;
     use crate::platform::REFUSAL_FAILED_PRECONDITION;
+    use up_core::status::FaultClass;
     use up_core::UCode;
 
     #[test]
@@ -434,8 +297,19 @@ mod tests {
             Err(LeaseError::returned(UStatusCode::FAILED_PRECONDITION, 55));
         assert_eq!(
             lease_err.abandon_err(),
-            Err(UStatusCode::FAILED_PRECONDITION)
+            Err(SettledCommitError::not_exposed(
+                UStatusCode::FAILED_PRECONDITION
+            ))
         );
+
+        let lease_uncertain: Result<(), LeaseError<u32>> =
+            Err(LeaseError::uncertain(UStatusCode::UNAVAILABLE));
+        let settled_lease = lease_uncertain.abandon_err().expect_err("uncertain lease");
+        assert_eq!(settled_lease.status(), UStatusCode::UNAVAILABLE);
+        assert_eq!(settled_lease.exposure(), Exposure::Uncertain);
+        assert!(!settled_lease.is_safe_to_retry());
+        assert_eq!(settled_lease.fault_class(), FaultClass::Integrity);
+        assert_eq!(UStatusCode::from(settled_lease), UStatusCode::UNKNOWN);
 
         assert_eq!(
             SettledCommitError::new(UStatusCode::OK, Exposure::NotExposed),

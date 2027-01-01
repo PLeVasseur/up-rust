@@ -170,13 +170,22 @@ def busIn (st : lease.LeaseState) (entry : loopback.RouteEntry) : LB 2#usize 8#u
     Array.make 2#usize [true, false],
     Array.make 2#usize [emptyEncodedMeta, emptyEncodedMeta],
     Array.make 2#usize [.Held, .Held],
-    Array.make 2#usize [entry, freshEntry],
-    0#i32⟩
+    Array.make 2#usize [entry, freshEntry]⟩
 def opened : loopback.RouteEntry := openedRoute
 def closed : loopback.RouteEntry := closedEntry 1#u32
 
+def sourceSetup : frame.RouteSetup :=
+  ⟨.SnapshotUntrustedWriter, .Bidirectional, 8#u32, 8#u32, none, .Bounded⟩
+def openedSource : loopback.RouteEntry :=
+  openEntry 0#u32 sourceSetup 3#u16 (some topicUri) none
+
 def sourceAccessBus : LB 2#usize 8#usize 4#usize 4#usize :=
-  { busIn .Loaned opened with slot_access := Array.make 2#usize [.SourceAccess, .Held] }
+  ⟨tableIn .Loaned, Array.make 2#usize [zeros, zeros],
+    Array.make 2#usize [meta4, emptyFrame 4#usize 4#usize],
+    Array.make 2#usize [true, false],
+    Array.make 2#usize [emptyEncodedMeta, emptyEncodedMeta],
+    Array.make 2#usize [.SourceAccess, .Held],
+    Array.make 2#usize [openedSource, freshEntry]⟩
 
 theorem bus_loaned_wf : Wf (busIn .Loaned opened) := by
   constructor
@@ -354,7 +363,7 @@ theorem actual_commit_and_submit :
   obtain ⟨b, hb, -, -, -, -, hs⟩ := tx_commit_and_submit (lb := busIn .Reserved opened)
     (p := p) (h := specHandle) tx (some 4#u32) .normal (cellIn .Reserved) openedRoute meta4
     written tx_live rfl rfl rfl meta4_admitted meta4Ref_matches (by simp [Admits, meta4, publish4])
-    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) rfl (bound _ _) rfl
+    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) (bound _ _) rfl
     ⟨by decide, rfl, rfl⟩ meta4_agrees rfl prepared meta4_wellformed projected_publish_valid rfl rfl rfl
   exact ⟨b, hb, congrArg Prod.fst hs⟩
 
@@ -454,7 +463,7 @@ theorem actual_send_only_reclaim :
     (lb := dirtySendOnlyBus) (p := sendOnlyPool) (h := specSendOnlyHandle)
     sendOnlyPool_rel tx (some 4#u32) .normal (cellIn .Reserved) sendOnlyRoute meta4 written
     tx_live rfl rfl rfl ⟨rfl, rfl, trivial⟩ (by simp [Admits, meta4, publish4])
-    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) rfl
+    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def])
     ⟨rfl, rfl⟩ rfl sendOnlyPool_writer meta4_agrees rfl sendOnly_prepared
     meta4_wellformed projected_publish_valid rfl sendOnly_publish_code sendOnly_publish_unexposed
   obtain ⟨hw', hpost⟩ := lb_commit_wf dirtySendOnlyBus_wf hb

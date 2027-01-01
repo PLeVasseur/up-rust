@@ -415,7 +415,9 @@ mod transport {
             let wrong_msg = UMessage::new(wrong.attributes().as_attributes_ref(), Some(b"X"));
             assert_eq!(
                 bus.send(route, &wrong_msg, FORMAT),
-                Err(UCode::InvalidArgument.into())
+                Err(up_core::SettledCommitError::not_exposed(
+                    UStatusCode::INVALID_ARGUMENT
+                ))
             );
             assert_eq!(bus.poll(route, bus.drain_mark())?, None);
             assert_eq!(
@@ -544,7 +546,9 @@ mod transport {
             for (&source, &target) in routes {
                 let mark = from.drain_mark();
                 while from
-                    .recv(source, mark, |msg| to.send(target, msg, format))?
+                    .recv(source, mark, |msg| {
+                        to.send(target, msg, format).map_err(UStatusCode::from)
+                    })?
                     .is_some()
                 {
                     moved += 1;
@@ -569,7 +573,9 @@ mod transport {
         // A route of the other transport is refused by origin.
         assert_eq!(
             inside.send(target, &msg, FORMAT),
-            Err(UStatusCode::NOT_FOUND)
+            Err(up_core::SettledCommitError::not_exposed(
+                UStatusCode::NOT_FOUND
+            ))
         );
         // Header + payload match on the destination bus.
         let mut out_header = UAttributesRef::empty();

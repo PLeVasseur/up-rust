@@ -119,7 +119,7 @@ theorem openRoute_max {lb : LB S B N M} (hw : Wf lb) {h : frame.RouteHandle}
 
 theorem new_loopback_wf (S B N M : Usize) (o : frame.TransportOrigin) :
     ∃ lb : LB S B N M, loopback.Loopback.impl.new S B N M o = ok lb ∧ Wf lb := by
-  obtain ⟨lb, h, hl, -, -, -, -, -, hr, -⟩ := loopback_new_spec S B N M o
+  obtain ⟨lb, h, hl, -, -, -, -, -, hr⟩ := loopback_new_spec S B N M o
   refine ⟨lb, h, ?_, ?_⟩
   · intro k e hk hx
     rw [hr] at hk
@@ -135,7 +135,7 @@ theorem new_loopback_wf (S B N M : Usize) (o : frame.TransportOrigin) :
 
 theorem clear_all_wf (lb : LB S B N M) :
     ∃ lb', loopback.Loopback.impl.clear_all lb = ok lb' ∧ Wf lb' := by
-  obtain ⟨lb', h, -, -, -, hcells, -, -, -, -, hroutes, -⟩ := loopback_clear_all_spec lb
+  obtain ⟨lb', h, -, -, hcells, -, -, -, -, hroutes, -⟩ := loopback_clear_all_spec lb
   refine ⟨lb', h, ?_, ?_⟩
   · intro k e hk hx
     exact absurd (hroutes k e hk) (by simp [hx])
@@ -251,7 +251,7 @@ theorem reserve_wf {lb lb' : LB S B N M} {h : frame.RouteHandle} {m : frame.Fram
       obtain ⟨rfl, rfl⟩ := hpost
       exact ⟨hw, fun _ hr => by cases hr⟩
     | Ok tok =>
-      obtain ⟨rfl, hlanes, hroutes, -, hslots, -, hmeta_ne, hmeta_self, -, -⟩ := hpost
+      obtain ⟨rfl, hlanes, hroutes, hslots, -, hmeta_ne, hmeta_self, -, -⟩ := hpost
       obtain ⟨rr2, lt2, hres2, hresp⟩ := reserve_spec lb.lanes h cap
       rw [hres] at hres2; simp only [ok.injEq, Prod.mk.injEq] at hres2; obtain ⟨rfl, rfl⟩ := hres2
       obtain ⟨c, hc, -, -, ho, hg, hlocal, hrc, hcells, -, horig⟩ := hresp
@@ -305,7 +305,7 @@ theorem slot_mut_wf {lb : LB S B N M} {res : lease.TxReservation} {sr back} (hw 
     (hh : Up_coreTransportTx.slot_mut lb res = ok (sr, back)) (x) : Wf (back x) := by
   obtain ⟨sr2, back2, h2, hb, -⟩ := lb_slot_mut_spec lb res
   rw [hh] at h2; simp only [ok.injEq, Prod.mk.injEq] at h2; obtain ⟨rfl, rfl⟩ := h2
-  obtain ⟨h1, h3, h3p, -, -, h4, -⟩ := hb x
+  obtain ⟨h1, h3, h3p, -, -, h4⟩ := hb x
   unfold Wf slotMeta; rw [h1, h3, h3p, h4]; exact hw
 
 theorem abort_wf {lb lb' : LB S B N M} {res : lease.TxReservation} {r} (hw : Wf lb)
@@ -457,101 +457,18 @@ theorem lb_commit_wf {lb lb' : LB S B N M} {res : lease.TxReservation} {w : Opti
         · obtain ⟨rfl, hcells, -⟩ := hcp
           have hcap := (hw.2 _ c hcell).1 (Or.inl hst)
           have hlen_le : (writtenLen w).val ≤ c.capacity.val := by omega
-          by_cases hack : lb.next_commit_ack_loss = 0#i32
-          · simp only [hack, ne_eq, not_true_eq_false, ↓reduceIte] at hpost
-            cases hdir : (directionAllows e.direction).2 with
-            | true =>
-              simp only [hdir, ↓reduceIte] at hpost
-              obtain ⟨rfl, rfl⟩ := hpost
-              let m' : frame.FrameMeta N M := { m_live with payload_len := w }
-              let metas1 := lb.metas.set (UScalar.cast .Usize res.slot) m'
-              let lb1 : LB S B N M := { lb with lanes := lt, slots := slots1, metas := metas1 }
-              have hsm_ok : slotMeta lb1 res.slot.val = some m' := by
-                simp only [slotMeta, lb1, metas1, Array.set_val_eq, cast_u32_usize, hpres,
-                  List.getElem?_set_self hml]
-              constructor
-              · refine hw.update rfl res.slot.val ?_ ?_
-                · intro k hk
-                  exact ⟨by simp only [hcells]; exact set_ne _ _ hk,
-                    by simp only [slotMeta, Array.set_val_eq, cast_u32_usize, set_ne _ _ hk]⟩
-                · intro x hx
-                  simp only [hcells] at hx
-                  have := set_self hx; subst this
-                  change SlotWf B _ (slotMeta lb1 res.slot.val)
-                  rw [hsm_ok]
-                  exact ⟨fun _ => hcap,
-                    fun _ => ⟨hlen_le, m', rfl, metaLen_eq_writtenLen m_live w,
-                      admits_preserves_sendOK hm_send had⟩,
-                    fun hs => by cases hs⟩
-              · intro _
-                refine ⟨c, e, rfl, ho, ?_⟩
-                simp only [hdir, ↓reduceIte]
-                refine ⟨hslots1_self, ⟨m_live, hmlive, hsm_ok⟩,
-                  { c with state := .Ready, len := writtenLen w, sequence := lb.lanes.next_sequence },
-                  ?_, rfl, rfl, hgen⟩
-                simp only [hcells]; exact List.getElem?_set_self hcl
-            | false =>
-              simp only [hdir, Bool.false_eq_true, ↓reduceIte] at hpost
-              obtain ⟨d, lt', hd, rfl, rfl⟩ := hpost
-              obtain ⟨d2, lt2, hd2, -, -, hdp⟩ := discard_spec lt res.slot c.route
-              rw [hd] at hd2; simp only [ok.injEq, Prod.mk.injEq] at hd2; obtain ⟨rfl, rfl⟩ := hd2
-              have hltcell : lt.cells.val[res.slot.val]? =
-                  some { c with state := .Ready, len := writtenLen w, sequence := lb.lanes.next_sequence } := by
-                rw [hcells]; exact List.getElem?_set_self hcl
-              rw [hltcell] at hdp
-              simp only [and_self, ↓reduceIte] at hdp
-              obtain ⟨rfl, c', hrc, hcells'⟩ := hdp
-              have hcells2 : lt'.cells.val = lb.lanes.cells.val.set res.slot.val c' := by
-                rw [hcells', hcells, List.set_set]
-              have hslots_set : slots1.val.set res.slot.val (zeroSlot B) =
-                  lb.slots.val.set res.slot.val (zeroSlot B) := by
-                apply List.ext_getElem
-                · simp
-                · intro k hk1 hk2
-                  have hks1 : k < slots1.val.length := by simpa using hk1
-                  have hks2 : k < lb.slots.val.length := by simpa using hk2
-                  by_cases hki : k = res.slot.val
-                  · subst hki; simp [List.getElem_set_self]
-                  · simp only [List.getElem_set_ne (Ne.symm hki)]
-                    have hopt := hslots1_ne k hki
-                    rw [List.getElem?_eq_getElem hks1, List.getElem?_eq_getElem hks2] at hopt
-                    exact Option.some.inj hopt
-              constructor
-              · refine hw.update rfl res.slot.val ?_ ?_
-                · intro k hk
-                  refine ⟨?_, ?_⟩
-                  · simp only [wiped, hcells2]; exact set_ne _ _ hk
-                  · rw [slotMeta_wiped_ne (by rw [cast_u32_usize]; exact hk)]
-                    simp only [slotMeta, Array.set_val_eq, cast_u32_usize, set_ne _ _ hk]
-                · intro x hx
-                  simp only [wiped, hcells2] at hx
-                  have := set_self hx; subst this; exact slotWf_recycled hrc _
-              · intro _
-                refine ⟨c, e, rfl, ho, ?_⟩
-                simp only [hdir, Bool.false_eq_true, ↓reduceIte]
-                refine ⟨by simp only [wiped, Array.set_val_eq, cast_u32_usize]; exact hslots_set,
-                  by let m' : frame.FrameMeta N M := { m_live with payload_len := w }
-                     let metas1 := lb.metas.set (UScalar.cast .Usize res.slot) m'
-                     let lb_w : LB S B N M := { lb with lanes := lt', slots := slots1, metas := metas1 }
-                     simpa [cast_u32_usize, lb_w, metas1, m', hack] using
-                       slotMeta_wiped_self lb_w (UScalar.cast .Usize res.slot),
-                  c', by simp only [wiped, hcells2]; exact List.getElem?_set_self hcl,
-                  hrc.2.2.2.2.1, by rw [hrc.2.2.2.2.2, hgen]⟩
-          · simp only [ne_eq, hack, not_false_eq_true, ↓reduceIte] at hpost
-            obtain ⟨rfl, hpost⟩ := hpost
-            cases hdir : (directionAllows e.direction).2 with
-            | true =>
-              simp only [hdir, ↓reduceIte] at hpost
-              subst hpost
-              let m' : frame.FrameMeta N M := { m_live with payload_len := w }
-              let metas1 := lb.metas.set (UScalar.cast .Usize res.slot) m'
-              let lb1 : LB S B N M :=
-                { lb with lanes := lt, slots := slots1, metas := metas1, next_commit_ack_loss := 0#i32 }
-              have hsm_ok : slotMeta lb1 res.slot.val = some m' := by
-                simp only [slotMeta, lb1, metas1, Array.set_val_eq, cast_u32_usize, hpres,
-                  List.getElem?_set_self hml]
-              refine ⟨?_, fun h => by cases h⟩
-              refine hw.update rfl res.slot.val ?_ ?_
+          cases hdir : (directionAllows e.direction).2 with
+          | true =>
+            simp only [hdir, ↓reduceIte] at hpost
+            obtain ⟨rfl, rfl⟩ := hpost
+            let m' : frame.FrameMeta N M := { m_live with payload_len := w }
+            let metas1 := lb.metas.set (UScalar.cast .Usize res.slot) m'
+            let lb1 : LB S B N M := { lb with lanes := lt, slots := slots1, metas := metas1 }
+            have hsm_ok : slotMeta lb1 res.slot.val = some m' := by
+              simp only [slotMeta, lb1, metas1, Array.set_val_eq, cast_u32_usize, hpres,
+                List.getElem?_set_self hml]
+            constructor
+            · refine hw.update rfl res.slot.val ?_ ?_
               · intro k hk
                 exact ⟨by simp only [hcells]; exact set_ne _ _ hk,
                   by simp only [slotMeta, Array.set_val_eq, cast_u32_usize, set_ne _ _ hk]⟩
@@ -564,21 +481,41 @@ theorem lb_commit_wf {lb lb' : LB S B N M} {res : lease.TxReservation} {w : Opti
                   fun _ => ⟨hlen_le, m', rfl, metaLen_eq_writtenLen m_live w,
                     admits_preserves_sendOK hm_send had⟩,
                   fun hs => by cases hs⟩
-            | false =>
-              simp only [hdir, Bool.false_eq_true, ↓reduceIte] at hpost
-              obtain ⟨d, lt', hd, rfl⟩ := hpost
-              obtain ⟨d2, lt2, hd2, -, -, hdp⟩ := discard_spec lt res.slot c.route
-              rw [hd] at hd2; simp only [ok.injEq, Prod.mk.injEq] at hd2; obtain ⟨rfl, rfl⟩ := hd2
-              have hltcell : lt.cells.val[res.slot.val]? =
-                  some { c with state := .Ready, len := writtenLen w, sequence := lb.lanes.next_sequence } := by
-                rw [hcells]; exact List.getElem?_set_self hcl
-              rw [hltcell] at hdp
-              simp only [and_self, ↓reduceIte] at hdp
-              obtain ⟨rfl, c', hrc, hcells'⟩ := hdp
-              have hcells2 : lt'.cells.val = lb.lanes.cells.val.set res.slot.val c' := by
-                rw [hcells', hcells, List.set_set]
-              refine ⟨?_, fun h => by cases h⟩
-              refine hw.update rfl res.slot.val ?_ ?_
+            · intro _
+              refine ⟨c, e, rfl, ho, ?_⟩
+              simp only [hdir, ↓reduceIte]
+              refine ⟨hslots1_self, ⟨m_live, hmlive, hsm_ok⟩,
+                { c with state := .Ready, len := writtenLen w, sequence := lb.lanes.next_sequence },
+                ?_, rfl, rfl, hgen⟩
+              simp only [hcells]; exact List.getElem?_set_self hcl
+          | false =>
+            simp only [hdir, Bool.false_eq_true, ↓reduceIte] at hpost
+            obtain ⟨d, lt', hd, rfl, rfl⟩ := hpost
+            obtain ⟨d2, lt2, hd2, -, -, hdp⟩ := discard_spec lt res.slot c.route
+            rw [hd] at hd2; simp only [ok.injEq, Prod.mk.injEq] at hd2; obtain ⟨rfl, rfl⟩ := hd2
+            have hltcell : lt.cells.val[res.slot.val]? =
+                some { c with state := .Ready, len := writtenLen w, sequence := lb.lanes.next_sequence } := by
+              rw [hcells]; exact List.getElem?_set_self hcl
+            rw [hltcell] at hdp
+            simp only [and_self, ↓reduceIte] at hdp
+            obtain ⟨rfl, c', hrc, hcells'⟩ := hdp
+            have hcells2 : lt'.cells.val = lb.lanes.cells.val.set res.slot.val c' := by
+              rw [hcells', hcells, List.set_set]
+            have hslots_set : slots1.val.set res.slot.val (zeroSlot B) =
+                lb.slots.val.set res.slot.val (zeroSlot B) := by
+              apply List.ext_getElem
+              · simp
+              · intro k hk1 hk2
+                have hks1 : k < slots1.val.length := by simpa using hk1
+                have hks2 : k < lb.slots.val.length := by simpa using hk2
+                by_cases hki : k = res.slot.val
+                · subst hki; simp [List.getElem_set_self]
+                · simp only [List.getElem_set_ne (Ne.symm hki)]
+                  have hopt := hslots1_ne k hki
+                  rw [List.getElem?_eq_getElem hks1, List.getElem?_eq_getElem hks2] at hopt
+                  exact Option.some.inj hopt
+            constructor
+            · refine hw.update rfl res.slot.val ?_ ?_
               · intro k hk
                 refine ⟨?_, ?_⟩
                 · simp only [wiped, hcells2]; exact set_ne _ _ hk
@@ -587,6 +524,17 @@ theorem lb_commit_wf {lb lb' : LB S B N M} {res : lease.TxReservation} {w : Opti
               · intro x hx
                 simp only [wiped, hcells2] at hx
                 have := set_self hx; subst this; exact slotWf_recycled hrc _
+            · intro _
+              refine ⟨c, e, rfl, ho, ?_⟩
+              simp only [hdir, Bool.false_eq_true, ↓reduceIte]
+              refine ⟨by simp only [wiped, Array.set_val_eq, cast_u32_usize]; exact hslots_set,
+                by let m' : frame.FrameMeta N M := { m_live with payload_len := w }
+                   let metas1 := lb.metas.set (UScalar.cast .Usize res.slot) m'
+                   let lb_w : LB S B N M := { lb with lanes := lt', slots := slots1, metas := metas1 }
+                   simpa [cast_u32_usize, lb_w, metas1, m'] using
+                     slotMeta_wiped_self lb_w (UScalar.cast .Usize res.slot),
+                c', by simp only [wiped, hcells2]; exact List.getElem?_set_self hcl,
+                hrc.2.2.2.2.1, by rw [hrc.2.2.2.2.2, hgen]⟩
 
 theorem poll_wf {lb lb' : LB S B N M} {h : frame.RouteHandle} {mark : frame.DrainMark} {r}
     (hw : Wf lb) (hh : Up_coreTransportRx.poll lb h mark = ok (r, lb')) :
@@ -677,20 +625,26 @@ theorem evidence_of_loan {lb : LB S B N M} {loan : lease.RxLease} {c : lease.Cel
       ev.payload_align = loopback.LOOPBACK_ALIGN ∧
       ev.extent = c.capacity ∧ ev.initialized_len = c.len ∧ ev.generation = loan.generation := by
   obtain ⟨-, hcell, hst, -⟩ := liveCell_some hl
-  have hb : loan.slot.val < lb.slot_access.val.length := by
-    have := getElem?_lt hcell; rw [array_len] at this ⊢; exact this
+  have hltS : loan.slot.val < S.val := by have := getElem?_lt hcell; rwa [array_len] at this
+  have hb : loan.slot.val < lb.slot_access.val.length := by rw [array_len]; exact hltS
+  have hs_lt : loan.slot.val < lb.slots.val.length := by rw [array_len]; exact hltS
   have ha : lb.slot_access.val[loan.slot.val]? = some (lb.slot_access.val[loan.slot.val]'hb) :=
     List.getElem?_eq_getElem hb
-  have hle : c.len.val ≤ c.capacity.val := ((hw.2 _ c hcell).2.1 (Or.inr hst)).1
+  have hslot_some : (lb.slots.val[loan.slot.val]?).isNone = false := by
+    rw [List.getElem?_eq_getElem hs_lt]; rfl
+  obtain ⟨hle, m, hm, -, -⟩ := (hw.2 _ c hcell).2.1 (Or.inr hst)
   have hle_u : c.len ≤ c.capacity := by scalar_tac
   let ev : frame.LeaseEvidence :=
-    { payload_align := loopback.LOOPBACK_ALIGN, extent := c.capacity,
+    { payload_base := 0#usize, payload_align := loopback.LOOPBACK_ALIGN, extent := c.capacity,
       initialized_len := c.len, generation := loan.generation,
       access_class := lb.slot_access.val[loan.slot.val]'hb }
-  refine ⟨ev, by rw [lb_lease_evidence_spec, hl, ha], ?_, rfl, rfl, rfl, rfl⟩
-  rw [lease_evidence_is_valid_spec]
-  simp only [evidenceValid, ev, loopback.LOOPBACK_ALIGN, hle_u, decide_true, Bool.and_true]
-  rfl
+  refine ⟨ev, ?_, ?_, rfl, rfl, rfl, rfl⟩
+  · rw [lb_lease_evidence_spec, hl, ha, hm, hslot_some]
+    simp [ev]
+  · rw [lease_evidence_is_valid_spec]
+    simp only [evidenceValid, evidenceBaseOk, ev, loopback.LOOPBACK_ALIGN, hle_u, decide_true,
+      ↓reduceIte, Bool.and_true]
+    rfl
 
 /-- **Committing without a write shows only zeros.** Reserve on any route of any well-formed
 loopback, whatever its slots held before, and commit. As long as nobody writes to the slot,

@@ -338,7 +338,6 @@ theorem loopback_tx_commit_and_submit {S B N M : Usize} {lb : LB S B N M} {p : Z
     (had : Admits e.sizing m.payload_len len)
     (fits : (writtenLen len).val ≤ c.capacity.val)
     (seq : lb.lanes.next_sequence.val ≠ U64.max)
-    (noAckLoss : lb.next_commit_ack_loss = 0#i32)
     (bound : Bound h p) (openPort : p.port.closed = false)
     (writer : CheckedWriter h p res slot)
     (agrees : MessageAgrees { m with payload_len := len } (ZeroCopy.materialize slot))
@@ -358,7 +357,7 @@ theorem loopback_tx_commit_and_submit {S B N M : Usize} {lb : LB S B N M} {p : Z
       ZeroCopy.submit h p k k.route ev =
         (.ok, ZeroCopy.reconcile { p with cells := p.cells.set k.index ⟨k.generation, .shared msg⟩ } result.port) :=
   UpCoreTransport.tx_commit_and_submit res len ev c e m slot live opened hrecv stored hsend hmatch
-    had fits seq noAckLoss bound openPort writer agrees size prepared wf valid ready signal exposed
+    had fits seq bound openPort writer agrees size prepared wf valid ready signal exposed
 
 theorem loopback_rx_poll_refines_takeNext {S B N M : Usize} {lb : LB S B N M}
     (route : frame.RouteHandle) (mark : frame.DrainMark) (hS : S.val ≤ 4294967295)

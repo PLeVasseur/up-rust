@@ -56,7 +56,7 @@ use crate::frame::{
     DrainMark, DrainProfile, FrameMetaRef, LeaseEvidence, RouteHandle, RouteSetup, RouteSpec,
     WireFormatId,
 };
-use crate::lease::{LeaseError, ReleaseOutcome, RxLease, TxReservation};
+use crate::lease::{LeaseError, ReleaseOutcome, RxLease, SettledCommitError, TxReservation};
 use crate::status::UStatusCode;
 
 /// Normalize a raw `OK` refusal fail-closed to `INTERNAL`.
@@ -138,12 +138,13 @@ pub(crate) fn zero_tail(buf: &mut [u8], written: usize) {
 /// cross-thread synchronization wrappers.
 ///
 /// Backends implement the six primitive operations (`prepare_tx`, `retire_tx`,
-/// `reserve`, `slot_mut`, `commit`, `abort`). Callers that need opaque
-/// wire-encoded metadata passthrough or explicit
-/// [`CommitExposure`](crate::lease::CommitExposure) handling on failure should
-/// drive `reserve`, `slot_mut`, and `commit` directly; callers publishing
-/// structured messages without raw metadata passthrough can compose through
-/// [`Tx::send_with`] or [`Tx::send`].
+/// `reserve`, `slot_mut`, `commit`, `abort`). Callers publishing structured
+/// messages without raw metadata passthrough can compose through
+/// [`Tx::send_with`] or [`Tx::send`], both of which return
+/// [`SettledCommitError`] so [`CommitExposure::Uncertain`](crate::lease::CommitExposure::Uncertain)
+/// is never stripped into a retryable status. Callers that need opaque
+/// wire-encoded metadata passthrough should drive `reserve`, `slot_mut`, and
+/// `commit` directly.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not implement `up_core::Tx`",
     note = "use `up_core::loopback::Loopback` or a transport backend implementing `Tx`"
@@ -245,15 +246,20 @@ pub trait Tx {
     /// place via `write`, and commit the returned byte count.
     ///
     /// If `write` fails or returns an invalid length, the reservation is aborted
-    /// and wiped before returning the error. Callers that need
-    /// [`CommitExposure`](crate::lease::CommitExposure) distinction or encoded
-    /// metadata passthrough should call [`Tx::reserve`] and [`Tx::commit`]
-    /// directly.
+    /// and wiped before returning a [`SettledCommitError`] with
+    /// [`CommitExposure::NotExposed`](crate::lease::CommitExposure::NotExposed).
+    /// Commit refusals preserve exact [`CommitExposure`](crate::lease::CommitExposure),
+    /// including non-retryable
+    /// [`CommitExposure::Uncertain`](crate::lease::CommitExposure::Uncertain).
+    /// Callers that need encoded metadata passthrough should call
+    /// [`Tx::reserve`] and [`Tx::commit`] directly.
     ///
     /// # Errors
     ///
-    /// Returns any reservation, slot-access, closure, length-validation, or
-    /// commit refusal (normalizing a bogus `OK` closure error to `INTERNAL`).
+    /// Returns [`SettledCommitError`] carrying the nonzero status and exact
+    /// [`CommitExposure`](crate::lease::CommitExposure) from reservation,
+    /// slot-access, closure, length-validation, or commit (normalizing a bogus
+    /// `OK` closure error fail-closed to `INTERNAL`).
     // Upstream Aeneas (`nightly-2026.12.21-6aaefc2`) models `core.ops.function.FnOnce.call_once`
     // as returning `Result Self_Output` without a `&mut` argument backward output, so extracting
     // `FnOnce(&mut [u8]) -> Result<usize, UStatusCode>` fails Lean typechecking with
@@ -261,90 +267,96 @@ pub trait Tx {
     // consumer closure API requires gating `send_with` here; `checked_commit_len` and the
     // reserve/slot_mut/abort/commit state flow are extracted and proved via `Tx::send`.
     #[cfg(not(charon))]
-    #[must_use = "handle zero-copy send failures"]
+    #[must_use = "handle zero-copy send failures and check commit exposure before retrying"]
     fn send_with<F>(
         &mut self,
         route: RouteHandle,
         meta: &FrameMetaRef<'_>,
         write: F,
-    ) -> Result<(), UStatusCode>
+    ) -> Result<(), SettledCommitError>
     where
         F: FnOnce(&mut [u8]) -> Result<usize, UStatusCode>,
     {
         let reservation = match self.reserve(route, meta, None) {
             Ok(token) => token,
-            Err(code) => return Err(code),
+            Err(code) => return Err(SettledCommitError::not_exposed(code)),
         };
         let outcome = match self.slot_mut(&reservation) {
             Ok(slot) => write(slot),
             Err(code) => {
                 let _ = self.abort(reservation);
-                return Err(code);
+                return Err(SettledCommitError::not_exposed(code));
             }
         };
         let commit_len = match checked_commit_len(meta.payload_len(), outcome) {
             Ok(len) => len,
             Err(code) => {
                 let _ = self.abort(reservation);
-                return Err(code);
+                return Err(SettledCommitError::not_exposed(code));
             }
         };
         match self.commit(reservation, commit_len) {
             Ok(()) => Ok(()),
-            Err(error) => Err(error.status()),
+            Err(error) => Err(error.settled()),
         }
     }
 
     /// Validate and publish a complete [`UMessage`] on `route` under wire `format`.
     ///
-    /// Callers that need [`CommitExposure`](crate::lease::CommitExposure)
-    /// distinction or encoded metadata passthrough should call [`Tx::reserve`]
-    /// and [`Tx::commit`] directly.
+    /// Preserves exact [`CommitExposure`](crate::lease::CommitExposure) via
+    /// [`SettledCommitError`], so a post-exposure commit failure cannot be
+    /// mistaken for a retryable pre-exposure refusal. Callers that need
+    /// encoded metadata passthrough should call [`Tx::reserve`] and
+    /// [`Tx::commit`] directly.
     ///
     /// # Errors
     ///
-    /// * [`UStatusCode::INVALID_ARGUMENT`] if `msg` lacks attributes, fails
-    ///   header validation, violates payload/encoding coupling, or disagrees
-    ///   with `route`.
-    /// * [`UStatusCode::OUT_OF_RANGE`] if the payload exceeds 32 bits or the
-    ///   route's maximum payload length.
-    /// * Any transport reservation, slot-access, or commit refusal.
-    #[must_use = "handle message send failures"]
+    /// Returns [`SettledCommitError`] carrying the nonzero status and
+    /// [`CommitExposure`](crate::lease::CommitExposure):
+    ///
+    /// * [`UStatusCode::INVALID_ARGUMENT`] (`NotExposed`) if `msg` lacks
+    ///   attributes, fails header validation, violates payload/encoding
+    ///   coupling, or disagrees with `route`.
+    /// * [`UStatusCode::OUT_OF_RANGE`] (`NotExposed`) if the payload exceeds
+    ///   32 bits or the route's maximum payload length.
+    /// * Any transport reservation, slot-access (`NotExposed`), or commit
+    ///   refusal (preserving `NotExposed` or `Uncertain`).
+    #[must_use = "handle message send failures and check commit exposure before retrying"]
     fn send(
         &mut self,
         route: RouteHandle,
         msg: &UMessage<'_>,
         format: WireFormatId,
-    ) -> Result<(), UStatusCode> {
+    ) -> Result<(), SettledCommitError> {
         let meta = match msg.to_frame_meta_ref(format) {
             Ok(meta) => meta,
-            Err(code) => return Err(code),
+            Err(code) => return Err(SettledCommitError::not_exposed(code)),
         };
         match meta.validate_for_send() {
             Ok(()) => {}
-            Err(code) => return Err(code),
+            Err(code) => return Err(SettledCommitError::not_exposed(code)),
         }
         let reservation = match self.reserve(route, &meta, None) {
             Ok(token) => token,
-            Err(code) => return Err(code),
+            Err(code) => return Err(SettledCommitError::not_exposed(code)),
         };
         let outcome = match self.slot_mut(&reservation) {
             Ok(slot) => write_optional_payload(slot, msg.payload),
             Err(code) => {
                 let _ = self.abort(reservation);
-                return Err(code);
+                return Err(SettledCommitError::not_exposed(code));
             }
         };
         let commit_len = match checked_commit_len(meta.payload_len(), outcome) {
             Ok(len) => len,
             Err(code) => {
                 let _ = self.abort(reservation);
-                return Err(code);
+                return Err(SettledCommitError::not_exposed(code));
             }
         };
         match self.commit(reservation, commit_len) {
             Ok(()) => Ok(()),
-            Err(error) => Err(error.status()),
+            Err(error) => Err(error.settled()),
         }
     }
 }
@@ -557,23 +569,23 @@ pub trait Rx {
         let lease = match self.poll(route, mark) {
             Ok(Some(token)) => token,
             Ok(None) => return Ok(None),
-            Err(status) => return Err(status),
+            Err(code) => return Err(code),
         };
         let outcome = match self.message(&lease) {
             Ok(msg) => match visit(&msg) {
                 Ok(value) => Ok(value),
-                Err(status) => Err(fail_closed(status)),
+                Err(code) => Err(fail_closed(code)),
             },
-            Err(status) => Err(status),
+            Err(code) => Err(code),
         };
         match self.release(lease) {
             Ok(_) => match outcome {
                 Ok(value) => Ok(Some(value)),
-                Err(status) => Err(status),
+                Err(code) => Err(code),
             },
             Err(error) => match outcome {
-                Ok(_) => Err(error.status()),
-                Err(status) => Err(status),
+                Ok(_) => Err(UStatusCode::from(error)),
+                Err(code) => Err(code),
             },
         }
     }

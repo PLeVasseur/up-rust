@@ -783,7 +783,6 @@ theorem tx_commit_and_submit {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transpor
     (had : Admits e.sizing m.payload_len len)
     (fits : (writtenLen len).val ≤ c.capacity.val)
     (seq : lb.lanes.next_sequence.val ≠ U64.max)
-    (noAckLoss : lb.next_commit_ack_loss = 0#i32)
     (bound : Bound h p) (openPort : p.port.closed = false)
     (writer : CheckedWriter h p res slot)
     (agrees : MessageAgrees { m with payload_len := len } (ZeroCopy.materialize slot))
@@ -830,7 +829,7 @@ theorem tx_commit_and_submit {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transpor
   rw [live] at hcpost
   simp only [Nat.not_lt.mpr fits, seq, ↓reduceIte] at hcpost
   obtain ⟨rfl, -, -⟩ := hcpost
-  simp only [noAckLoss, ne_eq, not_true_eq_false, ↓reduceIte, hrecv] at hresult
+  simp only [hrecv, ↓reduceIte] at hresult
   obtain ⟨rfl, rfl⟩ := hresult
   have hml : res.slot.val < lb.metas.val.length := getElem?_lt hm0
   refine ⟨_, hcm, ?_, admits_preserves_sendOK hsend had, agrees, valid, ?_⟩
@@ -854,7 +853,6 @@ theorem tx_send_only_commit_refines_submit {lb : LB S B N M} {p : ZeroCopy.Pool}
     (had : Admits e.sizing m.payload_len len)
     (fits : (writtenLen len).val ≤ c.capacity.val)
     (seq : lb.lanes.next_sequence.val ≠ U64.max)
-    (noAckLoss : lb.next_commit_ack_loss = 0#i32)
     (bound : Bound h p) (openPort : p.port.closed = false)
     (writer : CheckedWriter h p res slot)
     (agrees : MessageAgrees { m with payload_len := len } (ZeroCopy.materialize slot))
@@ -902,7 +900,7 @@ theorem tx_send_only_commit_refines_submit {lb : LB S B N M} {p : ZeroCopy.Pool}
   rw [live] at hcpost
   simp only [Nat.not_lt.mpr fits, seq, ↓reduceIte] at hcpost
   obtain ⟨rfl, hcells, -⟩ := hcpost
-  simp only [noAckLoss, ne_eq, not_true_eq_false, ↓reduceIte, hrecv, Bool.false_eq_true] at hresult
+  simp only [hrecv, Bool.false_eq_true, ↓reduceIte] at hresult
   obtain ⟨d, lt2, hd, rfl, rfl⟩ := hresult
   obtain ⟨d2, lt3, hd2, -, -, hdp⟩ := discard_spec lt res.slot c.route
   rw [hd] at hd2; simp only [ok.injEq, Prod.mk.injEq] at hd2; obtain ⟨rfl, rfl⟩ := hd2
@@ -953,7 +951,7 @@ theorem tx_send_only_commit_refines_submit {lb : LB S B N M} {p : ZeroCopy.Pool}
   · let m1 : frame.FrameMeta N M := { m0 with payload_len := len }
     let metas1 := lb.metas.set (UScalar.cast .Usize res.slot) m1
     let lb_w : LB S B N M := { lb with lanes := lt2, slots := slots1, metas := metas1 }
-    simpa [cast_u32_usize, lb_w, metas1, m1, noAckLoss] using
+    simpa [cast_u32_usize, lb_w, metas1, m1] using
       slotMeta_wiped_self lb_w (UScalar.cast .Usize res.slot)
 
 /-- **Retiring twice succeeds** on both `Tx` and `Rx`, as `Transport.unknown ... .close` does. -/

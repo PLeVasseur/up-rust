@@ -967,13 +967,17 @@ pub enum LoanAccessClass {
 /// Per-arrival evidence reported by [`Rx::lease_evidence`](crate::Rx::lease_evidence)
 /// for a live [`RxLease`](crate::lease::RxLease).
 ///
-/// Carries the validated payload alignment, loaned extent, initialized payload
-/// byte length, backend pool or writer generation, and setup-configured
+/// Carries the source payload buffer base address (`0` when payload is absent
+/// or unaddressed), validated payload alignment, loaned extent, initialized
+/// payload byte length, backend pool or writer generation, and setup-configured
 /// [`LoanAccessClass`] without exposing raw payload bytes.
 #[must_use]
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
 pub struct LeaseEvidence {
+    /// Source payload buffer base address in bytes (`0` when payload is absent
+    /// or unaddressed).
+    pub payload_base: usize,
     /// Validated power-of-two payload address alignment in bytes.
     pub payload_align: u32,
     /// Total loaned payload extent in bytes (`>= initialized_len`).
@@ -987,13 +991,25 @@ pub struct LeaseEvidence {
 }
 
 impl LeaseEvidence {
-    /// Whether `payload_align` is a nonzero power of two and
-    /// `initialized_len <= extent`.
+    /// Whether `payload_align` is a nonzero power of two,
+    /// `initialized_len <= extent`, and any non-zero `payload_base` is aligned
+    /// to `payload_align` without address overflow across `extent`.
     #[must_use]
     pub const fn is_valid(self) -> bool {
         let align_ok = self.payload_align != 0
             && (self.payload_align & self.payload_align.wrapping_sub(1)) == 0;
-        align_ok && self.initialized_len <= self.extent
+        let len_ok = self.initialized_len <= self.extent;
+        let base_ok = if self.payload_base == 0 {
+            true
+        } else {
+            let align_mask = (self.payload_align as usize).wrapping_sub(1);
+            (self.payload_base & align_mask) == 0
+                && self
+                    .payload_base
+                    .checked_add(self.extent as usize)
+                    .is_some()
+        };
+        align_ok && len_ok && base_ok
     }
 }
 

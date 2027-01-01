@@ -26,16 +26,16 @@ use up_core::{
     UUID,
 };
 
-// Exact 40-item curated `up-core` root compile-check inventory.
+// Exact 41-item curated `up-core` root compile-check inventory.
 #[allow(unused_imports)]
 mod curated_root_inventory {
     use up_core::{
         AuthorityName, BootMs, CommitExposure, DrainProfile, DurationMs, EncodingId, EntityId,
         FrameMeta, FrameMetaRef, LeaseError, LeaseEvidence, LoanAccessClass, MethodAddress, MonoMs,
         NoEnvelope, RefusalCode, ReleaseOutcome, ReplyAddress, RouteDirection, RouteHandle,
-        RouteSetup, RouteSpec, Rx, TopicAddress, Tx, UAttributes, UAttributesRef, UCode, UMessage,
-        UMessageType, UPriority, UStatus, UStatusCode, UUri, UUriRef, UuidIssuer, WireCodec,
-        WireEnvelope, WireFormatId, UUID,
+        RouteSetup, RouteSpec, Rx, SettledCommitError, TopicAddress, Tx, UAttributes,
+        UAttributesRef, UCode, UMessage, UMessageType, UPriority, UStatus, UStatusCode, UUri,
+        UUriRef, UuidIssuer, WireCodec, WireEnvelope, WireFormatId, UUID,
     };
 }
 
@@ -794,7 +794,8 @@ mod transport {
         RxRoute, TransportOrigin, TxRoute, WireFormatId,
     };
     use up_core::lease::{
-        CommitExposure, LeaseError, LeaseState, LeaseTable, ReleaseOutcome, RxLease, TxReservation,
+        CommitExposure, LeaseError, LeaseState, LeaseTable, ReleaseOutcome, RxLease,
+        SettledCommitError, TxReservation,
     };
     use up_core::loopback::{Loopback, LOOPBACK_ALIGN, LOOPBACK_META_CAP};
     use up_core::platform::PowerOfTwoAlign;
@@ -802,27 +803,32 @@ mod transport {
         CompactBus, CompactFrame, EcuBus, EcuEthernetBus, EcuFrame, LargeTokenBus, LargeTokenFrame,
         StandardBus, StandardEthernetBus, StandardFrame, TracedBus, TracedFrame,
     };
+    use up_core::status::{FaultClass, NonZeroStatusCode};
     use up_core::wire::{decode_framed, encode_framed, NoEnvelope, WireCodec, WireEnvelope};
-    use up_core::{EncodingId, Rx, Tx, UAttributes, UAttributesRef, UCode, UMessage, UStatusCode};
+    use up_core::{
+        EncodingId, RefusalCode, Rx, Tx, UAttributes, UAttributesRef, UCode, UMessage, UStatusCode,
+    };
 
     assert_impl!(
         AdmissionPath, BidiRoute, CommitExposure, DrainMark, DrainProfile, EcuFrame,
         StandardFrame, FrameMeta<8, 300>, FrameMetaRef<'static>, LeaseError<TxReservation>,
         LeaseError<RxLease>, LeaseEvidence, LeaseState, LoanAccessClass, NoEnvelope, PayloadSizing,
         PowerOfTwoAlign, ReleaseOutcome, RouteDirection, RouteHandle, RouteSetup,
-        RouteSpec<'static>, RxLease, RxRoute, TransportOrigin, TxReservation, TxRoute, WireFormatId
+        RouteSpec<'static>, RxLease, RxRoute, SettledCommitError, TransportOrigin, TxReservation,
+        TxRoute, WireFormatId
             => Send + Sync + Debug + PartialEq + Eq
     );
     assert_small_copy!(NoEnvelope, CommitExposure, LoanAccessClass, ReleaseOutcome => 1);
-    assert_small_copy!(DrainProfile => 8);
+    assert_small_copy!(DrainProfile, SettledCommitError => 8);
     assert_small_copy!(TxRoute, RxRoute, BidiRoute => 12);
-    assert_small_copy!(RouteSpec<'static>, LeaseEvidence => 24);
+    assert_small_copy!(RouteSpec<'static> => 24);
+    assert_small_copy!(LeaseEvidence => 32);
     assert_small_copy!(
         AdmissionPath, DrainMark, LeaseState, PayloadSizing, RouteDirection, RouteHandle,
         RouteSetup, TransportOrigin, WireFormatId => 64
     );
     assert_impl!(NoEnvelope => Hash + Default);
-    assert_impl!(CommitExposure, ReleaseOutcome => Display + Hash);
+    assert_impl!(CommitExposure, ReleaseOutcome, SettledCommitError => Display + Hash);
     assert_impl!(DrainProfile, LeaseEvidence, LoanAccessClass => Hash);
     assert_impl!(FrameMetaRef<'static> => Clone);
     assert_not_impl!(FrameMetaRef<'static> => Copy);
@@ -830,11 +836,18 @@ mod transport {
     assert_impl!(TxRoute, RxRoute, BidiRoute => Hash + Ord);
     assert_impl!(LeaseTable<4>, EcuBus<4, 64> => Send + Sync + Debug);
     assert_impl!(
-        LeaseError<TxReservation>, LeaseError<RxLease> => Display + Error
+        LeaseError<TxReservation>, LeaseError<RxLease>, SettledCommitError => Display + Error
     );
     assert_impl!(
-        UStatusCode => From<LeaseError<TxReservation>> + From<LeaseError<RxLease>>
+        SettledCommitError => From<RefusalCode> + From<LeaseError<TxReservation>>
+            + From<LeaseError<RxLease>>
     );
+    assert_impl!(
+        UStatusCode => From<SettledCommitError> + From<LeaseError<TxReservation>>
+            + From<LeaseError<RxLease>>
+    );
+    assert_not_impl!(SettledCommitError => From<UStatusCode>);
+    assert_not_impl!(SettledCommitError => From<NonZeroStatusCode>);
     assert_not_impl!(EcuFrame, CompactFrame, FrameMeta<8, 300> => Clone);
     assert_not_impl!(FrameMeta<8, 300> => Copy);
     assert_impl!(DrainMark, RouteHandle, TransportOrigin, WireFormatId => Hash + Ord);
@@ -919,7 +932,12 @@ mod transport {
         type LeaseRes<T> = Result<(), LeaseError<T>>;
         let _: fn(&mut Bus, TxReservation, Option<u32>) -> LeaseRes<TxReservation> = Tx::commit;
         let _: fn(&mut Bus, TxReservation) -> LeaseRes<TxReservation> = Tx::abort;
-        let _: fn(&mut Bus, RouteHandle, &UMessage<'_>, WireFormatId) -> Res<()> = Tx::send;
+        let _: fn(
+            &mut Bus,
+            RouteHandle,
+            &UMessage<'_>,
+            WireFormatId,
+        ) -> Result<(), SettledCommitError> = Tx::send;
 
         let _: fn(&mut Bus, RouteSpec<'_>, RouteSetup) -> Res<RouteHandle> = Rx::prepare_rx;
         let _: fn(&mut Bus, RouteHandle) -> Res<()> = Rx::retire_rx;
@@ -1080,10 +1098,43 @@ mod transport {
             "lease refused (exposure uncertain): UNAVAILABLE"
         );
         assert_eq!(unc.exposure(), CommitExposure::Uncertain);
-        assert_eq!(UStatusCode::from(unc), UStatusCode::UNAVAILABLE);
+        assert!(unc.is_uncertain());
+        let settled_unc = unc.settled();
+        assert_eq!(settled_unc.status(), UStatusCode::UNAVAILABLE);
+        assert_eq!(settled_unc.exposure(), CommitExposure::Uncertain);
+        assert!(settled_unc.is_uncertain());
+        assert!(!settled_unc.is_safe_to_retry());
+        assert_eq!(settled_unc.fault_class(), FaultClass::Integrity);
+        assert_eq!(
+            settled_unc.to_string(),
+            "commit refused with UNAVAILABLE: a receiver may have seen the frame"
+        );
+        // Converting Uncertain to a bare UStatusCode MUST fail closed to non-retryable UNKNOWN.
+        let bare_from_lease = UStatusCode::from(unc);
+        assert_eq!(bare_from_lease, UStatusCode::UNKNOWN);
+        assert!(!bare_from_lease.is_retryable());
+        assert_eq!(bare_from_lease.fault_class(), Some(FaultClass::Integrity));
+        let bare_from_settled = UStatusCode::from(settled_unc);
+        assert_eq!(bare_from_settled, UStatusCode::UNKNOWN);
+        assert!(!bare_from_settled.is_retryable());
+
+        // Pre-exposure retryable status remains safe to retry and converts verbatim.
+        let pre = SettledCommitError::not_exposed(UStatusCode::UNAVAILABLE);
+        assert!(pre.is_safe_to_retry());
+        assert_eq!(pre.fault_class(), FaultClass::Transient);
+        assert_eq!(UStatusCode::from(pre), UStatusCode::UNAVAILABLE);
+        assert_eq!(
+            SettledCommitError::new(UStatusCode::OK, CommitExposure::NotExposed),
+            None
+        );
+
         let unc_ok: LeaseError<TxReservation> = LeaseError::uncertain(UStatusCode::OK);
         assert_eq!(unc_ok.status(), UStatusCode::INTERNAL);
         assert_eq!(unc_ok.exposure(), CommitExposure::Uncertain);
+        let settled_from_ok: SettledCommitError = unc_ok.into();
+        assert_eq!(settled_from_ok.status(), UStatusCode::INTERNAL);
+        assert_eq!(settled_from_ok.exposure(), CommitExposure::Uncertain);
+        assert!(!settled_from_ok.is_safe_to_retry());
     }
 
     #[test]

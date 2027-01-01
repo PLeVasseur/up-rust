@@ -261,7 +261,7 @@ theorem loan_access_class_clone_spec_w : type_of% (loan_access_class_clone_spec 
   loan_access_class_clone_spec .Held
 
 def sampleEvidence : frame.LeaseEvidence :=
-  { payload_align := 64#u32, extent := 8#u32, initialized_len := 4#u32,
+  { payload_base := 0#usize, payload_align := 64#u32, extent := 8#u32, initialized_len := 4#u32,
     generation := 0#u64, access_class := .Held }
 
 theorem lease_evidence_clone_spec_w : type_of% (lease_evidence_clone_spec sampleEvidence) :=
@@ -324,6 +324,79 @@ theorem lease_error_is_uncertain_spec_w :
     type_of% (lease_error_is_uncertain_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))) :=
   lease_error_is_uncertain_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))
 
+def sampleSettledUncertain : lease.SettledCommitError :=
+  settledUncertain (codeOf .Unavailable)
+
+theorem settled_commit_error_clone_spec_w :
+    type_of% (settled_commit_error_clone_spec sampleSettledUncertain) :=
+  settled_commit_error_clone_spec sampleSettledUncertain
+
+theorem settled_commit_error_new_spec_w :
+    type_of% (settled_commit_error_new_spec (codeOf .Unavailable) .Uncertain) :=
+  settled_commit_error_new_spec (codeOf .Unavailable) .Uncertain
+
+theorem settled_commit_error_from_nonzero_spec_w :
+    type_of% (settled_commit_error_from_nonzero_spec sampleSettledUncertain.status .Uncertain) :=
+  settled_commit_error_from_nonzero_spec sampleSettledUncertain.status .Uncertain
+
+theorem settled_commit_error_not_exposed_spec_w :
+    type_of% (settled_commit_error_not_exposed_spec (codeOf .Unavailable)) :=
+  settled_commit_error_not_exposed_spec (codeOf .Unavailable)
+
+theorem settled_commit_error_uncertain_spec_w :
+    type_of% (settled_commit_error_uncertain_spec (codeOf .Unavailable)) :=
+  settled_commit_error_uncertain_spec (codeOf .Unavailable)
+
+theorem settled_commit_error_status_spec_w :
+    type_of% (settled_commit_error_status_spec sampleSettledUncertain) :=
+  settled_commit_error_status_spec sampleSettledUncertain
+
+theorem settled_commit_error_nonzero_status_spec_w :
+    type_of% (settled_commit_error_nonzero_status_spec sampleSettledUncertain) :=
+  settled_commit_error_nonzero_status_spec sampleSettledUncertain
+
+theorem settled_commit_error_exposure_spec_w :
+    type_of% (settled_commit_error_exposure_spec sampleSettledUncertain) :=
+  settled_commit_error_exposure_spec sampleSettledUncertain
+
+theorem settled_commit_error_is_uncertain_spec_w :
+    type_of% (settled_commit_error_is_uncertain_spec sampleSettledUncertain) :=
+  settled_commit_error_is_uncertain_spec sampleSettledUncertain
+
+theorem settled_commit_error_is_safe_to_retry_spec_w :
+    type_of% (settled_commit_error_is_safe_to_retry_spec sampleSettledUncertain) :=
+  settled_commit_error_is_safe_to_retry_spec sampleSettledUncertain
+
+theorem uncertain_never_safe_to_retry_w :
+    type_of% (uncertain_never_safe_to_retry sampleSettledUncertain rfl) :=
+  uncertain_never_safe_to_retry sampleSettledUncertain rfl
+
+theorem settled_commit_error_fault_class_spec_w :
+    type_of% (settled_commit_error_fault_class_spec sampleSettledUncertain) :=
+  settled_commit_error_fault_class_spec sampleSettledUncertain
+
+theorem settled_from_refusal_code_spec_w :
+    type_of% (settled_from_refusal_code_spec ⟨.Unavailable⟩) :=
+  settled_from_refusal_code_spec ⟨.Unavailable⟩
+
+theorem status_from_settled_commit_error_spec_w :
+    type_of% (status_from_settled_commit_error_spec sampleSettledUncertain) :=
+  status_from_settled_commit_error_spec sampleSettledUncertain
+
+theorem lease_error_settled_spec_w :
+    type_of% (lease_error_settled_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))) :=
+  lease_error_settled_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))
+
+theorem lease_error_into_settled_spec_w :
+    type_of% (lease_error_into_settled_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))) :=
+  lease_error_into_settled_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))
+
+theorem settled_from_lease_error_spec_w :
+    type_of% (settled_from_lease_error_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))) :=
+  settled_from_lease_error_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))
+
+theorem unknown_not_retryable_w : type_of% unknown_not_retryable := unknown_not_retryable
+
 theorem loaned_spec_w : type_of% (loaned_spec (tableIn .Loaned) loan) :=
   loaned_spec (tableIn .Loaned) loan
 
@@ -336,8 +409,9 @@ theorem lease_error_token_spec_w : type_of% (lease_error_token_spec (rejectTx 2#
 theorem lease_error_into_token_spec_w : type_of% (lease_error_into_token_spec (rejectRx 2#u32 loan)) :=
   lease_error_into_token_spec (rejectRx 2#u32 loan)
 
-theorem lease_error_from_spec_w : type_of% (lease_error_from_spec (rejectTx 2#u32 tx)) :=
-  lease_error_from_spec (rejectTx 2#u32 tx)
+theorem lease_error_from_spec_w :
+    type_of% (lease_error_from_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))) :=
+  lease_error_from_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))
 
 theorem recycled_spec_w : type_of% (recycled_spec (cellIn .Loaned)) :=
   recycled_spec (cellIn .Loaned)
@@ -561,9 +635,8 @@ theorem set_encoded_meta_spec_w : type_of% (set_encoded_meta_spec (busIn .Free o
 theorem set_slot_access_spec_w : type_of% (set_slot_access_spec (busIn .Free opened) 0#usize .SourceAccess) :=
   set_slot_access_spec (busIn .Free opened) 0#usize .SourceAccess
 
-theorem arm_commit_ack_loss_spec_w :
-    type_of% (arm_commit_ack_loss_spec (busIn .Reserved opened) (codeOf .Unavailable)) :=
-  arm_commit_ack_loss_spec (busIn .Reserved opened) (codeOf .Unavailable)
+theorem slot_base_addr_spec_w : type_of% (slot_base_addr_spec body4) :=
+  slot_base_addr_spec body4
 
 theorem slice_all_zero_spec_w : type_of% (slice_all_zero_spec body4 0#usize) :=
   slice_all_zero_spec body4 0#usize
@@ -695,14 +768,14 @@ theorem tx_send_only_commit_refines_submit_w :
       (h := specSendOnlyHandle) sendOnlyPool_rel tx (some 4#u32) .normal (cellIn .Reserved)
       sendOnlyRoute meta4 NonVacuity.written tx_live rfl rfl rfl
       ⟨rfl, rfl, trivial⟩ (by simp [Admits, meta4, publish4])
-      (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) rfl
+      (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def])
       ⟨rfl, rfl⟩ rfl sendOnlyPool_writer meta4_agrees rfl sendOnly_prepared
       meta4_wellformed projected_publish_valid rfl sendOnly_publish_code sendOnly_publish_unexposed) :=
   tx_send_only_commit_refines_submit (lb := dirtySendOnlyBus) (p := sendOnlyPool)
     (h := specSendOnlyHandle) sendOnlyPool_rel tx (some 4#u32) .normal (cellIn .Reserved)
     sendOnlyRoute meta4 NonVacuity.written tx_live rfl rfl rfl
     ⟨rfl, rfl, trivial⟩ (by simp [Admits, meta4, publish4])
-    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) rfl
+    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def])
     ⟨rfl, rfl⟩ rfl sendOnlyPool_writer meta4_agrees rfl sendOnly_prepared
     meta4_wellformed projected_publish_valid rfl sendOnly_publish_code sendOnly_publish_unexposed
 

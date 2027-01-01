@@ -1442,9 +1442,8 @@ theorem response_from_header_spec (id : uuid.UUID) (request : RxHeader)
 
 theorem loan_access_class_clone_spec (a : frame.LoanAccessClass) :
     frame.LoanAccessClass.Insts.CoreCloneClone.clone a = ok a ∧
-    frame.LoanAccessClass.Insts.CoreCloneClone.clone a = ok a ∧
     frame.LoanAccessClass.Insts.CoreMarkerCopy.cloneInst.clone a = ok a :=
-  ⟨rfl, rfl, rfl⟩
+  ⟨rfl, rfl⟩
 
 theorem lease_evidence_clone_spec (ev : frame.LeaseEvidence) :
     frame.LeaseEvidence.Insts.CoreCloneClone.clone ev = ok ev ∧
@@ -1470,22 +1469,69 @@ theorem route_setup_loan_access_class_spec (s : frame.RouteSetup) :
   unfold frame.RouteSetup.impl.loan_access_class
   exact admission_path_loan_access_class_spec s.path
 
-/-- Validity predicate for `LeaseEvidence`: nonzero power-of-two alignment and `initialized_len ≤ extent`. -/
+/-- Validity predicate for `LeaseEvidence`: nonzero power-of-two alignment,
+`initialized_len ≤ extent`, and any non-zero `payload_base` aligned to `payload_align`
+without address overflow across `extent`. -/
+def evidenceBaseOk (ev : frame.LeaseEvidence) : Bool :=
+  if ev.payload_base = 0#usize then true
+  else
+    let align_mask := core.num.Usize.wrapping_sub (UScalar.cast .Usize ev.payload_align) 1#usize
+    if (ev.payload_base &&& align_mask) = 0#usize then
+      (Usize.checked_add ev.payload_base (UScalar.cast .Usize ev.extent)).isSome
+    else false
+
 def evidenceValid (ev : frame.LeaseEvidence) : Bool :=
   (ev.payload_align != 0#u32) &&
     ((ev.payload_align &&& core.num.U32.wrapping_sub ev.payload_align 1#u32) == 0#u32) &&
-    decide (ev.initialized_len ≤ ev.extent)
+    decide (ev.initialized_len ≤ ev.extent) &&
+    evidenceBaseOk ev
 
 theorem lease_evidence_is_valid_spec (ev : frame.LeaseEvidence) :
     frame.LeaseEvidence.impl.is_valid ev = ok (evidenceValid ev) := by
-  unfold frame.LeaseEvidence.impl.is_valid evidenceValid
-  by_cases h0 : ev.payload_align = 0#u32
-  · simp [h0]
-  · simp only [h0, bne_iff_ne, ne_eq, not_false_eq_true, ↓reduceIte, lift, bind_ok]
-    by_cases hp : (ev.payload_align &&& core.num.U32.wrapping_sub ev.payload_align 1#u32) = 0#u32
-    · simp only [hp, beq_self_eq_true]
+  unfold frame.LeaseEvidence.impl.is_valid evidenceValid evidenceBaseOk
+  have halign :
+      (if ev.payload_align != 0#u32 then do
+         let i ← lift (core.num.U32.wrapping_sub ev.payload_align 1#u32)
+         let i1 ← lift (ev.payload_align &&& i)
+         ok (i1 = 0#u32)
+       else ok false) =
+      ok ((ev.payload_align != 0#u32) &&
+          ((ev.payload_align &&& core.num.U32.wrapping_sub ev.payload_align 1#u32) == 0#u32)) := by
+    by_cases h0 : ev.payload_align = 0#u32
+    · simp [h0]
+    · simp only [h0, bne_iff_ne, ne_eq, not_false_eq_true, ↓reduceIte, lift, bind_ok]
       have h0' : ¬ ev.payload_align.val = 0 := fun hv => h0 (UScalar.eq_of_val_eq hv)
-      simp [h0']
-    · simp [hp]
+      by_cases hp : (ev.payload_align &&& core.num.U32.wrapping_sub ev.payload_align 1#u32) = 0#u32 <;>
+        simp [h0', hp]
+  have hbase :
+      (if ev.payload_base = 0#usize then ok true
+       else do
+         let i ← lift (UScalar.cast .Usize ev.payload_align)
+         let align_mask ← lift (core.num.Usize.wrapping_sub i 1#usize)
+         let i1 ← lift (ev.payload_base &&& align_mask)
+         if i1 = 0#usize then
+           let i2 ← lift (UScalar.cast .Usize ev.extent)
+           let o ← lift (Usize.checked_add ev.payload_base i2)
+           ok (core.option.Option.is_some o)
+         else ok false) =
+      ok (if ev.payload_base = 0#usize then true
+          else
+            let align_mask := core.num.Usize.wrapping_sub (UScalar.cast .Usize ev.payload_align) 1#usize
+            if (ev.payload_base &&& align_mask) = 0#usize then
+              (Usize.checked_add ev.payload_base (UScalar.cast .Usize ev.extent)).isSome
+            else false) := by
+    by_cases hb0 : ev.payload_base = 0#usize
+    · simp [hb0]
+    · simp only [hb0, ↓reduceIte, lift, bind_ok]
+      by_cases hmask : (ev.payload_base &&&
+          core.num.Usize.wrapping_sub (UScalar.cast .Usize ev.payload_align) 1#usize) = 0#usize
+      · simp only [hmask, ↓reduceIte, core.option.Option.is_some]
+      · simp [hmask]
+  rw [halign, bind_ok, hbase, bind_ok]
+  cases ((ev.payload_align != 0#u32) &&
+      ((ev.payload_align &&& core.num.U32.wrapping_sub ev.payload_align 1#u32) == 0#u32)) with
+  | false => simp
+  | true =>
+    by_cases hle : ev.initialized_len ≤ ev.extent <;> simp [hle]
 
 end UpCoreTransport

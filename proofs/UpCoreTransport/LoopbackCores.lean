@@ -108,24 +108,26 @@ def RxTotal {Self : Type} (inst : transport.Rx Self) : Prop :=
 
 /-- `Tx::send` default implementation: converts `msg` to `FrameMetaRef`, validates it against the
 pinned spec, reserves a slot with no encoded metadata, writes any payload, checks the commit
-length, and commits (or aborts the reservation on any write/slot error). -/
+length, and commits (or aborts the reservation on any write/slot error). Pre-commit refusals return
+`settledNotExposed`; commit refusals preserve exact `CommitExposure` via `settledOf` so
+`Uncertain` exposure is never downgraded to `NotExposed`. -/
 theorem tx_send_default_spec {Self : Type} (inst : transport.Tx Self) (htot : TxTotal inst)
     (self : Self) (route : frame.RouteHandle) (msg : attributes.header.UMessage)
     (fmt : frame.WireFormatId) :
     ∃ r self', transport.Tx.send.default inst self route msg fmt = ok (r, self') ∧
       (∀ e, attributes.header.UMessage.impl.to_frame_meta_ref msg fmt = ok (.Err e) →
-        r = .Err e ∧ self' = self) ∧
+        r = .Err (settledNotExposed e) ∧ self' = self) ∧
       (∀ fmr, attributes.header.UMessage.impl.to_frame_meta_ref msg fmt = ok (.Ok fmr) →
-        (¬ SendOKRef fmr → r = .Err (codeOf .InvalidArgument) ∧ self' = self) ∧
+        (¬ SendOKRef fmr → r = .Err (settledNotExposed (codeOf .InvalidArgument)) ∧ self' = self) ∧
         (SendOKRef fmr →
           ∃ rr s1, inst.reserve self route fmr none = ok (rr, s1) ∧
             match rr with
-            | .Err code => r = .Err code ∧ self' = s1
+            | .Err code => r = .Err (settledNotExposed code) ∧ self' = s1
             | .Ok token =>
               ∃ rs back, inst.slot_mut s1 token = ok (rs, back) ∧
                 match rs with
                 | .Err code => ∃ ra, inst.abort (back (.Err code)) token = ok (ra, self') ∧
-                    r = .Err code
+                    r = .Err (settledNotExposed code)
                 | .Ok slot =>
                   ∃ ow slot1 rc,
                     transport.write_optional_payload slot msg.payload = ok (ow, slot1) ∧
@@ -133,24 +135,28 @@ theorem tx_send_default_spec {Self : Type} (inst : transport.Tx Self) (htot : Tx
                     match rc with
                     | .Err code =>
                       ∃ ra, inst.abort (back (.Ok slot1)) token = ok (ra, self') ∧
-                        r = .Err code
+                        r = .Err (settledNotExposed code)
                     | .Ok wlen =>
                       ∃ rcm, inst.commit (back (.Ok slot1)) token wlen = ok (rcm, self') ∧
                         match rcm with
                         | .Ok () => r = .Ok ()
-                        | .Err err => r = .Err err.status)) := by
+                        | .Err err =>
+                          r = .Err (settledOf err.status err.exposure) ∧
+                          (settledOf err.status err.exposure).exposure = err.exposure)) := by
   unfold transport.Tx.send.default
   obtain ⟨rm, hrm, -⟩ := umessage_to_frame_meta_ref_spec msg fmt
   cases rm with
   | Err code =>
-    refine ⟨.Err code, self, by simp [hrm],
-      fun e he => by rw [hrm] at he; simp only [ok.injEq, core.result.Result.Err.injEq] at he; exact ⟨congrArg _ he, rfl⟩,
+    refine ⟨.Err (settledNotExposed code), self,
+      by simp [hrm, (settled_commit_error_not_exposed_spec code).1],
+      fun e he => by rw [hrm] at he; simp only [ok.injEq, core.result.Result.Err.injEq] at he; exact ⟨congrArg (fun x => core.result.Result.Err (settledNotExposed x)) he, rfl⟩,
       fun fmr hf => by rw [hrm] at hf; simp at hf⟩
   | Ok fmr =>
     by_cases hv : SendOKRef fmr
     case neg =>
-      refine ⟨.Err (codeOf .InvalidArgument), self,
-        by simp only [hrm, frame_ref_validate_for_send_spec, ite_eq_right hv, bind_ok],
+      refine ⟨.Err (settledNotExposed (codeOf .InvalidArgument)), self,
+        by simp only [hrm, frame_ref_validate_for_send_spec, ite_eq_right hv,
+          (settled_commit_error_not_exposed_spec _).1, bind_ok],
         fun e he => by rw [hrm] at he; simp at he,
         fun fmr' hf => ?_⟩
       rw [hrm] at hf; simp only [ok.injEq, core.result.Result.Ok.injEq] at hf; subst hf
@@ -158,9 +164,9 @@ theorem tx_send_default_spec {Self : Type} (inst : transport.Tx Self) (htot : Tx
     obtain ⟨rr, s1, hres⟩ := htot.1 self route fmr none
     cases rr with
     | Err code =>
-      refine ⟨.Err code, s1,
-        by simp only [hrm, frame_ref_validate_for_send_spec, ite_eq_left hv, hres, bind_ok,
-          uncurry_apply_pair],
+      refine ⟨.Err (settledNotExposed code), s1,
+        by simp only [hrm, frame_ref_validate_for_send_spec, ite_eq_left hv, hres,
+          (settled_commit_error_not_exposed_spec code).1, bind_ok, uncurry_apply_pair],
         fun e he => by rw [hrm] at he; simp at he,
         fun fmr' hf => ?_⟩
       rw [hrm] at hf; simp only [ok.injEq, core.result.Result.Ok.injEq] at hf; subst hf
@@ -170,9 +176,9 @@ theorem tx_send_default_spec {Self : Type} (inst : transport.Tx Self) (htot : Tx
       cases rs with
       | Err code =>
         obtain ⟨ra, s3, hab⟩ := htot.2.2.2 (back (.Err code)) token
-        refine ⟨.Err code, s3,
+        refine ⟨.Err (settledNotExposed code), s3,
           by simp only [hrm, frame_ref_validate_for_send_spec, ite_eq_left hv, hres, hsm, hab,
-            bind_ok, uncurry_apply_pair],
+            (settled_commit_error_not_exposed_spec code).1, bind_ok, uncurry_apply_pair],
           fun e he => by rw [hrm] at he; simp at he,
           fun fmr' hf => ?_⟩
         rw [hrm] at hf; simp only [ok.injEq, core.result.Result.Ok.injEq] at hf; subst hf
@@ -183,9 +189,10 @@ theorem tx_send_default_spec {Self : Type} (inst : transport.Tx Self) (htot : Tx
         cases rc with
         | Err code =>
           obtain ⟨ra, s3, hab⟩ := htot.2.2.2 (back (.Ok slot1)) token
-          refine ⟨.Err code, s3,
+          refine ⟨.Err (settledNotExposed code), s3,
             by simp only [hrm, frame_ref_validate_for_send_spec, ite_eq_left hv, hres, hsm, how,
-              frame_ref_payload_len_spec, hrc, hab, bind_ok, uncurry_apply_pair],
+              frame_ref_payload_len_spec, hrc, hab,
+              (settled_commit_error_not_exposed_spec code).1, bind_ok, uncurry_apply_pair],
             fun e he => by rw [hrm] at he; simp at he,
             fun fmr' hf => ?_⟩
           rw [hrm] at hf; simp only [ok.injEq, core.result.Result.Ok.injEq] at hf; subst hf
@@ -205,15 +212,16 @@ theorem tx_send_default_spec {Self : Type} (inst : transport.Tx Self) (htot : Tx
             exact ⟨fun hn => absurd hv hn, fun _ =>
               ⟨.Ok token, s1, hres, .Ok slot, back, hsm, ow, slot1, .Ok wlen, how, hrc, .Ok (), hcm, rfl⟩⟩
           | Err err =>
-            refine ⟨.Err err.status, s3,
+            refine ⟨.Err (settledOf err.status err.exposure), s3,
               by simp only [hrm, frame_ref_validate_for_send_spec, ite_eq_left hv, hres, hsm, how,
-                frame_ref_payload_len_spec, hrc, hcm, lease_error_status_spec, bind_ok,
+                frame_ref_payload_len_spec, hrc, hcm, (lease_error_settled_spec err).1, bind_ok,
                 uncurry_apply_pair],
               fun e he => by rw [hrm] at he; simp at he,
               fun fmr' hf => ?_⟩
             rw [hrm] at hf; simp only [ok.injEq, core.result.Result.Ok.injEq] at hf; subst hf
             exact ⟨fun hn => absurd hv hn, fun _ =>
-              ⟨.Ok token, s1, hres, .Ok slot, back, hsm, ow, slot1, .Ok wlen, how, hrc, .Err err, hcm, rfl⟩⟩
+              ⟨.Ok token, s1, hres, .Ok slot, back, hsm, ow, slot1, .Ok wlen, how, hrc, .Err err, hcm,
+                rfl, rfl⟩⟩
 
 /-- `Rx::message` default implementation: combines `meta` and `payload` into a borrowed `UMessage`. -/
 theorem rx_message_default_spec {Self : Type} (inst : transport.Rx Self) (htot : RxTotal inst)
@@ -266,7 +274,7 @@ theorem rx_recv_default_spec {Self T F : Type} (inst : transport.Rx Self) (htot 
                   | .Ok val =>
                     match rrel with
                     | .Ok _ => r = .Ok (some val)
-                    | .Err err => r = .Err err.status := by
+                    | .Err err => r = .Err (bareStatusOfExposure err.status err.exposure) := by
   unfold transport.Rx.recv.default
   obtain ⟨rp, s1, hrp⟩ := htot.1 self route mark
   cases rp with
@@ -305,8 +313,8 @@ theorem rx_recv_default_spec {Self T F : Type} (inst : transport.Rx Self) (htot 
             exact ⟨.Ok (some val), s2, by simp [hrp, hrmsg, hrv, hrel],
               .Ok (some token), s1, hrp, .Ok u, hrel, .Ok msg, hrmsg, .Ok val, hrv, rfl⟩
           | Err err =>
-            exact ⟨.Err err.status, s2,
-              by simp [hrp, hrmsg, hrv, hrel, lease_error_status_spec],
+            exact ⟨.Err (bareStatusOfExposure err.status err.exposure), s2,
+              by simp [hrp, hrmsg, hrv, hrel, (lease_error_from_spec err).1],
               .Ok (some token), s1, hrp, .Err err, hrel, .Ok msg, hrmsg, .Ok val, hrv, rfl⟩
 
 /-! ## `Loopback` `Tx` and `Rx` implementations -/
@@ -394,7 +402,6 @@ theorem lb_reserve_spec (lb : LB S B N M) (h : frame.RouteHandle) (m : frame.Fra
               r = .Ok tok ∧
               lb'.lanes = lt ∧
               lb'.routes = lb.routes ∧
-              lb'.next_commit_ack_loss = lb.next_commit_ack_loss ∧
               lb'.slots = lb.slots.set (UScalar.cast .Usize tok.slot) (zeroSlot B) ∧
               lb'.slot_access = lb.slot_access.set (UScalar.cast .Usize tok.slot) acc ∧
               (∀ k, k ≠ tok.slot.val → slotMeta lb' k = slotMeta lb k) ∧
@@ -427,15 +434,15 @@ theorem lb_reserve_spec (lb : LB S B N M) (h : frame.RouteHandle) (m : frame.Fra
     | Ok tok =>
       let idx := UScalar.cast .Usize tok.slot
       let lb1 : LB S B N M := { lb with lanes := lt, slots := lb.slots.set idx (zeroSlot B) }
-      obtain ⟨lb2, hsm, hlanes2, hslots2, hem2, hacc2, hroutes2, hack2, hmeta_ne, hmeta_self⟩ :=
+      obtain ⟨lb2, hsm, hlanes2, hslots2, hem2, hacc2, hroutes2, hmeta_ne, hmeta_self⟩ :=
         set_meta_ref_spec lb1 idx m hfits.1 hfits.2
-      obtain ⟨lb3, hsem, hlanes3, hslots3, hmetas3, hmp3, hacc3, hroutes3, hack3, hem_ne, hem_self⟩ :=
+      obtain ⟨lb3, hsem, hlanes3, hslots3, hmetas3, hmp3, hacc3, hroutes3, hem_ne, hem_self⟩ :=
         set_encoded_meta_spec lb2 idx encoded_meta
       let lb4 : LB S B N M := { lb3 with slot_access := lb3.slot_access.set idx acc }
       have hsm_eq : ∀ k, slotMeta lb4 k = slotMeta lb2 k := by
         intro k; simp [slotMeta, lb4, hmetas3, hmp3]
       refine ⟨.Ok tok, lb4, ?_, .Ok (cap, acc), hrchk, .Ok tok, lt, hres,
-        rfl, hlanes3.trans hlanes2, hroutes3.trans hroutes2, hack3.trans hack2,
+        rfl, hlanes3.trans hlanes2, hroutes3.trans hroutes2,
         hslots3.trans hslots2, by simp only [lb4, hacc3, hacc2, lb1, idx], ?_, ?_, ?_, ?_⟩
       · simp only [hrchk, hres, uncurry_apply_pair, tx_slot_spec, lift, wipe_bytes_spec, bind_ok]
         change (do let self2 ← loopback.Loopback.impl.set_meta_ref lb1 idx m
@@ -476,8 +483,7 @@ theorem lb_slot_mut_spec (lb : LB S B N M) (res : lease.TxReservation) :
     ∃ sr back, Up_coreTransportTx.slot_mut lb res = ok (sr, back) ∧
       (∀ x, (back x).lanes = lb.lanes ∧ (back x).metas = lb.metas ∧
         (back x).meta_present = lb.meta_present ∧ (back x).encoded_metas = lb.encoded_metas ∧
-        (back x).slot_access = lb.slot_access ∧ (back x).routes = lb.routes ∧
-        (back x).next_commit_ack_loss = lb.next_commit_ack_loss) ∧
+        (back x).slot_access = lb.slot_access ∧ (back x).routes = lb.routes) ∧
       match liveTx lb.lanes res with
       | none => sr = .Err (codeOf .FailedPrecondition) ∧ ∀ x, back x = lb
       | some c => ∀ slot, lb.slots.val[res.slot.val]? = some slot → c.capacity.val ≤ B.val →
@@ -490,7 +496,7 @@ theorem lb_slot_mut_spec (lb : LB S B N M) (res : lease.TxReservation) :
   cases hl : liveTx lb.lanes res with
   | none =>
     exact ⟨.Err (codeOf .FailedPrecondition), fun _ => lb, rfl,
-      fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, fun _ => rfl⟩
+      fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, fun _ => rfl⟩
   | some c =>
     simp only [tx_slot_spec, lift, Array.to_slice_mut, core.slice.Slice.get_mut,
       core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, cast_u32_usize,
@@ -501,7 +507,7 @@ theorem lb_slot_mut_spec (lb : LB S B N M) (res : lease.TxReservation) :
       refine ⟨.Err (codeOf .Internal),
         fun _ => { lb with slots := lb.slots.from_slice (lb.slots.to_slice.set_opt (UScalar.cast .Usize res.slot) none) },
         by simp [status.UStatusCode.impl.INTERNAL, from_code_eq],
-        fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, fun slot hslot => by rw [hs'] at hslot; cases hslot⟩
+        fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, fun slot hslot => by rw [hs'] at hslot; cases hslot⟩
     | some slot =>
       have hs' : lb.slots.val[res.slot.val]? = some slot := by simpa [Array.to_slice] using hs
       simp only [core.slice.index.SliceIndexRangeToUsizeSlice.get_mut, Slice.length, Array.to_slice,
@@ -525,7 +531,7 @@ theorem lb_slot_mut_spec (lb : LB S B N M) (res : lease.TxReservation) :
             ((Slice.from lb.slots.val (by rw [array_len]; scalar_tac)).set_opt (UScalar.cast .Usize res.slot)
               (some { bytes := slot.bytes.from_slice newSlice }))
           { lb with slots := newSlots }
-        refine ⟨.Ok room, backFn, ?_, fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
+        refine ⟨.Ok room, backFn, ?_, fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
         · simp only [Slice.from_val, array_len, hcap, ↓reduceIte, bind_ok, uncurry_apply_pair,
             ok.injEq, Prod.mk.injEq]
           refine ⟨rfl, funext fun r1 => ?_⟩
@@ -558,7 +564,7 @@ theorem lb_slot_mut_spec (lb : LB S B N M) (res : lease.TxReservation) :
             (some { bytes := slot.bytes.from_slice (Slice.from slot.bytes.val (by rw [array_len]; scalar_tac)) }))
         refine ⟨.Err (codeOf .Internal), fun _ => { lb with slots := errSlots },
           by simp [hcap, status.UStatusCode.impl.INTERNAL, from_code_eq, errSlots],
-          fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ hle => absurd hle hcap⟩
+          fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ hle => absurd hle hcap⟩
 
 /-- `Tx::abort` on `Loopback`: delegates to `LeaseTable::abort`, wiping the slot on success. -/
 theorem lb_abort_spec (lb : LB S B N M) (res : lease.TxReservation) :
@@ -584,9 +590,8 @@ def writtenLen : Option U32 → U32
 /-- `Tx::commit` on `Loopback`:
 * Non-live reservations are rejected via `rejectTx` leaving `lb` unchanged.
 * Closed routes or unadmitted payload lengths abort & wipe the slot and return `leaseConsumed`.
-* Valid commits zero the slot tail `[commit_bytes..MTU]`, advance the lease table, immediately
-  discard and wipe on `SendOnly` routes, and when `next_commit_ack_loss ≠ 0` clear the fault flag
-  and return `leaseUncertain` after exposure. -/
+* Valid commits zero the slot tail `[commit_bytes..MTU]`, advance the lease table, and immediately
+  discard and wipe on `SendOnly` routes. -/
 theorem lb_commit_spec (lb : LB S B N M) (res : lease.TxReservation) (w : Option U32) :
     ∃ r lb', Up_coreTransportTx.commit lb res w = ok (r, lb') ∧
       match liveTx lb.lanes res with
@@ -613,20 +618,11 @@ theorem lb_commit_spec (lb : LB S B N M) (res : lease.TxReservation) (w : Option
                       metas := lb.metas.set (UScalar.cast .Usize res.slot) ({ m with payload_len := w }) }
                   match rc with
                   | .Ok () =>
-                    if lb.next_commit_ack_loss ≠ 0#i32 then
-                      r = .Err (leaseUncertain ⟨lb.next_commit_ack_loss⟩) ∧
-                      if (directionAllows e.direction).2 = true then
-                        lb' = { lb1 with next_commit_ack_loss := 0#i32 }
-                      else
-                        ∃ d lt', lease.LeaseTable.impl.discard lt res.slot c.route = ok (d, lt') ∧
-                          lb' = wiped { lb1 with lanes := lt', next_commit_ack_loss := 0#i32 }
-                            (UScalar.cast .Usize res.slot)
+                    if (directionAllows e.direction).2 = true then
+                      r = .Ok () ∧ lb' = lb1
                     else
-                      if (directionAllows e.direction).2 = true then
-                        r = .Ok () ∧ lb' = lb1
-                      else
-                        ∃ d lt', lease.LeaseTable.impl.discard lt res.slot c.route = ok (d, lt') ∧
-                          r = .Ok () ∧ lb' = wiped { lb1 with lanes := lt' } (UScalar.cast .Usize res.slot)
+                      ∃ d lt', lease.LeaseTable.impl.discard lt res.slot c.route = ok (d, lt') ∧
+                        r = .Ok () ∧ lb' = wiped { lb1 with lanes := lt' } (UScalar.cast .Usize res.slot)
                   | .Err err =>
                     r = .Err err ∧
                     lb' = if err.token.isNone then wiped lb1 (UScalar.cast .Usize res.slot) else lb1) ∧
@@ -695,63 +691,32 @@ theorem lb_commit_spec (lb : LB S B N M) (res : lease.TxReservation) (w : Option
         cases rc with
         | Ok u =>
           cases u
-          by_cases hack : lb.next_commit_ack_loss = 0#i32
-          · cases hdir : (directionAllows e.direction).2 with
-            | true =>
-              refine ⟨.Ok (), lb1, ?_, m, hm_get,
-                fun _ => ⟨slots1, hslots1_ne, hslots1_self, .Ok (), lt, hcm,
-                  by simp [hack, hdir, lb1, metas1]⟩,
-                fun hn => absurd had hn⟩
-              simp only [allows_receive_spec, hdir, Array.to_slice_mut, core.slice.Slice.get_mut,
-                core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, cast_u32_usize,
-                uncurry_apply_pair, hm_slice, hrw, from_slice_set, hs_slice, bind_ok]
-              dsimp only [lb1, metas1, slots1, s1]
-              clear had_ok had_err had hrw hzt_val hzt_len hs1_bytes hslots1_ne hslots1_self
-              cases w <;> simp only [writtenLen] at hzt hcm <;> simp [hzt, hcm, hack]
-            | false =>
-              obtain ⟨d, lt', hd, -⟩ := discard_spec lt res.slot c.route
-              refine ⟨.Ok (), wiped { lb1 with lanes := lt' } (UScalar.cast .Usize res.slot),
-                ?_, m, hm_get,
-                fun _ => ⟨slots1, hslots1_ne, hslots1_self, .Ok (), lt, hcm,
-                  by simp only [hack, ne_eq, not_true_eq_false, ↓reduceIte, hdir, Bool.false_eq_true]
-                     exact ⟨d, lt', hd, trivial, by simp [lb1, metas1, hack]⟩⟩,
-                fun hn => absurd had hn⟩
-              simp only [allows_receive_spec, hdir, Array.to_slice_mut, core.slice.Slice.get_mut,
-                core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, cast_u32_usize,
-                uncurry_apply_pair, hm_slice, hrw, from_slice_set, hs_slice, wipe_spec, bind_ok]
-              dsimp only [lb1, metas1, slots1, s1]
-              clear had_ok had_err had hrw hzt_val hzt_len hs1_bytes hslots1_ne hslots1_self
-              cases w <;> simp only [writtenLen] at hzt hcm <;> simp [hzt, hcm, hd, hack]
-          · cases hdir : (directionAllows e.direction).2 with
-            | true =>
-              refine ⟨.Err (leaseUncertain ⟨lb.next_commit_ack_loss⟩),
-                { lb1 with next_commit_ack_loss := 0#i32 }, ?_, m, hm_get,
-                fun _ => ⟨slots1, hslots1_ne, hslots1_self, .Ok (), lt, hcm,
-                  by simp [hack, hdir, lb1, metas1]⟩,
-                fun hn => absurd had hn⟩
-              simp only [allows_receive_spec, hdir, Array.to_slice_mut, core.slice.Slice.get_mut,
-                core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, cast_u32_usize,
-                uncurry_apply_pair, hm_slice, hrw, from_slice_set, hs_slice,
-                status.UStatusCode.impl.from_raw, (lease_error_uncertain_spec _ _).1, bind_ok]
-              dsimp only [lb1, metas1, slots1, s1]
-              clear had_ok had_err had hrw hzt_val hzt_len hs1_bytes hslots1_ne hslots1_self
-              cases w <;> simp only [writtenLen] at hzt hcm <;> simp [hzt, hcm, hack]
-            | false =>
-              obtain ⟨d, lt', hd, -⟩ := discard_spec lt res.slot c.route
-              refine ⟨.Err (leaseUncertain ⟨lb.next_commit_ack_loss⟩),
-                wiped { lb1 with lanes := lt', next_commit_ack_loss := 0#i32 } (UScalar.cast .Usize res.slot),
-                ?_, m, hm_get,
-                fun _ => ⟨slots1, hslots1_ne, hslots1_self, .Ok (), lt, hcm,
-                  by simp only [ne_eq, hack, not_false_eq_true, ↓reduceIte, hdir, Bool.false_eq_true]
-                     exact ⟨trivial, d, lt', hd, rfl⟩⟩,
-                fun hn => absurd had hn⟩
-              simp only [allows_receive_spec, hdir, Array.to_slice_mut, core.slice.Slice.get_mut,
-                core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, cast_u32_usize,
-                uncurry_apply_pair, hm_slice, hrw, from_slice_set, hs_slice, wipe_spec,
-                status.UStatusCode.impl.from_raw, (lease_error_uncertain_spec _ _).1, bind_ok]
-              dsimp only [lb1, metas1, slots1, s1]
-              clear had_ok had_err had hrw hzt_val hzt_len hs1_bytes hslots1_ne hslots1_self
-              cases w <;> simp only [writtenLen] at hzt hcm <;> simp [hzt, hcm, hd, hack]
+          cases hdir : (directionAllows e.direction).2 with
+          | true =>
+            refine ⟨.Ok (), lb1, ?_, m, hm_get,
+              fun _ => ⟨slots1, hslots1_ne, hslots1_self, .Ok (), lt, hcm,
+                by simp [hdir, lb1, metas1]⟩,
+              fun hn => absurd had hn⟩
+            simp only [allows_receive_spec, hdir, Array.to_slice_mut, core.slice.Slice.get_mut,
+              core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, cast_u32_usize,
+              uncurry_apply_pair, hm_slice, hrw, from_slice_set, hs_slice, bind_ok]
+            dsimp only [lb1, metas1, slots1, s1]
+            clear had_ok had_err had hrw hzt_val hzt_len hs1_bytes hslots1_ne hslots1_self
+            cases w <;> simp only [writtenLen] at hzt hcm <;> simp [hzt, hcm]
+          | false =>
+            obtain ⟨d, lt', hd, -⟩ := discard_spec lt res.slot c.route
+            refine ⟨.Ok (), wiped { lb1 with lanes := lt' } (UScalar.cast .Usize res.slot),
+              ?_, m, hm_get,
+              fun _ => ⟨slots1, hslots1_ne, hslots1_self, .Ok (), lt, hcm,
+                by simp only [hdir, Bool.false_eq_true, ↓reduceIte]
+                   exact ⟨d, lt', hd, trivial, by simp [lb1, metas1]⟩⟩,
+              fun hn => absurd had hn⟩
+            simp only [allows_receive_spec, hdir, Array.to_slice_mut, core.slice.Slice.get_mut,
+              core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, cast_u32_usize,
+              uncurry_apply_pair, hm_slice, hrw, from_slice_set, hs_slice, wipe_spec, bind_ok]
+            dsimp only [lb1, metas1, slots1, s1]
+            clear had_ok had_err had hrw hzt_val hzt_len hs1_bytes hslots1_ne hslots1_self
+            cases w <;> simp only [writtenLen] at hzt hcm <;> simp [hzt, hcm, hd]
         | Err err =>
           refine ⟨.Err err,
             if err.token.isNone then wiped lb1 (UScalar.cast .Usize res.slot) else lb1,
@@ -872,8 +837,8 @@ theorem lb_metadata_bytes_spec (lb : LB S B N M) (loan : lease.RxLease) :
             fun _ => ⟨view, rfl, by simp [view, List.slice]⟩⟩
         · exact ⟨.Err (codeOf .Internal), by simp [hle], fun h => absurd h hle⟩
 
-/-- `Rx::lease_evidence` on `Loopback`: returns per-arrival alignment, extent, initialized length,
-generation, and access class for a live loan. -/
+/-- `Rx::lease_evidence` on `Loopback`: returns per-arrival base address (`0` in the pure formal
+model), alignment, extent, initialized length, generation, and access class for a live loan. -/
 theorem lb_lease_evidence_spec (lb : LB S B N M) (loan : lease.RxLease) :
     Up_coreTransportRx.lease_evidence lb loan =
       ok (match liveCell lb.lanes loan.is_local loan.origin loan.slot.val loan.generation .Loaned with
@@ -882,17 +847,41 @@ theorem lb_lease_evidence_spec (lb : LB S B N M) (loan : lease.RxLease) :
             match lb.slot_access.val[loan.slot.val]? with
             | none => .Err (codeOf .Internal)
             | some acc =>
-              .Ok { payload_align := loopback.LOOPBACK_ALIGN, extent := c.capacity,
-                    initialized_len := c.len, generation := loan.generation,
-                    access_class := acc }) := by
-  unfold Up_coreTransportRx.lease_evidence
+              match slotMeta lb loan.slot.val with
+              | none => .Err (codeOf .Internal)
+              | some m =>
+                if m.payload_len.isSome && (lb.slots.val[loan.slot.val]?).isNone then
+                  .Err (codeOf .Internal)
+                else
+                  .Ok { payload_base := 0#usize, payload_align := loopback.LOOPBACK_ALIGN,
+                        extent := c.capacity, initialized_len := c.len,
+                        generation := loan.generation, access_class := acc }) := by
+  unfold Up_coreTransportRx.lease_evidence slotMeta
   rw [loaned_spec, bind_ok]
   cases hl : liveCell lb.lanes loan.is_local loan.origin loan.slot.val loan.generation .Loaned with
   | none => rfl
   | some c =>
     simp only [rx_slot_spec, rx_generation_spec, lift, array_get_eq, cast_u32_usize, bind_ok,
       status.UStatusCode.impl.INTERNAL, from_code_eq]
-    cases lb.slot_access.val[loan.slot.val]? <;> rfl
+    cases lb.slot_access.val[loan.slot.val]? with
+    | none => rfl
+    | some acc =>
+      cases lb.meta_present.val[loan.slot.val]? with
+      | none => rfl
+      | some b =>
+        cases lb.metas.val[loan.slot.val]? with
+        | none => cases b <;> rfl
+        | some m =>
+          cases b with
+          | false => rfl
+          | true =>
+            simp only [↓reduceIte, frame_payload_len_spec, bind_ok, core.option.Option.is_some]
+            cases m.payload_len with
+            | none => rfl
+            | some _ =>
+              cases lb.slots.val[loan.slot.val]? with
+              | none => rfl
+              | some slot => simp [slot_base_addr_spec]
 
 /-- `Rx::payload` on `Loopback`: refuses `SourceAccess` loans with `FailedPrecondition`; for a live
 `Held` loan returns `none` for an absent payload, or `slot.bytes[0..len]` for a present payload of

@@ -285,7 +285,9 @@ fn cross_profile_tx_rx_forwarding_and_capacity_enforcement() -> Outcome {
 
     let c_mark = compact_bus.drain_mark();
     assert_eq!(
-        compact_bus.recv(c_rt, c_mark, |msg| ecu_bus.send(e_rt, msg, WireFormatId(1)))?,
+        compact_bus.recv(c_rt, c_mark, |msg| ecu_bus
+            .send(e_rt, msg, WireFormatId(1))
+            .map_err(UStatusCode::from))?,
         Some(())
     );
 

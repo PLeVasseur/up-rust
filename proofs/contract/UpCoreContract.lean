@@ -308,7 +308,6 @@ theorem loopback_tx_commit_and_submit {S B N M : Usize} {lb : LB S B N M} {p : Z
     (had : Admits e.sizing m.payload_len len)
     (fits : (writtenLen len).val ≤ c.capacity.val)
     (seq : lb.lanes.next_sequence.val ≠ U64.max)
-    (noAckLoss : lb.next_commit_ack_loss = 0#i32)
     (bound : Bound h p) (openPort : p.port.closed = false)
     (writer : CheckedWriter h p res slot)
     (agrees : MessageAgrees { m with payload_len := len } (ZeroCopy.materialize slot))

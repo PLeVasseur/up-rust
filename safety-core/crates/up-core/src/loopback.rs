@@ -128,6 +128,20 @@ const fn payload_len_or_zero(len: Option<u32>) -> u32 {
     }
 }
 
+/// Return the base address of a slot buffer, or `0` under formal extraction
+/// where physical addresses are abstract.
+#[cfg(not(charon))]
+#[inline]
+fn slot_base_addr(bytes: &[u8]) -> usize {
+    bytes.as_ptr().addr()
+}
+
+#[cfg(charon)]
+#[inline]
+const fn slot_base_addr(_bytes: &[u8]) -> usize {
+    0
+}
+
 /// Check that every byte in `bytes[start..]` is zero without `RangeFrom` slicing.
 fn slice_all_zero(bytes: &[u8], start: usize) -> bool {
     let mut diff: u8 = 0;
@@ -212,7 +226,6 @@ pub struct Loopback<
     encoded_metas: [EncodedMetaSlot; SLOTS],
     slot_access: [LoanAccessClass; SLOTS],
     routes: [RouteEntry; SLOTS],
-    next_commit_ack_loss: i32,
 }
 
 impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
@@ -232,7 +245,6 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             encoded_metas: core::array::from_fn(|_| EncodedMetaSlot::EMPTY),
             slot_access: [LoanAccessClass::Held; SLOTS],
             routes: core::array::from_fn(|_| RouteEntry::EMPTY),
-            next_commit_ack_loss: 0,
         }
     }
 
@@ -242,27 +254,11 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         self.lanes.origin()
     }
 
-    /// Arm a one-shot post-exposure commit acknowledgement loss on the next
-    /// successful [`Tx::commit`].
-    ///
-    /// The next commit that exposes a frame leaves the frame queued on
-    /// receiving routes, clears the armed flag, and returns
-    /// [`LeaseError::uncertain`] with `code` (normalizing
-    /// [`UStatusCode::OK`] fail-closed to [`UStatusCode::INTERNAL`]).
-    pub fn arm_commit_ack_loss(&mut self, code: UStatusCode) {
-        let normalized = if code.is_ok() {
-            UStatusCode::INTERNAL
-        } else {
-            code
-        };
-        self.next_commit_ack_loss = normalized.raw_code();
-    }
-
     /// Whether this loopback is still in its virgin `.bss` state (`TransportOrigin(0)`,
-    /// no route ever opened, no armed ack-loss fault, and no slot ever reserved).
+    /// no route ever opened, and no slot ever reserved).
     #[must_use]
     pub fn is_pristine(&self) -> bool {
-        if !self.lanes.is_pristine() || self.next_commit_ack_loss != 0 {
+        if !self.lanes.is_pristine() {
             return false;
         }
         let mut index: usize = 0;
@@ -333,11 +329,9 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     }
 
     /// Wipe every slot payload and inline metadata entry, close every open route,
-    /// clear any armed commit ack-loss fault, and recycle every lane back to
-    /// [`LeaseState::Free`] at its next generation.
+    /// and recycle every lane back to [`LeaseState::Free`] at its next generation.
     pub fn clear_all(&mut self) {
         self.lanes.clear_all();
-        self.next_commit_ack_loss = 0;
         let mut index: usize = 0;
         while index < SLOTS {
             self.wipe(index);
@@ -706,15 +700,6 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
         match self.lanes.commit(reservation, commit_bytes) {
             Ok(()) => {
-                let ack_loss = self.next_commit_ack_loss;
-                if ack_loss != 0 {
-                    self.next_commit_ack_loss = 0;
-                    if !allows_receive {
-                        let _ = self.lanes.discard(slot_u32, route);
-                        self.wipe(slot_idx);
-                    }
-                    return Err(LeaseError::uncertain(UStatusCode::from_raw(ack_loss)));
-                }
                 if !allows_receive {
                     let _ = self.lanes.discard(slot_u32, route);
                     self.wipe(slot_idx);
@@ -832,7 +817,20 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             Some(&access) => access,
             None => return Err(UStatusCode::INTERNAL),
         };
+        let payload_present = match (self.meta_present.get(slot_idx), self.metas.get(slot_idx)) {
+            (Some(true), Some(meta)) => meta.payload_len().is_some(),
+            _ => return Err(UStatusCode::INTERNAL),
+        };
+        let payload_base = if payload_present {
+            match self.slots.get(slot_idx) {
+                Some(slot) => slot_base_addr(&slot.bytes),
+                None => return Err(UStatusCode::INTERNAL),
+            }
+        } else {
+            0
+        };
         Ok(LeaseEvidence {
+            payload_base,
             payload_align: LOOPBACK_ALIGN,
             extent,
             initialized_len,
@@ -944,7 +942,6 @@ macro_rules! impl_loopback_empty {
                     encoded_metas: repeat_const!(EncodedMetaSlot::EMPTY; $slots),
                     slot_access: [LoanAccessClass::Held; $slots],
                     routes: repeat_const!(RouteEntry::EMPTY; $slots),
-                    next_commit_ack_loss: 0,
                 };
             }
         )+
