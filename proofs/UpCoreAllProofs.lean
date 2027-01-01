@@ -304,13 +304,14 @@ open loopback.Loopback.Insts
 theorem loopback_tx_reserve_refines_grant {S B N M : Usize} {lb : LB S B N M} {p : ZeroCopy.Pool}
     {h : Transport.Handle}
     (hr : PoolRel lb.lanes p) (hb : Bound h p) (hS : S.val ≤ 4294967295) (route : frame.RouteHandle)
-    (m : frame.FrameMetaRef) (attrs : Transport.Message)
+    (m : frame.FrameMetaRef) (encoded_meta : Option (Slice U8)) (attrs : Transport.Message)
     (admitted : SendOKRef m) (agrees : MessageAgreesRef m attrs)
     (htok : TokenFits N m.attributes) (htrace : TraceFits M m.attributes)
     (hclosed : openRoute lb route = none ↔ p.port.closed = true)
     (he : ∀ e, openRoute lb route = some e → (directionAllows e.direction).1 = true ∧
-      MatchesRef e m ∧ e.max_payload_len.val = h.route.maxBytes ∧ e.max_payload_len.val ≤ B.val) :
-    ∃ r lb', Up_coreTransportTx.reserve lb route m = ok (r, lb') ∧
+      MatchesRef e m ∧ e.max_payload_len.val = h.route.maxBytes ∧ e.max_payload_len.val ≤ B.val ∧
+      EncodedMetaOk e encoded_meta) :
+    ∃ r lb', Up_coreTransportTx.reserve lb route m encoded_meta = ok (r, lb') ∧
       MessageAgreesRef m attrs ∧
       match r with
       | .Ok res => ∃ p', ZeroCopy.grant h p (m.payload_len.getD 0#u32).val attrs =
@@ -320,7 +321,8 @@ theorem loopback_tx_reserve_refines_grant {S B N M : Usize} {lb : LB S B N M} {p
               ZeroCopy.grant h p (m.payload_len.getD 0#u32).val attrs = .error (absUCode code)) ∨
            (e = codeOf .OutOfRange ∧ h.route.maxBytes < (m.payload_len.getD 0#u32).val ∧
               ZeroCopy.grant h p (m.payload_len.getD 0#u32).val attrs = .error .invalidArgument)) :=
-  UpCoreTransport.tx_reserve_refines_grant hr hb hS route m attrs admitted agrees htok htrace hclosed he
+  UpCoreTransport.tx_reserve_refines_grant hr hb hS route m encoded_meta attrs admitted agrees htok
+    htrace hclosed he
 
 theorem loopback_tx_commit_and_submit {S B N M : Usize} {lb : LB S B N M} {p : ZeroCopy.Pool}
     {h : Transport.Handle}
@@ -336,6 +338,7 @@ theorem loopback_tx_commit_and_submit {S B N M : Usize} {lb : LB S B N M} {p : Z
     (had : Admits e.sizing m.payload_len len)
     (fits : (writtenLen len).val ≤ c.capacity.val)
     (seq : lb.lanes.next_sequence.val ≠ U64.max)
+    (noAckLoss : lb.next_commit_ack_loss = 0#i32)
     (bound : Bound h p) (openPort : p.port.closed = false)
     (writer : CheckedWriter h p res slot)
     (agrees : MessageAgrees { m with payload_len := len } (ZeroCopy.materialize slot))
@@ -355,7 +358,7 @@ theorem loopback_tx_commit_and_submit {S B N M : Usize} {lb : LB S B N M} {p : Z
       ZeroCopy.submit h p k k.route ev =
         (.ok, ZeroCopy.reconcile { p with cells := p.cells.set k.index ⟨k.generation, .shared msg⟩ } result.port) :=
   UpCoreTransport.tx_commit_and_submit res len ev c e m slot live opened hrecv stored hsend hmatch
-    had fits seq bound openPort writer agrees size prepared wf valid ready signal exposed
+    had fits seq noAckLoss bound openPort writer agrees size prepared wf valid ready signal exposed
 
 theorem loopback_rx_poll_refines_takeNext {S B N M : Usize} {lb : LB S B N M}
     (route : frame.RouteHandle) (mark : frame.DrainMark) (hS : S.val ≤ 4294967295)
@@ -376,7 +379,7 @@ theorem loopback_rx_release_refines_reclaim {S B N M : Usize} {lb : LB S B N M}
     (hl : liveCell lb.lanes loan.is_local loan.origin loan.slot.val loan.generation .Loaned = some c)
     (port : Port)
     (hnt : port.tickets.any (·.key.index == loan.slot.val) = false) :
-    ∃ lb' z, Up_coreTransportRx.release lb loan = ok (.Ok (), lb') ∧
+    ∃ lb' z, Up_coreTransportRx.release lb loan = ok (.Ok .ExclusiveScrubbed, lb') ∧
       p.cells[loan.slot.val]? = some z ∧
       PoolRel lb'.lanes
         { p with cells := p.cells.set loan.slot.val (ZeroCopy.reclaim port (z, loan.slot.val)) } ∧

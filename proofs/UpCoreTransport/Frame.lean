@@ -1438,4 +1438,54 @@ theorem response_from_header_spec (id : uuid.UUID) (request : RxHeader)
         rw [hprio, ite_eq_right Bool.false_ne_true]
         exact ⟨.Err .PriorityBelowRpc, rfl, fun _ h => by cases h⟩
 
+/-! ## Access class, lease evidence, and finite drain profile -/
+
+theorem loan_access_class_clone_spec (a : frame.LoanAccessClass) :
+    frame.LoanAccessClass.Insts.CoreCloneClone.clone a = ok a ∧
+    frame.LoanAccessClass.Insts.CoreCloneClone.clone a = ok a ∧
+    frame.LoanAccessClass.Insts.CoreMarkerCopy.cloneInst.clone a = ok a :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem lease_evidence_clone_spec (ev : frame.LeaseEvidence) :
+    frame.LeaseEvidence.Insts.CoreCloneClone.clone ev = ok ev ∧
+    frame.LeaseEvidence.Insts.CoreMarkerCopy.cloneInst.clone ev = ok ev :=
+  ⟨rfl, rfl⟩
+
+theorem drain_profile_clone_spec (p : frame.DrainProfile) :
+    frame.DrainProfile.Insts.CoreCloneClone.clone p = ok p ∧
+    frame.DrainProfile.Insts.CoreMarkerCopy.cloneInst.clone p = ok p :=
+  ⟨rfl, rfl⟩
+
+/-- Map an `AdmissionPath` to its receive `LoanAccessClass`. -/
+def pathAccessClass : frame.AdmissionPath → frame.LoanAccessClass
+  | .DirectTrustedSealed => .Held
+  | .SnapshotUntrustedWriter => .SourceAccess
+
+theorem admission_path_loan_access_class_spec (p : frame.AdmissionPath) :
+    frame.AdmissionPath.impl.loan_access_class p = ok (pathAccessClass p) := by
+  cases p <;> rfl
+
+theorem route_setup_loan_access_class_spec (s : frame.RouteSetup) :
+    frame.RouteSetup.impl.loan_access_class s = ok (pathAccessClass s.path) := by
+  unfold frame.RouteSetup.impl.loan_access_class
+  exact admission_path_loan_access_class_spec s.path
+
+/-- Validity predicate for `LeaseEvidence`: nonzero power-of-two alignment and `initialized_len ≤ extent`. -/
+def evidenceValid (ev : frame.LeaseEvidence) : Bool :=
+  (ev.payload_align != 0#u32) &&
+    ((ev.payload_align &&& core.num.U32.wrapping_sub ev.payload_align 1#u32) == 0#u32) &&
+    decide (ev.initialized_len ≤ ev.extent)
+
+theorem lease_evidence_is_valid_spec (ev : frame.LeaseEvidence) :
+    frame.LeaseEvidence.impl.is_valid ev = ok (evidenceValid ev) := by
+  unfold frame.LeaseEvidence.impl.is_valid evidenceValid
+  by_cases h0 : ev.payload_align = 0#u32
+  · simp [h0]
+  · simp only [h0, bne_iff_ne, ne_eq, not_false_eq_true, ↓reduceIte, lift, bind_ok]
+    by_cases hp : (ev.payload_align &&& core.num.U32.wrapping_sub ev.payload_align 1#u32) = 0#u32
+    · simp only [hp, beq_self_eq_true]
+      have h0' : ¬ ev.payload_align.val = 0 := fun hv => h0 (UScalar.eq_of_val_eq hv)
+      simp [h0']
+    · simp [hp]
+
 end UpCoreTransport

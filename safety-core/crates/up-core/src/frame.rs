@@ -944,6 +944,59 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> PartialEq for FrameMeta<TOK
 
 impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> Eq for FrameMeta<TOKEN_CAP, TRACE_CAP> {}
 
+/// Setup-configured access class governing how a receiver may read a live
+/// loaned payload on an [`Rx`](crate::Rx) route.
+///
+/// Fixed at route preparation from [`AdmissionPath`] (`DirectTrustedSealed`
+/// maps to [`Self::Held`]; `SnapshotUntrustedWriter` maps to
+/// [`Self::SourceAccess`]) and never relaxed at run time.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub enum LoanAccessClass {
+    /// Trusted, sealed writer: direct `&[u8]` borrow via
+    /// [`Rx::payload`](crate::Rx::payload) is permitted.
+    Held,
+    /// Untrusted or concurrently-writable producer: direct `&[u8]` borrow via
+    /// [`Rx::payload`](crate::Rx::payload) must be refused with
+    /// [`UStatusCode::FAILED_PRECONDITION`](crate::UStatusCode::FAILED_PRECONDITION);
+    /// callers copy out via [`Rx::copy_payload_into`](crate::Rx::copy_payload_into).
+    SourceAccess,
+}
+
+/// Per-arrival evidence reported by [`Rx::lease_evidence`](crate::Rx::lease_evidence)
+/// for a live [`RxLease`](crate::lease::RxLease).
+///
+/// Carries the validated payload alignment, loaned extent, initialized payload
+/// byte length, backend pool or writer generation, and setup-configured
+/// [`LoanAccessClass`] without exposing raw payload bytes.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub struct LeaseEvidence {
+    /// Validated power-of-two payload address alignment in bytes.
+    pub payload_align: u32,
+    /// Total loaned payload extent in bytes (`>= initialized_len`).
+    pub extent: u32,
+    /// Number of initialized payload bytes (`0` when payload is absent or empty).
+    pub initialized_len: u32,
+    /// Backend pool, slot, or writer generation associated with this arrival.
+    pub generation: u64,
+    /// Setup-configured access class governing how payload bytes may be read.
+    pub access_class: LoanAccessClass,
+}
+
+impl LeaseEvidence {
+    /// Whether `payload_align` is a nonzero power of two and
+    /// `initialized_len <= extent`.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        let align_ok = self.payload_align != 0
+            && (self.payload_align & self.payload_align.wrapping_sub(1)) == 0;
+        align_ok && self.initialized_len <= self.extent
+    }
+}
+
 /// How a reader may access a route's payloads. It is fixed when the route is
 /// prepared and never falls back at run time.
 #[must_use]
@@ -956,6 +1009,16 @@ pub enum AdmissionPath {
     /// A writer may be untrusted or still writing, so the reader takes one
     /// coherent private snapshot before parsing.
     SnapshotUntrustedWriter,
+}
+
+impl AdmissionPath {
+    /// Classify the receive [`LoanAccessClass`] implied by this admission path.
+    pub const fn loan_access_class(self) -> LoanAccessClass {
+        match self {
+            AdmissionPath::DirectTrustedSealed => LoanAccessClass::Held,
+            AdmissionPath::SnapshotUntrustedWriter => LoanAccessClass::SourceAccess,
+        }
+    }
 }
 
 /// Which operations a route allows.
@@ -1111,6 +1174,12 @@ impl RouteSetup {
     #[must_use = "the admission path"]
     pub const fn path(&self) -> AdmissionPath {
         self.path
+    }
+
+    /// Receive [`LoanAccessClass`] implied by this route's [`AdmissionPath`].
+    #[must_use = "the receive loan access class"]
+    pub const fn loan_access_class(&self) -> LoanAccessClass {
+        self.path.loan_access_class()
     }
 
     /// Which operations the route allows.
@@ -1407,13 +1476,41 @@ impl PartialEq for BidiRoute {
 
 impl Eq for BidiRoute {}
 
-/// The point at which a drain began, taken from a capability's drain method.
+/// Finite-drain guarantee advertised by an [`Rx`](crate::Rx) route for a fixed
+/// [`DrainMark`].
 ///
-/// Every transport guarantees that a drain with one fixed mark ends after a
-/// finite number of frames. A transport that orders commits itself, such as
-/// [`Loopback`](crate::loopback::Loopback) or a DMA ring, also leaves out every
-/// frame committed after the mark was taken. A shared-memory receiver learns of
-/// a frame only when it takes it, so it cannot promise that.
+/// Every [`Rx`](crate::Rx) backend guarantees that draining with one fixed
+/// [`DrainMark`] terminates after a finite number of frames. Backends with a
+/// single total commit sequence advertise [`Self::CommitOrdered`];
+/// shared-memory receivers without a cross-process commit watermark advertise
+/// [`Self::BoundedCount`] with an explicit finite frame ceiling.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub enum DrainProfile {
+    /// Deliver only frames committed strictly before the captured [`DrainMark`].
+    CommitOrdered,
+    /// Deliver at most `max_frames` frames under one fixed [`DrainMark`],
+    /// which may include concurrent arrivals up to that finite bound.
+    BoundedCount {
+        /// Maximum number of frames delivered under one fixed [`DrainMark`].
+        max_frames: u32,
+    },
+}
+
+/// Token bounding a finite receive drain loop, captured via
+/// [`Rx::drain_mark`](crate::Rx::drain_mark).
+///
+/// Every transport guarantees that a drain loop using one fixed `DrainMark`
+/// terminates after a finite number of frames, according to the route's
+/// [`DrainProfile`]:
+///
+/// * Under [`DrainProfile::CommitOrdered`] (for example
+///   [`Loopback`](crate::loopback::Loopback) or a local DMA ring), the mark
+///   excludes every frame committed after it was captured.
+/// * Under [`DrainProfile::BoundedCount`] (for example shared-memory
+///   subscribers such as `iceoryx2`), the mark bounds the drain to at most
+///   `max_frames` polls and may include concurrent arrivals up to that bound.
 #[must_use]
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord))]

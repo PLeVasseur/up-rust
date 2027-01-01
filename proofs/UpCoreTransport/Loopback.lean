@@ -4,14 +4,16 @@ import UpCoreTransport.Wire
 /-!
 # `up_core::loopback`: slots, wiping, routes, and pristine initialization
 
-Each helper and private step of the clean 5-field `Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>` is
-given an exact specification:
+Each helper and private step of `Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>` is given an exact
+specification:
 
 * `slice_all_zero`, `free_slot_is_wiped`, `verify_free_slots_wiped`, and `verify_loan_tail_wiped`
-  characterize zeroed payload bytes and cleared metadata.
-* `wipe_bytes`, `wipe`, `set_meta_ref`, and `clear_all` keep slot bytes and metadata canonical.
+  characterize zeroed payload bytes, cleared metadata, cleared encoded metadata, and default
+  `Held` slot access.
+* `wipe_bytes`, `wipe`, `set_meta_ref`, `set_encoded_meta`, `set_slot_access`,
+  `arm_commit_ack_loss`, and `clear_all` keep slot bytes, metadata, and access classes canonical.
 * `admit_route`, `check_send_route`, and `retire_route` enforce endpoint, alignment, sizing,
-  capacity, and generation-stamped retirement laws.
+  metadata-length, capacity, and generation-stamped retirement laws.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -20,6 +22,8 @@ open UpCoreStatusHex UpCoreAttributes
 namespace UpCoreTransport
 
 theorem loopback_align_val : loopback.LOOPBACK_ALIGN.val = 64 := by simp [loopback.LOOPBACK_ALIGN]
+theorem loopback_meta_cap_val : loopback.LOOPBACK_META_CAP.val = 256 := by
+  simp [loopback.LOOPBACK_META_CAP]
 theorem last_generation_val : loopback.LAST_GENERATION.val = U32.max := by
   simp [loopback.LAST_GENERATION, U32.max, U32.numBits_def]
 
@@ -50,6 +54,29 @@ def zeroSlot (B : Usize) : loopback.Slot B := ⟨Array.repeat B 0#u8⟩
 theorem slot_empty_eq (B : Usize) : loopback.Slot.impl.EMPTY B = zeroSlot B := by
   simp [loopback.Slot.impl.EMPTY, zeroSlot]
 
+/-- An empty encoded-metadata slot (all bytes zero, length 0, absent). -/
+def emptyEncodedMeta : loopback.EncodedMetaSlot := ⟨Array.repeat 256#usize 0#u8, 0#u32, false⟩
+
+theorem encoded_meta_empty_eq : loopback.EncodedMetaSlot.impl.EMPTY = emptyEncodedMeta := by
+  simp [loopback.EncodedMetaSlot.impl.EMPTY, emptyEncodedMeta]
+
+theorem encoded_meta_clear_spec (e : loopback.EncodedMetaSlot) :
+    loopback.EncodedMetaSlot.impl.clear e = ok emptyEncodedMeta := by
+  unfold loopback.EncodedMetaSlot.impl.clear emptyEncodedMeta
+  simp only [lift, Array.to_slice_mut, slice_fill_u8_eq, bind_ok]
+  have helen : (Array.to_slice e.bytes).val.length = (256#usize).val := by
+    simp only [Array.to_slice, Slice.from_val, array_len]
+  have hlen : (Slice.from (List.replicate (Array.to_slice e.bytes).val.length 0#u8)
+      (by rw [List.length_replicate, helen]; scalar_tac)).val.length = (256#usize).val := by
+    rw [Slice.from_val, List.length_replicate, helen]
+  have hbytes : Array.from_slice e.bytes
+      (Slice.from (List.replicate (Array.to_slice e.bytes).val.length 0#u8)
+        (by rw [List.length_replicate, helen]; scalar_tac)) = Array.repeat 256#usize 0#u8 := by
+    apply Std.Array.ext
+    rw [Array.from_slice_val _ _ hlen, Slice.from_val, Array.repeat_val, helen]
+  simp only [uncurry_apply_pair]
+  rw [hbytes]
+
 /-- The all-zero `FrameMeta` produced by `FrameMeta::empty_raw` and `FrameMeta::EMPTY`. -/
 def emptyFrame (N M : Usize) : frame.FrameMeta N M :=
   ⟨⟨none, none, none, none, 0#i32, 0#u32, none, emptyTokenSlot N, none, none, none, none⟩, none, 0#u16⟩
@@ -75,12 +102,15 @@ def clearedMetas (lb : LB S B N M) (i : Usize) : Std.Array (frame.FrameMeta N M)
   | some m => lb.metas.set i (clearedFrame m)
   | none => lb.metas
 
-/-- Slot `i` with its bytes zeroed and its metadata cleared. -/
+/-- Slot `i` with its bytes zeroed, metadata cleared, encoded metadata cleared, and access reset to
+`Held`. -/
 def wiped (lb : LB S B N M) (i : Usize) : LB S B N M :=
   { lb with
     slots := lb.slots.set i (zeroSlot B),
     metas := clearedMetas lb i,
-    meta_present := lb.meta_present.set i false }
+    meta_present := lb.meta_present.set i false,
+    encoded_metas := lb.encoded_metas.set i emptyEncodedMeta,
+    slot_access := lb.slot_access.set i .Held }
 
 /-- Store metadata `m` in slot `i` and mark `meta_present[i] = true`. -/
 def withMeta (lb : LB S B N M) (i : Usize) (m : frame.FrameMeta N M) : LB S B N M :=
@@ -231,28 +261,48 @@ theorem wipe_spec (lb : LB S B N M) (i : Usize) :
   by_cases hi : i.val < S.val
   · have hm_lt : i.val < lb.metas.val.length := by rw [array_len]; exact hi
     have hp_lt : i.val < lb.meta_present.val.length := by rw [array_len]; exact hi
+    have he_lt : i.val < lb.encoded_metas.val.length := by rw [array_len]; exact hi
+    have ha_lt : i.val < lb.slot_access.val.length := by rw [array_len]; exact hi
     have hm : (Array.to_slice lb.metas).val[i.val]? = some (lb.metas.val[i.val]'hm_lt) := by
       simp [Array.to_slice, List.getElem?_eq_getElem hm_lt]
     have hp : (Array.to_slice lb.meta_present).val[i.val]? =
         some (lb.meta_present.val[i.val]'hp_lt) := by
       simp [Array.to_slice, List.getElem?_eq_getElem hp_lt]
+    have he : (Array.to_slice lb.encoded_metas).val[i.val]? =
+        some (lb.encoded_metas.val[i.val]'he_lt) := by
+      simp [Array.to_slice, List.getElem?_eq_getElem he_lt]
+    have ha : (Array.to_slice lb.slot_access).val[i.val]? =
+        some (lb.slot_access.val[i.val]'ha_lt) := by
+      simp [Array.to_slice, List.getElem?_eq_getElem ha_lt]
     have hm' : lb.metas.val[i.val]? = some (lb.metas.val[i.val]'hm_lt) :=
       List.getElem?_eq_getElem hm_lt
-    simp only [hm, hm', hp, frame_clear_spec, bind_ok, from_slice_set]
+    simp only [hm, hm', hp, he, ha, frame_clear_spec, encoded_meta_clear_spec, bind_ok,
+      from_slice_set]
   · have hm_none : lb.metas.val[i.val]? = none :=
       List.getElem?_eq_none (by rw [array_len]; omega)
     have hp_none : lb.meta_present.val[i.val]? = none :=
+      List.getElem?_eq_none (by rw [array_len]; omega)
+    have he_none : lb.encoded_metas.val[i.val]? = none :=
+      List.getElem?_eq_none (by rw [array_len]; omega)
+    have ha_none : lb.slot_access.val[i.val]? = none :=
       List.getElem?_eq_none (by rw [array_len]; omega)
     have hm : (Array.to_slice lb.metas).val[i.val]? = none := by
       simpa [Array.to_slice] using hm_none
     have hp : (Array.to_slice lb.meta_present).val[i.val]? = none := by
       simpa [Array.to_slice] using hp_none
-    simp only [hm, hm_none, hp, bind_ok, from_slice_same, array_set_out _ _ _ hp_none]
+    have he : (Array.to_slice lb.encoded_metas).val[i.val]? = none := by
+      simpa [Array.to_slice] using he_none
+    have ha : (Array.to_slice lb.slot_access).val[i.val]? = none := by
+      simpa [Array.to_slice] using ha_none
+    simp only [hm, hm_none, hp, he, ha, bind_ok, from_slice_same,
+      array_set_out _ _ _ hp_none, array_set_out _ _ _ he_none, array_set_out _ _ _ ha_none]
 
 theorem set_meta_ref_spec (lb : LB S B N M) (i : Usize) (src : frame.FrameMetaRef)
     (ht : TokenFits N src.attributes) (hp : TraceFits M src.attributes) :
     ∃ lb', loopback.Loopback.impl.set_meta_ref lb i src = ok lb' ∧
-      lb'.lanes = lb.lanes ∧ lb'.slots = lb.slots ∧ lb'.routes = lb.routes ∧
+      lb'.lanes = lb.lanes ∧ lb'.slots = lb.slots ∧
+      lb'.encoded_metas = lb.encoded_metas ∧ lb'.slot_access = lb.slot_access ∧
+      lb'.routes = lb.routes ∧ lb'.next_commit_ack_loss = lb.next_commit_ack_loss ∧
       (∀ k, k ≠ i.val → slotMeta lb' k = slotMeta lb k) ∧
       (i.val < S.val → ∃ m, slotMeta lb' i.val = some m ∧ frameMetaRefView m = src) := by
   unfold loopback.Loopback.impl.set_meta_ref
@@ -272,7 +322,7 @@ theorem set_meta_ref_spec (lb : LB S B N M) (i : Usize) (src : frame.FrameMetaRe
     have hview : frameMetaRefView m = src := by
       rcases src with ⟨sa, sl, sf⟩
       simp only [frameMetaRefView, m, ownedView_canonFromView]
-    refine ⟨withMeta lb i m, ?_, rfl, rfl, rfl,
+    refine ⟨withMeta lb i m, ?_, rfl, rfl, rfl, rfl, rfl, rfl,
       fun k hk => slotMeta_withMeta_ne hk,
       fun _ => ⟨m, slotMeta_withMeta_self hi, hview⟩⟩
     simp only [hm, hpr,
@@ -286,8 +336,136 @@ theorem set_meta_ref_spec (lb : LB S B N M) (i : Usize) (src : frame.FrameMetaRe
       simpa [Array.to_slice] using hm_none
     have hpr : (Array.to_slice lb.meta_present).val[i.val]? = none := by
       simpa [Array.to_slice] using hp_none
-    refine ⟨lb, ?_, rfl, rfl, rfl, fun _ _ => rfl, fun h => absurd h hi⟩
+    refine ⟨lb, ?_, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, fun h => absurd h hi⟩
     simp only [hm, hpr, from_slice_same]
+
+/-- What an encoded-metadata slot holds after `set_encoded_meta`. -/
+def EncodedMetaStored (em : loopback.EncodedMetaSlot) (encoded_meta : Option (Slice U8)) : Prop :=
+  match encoded_meta with
+  | none => em = emptyEncodedMeta
+  | some raw =>
+    if raw.val.length ≤ 256 then
+      em.present = true ∧ em.len.val = raw.val.length ∧ em.bytes.val.take em.len.val = raw.val
+    else
+      em = emptyEncodedMeta
+
+theorem set_encoded_meta_spec (lb : LB S B N M) (i : Usize) (encoded_meta : Option (Slice U8)) :
+    ∃ lb', loopback.Loopback.impl.set_encoded_meta lb i encoded_meta = ok lb' ∧
+      lb'.lanes = lb.lanes ∧ lb'.slots = lb.slots ∧ lb'.metas = lb.metas ∧
+      lb'.meta_present = lb.meta_present ∧ lb'.slot_access = lb.slot_access ∧
+      lb'.routes = lb.routes ∧ lb'.next_commit_ack_loss = lb.next_commit_ack_loss ∧
+      (∀ k, k ≠ i.val → lb'.encoded_metas.val[k]? = lb.encoded_metas.val[k]?) ∧
+      (i.val < S.val → ∃ em, lb'.encoded_metas.val[i.val]? = some em ∧
+        EncodedMetaStored em encoded_meta) := by
+  unfold loopback.Loopback.impl.set_encoded_meta
+  simp only [lift, Array.to_slice_mut, bind_ok, core.slice.Slice.get_mut,
+    core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, uncurry_apply_pair]
+  by_cases hi : i.val < S.val
+  · have he_lt : i.val < lb.encoded_metas.val.length := by rw [array_len]; exact hi
+    have he : (Array.to_slice lb.encoded_metas).val[i.val]? =
+        some (lb.encoded_metas.val[i.val]'he_lt) := by
+      simp [Array.to_slice, List.getElem?_eq_getElem he_lt]
+    simp only [he, encoded_meta_clear_spec, bind_ok]
+    cases encoded_meta with
+    | none =>
+      refine ⟨{ lb with encoded_metas := lb.encoded_metas.set i emptyEncodedMeta },
+        by simp [from_slice_set], rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+        fun k hk => by simp [Array.set_val_eq, List.getElem?_set_ne (Ne.symm hk)],
+        fun _ => ⟨emptyEncodedMeta, by simp [Array.set_val_eq, List.getElem?_set_self he_lt], rfl⟩⟩
+    | some raw =>
+      have hrl : (Slice.len raw).val = raw.val.length := Slice.len_val raw
+      have h256 : (Array.to_slice emptyEncodedMeta.bytes).val.length = 256 := by
+        simp only [Array.to_slice, Slice.from_val, array_len]; rfl
+      by_cases hfit : raw.val.length ≤ 256
+      · have hle32 : (Slice.len raw).val ≤ 4294967295 := by omega
+        have hcast := cast_usize_u32 (Slice.len raw) hle32
+        have hlen_raw : (UScalar.cast .U32 (Slice.len raw)).val = raw.val.length := by
+          rw [hcast, hrl]
+        obtain ⟨⟨b, s2⟩, hcp, hcpp⟩ :=
+          copy_into_spec (Array.to_slice emptyEncodedMeta.bytes) 0#usize raw
+        have hcond : (0#usize).val + raw.val.length ≤ (Array.to_slice emptyEncodedMeta.bytes).val.length := by
+          rw [h256]; simp; exact hfit
+        rw [ite_eq_left hcond] at hcpp
+        obtain ⟨rfl, hs2⟩ := hcpp
+        have hs2_len : s2.val.length = (256#usize).val := by
+          rw [hs2, overwrite_length _ _ _ hcond, h256]; rfl
+        let arr : Std.Array U8 256#usize := Array.from_slice emptyEncodedMeta.bytes s2
+        let em : loopback.EncodedMetaSlot := ⟨arr, UScalar.cast .U32 (Slice.len raw), true⟩
+        have htake : em.bytes.val.take em.len.val = raw.val := by
+          have harr := Array.from_slice_val emptyEncodedMeta.bytes s2 hs2_len
+          change arr.val.take (UScalar.cast .U32 (Slice.len raw)).val = raw.val
+          rw [harr, hs2, hlen_raw, overwrite]
+          simp
+        refine ⟨{ lb with encoded_metas := lb.encoded_metas.set i em }, ?_,
+          rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+          fun k hk => by simp [Array.set_val_eq, List.getElem?_set_ne (Ne.symm hk)],
+          fun _ => ⟨em, by simp [Array.set_val_eq, List.getElem?_set_self he_lt],
+            by simp only [EncodedMetaStored, hfit, ↓reduceIte]; exact ⟨rfl, hlen_raw, htake⟩⟩⟩
+        simp only [usize_to_u32_of_le (Slice.len raw) hle32, bind_ok]
+        rw [hcp]
+        simp only [bind_ok, uncurry_apply_pair, ↓reduceIte, from_slice_set, em, arr]
+      · by_cases hbig : 4294967295 < (Slice.len raw).val
+        · refine ⟨{ lb with encoded_metas := lb.encoded_metas.set i emptyEncodedMeta },
+            by simp [usize_to_u32_of_gt (Slice.len raw) hbig, from_slice_set],
+            rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+            fun k hk => by simp [Array.set_val_eq, List.getElem?_set_ne (Ne.symm hk)],
+            fun _ => ⟨emptyEncodedMeta, by simp [Array.set_val_eq, List.getElem?_set_self he_lt],
+              by simp [EncodedMetaStored, hfit]⟩⟩
+        · have hle32 : (Slice.len raw).val ≤ 4294967295 := by omega
+          obtain ⟨⟨b, s2⟩, hcp, hcpp⟩ :=
+            copy_into_spec (Array.to_slice emptyEncodedMeta.bytes) 0#usize raw
+          have hcond : ¬ (0#usize).val + raw.val.length ≤ (Array.to_slice emptyEncodedMeta.bytes).val.length := by
+            rw [h256]; simp; omega
+          rw [ite_eq_right hcond] at hcpp
+          simp only [Prod.mk.injEq] at hcpp
+          obtain ⟨rfl, rfl⟩ := hcpp
+          have hfrom : Array.from_slice emptyEncodedMeta.bytes (Array.to_slice emptyEncodedMeta.bytes) =
+              emptyEncodedMeta.bytes := by
+            apply Std.Array.ext
+            rw [Array.from_slice_val _ _ (by rw [h256]; rfl)]
+            simp only [Array.to_slice, Slice.from_val]
+          refine ⟨{ lb with encoded_metas := lb.encoded_metas.set i emptyEncodedMeta }, ?_,
+            rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+            fun k hk => by simp [Array.set_val_eq, List.getElem?_set_ne (Ne.symm hk)],
+            fun _ => ⟨emptyEncodedMeta, by simp [Array.set_val_eq, List.getElem?_set_self he_lt],
+              by simp [EncodedMetaStored, hfit]⟩⟩
+          simp only [usize_to_u32_of_le (Slice.len raw) hle32, bind_ok]
+          rw [hcp]
+          simp only [bind_ok, uncurry_apply_pair, Bool.false_eq_true, ↓reduceIte, hfrom, from_slice_set]
+  · have he_none : lb.encoded_metas.val[i.val]? = none :=
+      List.getElem?_eq_none (by rw [array_len]; omega)
+    have he : (Array.to_slice lb.encoded_metas).val[i.val]? = none := by
+      simpa [Array.to_slice] using he_none
+    refine ⟨lb, by simp only [he, from_slice_same], rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+      fun _ _ => rfl, fun h => absurd h hi⟩
+
+theorem set_slot_access_spec (lb : LB S B N M) (i : Usize) (access : frame.LoanAccessClass) :
+    loopback.Loopback.impl.set_slot_access lb i access =
+      ok { lb with slot_access := lb.slot_access.set i access } := by
+  unfold loopback.Loopback.impl.set_slot_access
+  simp only [lift, Array.to_slice_mut, bind_ok, core.slice.Slice.get_mut,
+    core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, uncurry_apply_pair]
+  by_cases hi : i.val < S.val
+  · have ha_lt : i.val < lb.slot_access.val.length := by rw [array_len]; exact hi
+    have ha : (Array.to_slice lb.slot_access).val[i.val]? =
+        some (lb.slot_access.val[i.val]'ha_lt) := by
+      simp [Array.to_slice, List.getElem?_eq_getElem ha_lt]
+    simp only [ha, from_slice_set]
+  · have ha_none : lb.slot_access.val[i.val]? = none :=
+      List.getElem?_eq_none (by rw [array_len]; omega)
+    have ha : (Array.to_slice lb.slot_access).val[i.val]? = none := by
+      simpa [Array.to_slice] using ha_none
+    simp only [ha, from_slice_same, array_set_out _ _ _ ha_none]
+
+theorem arm_commit_ack_loss_spec (lb : LB S B N M) (code : status.UStatusCode) :
+    loopback.Loopback.impl.arm_commit_ack_loss lb code =
+      ok { lb with next_commit_ack_loss := (refusalStatus code).raw } ∧
+      (refusalStatus code).raw ≠ 0#i32 := by
+  refine ⟨?_, refusal_nonzero code⟩
+  by_cases h : code.raw = 0#i32 <;>
+    simp [loopback.Loopback.impl.arm_commit_ack_loss, status.UStatusCode.impl.is_ok,
+      status.UStatusCode.impl.INTERNAL, status.UStatusCode.impl.raw_code,
+      from_code_eq, refusalStatus, h]
 
 /-! ## Free-slot wipe verification and loan tail wipe verification -/
 
@@ -310,11 +488,24 @@ theorem emptyFrame_metaCleared (N M : Usize) : MetaCleared (emptyFrame N M) := b
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, rfl, rfl, rfl⟩
   simp [emptyFrame, tokenSlotBytes, emptyTokenSlot]
 
-/-- Slot `k` is either not `Free`, or its payload is all-zero and its metadata is absent & cleared. -/
+/-- An `EncodedMetaSlot` that is absent, zero-length, and all-zero bytes. -/
+def EncodedMetaCleared (em : loopback.EncodedMetaSlot) : Prop :=
+  em.present = false ∧ em.len = 0#u32 ∧ AllZeroFrom em.bytes.val 0
+
+theorem emptyEncodedMeta_cleared : EncodedMetaCleared emptyEncodedMeta := by
+  refine ⟨rfl, rfl, ?_⟩
+  intro j x _ hx
+  simp only [emptyEncodedMeta, Array.repeat_val] at hx
+  exact List.eq_of_mem_replicate (List.mem_of_getElem? hx)
+
+/-- Slot `k` is either not `Free`, or its payload is all-zero, its metadata and encoded metadata
+are absent & cleared, and its access class is reset to `Held`. -/
 def FreeSlotWiped (lb : LB S B N M) (k : Nat) : Prop :=
   ∀ c, lb.lanes.cells.val[k]? = some c → c.state = .Free →
     (∃ slot, lb.slots.val[k]? = some slot ∧ AllZeroFrom slot.bytes.val 0) ∧
     lb.meta_present.val[k]? = some false ∧
+    (∃ em, lb.encoded_metas.val[k]? = some em ∧ EncodedMetaCleared em) ∧
+    lb.slot_access.val[k]? = some .Held ∧
     (∃ entry, lb.metas.val[k]? = some entry ∧ MetaCleared entry)
 
 private theorem is_none_eq_true_iff {α : Type} (o : Option α) :
@@ -336,83 +527,107 @@ theorem free_slot_is_wiped_spec (lb : LB S B N M) (idx : Usize) :
       have hi : idx.val < S.val := by have := getElem?_lt hc; rwa [array_len] at this
       have hsl : idx.val < lb.slots.val.length := by rw [array_len]; exact hi
       have hpl : idx.val < lb.meta_present.val.length := by rw [array_len]; exact hi
+      have hel : idx.val < lb.encoded_metas.val.length := by rw [array_len]; exact hi
+      have hal : idx.val < lb.slot_access.val.length := by rw [array_len]; exact hi
       have hml : idx.val < lb.metas.val.length := by rw [array_len]; exact hi
       have hsg : lb.slots.val[idx.val]? = some (lb.slots.val[idx.val]'hsl) :=
         List.getElem?_eq_getElem hsl
       have hpg : lb.meta_present.val[idx.val]? = some (lb.meta_present.val[idx.val]'hpl) :=
         List.getElem?_eq_getElem hpl
+      have heg : lb.encoded_metas.val[idx.val]? = some (lb.encoded_metas.val[idx.val]'hel) :=
+        List.getElem?_eq_getElem hel
+      have hag : lb.slot_access.val[idx.val]? = some (lb.slot_access.val[idx.val]'hal) :=
+        List.getElem?_eq_getElem hal
       have hmg : lb.metas.val[idx.val]? = some (lb.metas.val[idx.val]'hml) :=
         List.getElem?_eq_getElem hml
       set slot := lb.slots.val[idx.val]'hsl
       set pres := lb.meta_present.val[idx.val]'hpl
+      set em := lb.encoded_metas.val[idx.val]'hel
+      set acc := lb.slot_access.val[idx.val]'hal
       set entry := lb.metas.val[idx.val]'hml
       obtain ⟨bz, hbz, hbz_iff⟩ := slice_all_zero_spec (Array.to_slice slot.bytes) 0#usize
       have hbz_iff' : bz = true ↔ AllZeroFrom slot.bytes.val 0 := by
         simpa [Array.to_slice] using hbz_iff
+      obtain ⟨bez, hbez, hbez_iff⟩ := slice_all_zero_spec (Array.to_slice em.bytes) 0#usize
+      have hbez_iff' : bez = true ↔ AllZeroFrom em.bytes.val 0 := by
+        simpa [Array.to_slice] using hbez_iff
       have htp_none : (entry.attributes.traceparent.map traceBytes = none) ↔
           entry.attributes.traceparent = none := by
         cases entry.attributes.traceparent <;> simp
-      simp only [Option.map_some, hs, lift, array_get_eq, hsg, hpg, hmg, hbz,
-        frame_attributes_spec, frame_payload_len_spec, frame_wire_format_spec,
-        attributes.owned.UAttributes.impl.kind, attributes.owned.UAttributes.impl.id,
-        source_eq, sink_eq, attributes.owned.UAttributes.impl.priority,
-        attributes.owned.UAttributes.impl.ttl, attributes.owned.UAttributes.impl.permission_level,
-        token_eq, attributes.owned.UAttributes.impl.request_id,
-        attributes.owned.UAttributes.impl.commstatus, traceparent_eq,
-        attributes.owned.UAttributes.impl.encoding, bind_ok]
-      have hite_ok : ∀ (p : Prop) [Decidable p] (t f : Bool),
-          (if p then ok t else ok f) = ok (if p then t else f) := by
-        intro p _ t f; split_ifs <;> rfl
-      simp only [hite_ok]
-      refine ⟨_, rfl, ?_⟩
-      simp only [MetaCleared, hs, hbz_iff'.symm, Option.some.injEq, forall_eq', exists_eq_left',
-        htp_none.symm]
-      cases bz
-      · simp
-      cases pres
-      swap
-      · simp
-      cases entry.payload_len
-      swap
-      · simp [core.option.Option.is_none]
-      by_cases hfmt : entry.format = 0#u16
-      swap
-      · simp [core.option.Option.is_none, hfmt]
-      cases entry.attributes.kind
-      swap
-      · simp [core.option.Option.is_none, hfmt]
-      cases entry.attributes.id
-      swap
-      · simp [core.option.Option.is_none, hfmt]
-      cases entry.attributes.source
-      swap
-      · simp [core.option.Option.is_none, hfmt]
-      cases entry.attributes.sink
-      swap
-      · simp [core.option.Option.is_none, hfmt]
-      by_cases hpr : entry.attributes.priority = 0#i32
-      swap
-      · simp [core.option.Option.is_none, hfmt, hpr]
-      by_cases httl : entry.attributes.ttl = 0#u32
-      swap
-      · simp [core.option.Option.is_none, hfmt, hpr, httl]
-      cases entry.attributes.permission_level
-      swap
-      · simp [core.option.Option.is_none, hfmt, hpr, httl]
-      cases htok : tokenSlotBytes entry.attributes.token
-      swap
-      · simp [core.option.Option.is_none, hfmt, hpr, httl]
-      cases entry.attributes.request_id
-      swap
-      · simp [core.option.Option.is_none, hfmt, hpr, httl]
-      cases entry.attributes.commstatus
-      swap
-      · simp [core.option.Option.is_none, hfmt, hpr, httl]
-      cases htr : entry.attributes.traceparent.map traceBytes
-      swap
-      · simp [core.option.Option.is_none, hfmt, hpr, httl]
-      cases entry.attributes.encoding <;>
-        simp [core.option.Option.is_none, hfmt, hpr, httl]
+      simp only [Option.map_some, hs, lift, array_get_eq, hsg, hpg, heg, hag, hmg, hbz, hbez,
+        bind_ok]
+      cases hacc : acc with
+      | SourceAccess =>
+        exact ⟨false, rfl, by simp [hs]⟩
+      | Held =>
+        simp only [frame_attributes_spec, frame_payload_len_spec, frame_wire_format_spec,
+          attributes.owned.UAttributes.impl.kind, attributes.owned.UAttributes.impl.id,
+          source_eq, sink_eq, attributes.owned.UAttributes.impl.priority,
+          attributes.owned.UAttributes.impl.ttl, attributes.owned.UAttributes.impl.permission_level,
+          token_eq, attributes.owned.UAttributes.impl.request_id,
+          attributes.owned.UAttributes.impl.commstatus, traceparent_eq,
+          attributes.owned.UAttributes.impl.encoding, bind_ok]
+        have hite_ok : ∀ (p : Prop) [Decidable p] (t f : Bool),
+            (if p then ok t else ok f) = ok (if p then t else f) := by
+          intro p _ t f; split_ifs <;> rfl
+        simp only [hite_ok]
+        refine ⟨_, rfl, ?_⟩
+        simp only [MetaCleared, EncodedMetaCleared, hs, hbz_iff'.symm, hbez_iff'.symm,
+          Option.some.injEq, forall_eq', exists_eq_left', htp_none.symm]
+        cases bz
+        · simp
+        cases pres
+        swap
+        · simp
+        cases em.present
+        swap
+        · simp
+        by_cases hemlen : em.len = 0#u32
+        swap
+        · simp [hemlen]
+        cases bez
+        · simp [hemlen]
+        cases entry.payload_len
+        swap
+        · simp [core.option.Option.is_none, hemlen]
+        by_cases hfmt : entry.format = 0#u16
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt]
+        cases entry.attributes.kind
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt]
+        cases entry.attributes.id
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt]
+        cases entry.attributes.source
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt]
+        cases entry.attributes.sink
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt]
+        by_cases hpr : entry.attributes.priority = 0#i32
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt, hpr]
+        by_cases httl : entry.attributes.ttl = 0#u32
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt, hpr, httl]
+        cases entry.attributes.permission_level
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt, hpr, httl]
+        cases htok : tokenSlotBytes entry.attributes.token
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt, hpr, httl]
+        cases entry.attributes.request_id
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt, hpr, httl]
+        cases entry.attributes.commstatus
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt, hpr, httl]
+        cases htr : entry.attributes.traceparent.map traceBytes
+        swap
+        · simp [core.option.Option.is_none, hemlen, hfmt, hpr, httl]
+        cases entry.attributes.encoding <;>
+          simp [core.option.Option.is_none, hemlen, hfmt, hpr, httl]
 
 theorem verify_free_slots_wiped_loop_unfold (lb : LB S B N M) (clean : Bool) (idx : Usize) :
     loopback.Loopback.impl.verify_free_slots_wiped_loop lb clean idx =
@@ -501,7 +716,7 @@ theorem verify_loan_tail_wiped_spec (lb : LB S B N M) (loan : lease.RxLease) :
 
 /-- A route index that was never used (all-zero `.bss` representation). -/
 def freshEntry : loopback.RouteEntry :=
-  ⟨0#u32, false, .SendOnly, 0#u32, .Bounded, 0#u16, none, none⟩
+  ⟨0#u32, false, .DirectTrustedSealed, .SendOnly, 0#u32, none, .Bounded, 0#u16, none, none⟩
 
 theorem route_entry_empty_eq : loopback.RouteEntry.impl.EMPTY = freshEntry := by
   simp [loopback.RouteEntry.impl.EMPTY, freshEntry]
@@ -517,7 +732,7 @@ theorem route_entry_closed_spec (g : U32) :
 /-- An open route entry at generation `g` carrying `st`, `fmt`, `src`, and `dst`. -/
 def openEntry (g : U32) (st : frame.RouteSetup) (fmt : frame.WireFormatId)
     (src dst : Option uri.UUri) : loopback.RouteEntry :=
-  ⟨g, true, st.direction, st.max_payload_len, st.sizing, fmt, src, dst⟩
+  ⟨g, true, st.path, st.direction, st.max_payload_len, st.max_metadata_len, st.sizing, fmt, src, dst⟩
 
 theorem loopback_new_spec (S B N M : Usize) (o : frame.TransportOrigin) :
     ∃ lb : LB S B N M, loopback.Loopback.impl.new S B N M o = ok lb ∧
@@ -525,7 +740,10 @@ theorem loopback_new_spec (S B N M : Usize) (o : frame.TransportOrigin) :
       lb.slots.val = List.replicate S.val (zeroSlot B) ∧
       lb.metas.val = List.replicate S.val (emptyFrame N M) ∧
       lb.meta_present.val = List.replicate S.val false ∧
-      lb.routes.val = List.replicate S.val freshEntry := by
+      lb.encoded_metas.val = List.replicate S.val emptyEncodedMeta ∧
+      lb.slot_access.val = List.replicate S.val .Held ∧
+      lb.routes.val = List.replicate S.val freshEntry ∧
+      lb.next_commit_ack_loss = 0#i32 := by
   unfold loopback.Loopback.impl.new
   obtain ⟨t, ht, -⟩ := new_spec S o
   let : Inhabited (loopback.Slot B) := ⟨zeroSlot B⟩
@@ -542,15 +760,23 @@ theorem loopback_new_spec (S B N M : Usize) (o : frame.TransportOrigin) :
       intro i hi
       simp [loopback.Loopback.new.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeFrameMeta.call_mut,
         frame_empty_eq]))
+  let : Inhabited loopback.EncodedMetaSlot := ⟨emptyEncodedMeta⟩
+  obtain ⟨em, hem, hemp⟩ := ok_of_spec (core.array.from_fn.spec_stateless_getElem! S
+    (loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeEncodedMetaSlot S B N M) ()
+    (fun _ v => v = emptyEncodedMeta) (by
+      intro i hi
+      simp [loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeEncodedMetaSlot.call_mut,
+        encoded_meta_empty_eq]))
   let : Inhabited loopback.RouteEntry := ⟨freshEntry⟩
   obtain ⟨d, hd, hdp⟩ := ok_of_spec (core.array.from_fn.spec_stateless_getElem! S
-    (loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry S B N M) ()
+    (loopback.Loopback.new.closure_3.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry S B N M) ()
     (fun _ v => v = freshEntry) (by
       intro i hi
-      simp [loopback.Loopback.new.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry.call_mut,
+      simp [loopback.Loopback.new.closure_3.Insts.CoreOpsFunctionFnMutTupleUsizeRouteEntry.call_mut,
         route_entry_empty_eq]))
-  refine ⟨⟨t, s, a, Array.repeat S false, d⟩,
-    by simp only [ht, bind_ok, hs, ha, hd], ht, ?_, ?_, by simp [Array.repeat], ?_⟩
+  refine ⟨⟨t, s, a, Array.repeat S false, em, Array.repeat S .Held, d, 0#i32⟩,
+    by simp only [ht, bind_ok, hs, ha, hem, hd], ht, ?_, ?_, by simp [Array.repeat], ?_,
+    by simp [Array.repeat], ?_, rfl⟩
   · apply List.ext_getElem (by simp)
     intro k h1 _
     have hk : k < S.val := by simpa [array_len] using h1
@@ -561,6 +787,12 @@ theorem loopback_new_spec (S B N M : Usize) (o : frame.TransportOrigin) :
     intro k h1 _
     have hk : k < S.val := by simpa [array_len] using h1
     have := hap k hk
+    simp only [List.getElem_replicate]
+    rw [← this]; simp [List.getElem?_eq_getElem h1]
+  · apply List.ext_getElem (by simp)
+    intro k h1 _
+    have hk : k < S.val := by simpa [array_len] using h1
+    have := hemp k hk
     simp only [List.getElem_replicate]
     rw [← this]; simp [List.getElem?_eq_getElem h1]
   · apply List.ext_getElem (by simp)
@@ -582,9 +814,9 @@ def RoutesPristineFrom {S : Usize} (a : Std.Array loopback.RouteEntry S) (i : Na
   ∀ (k : Nat) (e : loopback.RouteEntry), i ≤ k → a.val[k]? = some e →
     e.active = false ∧ e.generation = 0#u32
 
-/-- A virgin `.bss` loopback: pristine lease table and every route untouched. -/
+/-- A virgin `.bss` loopback: pristine lease table, no armed ack-loss fault, and every route untouched. -/
 def LoopbackPristine (lb : LB S B N M) : Prop :=
-  TablePristine lb.lanes ∧ RoutesPristineFrom lb.routes 0
+  TablePristine lb.lanes ∧ lb.next_commit_ack_loss = 0#i32 ∧ RoutesPristineFrom lb.routes 0
 
 theorem loopback_is_pristine_loop_unfold {S : Usize} (a : Std.Array loopback.RouteEntry S) (i : Usize) :
     loopback.Loopback.impl.is_pristine_loop a i =
@@ -662,10 +894,17 @@ theorem loopback_is_pristine_spec (lb : LB S B N M) :
       · intro hf; cases hf
       · rintro ⟨h1, -⟩; exact absurd (hp1.mpr h1) (by decide)⟩
   | true =>
-    obtain ⟨b2, hb2, hp2⟩ := loopback_is_pristine_loop_spec lb.routes _ 0#usize rfl (by simp)
-    refine ⟨b2, hb2, ?_⟩
-    simp only [hp1.mp rfl, true_and]
-    simpa using hp2
+    by_cases hack : lb.next_commit_ack_loss = 0#i32
+    · simp only [hack, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+      obtain ⟨b2, hb2, hp2⟩ := loopback_is_pristine_loop_spec lb.routes _ 0#usize rfl (by simp)
+      refine ⟨b2, hb2, ?_⟩
+      simp only [hp1.mp rfl, true_and]
+      simpa using hp2
+    · simp only [bne_iff_ne, ne_eq, hack, not_false_eq_true, ↓reduceIte]
+      exact ⟨false, rfl, by
+        constructor
+        · intro hf; cases hf
+        · rintro ⟨-, h2, -⟩; exact h2.elim⟩
 
 theorem loopback_bind_origin_spec (lb : LB S B N M) (o : frame.TransportOrigin) :
     ∃ r lb', loopback.Loopback.impl.bind_origin lb o = ok (r, lb') ∧
@@ -692,7 +931,7 @@ theorem loopback_empty_1_spec (B N M : Usize) :
   unfold loopback.Loopback1MTUTOKEN_CAPTRACE_CAP.impl.EMPTY
   obtain ⟨t, ht, ho, hs, hc, -⟩ := new_spec 1#usize 0#u32
   simp only [frame_empty_eq, lease_empty_const_spec, ht, bind_ok]
-  refine ⟨_, rfl, ⟨⟨ho, hs, ?_⟩, ?_⟩, rfl⟩
+  refine ⟨_, rfl, ⟨⟨ho, hs, ?_⟩, rfl, ?_⟩, rfl⟩
   · intro k c _ hget
     rw [hc] at hget
     have := List.eq_of_mem_replicate (List.mem_of_getElem? hget)
@@ -708,7 +947,7 @@ theorem loopback_empty_2_spec (B N M : Usize) :
   unfold loopback.Loopback2MTUTOKEN_CAPTRACE_CAP.impl.EMPTY
   obtain ⟨t, ht, ho, hs, hc, -⟩ := new_spec 2#usize 0#u32
   simp only [frame_empty_eq, lease_empty_const_spec, ht, bind_ok]
-  refine ⟨_, rfl, ⟨⟨ho, hs, ?_⟩, ?_⟩, rfl⟩
+  refine ⟨_, rfl, ⟨⟨ho, hs, ?_⟩, rfl, ?_⟩, rfl⟩
   · intro k c _ hget
     rw [hc] at hget
     have := List.eq_of_mem_replicate (List.mem_of_getElem? hget)
@@ -724,7 +963,7 @@ theorem loopback_empty_4_spec (B N M : Usize) :
   unfold loopback.Loopback4MTUTOKEN_CAPTRACE_CAP.impl.EMPTY
   obtain ⟨t, ht, ho, hs, hc, -⟩ := new_spec 4#usize 0#u32
   simp only [frame_empty_eq, lease_empty_const_spec, ht, bind_ok]
-  refine ⟨_, rfl, ⟨⟨ho, hs, ?_⟩, ?_⟩, rfl⟩
+  refine ⟨_, rfl, ⟨⟨ho, hs, ?_⟩, rfl, ?_⟩, rfl⟩
   · intro k c _ hget
     rw [hc] at hget
     have := List.eq_of_mem_replicate (List.mem_of_getElem? hget)
@@ -740,7 +979,7 @@ theorem loopback_empty_8_spec (B N M : Usize) :
   unfold loopback.Loopback8MTUTOKEN_CAPTRACE_CAP.impl.EMPTY
   obtain ⟨t, ht, ho, hs, hc, -⟩ := new_spec 8#usize 0#u32
   simp only [frame_empty_eq, lease_empty_const_spec, ht, bind_ok]
-  refine ⟨_, rfl, ⟨⟨ho, hs, ?_⟩, ?_⟩, rfl⟩
+  refine ⟨_, rfl, ⟨⟨ho, hs, ?_⟩, rfl, ?_⟩, rfl⟩
   · intro k c _ hget
     rw [hc] at hget
     have := List.eq_of_mem_replicate (List.mem_of_getElem? hget)
@@ -753,57 +992,64 @@ theorem loopback_empty_8_spec (B N M : Usize) :
 theorem loopback_clear_all_loop_unfold
     (lt : lease.LeaseTable S) (a : Std.Array (loopback.Slot B) S)
     (a1 : Std.Array (frame.FrameMeta N M) S) (a2 : Std.Array Bool S)
-    (a3 : Std.Array loopback.RouteEntry S) (i : Usize) :
-    loopback.Loopback.impl.clear_all_loop lt a a1 a2 a3 i =
-      (do let r ← loopback.Loopback.impl.clear_all_loop.body lt a a1 a2 a3 i
+    (a3 : Std.Array loopback.EncodedMetaSlot S) (a4 : Std.Array frame.LoanAccessClass S)
+    (a5 : Std.Array loopback.RouteEntry S) (ack : I32) (i : Usize) :
+    loopback.Loopback.impl.clear_all_loop lt a a1 a2 a3 a4 a5 ack i =
+      (do let r ← loopback.Loopback.impl.clear_all_loop.body lt a a1 a2 a3 a4 a5 ack i
           match r with
-          | ControlFlow.cont (lt1, b, b1, b2, b3, j) =>
-              loopback.Loopback.impl.clear_all_loop lt1 b b1 b2 b3 j
+          | ControlFlow.cont (lt1, b, b1, b2, b3, b4, b5, ack1, j) =>
+              loopback.Loopback.impl.clear_all_loop lt1 b b1 b2 b3 b4 b5 ack1 j
           | ControlFlow.done x => ok x) := by
   rw [loopback.Loopback.impl.clear_all_loop, loop.eq_1]
-  congr 1; funext r; rcases r with ⟨lt1, b, b1, b2, b3, j⟩ | x <;> rfl
+  congr 1; funext r; rcases r with ⟨lt1, b, b1, b2, b3, b4, b5, ack1, j⟩ | x <;> rfl
 
 theorem loopback_clear_all_loop_spec :
     ∀ (n : Nat) (i : Usize)
       (lt : lease.LeaseTable S) (a : Std.Array (loopback.Slot B) S)
       (a1 : Std.Array (frame.FrameMeta N M) S) (a2 : Std.Array Bool S)
-      (a3 : Std.Array loopback.RouteEntry S),
+      (a3 : Std.Array loopback.EncodedMetaSlot S) (a4 : Std.Array frame.LoanAccessClass S)
+      (a5 : Std.Array loopback.RouteEntry S) (ack : I32),
       S.val - i.val = n → i.val ≤ S.val →
-      ∃ lt' a' a1' a2' a3',
-        loopback.Loopback.impl.clear_all_loop lt a a1 a2 a3 i =
-          ok (lt', a', a1', a2', a3') ∧
-        lt' = lt ∧
+      ∃ lt' a' a1' a2' a3' a4' a5' ack',
+        loopback.Loopback.impl.clear_all_loop lt a a1 a2 a3 a4 a5 ack i =
+          ok (lt', a', a1', a2', a3', a4', a5', ack') ∧
+        lt' = lt ∧ ack' = ack ∧
         (∀ (k : Nat), k < i.val →
           a'.val[k]? = a.val[k]? ∧ a1'.val[k]? = a1.val[k]? ∧
-          a2'.val[k]? = a2.val[k]? ∧ a3'.val[k]? = a3.val[k]?) ∧
+          a2'.val[k]? = a2.val[k]? ∧ a3'.val[k]? = a3.val[k]? ∧
+          a4'.val[k]? = a4.val[k]? ∧ a5'.val[k]? = a5.val[k]?) ∧
         (∀ (k : Nat), i.val ≤ k → k < S.val →
           a'.val[k]? = some (zeroSlot B) ∧
           (∃ m', a1'.val[k]? = some m' ∧ MetaCleared m') ∧
           a2'.val[k]? = some false ∧
-          ∃ e', a3'.val[k]? = some e' ∧ e'.active = false) := by
+          a3'.val[k]? = some emptyEncodedMeta ∧
+          a4'.val[k]? = some .Held ∧
+          ∃ e', a5'.val[k]? = some e' ∧ e'.active = false) := by
   intro n
   induction n with
   | zero =>
-    intro i lt a a1 a2 a3 hn hle
+    intro i lt a a1 a2 a3 a4 a5 ack hn hle
     rw [loopback_clear_all_loop_unfold]; unfold loopback.Loopback.impl.clear_all_loop.body
     have h : ¬ i < S := by scalar_tac
-    exact ⟨lt, a, a1, a2, a3, by simp [h], rfl,
-      fun _ _ => ⟨rfl, rfl, rfl, rfl⟩, fun k hk1 hk2 => by omega⟩
+    exact ⟨lt, a, a1, a2, a3, a4, a5, ack, by simp [h], rfl, rfl,
+      fun _ _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, fun k hk1 hk2 => by omega⟩
   | succ n ih =>
-    intro i lt a a1 a2 a3 hn hle
+    intro i lt a a1 a2 a3 a4 a5 ack hn hle
     rw [loopback_clear_all_loop_unfold]
     have h : i < S := by scalar_tac
     have hi : i.val < S.val := by scalar_tac
-    have hr_lt : i.val < a3.val.length := by rw [array_len]; exact hi
+    have hr_lt : i.val < a5.val.length := by rw [array_len]; exact hi
     have hs_lt : i.val < a.val.length := by rw [array_len]; exact hi
     have hm_lt : i.val < a1.val.length := by rw [array_len]; exact hi
     have hp_lt : i.val < a2.val.length := by rw [array_len]; exact hi
-    have hr_get : (Array.to_slice a3).val[i.val]? = some (a3.val[i.val]'hr_lt) := by
+    have he_lt : i.val < a3.val.length := by rw [array_len]; exact hi
+    have ha_lt : i.val < a4.val.length := by rw [array_len]; exact hi
+    have hr_get : (Array.to_slice a5).val[i.val]? = some (a5.val[i.val]'hr_lt) := by
       simp [Array.to_slice, List.getElem?_eq_getElem hr_lt]
     have hw : (core.num.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
       rw [usize_wadd _ _ (by rw [show (1#usize).val = 1 from rfl]; scalar_tac)]; rfl
-    let lb0 : LB S B N M := ⟨lt, a, a1, a2, a3⟩
-    let entry := a3.val[i.val]'hr_lt
+    let lb0 : LB S B N M := ⟨lt, a, a1, a2, a3, a4, a5, ack⟩
+    let entry := a5.val[i.val]'hr_lt
     let nextGen := if entry.active then core.num.U32.saturating_add entry.generation 1#u32
       else entry.generation
     let nextEntry := closedEntry nextGen
@@ -816,9 +1062,10 @@ theorem loopback_clear_all_loop_spec :
       intro k hk
       simp only [a1_1, clearedMetas, lb0, List.getElem?_eq_getElem hm_lt, Array.set_val_eq,
         List.getElem?_set_ne (Ne.symm hk)]
-    let a3_1 := a3.set i nextEntry
-    have hbody : loopback.Loopback.impl.clear_all_loop.body lt a a1 a2 a3 i =
-        ok (ControlFlow.cont (lt, a.set i (zeroSlot B), a1_1, a2.set i false, a3_1,
+    let a5_1 := a5.set i nextEntry
+    have hbody : loopback.Loopback.impl.clear_all_loop.body lt a a1 a2 a3 a4 a5 ack i =
+        ok (ControlFlow.cont (lt, a.set i (zeroSlot B), a1_1, a2.set i false,
+          a3.set i emptyEncodedMeta, a4.set i .Held, a5_1, ack,
           core.num.Usize.wrapping_add i 1#usize)) := by
       unfold loopback.Loopback.impl.clear_all_loop.body
       simp only [h, ↓reduceIte, wipe_spec, wiped, bind_ok, lift, Array.to_slice_mut,
@@ -828,59 +1075,69 @@ theorem loopback_clear_all_loop_spec :
       | false =>
         simp only [entry] at ha
         simp only [ha, Bool.false_eq_true, ↓reduceIte, route_entry_closed_spec, bind_ok,
-          from_slice_set, a1_1, a3_1, nextEntry, nextGen, entry, lb0]
+          from_slice_set, a1_1, a5_1, nextEntry, nextGen, entry, lb0]
       | true =>
         simp only [entry] at ha
         simp only [ha, ↓reduceIte, route_entry_closed_spec, bind_ok,
-          from_slice_set, a1_1, a3_1, nextEntry, nextGen, entry, lb0]
-    obtain ⟨lt', a', a1', a2', a3', hrec, hlt', hprev, hge⟩ :=
+          from_slice_set, a1_1, a5_1, nextEntry, nextGen, entry, lb0]
+    obtain ⟨lt', a', a1', a2', a3', a4', a5', ack', hrec, hlt', hack', hprev, hge⟩ :=
       ih (core.num.Usize.wrapping_add i 1#usize) lt (a.set i (zeroSlot B))
-        a1_1 (a2.set i false) a3_1 (by rw [hw]; omega) (by rw [hw]; omega)
-    refine ⟨lt', a', a1', a2', a3', by rw [hbody, bind_ok]; exact hrec, hlt', ?_, ?_⟩
+        a1_1 (a2.set i false) (a3.set i emptyEncodedMeta) (a4.set i .Held) a5_1 ack
+        (by rw [hw]; omega) (by rw [hw]; omega)
+    refine ⟨lt', a', a1', a2', a3', a4', a5', ack', by rw [hbody, bind_ok]; exact hrec,
+      hlt', hack', ?_, ?_⟩
     · intro k hk
-      obtain ⟨p1, p2, p3, p4⟩ := hprev k (by rw [hw]; omega)
+      obtain ⟨p1, p2, p3, p4, p5, p6⟩ := hprev k (by rw [hw]; omega)
       have hne : k ≠ i.val := by omega
-      simp only [Array.set_val_eq, List.getElem?_set_ne (Ne.symm hne), a3_1, ha1_ne k hne] at p1 p2 p3 p4
-      exact ⟨p1, p2, p3, p4⟩
+      simp only [Array.set_val_eq, List.getElem?_set_ne (Ne.symm hne), a5_1, ha1_ne k hne] at p1 p2 p3 p4 p5 p6
+      exact ⟨p1, p2, p3, p4, p5, p6⟩
     · intro k hk1 hk2
       by_cases hki : k = i.val
       · subst hki
-        obtain ⟨p1, p2, p3, p4⟩ := hprev i.val (by rw [hw]; omega)
+        obtain ⟨p1, p2, p3, p4, p5, p6⟩ := hprev i.val (by rw [hw]; omega)
         simp only [Array.set_val_eq, List.getElem?_set_self hs_lt, ha1_self,
-          List.getElem?_set_self hp_lt, List.getElem?_set_self hr_lt, a3_1] at p1 p2 p3 p4
+          List.getElem?_set_self hp_lt, List.getElem?_set_self he_lt,
+          List.getElem?_set_self ha_lt, List.getElem?_set_self hr_lt, a5_1] at p1 p2 p3 p4 p5 p6
         exact ⟨p1, ⟨clearedFrame (a1.val[i.val]'hm_lt), p2, clearedFrame_metaCleared _⟩,
-          p3, nextEntry, p4, hnext_inactive⟩
+          p3, p4, p5, nextEntry, p6, hnext_inactive⟩
       · exact hge k (by rw [hw]; omega) hk2
 
-/-- `Loopback::clear_all` recycles all leases, zeroes every slot, clears every metadata buffer,
-closes every route, and makes `verify_free_slots_wiped` hold. -/
+/-- `Loopback::clear_all` recycles all leases, zeroes every slot, clears every metadata and encoded
+metadata buffer, resets slot access to `Held`, clears any armed ack-loss fault, closes every route,
+and makes `verify_free_slots_wiped` hold. -/
 theorem loopback_clear_all_spec (lb : LB S B N M) :
     ∃ lb', loopback.Loopback.impl.clear_all lb = ok lb' ∧
       lb'.lanes.origin = lb.lanes.origin ∧ lb'.lanes.next_sequence = lb.lanes.next_sequence ∧
+      lb'.next_commit_ack_loss = 0#i32 ∧
       (∀ (k : Nat) c, lb.lanes.cells.val[k]? = some c →
         ∃ c', lb'.lanes.cells.val[k]? = some c' ∧ Recycled c c') ∧
       (∀ (k : Nat), k < S.val → lb'.slots.val[k]? = some (zeroSlot B)) ∧
       (∀ (k : Nat), slotMeta lb' k = none) ∧
+      (∀ (k : Nat), k < S.val → lb'.encoded_metas.val[k]? = some emptyEncodedMeta) ∧
+      (∀ (k : Nat), k < S.val → lb'.slot_access.val[k]? = some .Held) ∧
       (∀ (k : Nat) e, lb'.routes.val[k]? = some e → e.active = false) ∧
       loopback.Loopback.impl.verify_free_slots_wiped lb' = ok true := by
   unfold loopback.Loopback.impl.clear_all
   obtain ⟨lt, hlt, horig, hseq, hcells⟩ := lease_clear_all_spec lb.lanes
-  obtain ⟨lt', a', a1', a2', a3', hloop, rfl, -, hge⟩ :=
-    loopback_clear_all_loop_spec S.val 0#usize lt lb.slots lb.metas lb.meta_present lb.routes
-      (by simp) (by simp)
-  let lb' : LB S B N M := ⟨lt', a', a1', a2', a3'⟩
+  obtain ⟨lt', a', a1', a2', a3', a4', a5', ack', hloop, rfl, rfl, -, hge⟩ :=
+    loopback_clear_all_loop_spec S.val 0#usize lt lb.slots lb.metas lb.meta_present
+      lb.encoded_metas lb.slot_access lb.routes 0#i32 (by simp) (by simp)
+  let lb' : LB S B N M := ⟨lt', a', a1', a2', a3', a4', a5', 0#i32⟩
   have hwiped : ∀ k, k < S.val → FreeSlotWiped lb' k := by
     intro k hk _ _ _
-    obtain ⟨hs, ⟨m', hm', hmc⟩, hp, -⟩ := hge k (Nat.zero_le _) hk
-    refine ⟨⟨zeroSlot B, hs, ?_⟩, hp, ⟨m', hm', hmc⟩⟩
+    obtain ⟨hs, ⟨m', hm', hmc⟩, hp, hem, hacc, -⟩ := hge k (Nat.zero_le _) hk
+    refine ⟨⟨zeroSlot B, hs, ?_⟩, hp, ⟨emptyEncodedMeta, hem, emptyEncodedMeta_cleared⟩,
+      hacc, ⟨m', hm', hmc⟩⟩
     intro j x _ hx
     simp only [zeroSlot, Array.repeat_val] at hx
     exact List.eq_of_mem_replicate (List.mem_of_getElem? hx)
   obtain ⟨bv, hbv, hbv_iff⟩ := verify_free_slots_wiped_spec lb'
   have hbt : bv = true := hbv_iff.mpr hwiped
   subst hbt
-  refine ⟨lb', by simp [hlt, hloop, lb'], horig, hseq, hcells,
-    fun k hk => (hge k (Nat.zero_le _) hk).1, ?_, ?_, hbv⟩
+  refine ⟨lb', by simp [hlt, hloop, lb'], horig, hseq, rfl, hcells,
+    fun k hk => (hge k (Nat.zero_le _) hk).1, ?_,
+    fun k hk => (hge k (Nat.zero_le _) hk).2.2.2.1,
+    fun k hk => (hge k (Nat.zero_le _) hk).2.2.2.2.1, ?_, hbv⟩
   · intro k
     unfold slotMeta
     by_cases hk : k < S.val
@@ -889,7 +1146,7 @@ theorem loopback_clear_all_spec (lb : LB S B N M) :
       rw [List.getElem?_eq_none hlen]
   · intro k e he
     have hk : k < S.val := by have := getElem?_lt he; rwa [array_len] at this
-    obtain ⟨e', he', ha⟩ := (hge k (Nat.zero_le _) hk).2.2.2
+    obtain ⟨e', he', ha⟩ := (hge k (Nat.zero_le _) hk).2.2.2.2.2
     rw [he] at he'; cases he'; exact ha
 
 /-! ## Routes: lookup, admission, send validation, and retirement -/
@@ -996,8 +1253,9 @@ theorem first_closed_route_spec (lb : LB S B N M) :
   obtain ⟨r, hr, hp⟩ := first_closed_route_loop_spec lb _ 0#usize rfl (by simp)
   exact ⟨r, hr, by simpa using hp⟩
 
-/-- `admit_route`: validates endpoints, alignment (`≤ 64`), payload ceiling (`≤ MTU`), and opens
-the first closed route slot at its current generation. -/
+/-- `admit_route`: validates endpoints, alignment (`≤ 64`), payload ceiling (`≤ MTU`), optional
+encoded-metadata ceiling (`≤ 256`), and opens the first closed route slot at its current
+generation. -/
 theorem admit_route_spec (lb : LB S B N M) (spec : frame.RouteSpec) (st : frame.RouteSetup) :
     ∃ r lb', loopback.Loopback.impl.admit_route lb spec st = ok (r, lb') ∧
       match r with
@@ -1006,10 +1264,12 @@ theorem admit_route_spec (lb : LB S B N M) (spec : frame.RouteSpec) (st : frame.
            (e = codeOf .FailedPrecondition ∧ 64 < st.align.val) ∨
            (e = codeOf .ResourceExhausted ∧ st.align.val ≤ 64 ∧
               (B.val < st.max_payload_len.val ∨
-                ∀ (k : Nat) e, lb.routes.val[k]? = some e → ¬ Closed e)) ∨
+               (∃ mm, st.max_metadata_len = some mm ∧ 256 < mm.val) ∨
+               ∀ (k : Nat) e, lb.routes.val[k]? = some e → ¬ Closed e)) ∨
            (e = codeOf .OutOfRange ∧ 4294967295 < S.val))
       | .Ok h => validEndpoints spec.source spec.sink = true ∧
           st.align.val ≤ 64 ∧ st.max_payload_len.val ≤ B.val ∧
+          (∀ mm, st.max_metadata_len = some mm → mm.val ≤ 256) ∧
           h.origin = lb.lanes.origin ∧
           openRoute lb' h = some (openEntry h.generation st spec.format (some spec.source) spec.sink) ∧
           ∃ i : Usize, i.val = h.index.val ∧
@@ -1022,7 +1282,8 @@ theorem admit_route_spec (lb : LB S B N M) (spec : frame.RouteSpec) (st : frame.
     exact ⟨.Err (codeOf .InvalidArgument), lb,
       by simp [hend, status.UStatusCode.impl.INVALID_ARGUMENT, from_code_eq], rfl,
       Or.inl ⟨rfl, Bool.eq_false_iff.mpr hend⟩⟩
-  simp only [hend, ↓reduceIte, setup_align_spec, setup_max_payload_len_spec, bind_ok, lift]
+  simp only [hend, ↓reduceIte, setup_align_spec, setup_max_payload_len_spec,
+    setup_max_metadata_len_spec, bind_ok, lift]
   have hal := loopback_align_val
   have hcm := cast_u32_usize st.max_payload_len
   by_cases ha : st.align > loopback.LOOPBACK_ALIGN
@@ -1037,34 +1298,110 @@ theorem admit_route_spec (lb : LB S B N M) (spec : frame.RouteSpec) (st : frame.
       Or.inr (Or.inr (Or.inl ⟨rfl, ha', Or.inl (by scalar_tac)⟩))⟩
   have hm' : st.max_payload_len.val ≤ B.val := by scalar_tac
   simp only [hm, ↓reduceIte]
-  obtain ⟨o, ho, hp⟩ := first_closed_route_spec lb
-  simp only [ho, bind_ok]
-  cases o with
+  have hopen_tail : ∀ (o : Option U32), st.max_metadata_len = o →
+      (∀ mm, o = some mm → mm.val ≤ 256) →
+      ∃ r lb',
+        (do
+          let o1 ← loopback.Loopback.impl.first_closed_route lb
+          match o1 with
+          | none =>
+            let uc ← status.UStatusCode.impl.RESOURCE_EXHAUSTED
+            ok (core.result.Result.Err uc, lb)
+          | some index =>
+            let o2 ← platform.usize_to_u32 index
+            match o2 with
+            | none =>
+              let uc ← status.UStatusCode.impl.OUT_OF_RANGE
+              ok (core.result.Result.Err uc, lb)
+            | some idx =>
+              let o3 ←
+                core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice loopback.RouteEntry)
+                  lb.routes.to_slice index
+              match o3 with
+              | none =>
+                let uc ← status.UStatusCode.impl.RESOURCE_EXHAUSTED
+                ok (core.result.Result.Err uc, lb)
+              | some entry =>
+                let (s1, to_slice_mut_back) := lb.routes.to_slice_mut
+                do
+                let (o4, get_mut_back) ←
+                  core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice loopback.RouteEntry) s1 index
+                let a ←
+                  match o4 with
+                  | none => ok (to_slice_mut_back (get_mut_back none))
+                  | some _ => do
+                    let ap ← frame.RouteSetup.impl.path st
+                    let rd ← frame.RouteSetup.impl.direction st
+                    let ps ← frame.RouteSetup.impl.sizing st
+                    let o5 ← attributes.owned.copy_uuri (some spec.source)
+                    let o6 ← attributes.owned.copy_uuri spec.sink
+                    ok (to_slice_mut_back (get_mut_back (some
+                      { entry with
+                        active := true, path := ap, direction := rd,
+                        max_payload_len := st.max_payload_len,
+                        max_metadata_len := o,
+                        sizing := ps, format := spec.format, source := o5, sink := o6 })))
+                let «to» ← lease.LeaseTable.impl.origin lb.lanes
+                let rh ← frame.RouteHandle.impl.new «to» idx entry.generation
+                ok (core.result.Result.Ok rh, { lb with routes := a })) = ok (r, lb') ∧
+        match r with
+        | .Err e => lb' = lb ∧
+            ((e = codeOf .InvalidArgument ∧ true = false) ∨
+             (e = codeOf .FailedPrecondition ∧ 64 < st.align.val) ∨
+             (e = codeOf .ResourceExhausted ∧ st.align.val ≤ 64 ∧
+                (B.val < st.max_payload_len.val ∨
+                 (∃ mm, o = some mm ∧ 256 < mm.val) ∨
+                 ∀ (k : Nat) e, lb.routes.val[k]? = some e → ¬ Closed e)) ∨
+             (e = codeOf .OutOfRange ∧ 4294967295 < S.val))
+        | .Ok h => True ∧
+            st.align.val ≤ 64 ∧ st.max_payload_len.val ≤ B.val ∧
+            (∀ mm, o = some mm → mm.val ≤ 256) ∧
+            h.origin = lb.lanes.origin ∧
+            openRoute lb' h = some (openEntry h.generation st spec.format (some spec.source) spec.sink) ∧
+            ∃ i : Usize, i.val = h.index.val ∧
+              (∃ e, lb.routes.val[i.val]? = some e ∧ Closed e ∧ h.generation = e.generation) ∧
+              lb' = { lb with routes := lb.routes.set i (openEntry h.generation st spec.format (some spec.source) spec.sink) } := by
+    intro o ho_mm hmm_ok
+    obtain ⟨o1, ho1, hp⟩ := first_closed_route_spec lb
+    cases o1 with
+    | none =>
+      exact ⟨.Err (codeOf .ResourceExhausted), lb,
+        by simp [ho1, status.UStatusCode.impl.RESOURCE_EXHAUSTED, from_code_eq], rfl,
+        Or.inr (Or.inr (Or.inl ⟨rfl, ha', Or.inr (Or.inr (fun k e hk => hp k e (Nat.zero_le _) hk))⟩))⟩
+    | some j =>
+      obtain ⟨-, ⟨e, he, hcl⟩, -⟩ := hp
+      have hjb : j.val < lb.routes.val.length := getElem?_lt he
+      by_cases hbig : 4294967295 < j.val
+      · refine ⟨.Err (codeOf .OutOfRange), lb,
+          by simp [ho1, usize_to_u32_of_gt j hbig, status.UStatusCode.impl.OUT_OF_RANGE, from_code_eq],
+          rfl, Or.inr (Or.inr (Or.inr ⟨rfl, ?_⟩))⟩
+        rw [array_len] at hjb; omega
+      have hj' : j.val ≤ 4294967295 := by omega
+      have hcast := cast_usize_u32 j hj'
+      have hj_slice : (Array.to_slice lb.routes).val[j.val]? = some e := by
+        simpa [Array.to_slice] using he
+      let opened := openEntry e.generation st spec.format (some spec.source) spec.sink
+      refine ⟨.Ok ⟨lb.lanes.origin, UScalar.cast .U32 j, e.generation⟩,
+        { lb with routes := lb.routes.set j opened }, ?_, trivial, ha', hm', hmm_ok, rfl,
+        ?_, j, hcast.symm, ⟨e, he, hcl, rfl⟩, rfl⟩
+      · simp only [ho1, usize_to_u32_of_le j hj', array_get_eq, he, Array.to_slice_mut,
+          core.slice.Slice.get_mut, core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq,
+          uncurry_apply_pair, hj_slice, setup_path_spec, setup_direction_spec, setup_sizing_spec,
+          copy_uuri_eq, from_slice_set, table_origin_spec, handle_new_spec, bind_ok, opened,
+          openEntry, ← ho_mm]
+      · simp [openRoute, opened, openEntry, hcast, List.getElem?_set_self hjb]
+  cases hmm : st.max_metadata_len with
   | none =>
-    exact ⟨.Err (codeOf .ResourceExhausted), lb,
-      by simp [status.UStatusCode.impl.RESOURCE_EXHAUSTED, from_code_eq], rfl,
-      Or.inr (Or.inr (Or.inl ⟨rfl, ha', Or.inr (fun k e hk => hp k e (Nat.zero_le _) hk)⟩))⟩
-  | some j =>
-    obtain ⟨-, ⟨e, he, hcl⟩, -⟩ := hp
-    have hjb : j.val < lb.routes.val.length := getElem?_lt he
-    by_cases hbig : 4294967295 < j.val
-    · refine ⟨.Err (codeOf .OutOfRange), lb,
-        by simp [usize_to_u32_of_gt j hbig, status.UStatusCode.impl.OUT_OF_RANGE, from_code_eq],
-        rfl, Or.inr (Or.inr (Or.inr ⟨rfl, ?_⟩))⟩
-      rw [array_len] at hjb; omega
-    have hj' : j.val ≤ 4294967295 := by omega
-    have hcast := cast_usize_u32 j hj'
-    have hj_slice : (Array.to_slice lb.routes).val[j.val]? = some e := by
-      simpa [Array.to_slice] using he
-    let opened := openEntry e.generation st spec.format (some spec.source) spec.sink
-    refine ⟨.Ok ⟨lb.lanes.origin, UScalar.cast .U32 j, e.generation⟩,
-      { lb with routes := lb.routes.set j opened }, ?_, trivial, ha', hm', rfl,
-      ?_, j, hcast.symm, ⟨e, he, hcl, rfl⟩, rfl⟩
-    · simp only [usize_to_u32_of_le j hj', array_get_eq, he, Array.to_slice_mut, core.slice.Slice.get_mut,
-        core.slice.index.Usize.get_mut, Slice.getElem?_Usize_eq, uncurry_apply_pair, hj_slice,
-        setup_direction_spec, setup_sizing_spec, copy_uuri_eq, from_slice_set,
-        table_origin_spec, handle_new_spec, bind_ok, opened, openEntry]
-    · simp [openRoute, opened, openEntry, hcast, List.getElem?_set_self hjb]
+    exact hopen_tail none hmm (by intro mm h; cases h)
+  | some max_meta =>
+    have hmc := loopback_meta_cap_val
+    have hcm2 := cast_u32_usize max_meta
+    by_cases hgt : UScalar.cast .Usize max_meta > loopback.LOOPBACK_META_CAP
+    · exact ⟨.Err (codeOf .ResourceExhausted), lb,
+        by simp [hgt, status.UStatusCode.impl.RESOURCE_EXHAUSTED, from_code_eq], rfl,
+        Or.inr (Or.inr (Or.inl ⟨rfl, ha', Or.inr (Or.inl ⟨max_meta, rfl, by scalar_tac⟩)⟩))⟩
+    · simp only [hgt, ↓reduceIte]
+      exact hopen_tail (some max_meta) hmm (by intro mm h; cases h; scalar_tac)
 
 /-- Whether a route entry accepts a borrowed frame metadata view (wire format + source + sink). -/
 def MatchesRef (e : loopback.RouteEntry) (m : frame.FrameMetaRef) : Prop :=
@@ -1110,12 +1447,22 @@ private theorem fits_ref_local_spec (N M : Usize) (v : attributes.header.UAttrib
     rw [text_too_long_spec]
     simp only [decide_eq_true hxt, bind_ok, ↓reduceIte]
 
+/-- Whether an optional encoded-metadata byte slice fits a route's metadata ceiling and `LOOPBACK_META_CAP`. -/
+def EncodedMetaOk (e : loopback.RouteEntry) (encoded_meta : Option (Slice U8)) : Prop :=
+  match encoded_meta with
+  | none => True
+  | some raw =>
+    0 < raw.val.length ∧ raw.val.length ≤ 256 ∧
+      (∀ mm, e.max_metadata_len = some mm → raw.val.length ≤ mm.val)
+
 /-- `check_send_route`: checks route existence (`NotFound`), send direction (`FailedPrecondition`),
 spec validation (`InvalidArgument`), route endpoint/format match (`InvalidArgument`), payload size
-against `entry.max_payload_len` and `MTU` (`OutOfRange`), and header text budgets
-(`ResourceExhausted`). -/
-theorem check_send_route_spec (lb : LB S B N M) (h : frame.RouteHandle) (m : frame.FrameMetaRef) :
-    ∃ r, loopback.Loopback.impl.check_send_route lb h m = ok r ∧
+against `entry.max_payload_len` and `MTU` (`OutOfRange`), header text budgets (`ResourceExhausted`),
+and optional encoded-metadata bytes (`InvalidArgument`/`OutOfRange`/`ResourceExhausted`), returning
+`(capacity, pathAccessClass entry.path)`. -/
+theorem check_send_route_spec (lb : LB S B N M) (h : frame.RouteHandle) (m : frame.FrameMetaRef)
+    (encoded_meta : Option (Slice U8)) :
+    ∃ r, loopback.Loopback.impl.check_send_route lb h m encoded_meta = ok r ∧
       match openRoute lb h with
       | none => r = .Err (codeOf .NotFound)
       | some e =>
@@ -1137,13 +1484,16 @@ theorem check_send_route_spec (lb : LB S B N M) (h : frame.RouteHandle) (m : fra
           (m.payload_len.getD 0#u32).val ≤ e.max_payload_len.val →
           (m.payload_len.getD 0#u32).val ≤ B.val →
           TokenFits N m.attributes → TraceFits M m.attributes →
-          r = .Ok (m.payload_len.getD 0#u32)) ∧
-        (∀ cap, r = .Ok cap →
+          EncodedMetaOk e encoded_meta →
+          r = .Ok (m.payload_len.getD 0#u32, pathAccessClass e.path)) ∧
+        (∀ cap acc, r = .Ok (cap, acc) →
           cap = m.payload_len.getD 0#u32 ∧
+          acc = pathAccessClass e.path ∧
           (directionAllows e.direction).1 = true ∧
           SendOKRef m ∧ MatchesRef e m ∧
           cap.val ≤ e.max_payload_len.val ∧ cap.val ≤ B.val ∧
-          TokenFits N m.attributes ∧ TraceFits M m.attributes) := by
+          TokenFits N m.attributes ∧ TraceFits M m.attributes ∧
+          EncodedMetaOk e encoded_meta) := by
   unfold loopback.Loopback.impl.check_send_route
   rw [route_spec, bind_ok]
   cases ho : openRoute lb h with
@@ -1196,10 +1546,94 @@ theorem check_send_route_spec (lb : LB S B N M) (h : frame.RouteHandle) (m : fra
       by_cases htok : TokenFits N m.attributes
       · by_cases htr : TraceFits M m.attributes
         · rw [hfok htok htr]
-          exact ⟨.Ok cap, rfl, by simp, fun _ hn => absurd hv hn, fun _ _ hn => absurd hm hn,
-            fun _ _ _ hor => by omega, fun _ _ _ _ _ hn => absurd ⟨htok, htr⟩ hn,
-            fun _ _ _ _ _ _ _ => rfl,
-            fun cap' hc => by cases hc; exact ⟨rfl, trivial, hv, hm, hle_max, hle_mtu, htok, htr⟩⟩
+          cases encoded_meta with
+          | none =>
+            exact ⟨.Ok (cap, pathAccessClass e.path),
+              by simp [admission_path_loan_access_class_spec],
+              by simp, fun _ hn => absurd hv hn, fun _ _ hn => absurd hm hn,
+              fun _ _ _ hor => by omega, fun _ _ _ _ _ hn => absurd ⟨htok, htr⟩ hn,
+              fun _ _ _ _ _ _ _ _ => rfl,
+              fun cap' acc' hc => by
+                cases hc
+                exact ⟨rfl, rfl, trivial, hv, hm, hle_max, hle_mtu, htok, htr, trivial⟩⟩
+          | some raw =>
+            have hmc := loopback_meta_cap_val
+            have hempty : core.slice.Slice.is_empty raw = ok (decide (raw.val.length = 0)) := by
+              unfold core.slice.Slice.is_empty
+              simp [Slice.length]
+            simp only [hempty, bind_ok]
+            by_cases hlen0 : raw.val.length = 0
+            · exact ⟨.Err (codeOf .InvalidArgument),
+                by simp [hlen0, status.UStatusCode.impl.INVALID_ARGUMENT, from_code_eq],
+                by simp, fun _ hn => absurd hv hn, fun _ _ hn => absurd hm hn,
+                fun _ _ _ hor => by omega, fun _ _ _ _ _ hn => absurd ⟨htok, htr⟩ hn,
+                fun _ _ _ _ _ _ _ hok => by simp [EncodedMetaOk, hlen0] at hok, by simp⟩
+            simp only [hlen0, decide_false, Bool.false_eq_true, ↓reduceIte]
+            by_cases hbig32 : 4294967295 < (Slice.len raw).val
+            · have hbig_len : 4294967295 < raw.val.length := by rwa [Slice.len_val] at hbig32
+              exact ⟨.Err (codeOf .OutOfRange),
+                by simp [usize_to_u32_of_gt (Slice.len raw) hbig32,
+                  status.UStatusCode.impl.OUT_OF_RANGE, from_code_eq],
+                by simp, fun _ hn => absurd hv hn, fun _ _ hn => absurd hm hn,
+                fun _ _ _ hor => by omega, fun _ _ _ _ _ hn => absurd ⟨htok, htr⟩ hn,
+                fun _ _ _ _ _ _ _ hok => by simp [EncodedMetaOk] at hok; omega, by simp⟩
+            have hle32 : (Slice.len raw).val ≤ 4294967295 := by omega
+            have hcast := cast_usize_u32 (Slice.len raw) hle32
+            have hraw_u32 : (UScalar.cast .U32 (Slice.len raw)).val = raw.val.length := by
+              rw [hcast, Slice.len_val]
+            simp only [usize_to_u32_of_le (Slice.len raw) hle32, bind_ok]
+            cases hmm : e.max_metadata_len with
+            | none =>
+              by_cases hcap256 : Slice.len raw > loopback.LOOPBACK_META_CAP
+              · have hgt256 : 256 < raw.val.length := by
+                  have := Slice.len_val raw; scalar_tac
+                exact ⟨.Err (codeOf .ResourceExhausted),
+                  by simp [hcap256, status.UStatusCode.impl.RESOURCE_EXHAUSTED, from_code_eq],
+                  by simp, fun _ hn => absurd hv hn, fun _ _ hn => absurd hm hn,
+                  fun _ _ _ hor => by omega, fun _ _ _ _ _ hn => absurd ⟨htok, htr⟩ hn,
+                  fun _ _ _ _ _ _ _ hok => by simp [EncodedMetaOk] at hok; omega, by simp⟩
+              · have hle256 : raw.val.length ≤ 256 := by
+                  have := Slice.len_val raw; scalar_tac
+                have hok_em : EncodedMetaOk e (some raw) := by
+                  refine ⟨by omega, hle256, fun mm h => by rw [hmm] at h; cases h⟩
+                exact ⟨.Ok (cap, pathAccessClass e.path),
+                  by simp [hcap256, admission_path_loan_access_class_spec],
+                  by simp, fun _ hn => absurd hv hn, fun _ _ hn => absurd hm hn,
+                  fun _ _ _ hor => by omega, fun _ _ _ _ _ hn => absurd ⟨htok, htr⟩ hn,
+                  fun _ _ _ _ _ _ _ _ => rfl,
+                  fun cap' acc' hc => by
+                    cases hc
+                    exact ⟨rfl, rfl, trivial, hv, hm, hle_max, hle_mtu, htok, htr, hok_em⟩⟩
+            | some max_meta =>
+              by_cases hgtmm : UScalar.cast .U32 (Slice.len raw) > max_meta
+              · have hgt_nat : max_meta.val < raw.val.length := by scalar_tac
+                exact ⟨.Err (codeOf .OutOfRange),
+                  by simp [hgtmm, status.UStatusCode.impl.OUT_OF_RANGE, from_code_eq],
+                  by simp, fun _ hn => absurd hv hn, fun _ _ hn => absurd hm hn,
+                  fun _ _ _ hor => by omega, fun _ _ _ _ _ hn => absurd ⟨htok, htr⟩ hn,
+                  fun _ _ _ _ _ _ _ hok => by
+                    have := hok.2.2 max_meta hmm; omega, by simp⟩
+              have hlemm : raw.val.length ≤ max_meta.val := by scalar_tac
+              by_cases hcap256 : Slice.len raw > loopback.LOOPBACK_META_CAP
+              · have hgt256 : 256 < raw.val.length := by
+                  have := Slice.len_val raw; scalar_tac
+                exact ⟨.Err (codeOf .ResourceExhausted),
+                  by simp [hgtmm, hcap256, status.UStatusCode.impl.RESOURCE_EXHAUSTED, from_code_eq],
+                  by simp, fun _ hn => absurd hv hn, fun _ _ hn => absurd hm hn,
+                  fun _ _ _ hor => by omega, fun _ _ _ _ _ hn => absurd ⟨htok, htr⟩ hn,
+                  fun _ _ _ _ _ _ _ hok => by simp [EncodedMetaOk] at hok; omega, by simp⟩
+              · have hle256 : raw.val.length ≤ 256 := by
+                  have := Slice.len_val raw; scalar_tac
+                have hok_em : EncodedMetaOk e (some raw) := by
+                  refine ⟨by omega, hle256, fun mm h => by rw [hmm] at h; cases h; exact hlemm⟩
+                exact ⟨.Ok (cap, pathAccessClass e.path),
+                  by simp [hgtmm, hcap256, admission_path_loan_access_class_spec],
+                  by simp, fun _ hn => absurd hv hn, fun _ _ hn => absurd hm hn,
+                  fun _ _ _ hor => by omega, fun _ _ _ _ _ hn => absurd ⟨htok, htr⟩ hn,
+                  fun _ _ _ _ _ _ _ _ => rfl,
+                  fun cap' acc' hc => by
+                    cases hc
+                    exact ⟨rfl, rfl, trivial, hv, hm, hle_max, hle_mtu, htok, htr, hok_em⟩⟩
         · rw [hftr htok htr]
           exact ⟨.Err (codeOf .ResourceExhausted),
             by simp [status.UStatusCode.impl.RESOURCE_EXHAUSTED, from_code_eq],

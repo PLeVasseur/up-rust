@@ -62,43 +62,138 @@ const fn normalize_refusal(code: UStatusCode) -> UStatusCode {
     }
 }
 
+/// Whether receivers may have observed a frame when a transmit commit failed.
+///
+/// Callers (for example forwarders or retry loops) must not retry a failed
+/// commit when [`Self::Uncertain`] is reported, because retrying after
+/// possible exposure can duplicate delivery or actuation.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub enum CommitExposure {
+    /// No receiver could have observed the frame (for example, pre-send
+    /// validation refusal, closed route, or foreign-token refusal).
+    NotExposed,
+    /// A receiver may have observed the frame (for example, publication
+    /// handoff occurred before an error or lost acknowledgement). Callers
+    /// must not retry or scrub the slot.
+    Uncertain,
+}
+
+#[cfg(not(charon))]
+impl core::fmt::Display for CommitExposure {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            CommitExposure::NotExposed => "no receiver has seen the frame",
+            CommitExposure::Uncertain => "a receiver may have seen the frame",
+        })
+    }
+}
+
+/// Honest per-route release disposition returned by [`Rx::release`](crate::Rx::release).
+///
+/// Shared-memory backends with read-only subscriber samples relinquish their
+/// shared handle without mutating memory or confirming physical reclamation
+/// ([`Self::SharedRelinquished`]). Only backends that wipe an exclusively
+/// owned slot report [`Self::ExclusiveScrubbed`], and only backends with
+/// positive confirmation of physical return-queue reclamation report
+/// [`Self::PhysicallyReturned`].
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub enum ReleaseOutcome {
+    /// Shared read-only slot relinquished without claiming wipe or physical return.
+    SharedRelinquished,
+    /// Exclusively owned slot was wiped and recycled for reuse.
+    ExclusiveScrubbed,
+    /// Backend positively confirmed physical return of the slot to its producer pool.
+    PhysicallyReturned,
+}
+
+#[cfg(not(charon))]
+impl core::fmt::Display for ReleaseOutcome {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            ReleaseOutcome::SharedRelinquished => "shared read-only slot relinquished",
+            ReleaseOutcome::ExclusiveScrubbed => "exclusive slot scrubbed",
+            ReleaseOutcome::PhysicallyReturned => "slot physically returned",
+        })
+    }
+}
+
 /// Linear custody refusal for a [`TxReservation`] or [`RxLease`].
 ///
 /// When a foreign transport refuses a token issued by another origin,
 /// [`Self::into_token`] recovers the intact token so the caller can return or
-/// abort it at its issuing transport. Converting via `From<LeaseError<T>> for
-/// UStatusCode` propagates the refusal status directly with `?`.
-#[must_use = "inspect the refusal status or recover a foreign token"]
+/// abort it at its issuing transport. For [`Tx::commit`](crate::Tx::commit)
+/// failures, [`Self::exposure`] distinguishes pre-send refusals
+/// ([`CommitExposure::NotExposed`]) from post-handoff failures where a
+/// receiver may already have seen the frame ([`CommitExposure::Uncertain`]).
+/// Converting via `From<LeaseError<T>> for UStatusCode` propagates the refusal
+/// status directly with `?`.
+#[must_use = "inspect the refusal status, exposure, or recover a foreign token"]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct LeaseError<T> {
     status: UStatusCode,
+    exposure: CommitExposure,
     token: Option<T>,
 }
 
 impl<T> LeaseError<T> {
-    /// Construct a custody refusal with an explicit status and optional recovered token.
+    /// Construct a pre-exposure custody refusal with an explicit status and
+    /// optional recovered token.
     ///
     /// A raw [`UStatusCode::OK`] is normalized fail-closed to [`UStatusCode::INTERNAL`].
     pub const fn new(status: UStatusCode, token: Option<T>) -> Self {
         Self {
             status: normalize_refusal(status),
+            exposure: CommitExposure::NotExposed,
             token,
         }
     }
 
-    /// Refusal where the token was consumed (stale local token, invalid length, or exhausted sequence).
+    /// Pre-exposure refusal where the token was consumed (stale local token,
+    /// invalid length, closed route, or exhausted sequence).
     pub const fn consumed(status: UStatusCode) -> Self {
         Self::new(status, None)
     }
 
-    /// Refusal where the intact foreign token is returned to the caller.
+    /// Pre-exposure refusal where the intact foreign token is returned to the caller.
     pub const fn returned(status: UStatusCode, token: T) -> Self {
         Self::new(status, Some(token))
+    }
+
+    /// Post-handoff refusal where the reservation was consumed and a receiver
+    /// may already have observed the frame ([`CommitExposure::Uncertain`]).
+    ///
+    /// A raw [`UStatusCode::OK`] is normalized fail-closed to [`UStatusCode::INTERNAL`].
+    pub const fn uncertain(status: UStatusCode) -> Self {
+        Self {
+            status: normalize_refusal(status),
+            exposure: CommitExposure::Uncertain,
+            token: None,
+        }
     }
 
     /// Non-success status explaining why the custody transition was refused.
     pub const fn status(&self) -> UStatusCode {
         self.status
+    }
+
+    /// Whether a receiver may have observed the frame before this refusal occurred.
+    pub const fn exposure(&self) -> CommitExposure {
+        self.exposure
+    }
+
+    /// Whether exposure is [`CommitExposure::Uncertain`] (callers must not retry).
+    #[must_use]
+    pub const fn is_uncertain(&self) -> bool {
+        match self.exposure {
+            CommitExposure::NotExposed => false,
+            CommitExposure::Uncertain => true,
+        }
     }
 
     /// Borrow the recovered foreign token, if any.
@@ -149,7 +244,12 @@ impl<T> From<LeaseError<T>> for UStatusCode {
 impl<T> core::fmt::Display for LeaseError<T> {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "lease refused: {}", self.status)
+        match self.exposure {
+            CommitExposure::NotExposed => write!(f, "lease refused: {}", self.status),
+            CommitExposure::Uncertain => {
+                write!(f, "lease refused (exposure uncertain): {}", self.status)
+            }
+        }
     }
 }
 
@@ -780,6 +880,25 @@ impl<const N: usize> LeaseTable<N> {
             LeaseState::Loaned,
         ) {
             Some(cell) => Ok(cell.len),
+            None => Err(refused()),
+        }
+    }
+
+    /// The route, reserved extent, and committed payload length of a live loan.
+    ///
+    /// # Errors
+    ///
+    /// [`UCode::FailedPrecondition`] for a stale or foreign loan.
+    #[must_use = "handle a stale loan"]
+    pub fn loaned(&self, loan: &RxLease) -> Result<(RouteHandle, u32, u32), UStatusCode> {
+        match self.live(
+            loan.is_local,
+            loan.origin,
+            loan.slot,
+            loan.generation,
+            LeaseState::Loaned,
+        ) {
+            Some(cell) => Ok((cell.route, cell.capacity, cell.len)),
             None => Err(refused()),
         }
     }

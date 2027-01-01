@@ -613,11 +613,12 @@ theorem prepared_accepts_ref {e : loopback.RouteEntry} {r : Transport.Route}
 /-- Route endpoint mismatch rejects both `Tx::reserve` and `Tx::send` with `InvalidArgument`
 leaving `lb` unchanged. -/
 theorem endpoint_rejection {lb : LB S B N M} {route : frame.RouteHandle} {e : loopback.RouteEntry}
-    (m : frame.FrameMetaRef) (ho : openRoute lb route = some e)
+    (m : frame.FrameMetaRef) (encoded_meta : Option (Slice U8))
+    (ho : openRoute lb route = some e)
     (hsend : (directionAllows e.direction).1 = true) (bad : ¬ MatchesRef e m) :
-    Up_coreTransportTx.reserve lb route m = ok (.Err (codeOf .InvalidArgument), lb) := by
-  obtain ⟨r, lb', hr, rchk, hrchk, hpost⟩ := lb_reserve_spec lb route m
-  obtain ⟨rchk2, hrchk2, hchk⟩ := check_send_route_spec lb route m
+    Up_coreTransportTx.reserve lb route m encoded_meta = ok (.Err (codeOf .InvalidArgument), lb) := by
+  obtain ⟨r, lb', hr, rchk, hrchk, hpost⟩ := lb_reserve_spec lb route m encoded_meta
+  obtain ⟨rchk2, hrchk2, hchk⟩ := check_send_route_spec lb route m encoded_meta
   rw [hrchk] at hrchk2; simp only [ok.injEq] at hrchk2; subst hrchk2
   rw [ho] at hchk
   have herr : rchk = .Err (codeOf .InvalidArgument) := by
@@ -632,7 +633,7 @@ theorem endpoint_rejection {lb : LB S B N M} {route : frame.RouteHandle} {e : lo
 theorem foreign_writer_recovery (lb : LB S B N M) (res : lease.TxReservation) (len : Option U32)
     (wrong : res.origin ≠ lb.lanes.origin) :
     let refusal : lease.LeaseError lease.TxReservation :=
-      ⟨codeOf .FailedPrecondition, some res⟩
+      ⟨codeOf .FailedPrecondition, .NotExposed, some res⟩
     Up_coreTransportTx.abort lb res = ok (.Err refusal, lb) ∧
     Up_coreTransportTx.commit lb res len = ok (.Err refusal, lb) := by
   dsimp only
@@ -651,7 +652,7 @@ theorem foreign_writer_recovery (lb : LB S B N M) (res : lease.TxReservation) (l
 theorem foreign_reader_recovery (lb : LB S B N M) (loan : lease.RxLease)
     (wrong : loan.origin ≠ lb.lanes.origin) :
     Up_coreTransportRx.release lb loan =
-      ok (.Err ⟨codeOf .FailedPrecondition, some loan⟩, lb) := by
+      ok (.Err ⟨codeOf .FailedPrecondition, .NotExposed, some loan⟩, lb) := by
   obtain ⟨rr, lt, hr, hlbr⟩ := lb_release_spec lb loan
   rw [(foreign_loan_refused lb.lanes loan wrong).2.2] at hr
   simp only [ok.injEq, Prod.mk.injEq] at hr
@@ -668,10 +669,10 @@ theorem issued_names_inert (t : lease.LeaseTable N) (o : frame.TransportOrigin)
 /-- No precondition on the route or frame shape is needed to rule out a successful grant for a bad
 header; route lookup and direction checks keep their precedence. -/
 theorem tx_reserve_rejects_invalid (lb : LB S B N M) (route : frame.RouteHandle)
-    (m : frame.FrameMetaRef) (bad : ¬ SendOKRef m) :
-    ∃ e, Up_coreTransportTx.reserve lb route m = ok (.Err e, lb) := by
-  obtain ⟨r, lb', hr, rchk, hrchk, hpost⟩ := lb_reserve_spec lb route m
-  obtain ⟨rchk2, hrchk2, hchk⟩ := check_send_route_spec lb route m
+    (m : frame.FrameMetaRef) (encoded_meta : Option (Slice U8)) (bad : ¬ SendOKRef m) :
+    ∃ e, Up_coreTransportTx.reserve lb route m encoded_meta = ok (.Err e, lb) := by
+  obtain ⟨r, lb', hr, rchk, hrchk, hpost⟩ := lb_reserve_spec lb route m encoded_meta
+  obtain ⟨rchk2, hrchk2, hchk⟩ := check_send_route_spec lb route m encoded_meta
   rw [hrchk] at hrchk2; simp only [ok.injEq] at hrchk2; subst hrchk2
   cases ho : openRoute lb route with
   | none =>
@@ -689,13 +690,14 @@ theorem tx_reserve_rejects_invalid (lb : LB S B N M) (route : frame.RouteHandle)
 at the exact first free index and generation). -/
 theorem tx_reserve_refines_grant {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transport.Handle}
     (hr : PoolRel lb.lanes p) (hb : Bound h p) (hS : S.val ≤ 4294967295) (route : frame.RouteHandle)
-    (m : frame.FrameMetaRef) (attrs : Transport.Message)
+    (m : frame.FrameMetaRef) (encoded_meta : Option (Slice U8)) (attrs : Transport.Message)
     (admitted : SendOKRef m) (agrees : MessageAgreesRef m attrs)
     (htok : TokenFits N m.attributes) (htrace : TraceFits M m.attributes)
     (hclosed : openRoute lb route = none ↔ p.port.closed = true)
     (he : ∀ e, openRoute lb route = some e → (directionAllows e.direction).1 = true ∧
-      MatchesRef e m ∧ e.max_payload_len.val = h.route.maxBytes ∧ e.max_payload_len.val ≤ B.val) :
-    ∃ r lb', Up_coreTransportTx.reserve lb route m = ok (r, lb') ∧
+      MatchesRef e m ∧ e.max_payload_len.val = h.route.maxBytes ∧ e.max_payload_len.val ≤ B.val ∧
+      EncodedMetaOk e encoded_meta) :
+    ∃ r lb', Up_coreTransportTx.reserve lb route m encoded_meta = ok (r, lb') ∧
       MessageAgreesRef m attrs ∧
       match r with
       | .Ok res => ∃ p', ZeroCopy.grant h p (m.payload_len.getD 0#u32).val attrs =
@@ -705,8 +707,8 @@ theorem tx_reserve_refines_grant {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Tran
               ZeroCopy.grant h p (m.payload_len.getD 0#u32).val attrs = .error (absUCode code)) ∨
            (e = codeOf .OutOfRange ∧ h.route.maxBytes < (m.payload_len.getD 0#u32).val ∧
               ZeroCopy.grant h p (m.payload_len.getD 0#u32).val attrs = .error .invalidArgument)) := by
-  obtain ⟨r, lb', hres, rchk, hrchk, hpost⟩ := lb_reserve_spec lb route m
-  obtain ⟨rchk2, hrchk2, hchk⟩ := check_send_route_spec lb route m
+  obtain ⟨r, lb', hres, rchk, hrchk, hpost⟩ := lb_reserve_spec lb route m encoded_meta
+  obtain ⟨rchk2, hrchk2, hchk⟩ := check_send_route_spec lb route m encoded_meta
   rw [hrchk] at hrchk2; simp only [ok.injEq] at hrchk2; subst hrchk2
   refine ⟨r, lb', hres, agrees, ?_⟩
   cases ho : openRoute lb route with
@@ -720,7 +722,7 @@ theorem tx_reserve_refines_grant {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Tran
       cases h2 : p.port.closed
       · rfl
       · rw [hclosed.mpr h2] at ho; cases ho
-    obtain ⟨hd, hmatch, hmax, hleB⟩ := he e ho
+    obtain ⟨hd, hmatch, hmax, hleB, hemok⟩ := he e ho
     rw [ho] at hchk
     set cap := m.payload_len.getD 0#u32
     by_cases hbig : h.route.maxBytes < cap.val
@@ -731,7 +733,7 @@ theorem tx_reserve_refines_grant {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Tran
       exact ⟨rfl, Or.inr ⟨rfl, hbig, by simp [ZeroCopy.grant, hc, hb.1, hb.2, hbig]; rfl⟩⟩
     · have hle_max : cap.val ≤ e.max_payload_len.val := by omega
       have hle_B : cap.val ≤ B.val := le_trans hle_max hleB
-      have := hchk.2.2.2.2.2.1 hd admitted hmatch hle_max hle_B htok htrace
+      have := hchk.2.2.2.2.2.1 hd admitted hmatch hle_max hle_B htok htrace hemok
       subst this
       obtain ⟨rr, lt, hlt, hpost⟩ := hpost
       obtain ⟨rr2, lt2, hlt2, hg⟩ :=
@@ -781,6 +783,7 @@ theorem tx_commit_and_submit {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transpor
     (had : Admits e.sizing m.payload_len len)
     (fits : (writtenLen len).val ≤ c.capacity.val)
     (seq : lb.lanes.next_sequence.val ≠ U64.max)
+    (noAckLoss : lb.next_commit_ack_loss = 0#i32)
     (bound : Bound h p) (openPort : p.port.closed = false)
     (writer : CheckedWriter h p res slot)
     (agrees : MessageAgrees { m with payload_len := len } (ZeroCopy.materialize slot))
@@ -827,7 +830,7 @@ theorem tx_commit_and_submit {lb : LB S B N M} {p : ZeroCopy.Pool} {h : Transpor
   rw [live] at hcpost
   simp only [Nat.not_lt.mpr fits, seq, ↓reduceIte] at hcpost
   obtain ⟨rfl, -, -⟩ := hcpost
-  simp only [hrecv, ↓reduceIte] at hresult
+  simp only [noAckLoss, ne_eq, not_true_eq_false, ↓reduceIte, hrecv] at hresult
   obtain ⟨rfl, rfl⟩ := hresult
   have hml : res.slot.val < lb.metas.val.length := getElem?_lt hm0
   refine ⟨_, hcm, ?_, admits_preserves_sendOK hsend had, agrees, valid, ?_⟩
@@ -851,6 +854,7 @@ theorem tx_send_only_commit_refines_submit {lb : LB S B N M} {p : ZeroCopy.Pool}
     (had : Admits e.sizing m.payload_len len)
     (fits : (writtenLen len).val ≤ c.capacity.val)
     (seq : lb.lanes.next_sequence.val ≠ U64.max)
+    (noAckLoss : lb.next_commit_ack_loss = 0#i32)
     (bound : Bound h p) (openPort : p.port.closed = false)
     (writer : CheckedWriter h p res slot)
     (agrees : MessageAgrees { m with payload_len := len } (ZeroCopy.materialize slot))
@@ -898,7 +902,7 @@ theorem tx_send_only_commit_refines_submit {lb : LB S B N M} {p : ZeroCopy.Pool}
   rw [live] at hcpost
   simp only [Nat.not_lt.mpr fits, seq, ↓reduceIte] at hcpost
   obtain ⟨rfl, hcells, -⟩ := hcpost
-  simp only [hrecv, Bool.false_eq_true, ↓reduceIte] at hresult
+  simp only [noAckLoss, ne_eq, not_true_eq_false, ↓reduceIte, hrecv, Bool.false_eq_true] at hresult
   obtain ⟨d, lt2, hd, rfl, rfl⟩ := hresult
   obtain ⟨d2, lt3, hd2, -, -, hdp⟩ := discard_spec lt res.slot c.route
   rw [hd] at hd2; simp only [ok.injEq, Prod.mk.injEq] at hd2; obtain ⟨rfl, rfl⟩ := hd2
@@ -949,7 +953,7 @@ theorem tx_send_only_commit_refines_submit {lb : LB S B N M} {p : ZeroCopy.Pool}
   · let m1 : frame.FrameMeta N M := { m0 with payload_len := len }
     let metas1 := lb.metas.set (UScalar.cast .Usize res.slot) m1
     let lb_w : LB S B N M := { lb with lanes := lt2, slots := slots1, metas := metas1 }
-    simpa [cast_u32_usize, lb_w, metas1, m1] using
+    simpa [cast_u32_usize, lb_w, metas1, m1, noAckLoss] using
       slotMeta_wiped_self lb_w (UScalar.cast .Usize res.slot)
 
 /-- **Retiring twice succeeds** on both `Tx` and `Rx`, as `Transport.unknown ... .close` does. -/
@@ -1003,13 +1007,14 @@ theorem rx_poll_refines_takeNext {lb : LB S B N M} (route : frame.RouteHandle)
   rw [hto] at hto2; simp only [ok.injEq, Prod.mk.injEq] at hto2; obtain ⟨rfl, rfl⟩ := hto2
   exact ⟨o, { lb with lanes := lt }, hp, k, s', hk, hkey⟩
 
-/-- **`Rx::release` is `reclaim`** for the only loan of a slot, and the slot is wiped. -/
+/-- **`Rx::release` is `reclaim`** for the only loan of a slot: reports `ExclusiveScrubbed` and
+wipes the slot. -/
 theorem rx_release_refines_reclaim {lb : LB S B N M} {p : ZeroCopy.Pool} (hr : PoolRel lb.lanes p)
     (loan : lease.RxLease) {c : lease.Cell}
     (hl : liveCell lb.lanes loan.is_local loan.origin loan.slot.val loan.generation .Loaned = some c)
     (port : Port)
     (hnt : port.tickets.any (·.key.index == loan.slot.val) = false) :
-    ∃ lb' z, Up_coreTransportRx.release lb loan = ok (.Ok (), lb') ∧
+    ∃ lb' z, Up_coreTransportRx.release lb loan = ok (.Ok .ExclusiveScrubbed, lb') ∧
       p.cells[loan.slot.val]? = some z ∧
       PoolRel lb'.lanes
         { p with cells := p.cells.set loan.slot.val (ZeroCopy.reclaim port (z, loan.slot.val)) } ∧

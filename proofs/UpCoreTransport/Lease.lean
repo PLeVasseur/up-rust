@@ -86,26 +86,55 @@ theorem normalize_refusal_spec (e : status.UStatusCode) :
     simp [lease.normalize_refusal, status.UStatusCode.impl.is_ok,
       status.UStatusCode.impl.INTERNAL, from_code_eq, refusalStatus, h]
 
-/-- `LeaseError::new` fails closed on `OK` and keeps any optional returned token. -/
+theorem commit_exposure_clone_spec (e : lease.CommitExposure) :
+    lease.CommitExposure.Insts.CoreCloneClone.clone e = ok e ∧
+    lease.CommitExposure.Insts.CoreMarkerCopy.cloneInst.clone e = ok e :=
+  ⟨rfl, rfl⟩
+
+theorem release_outcome_clone_spec (r : lease.ReleaseOutcome) :
+    lease.ReleaseOutcome.Insts.CoreCloneClone.clone r = ok r ∧
+    lease.ReleaseOutcome.Insts.CoreMarkerCopy.cloneInst.clone r = ok r :=
+  ⟨rfl, rfl⟩
+
+/-- `LeaseError::new` fails closed on `OK` and keeps any optional returned token with `NotExposed`. -/
 theorem lease_error_new_spec {T : Type _} (e : status.UStatusCode) (tok : Option T) :
-    lease.LeaseError.impl.new e tok = ok ⟨refusalStatus e, tok⟩ ∧
+    lease.LeaseError.impl.new e tok = ok ⟨refusalStatus e, .NotExposed, tok⟩ ∧
       (refusalStatus e).raw ≠ 0#i32 :=
   ⟨by simp [lease.LeaseError.impl.new, normalize_refusal_spec], refusal_nonzero e⟩
 
-/-- A `LeaseError` whose token was consumed (not returned). -/
+/-- A `LeaseError` whose token was consumed before exposure (`NotExposed`, not returned). -/
 def leaseConsumed {T : Type _} (e : status.UStatusCode) : lease.LeaseError T :=
-  ⟨refusalStatus e, none⟩
+  ⟨refusalStatus e, .NotExposed, none⟩
+
+/-- A `LeaseError` whose reservation was consumed with `CommitExposure.Uncertain`. -/
+def leaseUncertain {T : Type _} (e : status.UStatusCode) : lease.LeaseError T :=
+  ⟨refusalStatus e, .Uncertain, none⟩
 
 theorem lease_error_consumed_spec (T : Type _) (e : status.UStatusCode) :
     lease.LeaseError.impl.consumed T e = ok (leaseConsumed (T := T) e) := by
   simp [lease.LeaseError.impl.consumed, lease_error_new_spec, leaseConsumed]
 
 theorem lease_error_returned_spec {T : Type _} (e : status.UStatusCode) (tok : T) :
-    lease.LeaseError.impl.returned e tok = ok ⟨refusalStatus e, some tok⟩ := by
+    lease.LeaseError.impl.returned e tok = ok ⟨refusalStatus e, .NotExposed, some tok⟩ := by
   simp [lease.LeaseError.impl.returned, lease_error_new_spec]
+
+theorem lease_error_uncertain_spec (T : Type _) (e : status.UStatusCode) :
+    lease.LeaseError.impl.uncertain T e = ok (leaseUncertain (T := T) e) ∧
+      (refusalStatus e).raw ≠ 0#i32 :=
+  ⟨by simp [lease.LeaseError.impl.uncertain, normalize_refusal_spec, leaseUncertain],
+    refusal_nonzero e⟩
 
 theorem lease_error_status_spec {T : Type _} (err : lease.LeaseError T) :
     lease.LeaseError.impl.status err = ok err.status := rfl
+
+theorem lease_error_exposure_spec {T : Type _} (err : lease.LeaseError T) :
+    lease.LeaseError.impl.exposure err = ok err.exposure := rfl
+
+theorem lease_error_is_uncertain_spec {T : Type _} (err : lease.LeaseError T) :
+    lease.LeaseError.impl.is_uncertain err =
+      ok (match err.exposure with | .NotExposed => false | .Uncertain => true) := by
+  unfold lease.LeaseError.impl.is_uncertain
+  cases err.exposure <;> rfl
 
 theorem lease_error_token_spec {T : Type _} (err : lease.LeaseError T) :
     lease.LeaseError.impl.token err = ok err.token := by
@@ -131,10 +160,10 @@ theorem origin_ne_eq (a b : frame.TransportOrigin) :
   by_cases h : a = b <;> simp [h]
 
 def rejectTx (o : frame.TransportOrigin) (r : TxReservation) : lease.LeaseError TxReservation :=
-  ⟨codeOf .FailedPrecondition, if r.origin = o then none else some r⟩
+  ⟨codeOf .FailedPrecondition, .NotExposed, if r.origin = o then none else some r⟩
 
 def rejectRx (o : frame.TransportOrigin) (r : RxLease) : lease.LeaseError RxLease :=
-  ⟨codeOf .FailedPrecondition, if r.origin = o then none else some r⟩
+  ⟨codeOf .FailedPrecondition, .NotExposed, if r.origin = o then none else some r⟩
 
 theorem reject_tx_spec (o : frame.TransportOrigin) (r : TxReservation) :
     lease.LeaseErrorTxReservation.impl.rejected_tx o r = ok (rejectTx o r) := by
@@ -1232,6 +1261,17 @@ theorem lease_clear_all_loop_spec {N : Usize} :
       · have hc1' : t1.cells.val[k]? = some c := by
           simpa [t1, Array.set_val_eq, List.getElem?_set_ne (Ne.symm hki)] using hc
         exact hge k c (by rw [hw]; omega) hc1'
+
+/-- `LeaseTable::loaned` returns `(route, capacity, len)` for a live loan and refuses stale/foreign loans. -/
+theorem loaned_spec {N : Usize} (t : LeaseTable N) (loan : RxLease) :
+    LeaseTable.impl.loaned t loan =
+      ok (match liveCell t loan.is_local loan.origin loan.slot.val loan.generation .Loaned with
+          | some c => .Ok (c.route, c.capacity, c.len)
+          | none => .Err (codeOf .FailedPrecondition)) := by
+  unfold LeaseTable.impl.loaned
+  rw [live_eq, bind_ok]
+  cases liveCell t loan.is_local loan.origin loan.slot.val loan.generation .Loaned <;>
+    simp [refused_eq]
 
 /-- `LeaseTable::clear_all` recycles every cell to `Free` with a fresh generation, invalidating
 all outstanding tickets while preserving `origin` and `next_sequence`. -/

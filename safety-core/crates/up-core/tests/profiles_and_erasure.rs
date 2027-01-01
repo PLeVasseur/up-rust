@@ -322,7 +322,7 @@ fn cross_profile_tx_rx_forwarding_and_capacity_enforcement() -> Outcome {
     let e_req_rt = ecu_bus.prepare_tx(req_spec, setup)?;
 
     assert_eq!(
-        ecu_bus.reserve(e_req_rt, &req_meta),
+        ecu_bus.reserve(e_req_rt, &req_meta, None),
         Err(UCode::ResourceExhausted.into())
     );
     assert_eq!(ecu_bus.free_slots(), 2);

@@ -694,9 +694,9 @@ fn lease_and_loopback_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     let reuse_ok = UAttributesRef::publish(V7_ID, TOPIC_ADDR).is_ok_and(|h| {
         let h = h.with_encoding(EncodingId(1));
         FrameMetaRef::for_len(&h, Some(8), WireFormatId(1)).is_ok_and(|meta| {
-            let r1 = bus.reserve(r, &meta);
-            let r2 = bus.reserve(r, &meta);
-            let full = bus.reserve(r, &meta) == Err(UStatusCode::RESOURCE_EXHAUSTED);
+            let r1 = bus.reserve(r, &meta, None);
+            let r2 = bus.reserve(r, &meta, None);
+            let full = bus.reserve(r, &meta, None) == Err(UStatusCode::RESOURCE_EXHAUSTED);
             let abort_ok = match (r1, r2) {
                 (Ok(t1), Ok(t2)) => {
                     if let Ok(slot) = bus.slot_mut(&t1) {

@@ -38,7 +38,7 @@
 //! )?;
 //! let route = bus.prepare_tx(RouteSpec::new(&topic, None, WireFormatId(1)), setup)?;
 //!
-//! let tx = bus.reserve(route, &meta)?;
+//! let tx = bus.reserve(route, &meta, None)?;
 //! let slot = bus.slot_mut(&tx)?;
 //! assert_eq!(slot, [0; 8]);
 //! slot[..4].copy_from_slice(b"dma!");
@@ -47,7 +47,7 @@
 //! let mark = bus.drain_mark();
 //! if let Some(lease) = bus.poll(route, mark)? {
 //!     assert_eq!(bus.payload(&lease)?, Some(&b"dma!"[..]));
-//!     bus.release(lease)?;
+//!     let _ = bus.release(lease)?;
 //! }
 //! assert_eq!(bus.free_slots(), 4);
 //! # Ok::<(), UStatusCode>(())
@@ -55,16 +55,20 @@
 
 use crate::attributes::UAttributes;
 use crate::frame::{
-    DrainMark, FrameMeta, FrameMetaRef, PayloadSizing, RouteDirection, RouteHandle, RouteSetup,
-    RouteSpec, TransportOrigin, WireFormatId,
+    AdmissionPath, DrainMark, DrainProfile, FrameMeta, FrameMetaRef, LeaseEvidence,
+    LoanAccessClass, PayloadSizing, RouteDirection, RouteHandle, RouteSetup, RouteSpec,
+    TransportOrigin, WireFormatId,
 };
-use crate::lease::{LeaseError, LeaseState, LeaseTable, RxLease, TxReservation};
+use crate::lease::{LeaseError, LeaseState, LeaseTable, ReleaseOutcome, RxLease, TxReservation};
 use crate::status::UStatusCode;
-use crate::transport::{zero_tail, Rx, Tx};
+use crate::transport::{copy_into, zero_tail, Rx, Tx};
 use crate::uri::UUri;
 
 /// Alignment of every loopback payload slot in bytes.
 pub const LOOPBACK_ALIGN: u32 = 64;
+
+/// Maximum inline byte capacity for raw encoded metadata stored per loopback slot.
+pub const LOOPBACK_META_CAP: usize = 256;
 
 /// Final route generation: never issued so closing always has a successor.
 const LAST_GENERATION: u32 = 0xFFFF_FFFF;
@@ -77,6 +81,27 @@ struct Slot<const MTU: usize> {
 
 impl<const MTU: usize> Slot<MTU> {
     const EMPTY: Self = Self { bytes: [0; MTU] };
+}
+
+/// Bounded inline raw encoded metadata storage for one loopback slot.
+struct EncodedMetaSlot {
+    bytes: [u8; LOOPBACK_META_CAP],
+    len: u32,
+    present: bool,
+}
+
+impl EncodedMetaSlot {
+    const EMPTY: Self = Self {
+        bytes: [0; LOOPBACK_META_CAP],
+        len: 0,
+        present: false,
+    };
+
+    fn clear(&mut self) {
+        self.bytes.fill(0);
+        self.len = 0;
+        self.present = false;
+    }
 }
 
 fn valid_endpoints(source: &UUri, sink: Option<&UUri>) -> bool {
@@ -125,8 +150,10 @@ fn slice_all_zero(bytes: &[u8], start: usize) -> bool {
 struct RouteEntry {
     generation: u32,
     active: bool,
+    path: AdmissionPath,
     direction: RouteDirection,
     max_payload_len: u32,
+    max_metadata_len: Option<u32>,
     sizing: PayloadSizing,
     format: WireFormatId,
     source: Option<UUri>,
@@ -137,8 +164,10 @@ impl RouteEntry {
     const EMPTY: Self = Self {
         generation: 0,
         active: false,
+        path: AdmissionPath::DirectTrustedSealed,
         direction: RouteDirection::SendOnly,
         max_payload_len: 0,
+        max_metadata_len: None,
         sizing: PayloadSizing::Bounded,
         format: WireFormatId(0),
         source: None,
@@ -162,7 +191,7 @@ impl RouteEntry {
 /// Bounded in-process loopback transport of `SLOTS` slots of `MTU` bytes.
 ///
 /// Neither `Copy` nor `Clone`. `Debug` prints slot sizes rather than payload
-/// bytes and delegates credential redaction to [`FrameMeta`].
+/// bytes and redacts credentials and raw encoded metadata bytes.
 ///
 /// ```compile_fail,E0599
 /// let bus = up_core::profiles::CompactBus::<2, 8>::new(up_core::frame::TransportOrigin(1));
@@ -180,7 +209,10 @@ pub struct Loopback<
     slots: [Slot<MTU>; SLOTS],
     metas: [FrameMeta<TOKEN_CAP, TRACE_CAP>; SLOTS],
     meta_present: [bool; SLOTS],
+    encoded_metas: [EncodedMetaSlot; SLOTS],
+    slot_access: [LoanAccessClass; SLOTS],
     routes: [RouteEntry; SLOTS],
+    next_commit_ack_loss: i32,
 }
 
 impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_CAP: usize>
@@ -197,7 +229,10 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             slots: core::array::from_fn(|_| Slot::<MTU>::EMPTY),
             metas: core::array::from_fn(|_| FrameMeta::<TOKEN_CAP, TRACE_CAP>::EMPTY),
             meta_present: [false; SLOTS],
+            encoded_metas: core::array::from_fn(|_| EncodedMetaSlot::EMPTY),
+            slot_access: [LoanAccessClass::Held; SLOTS],
             routes: core::array::from_fn(|_| RouteEntry::EMPTY),
+            next_commit_ack_loss: 0,
         }
     }
 
@@ -207,11 +242,27 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         self.lanes.origin()
     }
 
+    /// Arm a one-shot post-exposure commit acknowledgement loss on the next
+    /// successful [`Tx::commit`].
+    ///
+    /// The next commit that exposes a frame leaves the frame queued on
+    /// receiving routes, clears the armed flag, and returns
+    /// [`LeaseError::uncertain`] with `code` (normalizing
+    /// [`UStatusCode::OK`] fail-closed to [`UStatusCode::INTERNAL`]).
+    pub fn arm_commit_ack_loss(&mut self, code: UStatusCode) {
+        let normalized = if code.is_ok() {
+            UStatusCode::INTERNAL
+        } else {
+            code
+        };
+        self.next_commit_ack_loss = normalized.raw_code();
+    }
+
     /// Whether this loopback is still in its virgin `.bss` state (`TransportOrigin(0)`,
-    /// no route ever opened, and no slot ever reserved).
+    /// no route ever opened, no armed ack-loss fault, and no slot ever reserved).
     #[must_use]
     pub fn is_pristine(&self) -> bool {
-        if !self.lanes.is_pristine() {
+        if !self.lanes.is_pristine() || self.next_commit_ack_loss != 0 {
             return false;
         }
         let mut index: usize = 0;
@@ -282,9 +333,11 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
     }
 
     /// Wipe every slot payload and inline metadata entry, close every open route,
-    /// and recycle every lane back to [`LeaseState::Free`] at its next generation.
+    /// clear any armed commit ack-loss fault, and recycle every lane back to
+    /// [`LeaseState::Free`] at its next generation.
     pub fn clear_all(&mut self) {
         self.lanes.clear_all();
+        self.next_commit_ack_loss = 0;
         let mut index: usize = 0;
         while index < SLOTS {
             self.wipe(index);
@@ -313,6 +366,21 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             Some(present) => !*present,
             None => return false,
         };
+        let encoded_entry = match self.encoded_metas.get(index) {
+            Some(entry) => entry,
+            None => return false,
+        };
+        let encoded_absent = !encoded_entry.present;
+        let encoded_len_zero = encoded_entry.len == 0;
+        let encoded_bytes_clean = slice_all_zero(&encoded_entry.bytes, 0);
+        let access = match self.slot_access.get(index) {
+            Some(&access) => access,
+            None => return false,
+        };
+        match access {
+            LoanAccessClass::Held => {}
+            LoanAccessClass::SourceAccess => return false,
+        }
         let frame_meta = match self.metas.get(index) {
             Some(entry) => entry,
             None => return false,
@@ -320,6 +388,9 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         let attrs = frame_meta.attributes();
         payload_clean
             && flag_clean
+            && encoded_absent
+            && encoded_len_zero
+            && encoded_bytes_clean
             && frame_meta.payload_len().is_none()
             && frame_meta.wire_format().0 == 0
             && attrs.kind().is_none()
@@ -350,6 +421,26 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
     }
 
+    fn set_encoded_meta(&mut self, index: usize, encoded_meta: Option<&[u8]>) {
+        if let Some(dst) = self.encoded_metas.get_mut(index) {
+            dst.clear();
+            if let Some(raw) = encoded_meta {
+                if let Some(raw_len) = crate::platform::usize_to_u32(raw.len()) {
+                    if copy_into(&mut dst.bytes, 0, raw) {
+                        dst.len = raw_len;
+                        dst.present = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn set_slot_access(&mut self, index: usize, access: LoanAccessClass) {
+        if let Some(dst) = self.slot_access.get_mut(index) {
+            *dst = access;
+        }
+    }
+
     fn wipe(&mut self, index: usize) {
         self.wipe_bytes(index);
         if let Some(meta) = self.metas.get_mut(index) {
@@ -357,6 +448,12 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
         if let Some(present) = self.meta_present.get_mut(index) {
             *present = false;
+        }
+        if let Some(encoded) = self.encoded_metas.get_mut(index) {
+            encoded.clear();
+        }
+        if let Some(access) = self.slot_access.get_mut(index) {
+            *access = LoanAccessClass::Held;
         }
     }
 
@@ -400,6 +497,11 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         if setup.max_payload_len() as usize > MTU {
             return Err(UStatusCode::RESOURCE_EXHAUSTED);
         }
+        if let Some(max_meta) = setup.max_metadata_len() {
+            if max_meta as usize > LOOPBACK_META_CAP {
+                return Err(UStatusCode::RESOURCE_EXHAUSTED);
+            }
+        }
         let Some(index) = self.first_closed_route() else {
             return Err(UStatusCode::RESOURCE_EXHAUSTED);
         };
@@ -415,8 +517,10 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             *target = RouteEntry {
                 generation,
                 active: true,
+                path: setup.path(),
                 direction: setup.direction(),
                 max_payload_len: setup.max_payload_len(),
+                max_metadata_len: setup.max_metadata_len(),
                 sizing: setup.sizing(),
                 format: spec.format,
                 source: crate::attributes::copy_uuri(Some(spec.source)),
@@ -430,7 +534,8 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         &self,
         route: RouteHandle,
         meta: &FrameMetaRef<'_>,
-    ) -> Result<u32, UStatusCode> {
+        encoded_meta: Option<&[u8]>,
+    ) -> Result<(u32, LoanAccessClass), UStatusCode> {
         let entry = match self.route(route) {
             Ok(entry) => entry,
             Err(status) => return Err(status),
@@ -451,9 +556,26 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
             return Err(UStatusCode::OUT_OF_RANGE);
         }
         match UAttributes::<TOKEN_CAP, TRACE_CAP>::fits_ref(meta.attributes()) {
-            Ok(()) => Ok(cap),
-            Err(_) => Err(UStatusCode::RESOURCE_EXHAUSTED),
+            Ok(()) => {}
+            Err(_) => return Err(UStatusCode::RESOURCE_EXHAUSTED),
         }
+        if let Some(raw) = encoded_meta {
+            if raw.is_empty() {
+                return Err(UStatusCode::INVALID_ARGUMENT);
+            }
+            let Some(raw_len) = crate::platform::usize_to_u32(raw.len()) else {
+                return Err(UStatusCode::OUT_OF_RANGE);
+            };
+            if let Some(max_meta) = entry.max_metadata_len {
+                if raw_len > max_meta {
+                    return Err(UStatusCode::OUT_OF_RANGE);
+                }
+            }
+            if raw.len() > LOOPBACK_META_CAP {
+                return Err(UStatusCode::RESOURCE_EXHAUSTED);
+            }
+        }
+        Ok((cap, entry.path.loan_access_class()))
     }
 
     fn retire_route(&mut self, route: RouteHandle) -> Result<(), UStatusCode> {
@@ -512,9 +634,10 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         &mut self,
         route: RouteHandle,
         meta: &FrameMetaRef<'_>,
+        encoded_meta: Option<&[u8]>,
     ) -> Result<TxReservation, UStatusCode> {
-        let cap = match self.check_send_route(route, meta) {
-            Ok(cap) => cap,
+        let (cap, access_class) = match self.check_send_route(route, meta, encoded_meta) {
+            Ok(info) => info,
             Err(status) => return Err(status),
         };
         let reservation = match self.lanes.reserve(route, cap) {
@@ -524,6 +647,8 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         let slot_idx = reservation.slot() as usize;
         self.wipe_bytes(slot_idx);
         self.set_meta_ref(slot_idx, meta);
+        self.set_encoded_meta(slot_idx, encoded_meta);
+        self.set_slot_access(slot_idx, access_class);
         Ok(reservation)
     }
 
@@ -581,6 +706,15 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
         match self.lanes.commit(reservation, commit_bytes) {
             Ok(()) => {
+                let ack_loss = self.next_commit_ack_loss;
+                if ack_loss != 0 {
+                    self.next_commit_ack_loss = 0;
+                    if !allows_receive {
+                        let _ = self.lanes.discard(slot_u32, route);
+                        self.wipe(slot_idx);
+                    }
+                    return Err(LeaseError::uncertain(UStatusCode::from_raw(ack_loss)));
+                }
                 if !allows_receive {
                     let _ = self.lanes.discard(slot_u32, route);
                     self.wipe(slot_idx);
@@ -626,6 +760,17 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         self.retire_route(route)
     }
 
+    fn drain_profile(&self, route: RouteHandle) -> Result<DrainProfile, UStatusCode> {
+        let entry = match self.route(route) {
+            Ok(entry) => entry,
+            Err(status) => return Err(status),
+        };
+        if !entry.direction.allows_receive() {
+            return Err(UStatusCode::FAILED_PRECONDITION);
+        }
+        Ok(DrainProfile::CommitOrdered)
+    }
+
     fn drain_mark(&self) -> DrainMark {
         self.lanes.drain_mark()
     }
@@ -657,12 +802,56 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
     }
 
+    fn metadata_bytes(&self, loan: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+        match self.lanes.ready_len(loan) {
+            Ok(_) => {}
+            Err(status) => return Err(status),
+        }
+        let slot_idx = loan.slot() as usize;
+        match self.encoded_metas.get(slot_idx) {
+            Some(entry) => {
+                if !entry.present {
+                    return Ok(None);
+                }
+                match entry.bytes.get(..entry.len as usize) {
+                    Some(slice) => Ok(Some(slice)),
+                    None => Err(UStatusCode::INTERNAL),
+                }
+            }
+            None => Err(UStatusCode::INTERNAL),
+        }
+    }
+
+    fn lease_evidence(&self, loan: &RxLease) -> Result<LeaseEvidence, UStatusCode> {
+        let (_route, extent, initialized_len) = match self.lanes.loaned(loan) {
+            Ok(info) => info,
+            Err(status) => return Err(status),
+        };
+        let slot_idx = loan.slot() as usize;
+        let access_class = match self.slot_access.get(slot_idx) {
+            Some(&access) => access,
+            None => return Err(UStatusCode::INTERNAL),
+        };
+        Ok(LeaseEvidence {
+            payload_align: LOOPBACK_ALIGN,
+            extent,
+            initialized_len,
+            generation: loan.generation(),
+            access_class,
+        })
+    }
+
     fn payload(&self, loan: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
         match self.lanes.ready_len(loan) {
             Ok(_) => {}
             Err(status) => return Err(status),
         }
         let slot_idx = loan.slot() as usize;
+        match self.slot_access.get(slot_idx) {
+            Some(LoanAccessClass::Held) => {}
+            Some(LoanAccessClass::SourceAccess) => return Err(UStatusCode::FAILED_PRECONDITION),
+            None => return Err(UStatusCode::INTERNAL),
+        }
         let len = match (self.meta_present.get(slot_idx), self.metas.get(slot_idx)) {
             (Some(true), Some(meta)) => meta.payload_len(),
             _ => return Err(UStatusCode::INTERNAL),
@@ -679,12 +868,44 @@ impl<const SLOTS: usize, const MTU: usize, const TOKEN_CAP: usize, const TRACE_C
         }
     }
 
-    fn release(&mut self, loan: RxLease) -> Result<(), LeaseError<RxLease>> {
+    fn copy_payload_into(
+        &self,
+        loan: &RxLease,
+        dst: &mut [u8],
+    ) -> Result<Option<usize>, UStatusCode> {
+        match self.lanes.ready_len(loan) {
+            Ok(_) => {}
+            Err(status) => return Err(status),
+        }
+        let slot_idx = loan.slot() as usize;
+        let len = match (self.meta_present.get(slot_idx), self.metas.get(slot_idx)) {
+            (Some(true), Some(meta)) => meta.payload_len(),
+            _ => return Err(UStatusCode::INTERNAL),
+        };
+        match len {
+            None => Ok(None),
+            Some(bytes_len) => match self.slots.get(slot_idx) {
+                Some(slot) => match slot.bytes.get(..bytes_len as usize) {
+                    Some(slice) => {
+                        if copy_into(dst, 0, slice) {
+                            Ok(Some(slice.len()))
+                        } else {
+                            Err(UStatusCode::RESOURCE_EXHAUSTED)
+                        }
+                    }
+                    None => Err(UStatusCode::INTERNAL),
+                },
+                None => Err(UStatusCode::INTERNAL),
+            },
+        }
+    }
+
+    fn release(&mut self, loan: RxLease) -> Result<ReleaseOutcome, LeaseError<RxLease>> {
         let slot_idx = loan.slot() as usize;
         match self.lanes.release(loan) {
             Ok(()) => {
                 self.wipe(slot_idx);
-                Ok(())
+                Ok(ReleaseOutcome::ExclusiveScrubbed)
             }
             Err(error) => Err(error),
         }
@@ -720,7 +941,10 @@ macro_rules! impl_loopback_empty {
                     slots: repeat_const!(Slot::EMPTY; $slots),
                     metas: repeat_const!(FrameMeta::EMPTY; $slots),
                     meta_present: [false; $slots],
+                    encoded_metas: repeat_const!(EncodedMetaSlot::EMPTY; $slots),
+                    slot_access: [LoanAccessClass::Held; $slots],
                     routes: repeat_const!(RouteEntry::EMPTY; $slots),
+                    next_commit_ack_loss: 0,
                 };
             }
         )+
@@ -735,6 +959,15 @@ impl<const MTU: usize> core::fmt::Debug for Slot<MTU> {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "<{MTU} bytes>")
+    }
+}
+
+/// Redacts raw encoded metadata bytes (and length) so credentials cannot leak in `Debug`.
+#[cfg(not(charon))]
+impl core::fmt::Debug for EncodedMetaSlot {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("<redacted>")
     }
 }
 

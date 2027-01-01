@@ -164,12 +164,36 @@ theorem all_bad_ids_refused (u : uuid.UUID) (hu : u ∈ gherkinRows) :
 
 def zeros : loopback.Slot 8#usize := zeroSlot 8#usize
 
-/-- A clean 5-field loopback whose slot 0 is in state `st`, with route 0 as given. -/
+/-- A loopback whose slot 0 is in state `st`, with route 0 as given. -/
 def busIn (st : lease.LeaseState) (entry : loopback.RouteEntry) : LB 2#usize 8#usize 4#usize 4#usize :=
   ⟨tableIn st, Array.make 2#usize [zeros, zeros], Array.make 2#usize [meta4, emptyFrame 4#usize 4#usize],
-    Array.make 2#usize [true, false], Array.make 2#usize [entry, freshEntry]⟩
+    Array.make 2#usize [true, false],
+    Array.make 2#usize [emptyEncodedMeta, emptyEncodedMeta],
+    Array.make 2#usize [.Held, .Held],
+    Array.make 2#usize [entry, freshEntry],
+    0#i32⟩
 def opened : loopback.RouteEntry := openedRoute
 def closed : loopback.RouteEntry := closedEntry 1#u32
+
+def sourceAccessBus : LB 2#usize 8#usize 4#usize 4#usize :=
+  { busIn .Loaned opened with slot_access := Array.make 2#usize [.SourceAccess, .Held] }
+
+theorem bus_loaned_wf : Wf (busIn .Loaned opened) := by
+  constructor
+  · intro k e hk hx
+    match k with
+    | 0 => cases hk; decide
+    | 1 => cases hk; simp [freshEntry] at hx
+    | n + 2 => cases hk
+  · intro k c hc
+    match k with
+    | 0 =>
+      cases hc
+      exact ⟨fun _ => by decide,
+        fun _ => ⟨by decide, meta4, rfl, rfl, meta4_admitted⟩,
+        fun h => by simp [cellIn] at h⟩
+    | 1 => cases hc; simp [SlotWf, freshCell]
+    | n + 2 => cases hc
 
 /-! ## The premises hold -/
 
@@ -274,10 +298,10 @@ theorem valid_guard :
   (validate_for_send_iff _).2 meta4_admitted
 
 theorem invalid_direct :
-    Up_coreTransportTx.reserve (busIn .Free opened) route badIdRef =
+    Up_coreTransportTx.reserve (busIn .Free opened) route badIdRef none =
       ok (.Err (codeOf .InvalidArgument), busIn .Free opened) := by
-  obtain ⟨r, lb', hr, rchk, hrchk, hpost⟩ := lb_reserve_spec (busIn .Free opened) route badIdRef
-  obtain ⟨rchk2, hrchk2, hchk⟩ := check_send_route_spec (busIn .Free opened) route badIdRef
+  obtain ⟨r, lb', hr, rchk, hrchk, hpost⟩ := lb_reserve_spec (busIn .Free opened) route badIdRef none
+  obtain ⟨rchk2, hrchk2, hchk⟩ := check_send_route_spec (busIn .Free opened) route badIdRef none
   rw [hrchk] at hrchk2; simp only [ok.injEq] at hrchk2; subst hrchk2
   have ho : openRoute (busIn .Free opened) route = some openedRoute := rfl
   rw [ho] at hchk
@@ -285,10 +309,10 @@ theorem invalid_direct :
   subst herr; obtain ⟨rfl, rfl⟩ := hpost; exact hr
 
 theorem closed_precedes_invalid :
-    Up_coreTransportTx.reserve (busIn .Free closed) route badIdRef =
+    Up_coreTransportTx.reserve (busIn .Free closed) route badIdRef none =
       ok (.Err (codeOf .NotFound), busIn .Free closed) := by
-  obtain ⟨r, lb', hr, rchk, hrchk, hpost⟩ := lb_reserve_spec (busIn .Free closed) route badIdRef
-  obtain ⟨rchk2, hrchk2, hchk⟩ := check_send_route_spec (busIn .Free closed) route badIdRef
+  obtain ⟨r, lb', hr, rchk, hrchk, hpost⟩ := lb_reserve_spec (busIn .Free closed) route badIdRef none
+  obtain ⟨rchk2, hrchk2, hchk⟩ := check_send_route_spec (busIn .Free closed) route badIdRef none
   rw [hrchk] at hrchk2; simp only [ok.injEq] at hrchk2; subst hrchk2
   have ho : openRoute (busIn .Free closed) route = none := rfl
   rw [ho] at hchk; subst hchk; obtain ⟨rfl, rfl⟩ := hpost; exact hr
@@ -330,16 +354,16 @@ theorem actual_commit_and_submit :
   obtain ⟨b, hb, -, -, -, -, hs⟩ := tx_commit_and_submit (lb := busIn .Reserved opened)
     (p := p) (h := specHandle) tx (some 4#u32) .normal (cellIn .Reserved) openedRoute meta4
     written tx_live rfl rfl rfl meta4_admitted meta4Ref_matches (by simp [Admits, meta4, publish4])
-    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) (bound _ _) rfl
+    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) rfl (bound _ _) rfl
     ⟨by decide, rfl, rfl⟩ meta4_agrees rfl prepared meta4_wellformed projected_publish_valid rfl rfl rfl
   exact ⟨b, hb, congrArg Prod.fst hs⟩
 
 theorem actual_grant :
-    ∃ r b, Up_coreTransportTx.reserve (busIn .Free opened) route meta4Ref = ok (.Ok r, b) := by
+    ∃ r b, Up_coreTransportTx.reserve (busIn .Free opened) route meta4Ref none = ok (.Ok r, b) := by
   obtain ⟨r, b, hr, _, hp⟩ := tx_reserve_refines_grant (lb := busIn .Free opened) (p := poolOf {})
-    (h := specHandle) rel_free (bound _ _) (by decide) route meta4Ref attrs meta4Ref_admitted
+    (h := specHandle) rel_free (bound _ _) (by decide) route meta4Ref none attrs meta4Ref_admitted
     meta4Ref_agrees meta4Ref_token meta4Ref_trace (by simp [route_open, poolOf])
-    (by intro e he; rw [route_open] at he; cases he; exact ⟨rfl, meta4Ref_matches, rfl, by decide⟩)
+    (by intro e he; rw [route_open] at he; cases he; exact ⟨rfl, meta4Ref_matches, rfl, by decide, trivial⟩)
   cases r with
   | Ok t => exact ⟨t, b, hr⟩
   | Err e =>
@@ -430,7 +454,7 @@ theorem actual_send_only_reclaim :
     (lb := dirtySendOnlyBus) (p := sendOnlyPool) (h := specSendOnlyHandle)
     sendOnlyPool_rel tx (some 4#u32) .normal (cellIn .Reserved) sendOnlyRoute meta4 written
     tx_live rfl rfl rfl ⟨rfl, rfl, trivial⟩ (by simp [Admits, meta4, publish4])
-    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def])
+    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) rfl
     ⟨rfl, rfl⟩ rfl sendOnlyPool_writer meta4_agrees rfl sendOnly_prepared
     meta4_wellformed projected_publish_valid rfl sendOnly_publish_code sendOnly_publish_unexposed
   obtain ⟨hw', hpost⟩ := lb_commit_wf dirtySendOnlyBus_wf hb

@@ -13,7 +13,7 @@
 //!
 //! | Layer | Modules | Audience |
 //! |---|---|---|
-//! | **Core vocabulary** | [`status`], [`time`], [`hex`], [`uuid`], [`uri`], [`attributes`], [`frame`] | All callers (35 re-exported items + 7 `macro_export` macros = 42 root items) |
+//! | **Core vocabulary** | [`status`], [`time`], [`hex`], [`uuid`], [`uri`], [`attributes`], [`frame`] | All callers (40 re-exported items + 7 `macro_export` macros = 47 root items) |
 //! | **Profiles & loopback** | [`prelude`], [`profiles`], [`loopback`], [`platform`] | Bare-metal ECU/MCU applications (`0` heap, `.bss`-placeable) |
 //! | **Zero-copy SPI & wire hooks** | [`transport`], [`lease`], [`wire`] | Transport integrators, shared-memory bindings, and wire-codec authors |
 //!
@@ -151,15 +151,16 @@ pub mod wire;
 #[cfg(not(charon))]
 mod cold;
 
-// Curated 35 re-exported items (+ 7 `macro_export` macros = 42 root items; 0 hidden re-exports).
+// Curated 40 re-exported items (+ 7 `macro_export` macros = 47 root items; 0 hidden re-exports).
 pub use attributes::{
     EncodingId, MethodAddress, ReplyAddress, TopicAddress, UAttributes, UAttributesRef, UMessage,
     UMessageType, UPriority,
 };
 pub use frame::{
-    FrameMeta, FrameMetaRef, RouteDirection, RouteHandle, RouteSetup, RouteSpec, WireFormatId,
+    DrainProfile, FrameMeta, FrameMetaRef, LeaseEvidence, LoanAccessClass, RouteDirection,
+    RouteHandle, RouteSetup, RouteSpec, WireFormatId,
 };
-pub use lease::LeaseError;
+pub use lease::{CommitExposure, LeaseError, ReleaseOutcome};
 pub use status::{RefusalCode, UCode, UStatus, UStatusCode};
 pub use time::{BootMs, DurationMs, MonoMs};
 pub use transport::{Rx, Tx};

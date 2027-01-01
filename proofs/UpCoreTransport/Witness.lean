@@ -257,6 +257,30 @@ theorem rx_route_from_setup_spec_w : type_of% (rx_route_from_setup_spec route se
 theorem bidi_route_from_setup_spec_w : type_of% (bidi_route_from_setup_spec route setup) :=
   bidi_route_from_setup_spec route setup
 
+theorem loan_access_class_clone_spec_w : type_of% (loan_access_class_clone_spec .Held) :=
+  loan_access_class_clone_spec .Held
+
+def sampleEvidence : frame.LeaseEvidence :=
+  { payload_align := 64#u32, extent := 8#u32, initialized_len := 4#u32,
+    generation := 0#u64, access_class := .Held }
+
+theorem lease_evidence_clone_spec_w : type_of% (lease_evidence_clone_spec sampleEvidence) :=
+  lease_evidence_clone_spec sampleEvidence
+
+theorem drain_profile_clone_spec_w : type_of% (drain_profile_clone_spec .CommitOrdered) :=
+  drain_profile_clone_spec .CommitOrdered
+
+theorem admission_path_loan_access_class_spec_w :
+    type_of% (admission_path_loan_access_class_spec .SnapshotUntrustedWriter) :=
+  admission_path_loan_access_class_spec .SnapshotUntrustedWriter
+
+theorem route_setup_loan_access_class_spec_w :
+    type_of% (route_setup_loan_access_class_spec setup) :=
+  route_setup_loan_access_class_spec setup
+
+theorem lease_evidence_is_valid_spec_w : type_of% (lease_evidence_is_valid_spec sampleEvidence) :=
+  lease_evidence_is_valid_spec sampleEvidence
+
 /-! ## `lease` witnesses -/
 
 theorem lease_state_clone_spec_w : type_of% (lease_state_clone_spec .Ready) :=
@@ -281,6 +305,27 @@ theorem lease_error_consumed_spec_w : type_of% (lease_error_consumed_spec lease.
 
 theorem lease_error_returned_spec_w : type_of% (lease_error_returned_spec (codeOf .FailedPrecondition) tx) :=
   lease_error_returned_spec (codeOf .FailedPrecondition) tx
+
+theorem commit_exposure_clone_spec_w : type_of% (commit_exposure_clone_spec .Uncertain) :=
+  commit_exposure_clone_spec .Uncertain
+
+theorem release_outcome_clone_spec_w : type_of% (release_outcome_clone_spec .SharedRelinquished) :=
+  release_outcome_clone_spec .SharedRelinquished
+
+theorem lease_error_uncertain_spec_w :
+    type_of% (lease_error_uncertain_spec lease.TxReservation (codeOf .Unavailable)) :=
+  lease_error_uncertain_spec lease.TxReservation (codeOf .Unavailable)
+
+theorem lease_error_exposure_spec_w :
+    type_of% (lease_error_exposure_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))) :=
+  lease_error_exposure_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))
+
+theorem lease_error_is_uncertain_spec_w :
+    type_of% (lease_error_is_uncertain_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))) :=
+  lease_error_is_uncertain_spec (leaseUncertain (T := lease.TxReservation) (codeOf .Unavailable))
+
+theorem loaned_spec_w : type_of% (loaned_spec (tableIn .Loaned) loan) :=
+  loaned_spec (tableIn .Loaned) loan
 
 theorem lease_error_status_spec_w : type_of% (lease_error_status_spec (rejectTx 2#u32 tx)) :=
   lease_error_status_spec (rejectTx 2#u32 tx)
@@ -500,8 +545,25 @@ theorem valid_endpoints_spec_w : type_of% (valid_endpoints_spec UpCoreAttributes
 theorem accepts_frame_ref_spec_w : type_of% (accepts_frame_ref_spec openedRoute meta4Ref) :=
   accepts_frame_ref_spec openedRoute meta4Ref
 
-theorem check_send_route_spec_w : type_of% (check_send_route_spec (busIn .Free opened) route meta4Ref) :=
-  check_send_route_spec (busIn .Free opened) route meta4Ref
+theorem check_send_route_spec_w : type_of% (check_send_route_spec (busIn .Free opened) route meta4Ref (some body4)) :=
+  check_send_route_spec (busIn .Free opened) route meta4Ref (some body4)
+
+theorem loopback_meta_cap_val_w : type_of% loopback_meta_cap_val := loopback_meta_cap_val
+
+theorem encoded_meta_empty_eq_w : type_of% encoded_meta_empty_eq := encoded_meta_empty_eq
+
+theorem encoded_meta_clear_spec_w : type_of% (encoded_meta_clear_spec emptyEncodedMeta) :=
+  encoded_meta_clear_spec emptyEncodedMeta
+
+theorem set_encoded_meta_spec_w : type_of% (set_encoded_meta_spec (busIn .Free opened) 0#usize (some body4)) :=
+  set_encoded_meta_spec (busIn .Free opened) 0#usize (some body4)
+
+theorem set_slot_access_spec_w : type_of% (set_slot_access_spec (busIn .Free opened) 0#usize .SourceAccess) :=
+  set_slot_access_spec (busIn .Free opened) 0#usize .SourceAccess
+
+theorem arm_commit_ack_loss_spec_w :
+    type_of% (arm_commit_ack_loss_spec (busIn .Reserved opened) (codeOf .Unavailable)) :=
+  arm_commit_ack_loss_spec (busIn .Reserved opened) (codeOf .Unavailable)
 
 theorem slice_all_zero_spec_w : type_of% (slice_all_zero_spec body4 0#usize) :=
   slice_all_zero_spec body4 0#usize
@@ -576,6 +638,9 @@ theorem lb_prepare_tx_spec_w : type_of% (lb_prepare_tx_spec (busIn .Free opened)
 theorem lb_prepare_rx_spec_w : type_of% (lb_prepare_rx_spec (busIn .Free opened) routeSpec setup) :=
   lb_prepare_rx_spec (busIn .Free opened) routeSpec setup
 
+theorem lb_drain_profile_spec_w : type_of% (lb_drain_profile_spec (busIn .Free opened) route) :=
+  lb_drain_profile_spec (busIn .Free opened) route
+
 theorem lb_drain_mark_eq_w : type_of% (lb_drain_mark_eq (busIn .Free opened)) :=
   lb_drain_mark_eq (busIn .Free opened)
 
@@ -585,21 +650,39 @@ theorem lb_slot_mut_spec_w : type_of% (lb_slot_mut_spec (busIn .Reserved opened)
 theorem lb_meta_spec_w : type_of% (lb_meta_spec (busIn .Loaned opened) loan) :=
   lb_meta_spec (busIn .Loaned opened) loan
 
+theorem lb_metadata_bytes_spec_w : type_of% (lb_metadata_bytes_spec (busIn .Loaned opened) loan) :=
+  lb_metadata_bytes_spec (busIn .Loaned opened) loan
+
+theorem lb_lease_evidence_spec_w : type_of% (lb_lease_evidence_spec (busIn .Loaned opened) loan) :=
+  lb_lease_evidence_spec (busIn .Loaned opened) loan
+
 theorem lb_payload_spec_w : type_of% (lb_payload_spec (busIn .Loaned opened) loan) :=
   lb_payload_spec (busIn .Loaned opened) loan
+
+theorem lb_copy_payload_into_spec_w :
+    type_of% (lb_copy_payload_into_spec (busIn .Loaned opened) loan wireBuf4) :=
+  lb_copy_payload_into_spec (busIn .Loaned opened) loan wireBuf4
+
+theorem source_access_payload_refused_w :
+    type_of% (source_access_payload_refused (lb := sourceAccessBus) (loan := loan) loan_live rfl) :=
+  source_access_payload_refused (lb := sourceAccessBus) (loan := loan) loan_live rfl
+
+theorem evidence_of_loan_w :
+    type_of% (evidence_of_loan bus_loaned_wf loan_live) :=
+  evidence_of_loan bus_loaned_wf loan_live
 
 theorem tx_retire_again_refines_w : type_of% (tx_retire_again_refines (closed_before .Free) .library true) :=
   tx_retire_again_refines (closed_before .Free) .library true
 
 theorem tx_reserve_refines_grant_w :
     type_of% (tx_reserve_refines_grant (lb := busIn .Free opened) (p := poolOf {}) (h := specHandle)
-      rel_free (bound _ _) (by decide) route meta4Ref attrs meta4Ref_admitted meta4Ref_agrees
+      rel_free (bound _ _) (by decide) route meta4Ref none attrs meta4Ref_admitted meta4Ref_agrees
       meta4Ref_token meta4Ref_trace (by simp [route_open, poolOf])
-      (by intro e he; rw [route_open] at he; cases he; exact ⟨rfl, meta4Ref_matches, rfl, by decide⟩)) :=
+      (by intro e he; rw [route_open] at he; cases he; exact ⟨rfl, meta4Ref_matches, rfl, by decide, trivial⟩)) :=
   tx_reserve_refines_grant (lb := busIn .Free opened) (p := poolOf {}) (h := specHandle)
-    rel_free (bound _ _) (by decide) route meta4Ref attrs meta4Ref_admitted meta4Ref_agrees
+    rel_free (bound _ _) (by decide) route meta4Ref none attrs meta4Ref_admitted meta4Ref_agrees
     meta4Ref_token meta4Ref_trace (by simp [route_open, poolOf])
-    (by intro e he; rw [route_open] at he; cases he; exact ⟨rfl, meta4Ref_matches, rfl, by decide⟩)
+    (by intro e he; rw [route_open] at he; cases he; exact ⟨rfl, meta4Ref_matches, rfl, by decide, trivial⟩)
 
 theorem tx_commit_closed_refines_submit_w :
     type_of% (tx_commit_closed_refines_submit (lb := busIn .Reserved closed) (rel_reserved true)
@@ -612,14 +695,14 @@ theorem tx_send_only_commit_refines_submit_w :
       (h := specSendOnlyHandle) sendOnlyPool_rel tx (some 4#u32) .normal (cellIn .Reserved)
       sendOnlyRoute meta4 NonVacuity.written tx_live rfl rfl rfl
       ⟨rfl, rfl, trivial⟩ (by simp [Admits, meta4, publish4])
-      (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def])
+      (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) rfl
       ⟨rfl, rfl⟩ rfl sendOnlyPool_writer meta4_agrees rfl sendOnly_prepared
       meta4_wellformed projected_publish_valid rfl sendOnly_publish_code sendOnly_publish_unexposed) :=
   tx_send_only_commit_refines_submit (lb := dirtySendOnlyBus) (p := sendOnlyPool)
     (h := specSendOnlyHandle) sendOnlyPool_rel tx (some 4#u32) .normal (cellIn .Reserved)
     sendOnlyRoute meta4 NonVacuity.written tx_live rfl rfl rfl
     ⟨rfl, rfl, trivial⟩ (by simp [Admits, meta4, publish4])
-    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def])
+    (by decide) (by change 1 ≠ U64.max; simp [U64.max, U64.numBits_def]) rfl
     ⟨rfl, rfl⟩ rfl sendOnlyPool_writer meta4_agrees rfl sendOnly_prepared
     meta4_wellformed projected_publish_valid rfl sendOnly_publish_code sendOnly_publish_unexposed
 
@@ -648,7 +731,7 @@ theorem foreign_reader_recovery_w :
   foreign_reader_recovery (busIn .Loaned opened) { loan with origin := 2#u32 } (by decide)
 
 theorem tx_reserve_rejects_invalid_w :
-    type_of% (tx_reserve_rejects_invalid (busIn .Free opened) route badIdRef badIdRef_refused) :=
-  tx_reserve_rejects_invalid (busIn .Free opened) route badIdRef badIdRef_refused
+    type_of% (tx_reserve_rejects_invalid (busIn .Free opened) route badIdRef none badIdRef_refused) :=
+  tx_reserve_rejects_invalid (busIn .Free opened) route badIdRef none badIdRef_refused
 
 end UpCoreTransport.Witness

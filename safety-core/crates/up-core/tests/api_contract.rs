@@ -26,15 +26,16 @@ use up_core::{
     UUID,
 };
 
-// Exact 35-item curated `up-core` root compile-check inventory.
+// Exact 40-item curated `up-core` root compile-check inventory.
 #[allow(unused_imports)]
 mod curated_root_inventory {
     use up_core::{
-        AuthorityName, BootMs, DurationMs, EncodingId, EntityId, FrameMeta, FrameMetaRef,
-        LeaseError, MethodAddress, MonoMs, NoEnvelope, RefusalCode, ReplyAddress, RouteDirection,
-        RouteHandle, RouteSetup, RouteSpec, Rx, TopicAddress, Tx, UAttributes, UAttributesRef,
-        UCode, UMessage, UMessageType, UPriority, UStatus, UStatusCode, UUri, UUriRef, UuidIssuer,
-        WireCodec, WireEnvelope, WireFormatId, UUID,
+        AuthorityName, BootMs, CommitExposure, DrainProfile, DurationMs, EncodingId, EntityId,
+        FrameMeta, FrameMetaRef, LeaseError, LeaseEvidence, LoanAccessClass, MethodAddress, MonoMs,
+        NoEnvelope, RefusalCode, ReleaseOutcome, ReplyAddress, RouteDirection, RouteHandle,
+        RouteSetup, RouteSpec, Rx, TopicAddress, Tx, UAttributes, UAttributesRef, UCode, UMessage,
+        UMessageType, UPriority, UStatus, UStatusCode, UUri, UUriRef, UuidIssuer, WireCodec,
+        WireEnvelope, WireFormatId, UUID,
     };
 }
 
@@ -788,12 +789,14 @@ mod transport {
         Hash,
     };
     use up_core::frame::{
-        AdmissionPath, BidiRoute, DrainMark, FrameMeta, FrameMetaRef, PayloadSizing,
-        RouteDirection, RouteHandle, RouteSetup, RouteSpec, RxRoute, TransportOrigin, TxRoute,
-        WireFormatId,
+        AdmissionPath, BidiRoute, DrainMark, DrainProfile, FrameMeta, FrameMetaRef, LeaseEvidence,
+        LoanAccessClass, PayloadSizing, RouteDirection, RouteHandle, RouteSetup, RouteSpec,
+        RxRoute, TransportOrigin, TxRoute, WireFormatId,
     };
-    use up_core::lease::{LeaseError, LeaseState, LeaseTable, RxLease, TxReservation};
-    use up_core::loopback::{Loopback, LOOPBACK_ALIGN};
+    use up_core::lease::{
+        CommitExposure, LeaseError, LeaseState, LeaseTable, ReleaseOutcome, RxLease, TxReservation,
+    };
+    use up_core::loopback::{Loopback, LOOPBACK_ALIGN, LOOPBACK_META_CAP};
     use up_core::platform::PowerOfTwoAlign;
     use up_core::profiles::{
         CompactBus, CompactFrame, EcuBus, EcuEthernetBus, EcuFrame, LargeTokenBus, LargeTokenFrame,
@@ -803,20 +806,24 @@ mod transport {
     use up_core::{EncodingId, Rx, Tx, UAttributes, UAttributesRef, UCode, UMessage, UStatusCode};
 
     assert_impl!(
-        AdmissionPath, BidiRoute, DrainMark, EcuFrame, StandardFrame, FrameMeta<8, 300>,
-        FrameMetaRef<'static>, LeaseError<TxReservation>, LeaseError<RxLease>, LeaseState,
-        NoEnvelope, PayloadSizing, PowerOfTwoAlign, RouteDirection, RouteHandle, RouteSetup,
+        AdmissionPath, BidiRoute, CommitExposure, DrainMark, DrainProfile, EcuFrame,
+        StandardFrame, FrameMeta<8, 300>, FrameMetaRef<'static>, LeaseError<TxReservation>,
+        LeaseError<RxLease>, LeaseEvidence, LeaseState, LoanAccessClass, NoEnvelope, PayloadSizing,
+        PowerOfTwoAlign, ReleaseOutcome, RouteDirection, RouteHandle, RouteSetup,
         RouteSpec<'static>, RxLease, RxRoute, TransportOrigin, TxReservation, TxRoute, WireFormatId
             => Send + Sync + Debug + PartialEq + Eq
     );
-    assert_small_copy!(NoEnvelope => 1);
+    assert_small_copy!(NoEnvelope, CommitExposure, LoanAccessClass, ReleaseOutcome => 1);
+    assert_small_copy!(DrainProfile => 8);
     assert_small_copy!(TxRoute, RxRoute, BidiRoute => 12);
-    assert_small_copy!(RouteSpec<'static> => 24);
+    assert_small_copy!(RouteSpec<'static>, LeaseEvidence => 24);
     assert_small_copy!(
         AdmissionPath, DrainMark, LeaseState, PayloadSizing, RouteDirection, RouteHandle,
         RouteSetup, TransportOrigin, WireFormatId => 64
     );
     assert_impl!(NoEnvelope => Hash + Default);
+    assert_impl!(CommitExposure, ReleaseOutcome => Display + Hash);
+    assert_impl!(DrainProfile, LeaseEvidence, LoanAccessClass => Hash);
     assert_impl!(FrameMetaRef<'static> => Clone);
     assert_not_impl!(FrameMetaRef<'static> => Copy);
     assert_not_impl!(FrameMetaRef<'static> => Hash);
@@ -846,6 +853,27 @@ mod transport {
             up_core::UMessageType::Publish.as_cloud_event_str()
         );
         assert_eq!(LOOPBACK_ALIGN, 64);
+        assert_eq!(LOOPBACK_META_CAP, 256);
+        assert_eq!(
+            CommitExposure::NotExposed.to_string(),
+            "no receiver has seen the frame"
+        );
+        assert_eq!(
+            CommitExposure::Uncertain.to_string(),
+            "a receiver may have seen the frame"
+        );
+        assert_eq!(
+            ReleaseOutcome::SharedRelinquished.to_string(),
+            "shared read-only slot relinquished"
+        );
+        assert_eq!(
+            ReleaseOutcome::ExclusiveScrubbed.to_string(),
+            "exclusive slot scrubbed"
+        );
+        assert_eq!(
+            ReleaseOutcome::PhysicallyReturned.to_string(),
+            "slot physically returned"
+        );
     }
 
     // Large at any capacity, or live custody tokens that must never duplicate.
@@ -884,7 +912,9 @@ mod transport {
         let _: fn(&UAttributesRef<'_>, Option<usize>, WireFormatId) -> Res<M> = FrameMeta::for_len;
         let _: fn(&mut Bus, RouteSpec<'_>, RouteSetup) -> Res<RouteHandle> = Tx::prepare_tx;
         let _: fn(&mut Bus, RouteHandle) -> Res<()> = Tx::retire_tx;
-        let _: fn(&mut Bus, RouteHandle, &FrameMetaRef<'_>) -> Res<TxReservation> = Tx::reserve;
+        type ReserveFn =
+            fn(&mut Bus, RouteHandle, &FrameMetaRef<'_>, Option<&[u8]>) -> Res<TxReservation>;
+        let _: ReserveFn = Tx::reserve;
         let _: for<'a> fn(&'a mut Bus, &TxReservation) -> Res<&'a mut [u8]> = Tx::slot_mut;
         type LeaseRes<T> = Result<(), LeaseError<T>>;
         let _: fn(&mut Bus, TxReservation, Option<u32>) -> LeaseRes<TxReservation> = Tx::commit;
@@ -893,12 +923,16 @@ mod transport {
 
         let _: fn(&mut Bus, RouteSpec<'_>, RouteSetup) -> Res<RouteHandle> = Rx::prepare_rx;
         let _: fn(&mut Bus, RouteHandle) -> Res<()> = Rx::retire_rx;
+        let _: fn(&Bus, RouteHandle) -> Res<DrainProfile> = Rx::drain_profile;
         let _: fn(&Bus) -> DrainMark = Rx::drain_mark;
         let _: fn(&mut Bus, RouteHandle, DrainMark) -> Res<Option<RxLease>> = Rx::poll;
         let _: for<'a> fn(&'a Bus, &RxLease) -> Res<FrameMetaRef<'a>> = Rx::meta;
+        let _: for<'a> fn(&'a Bus, &RxLease) -> Res<Option<&'a [u8]>> = Rx::metadata_bytes;
+        let _: fn(&Bus, &RxLease) -> Res<LeaseEvidence> = Rx::lease_evidence;
         let _: for<'a> fn(&'a Bus, &RxLease) -> Res<Option<&'a [u8]>> = Rx::payload;
+        let _: fn(&Bus, &RxLease, &mut [u8]) -> Res<Option<usize>> = Rx::copy_payload_into;
         let _: for<'a> fn(&'a Bus, &RxLease) -> Res<UMessage<'a>> = Rx::message;
-        let _: fn(&mut Bus, RxLease) -> Result<(), LeaseError<RxLease>> = Rx::release;
+        let _: fn(&mut Bus, RxLease) -> Result<ReleaseOutcome, LeaseError<RxLease>> = Rx::release;
 
         fn check_wire<C: WireCodec, E: WireEnvelope>(
             c: &C,
@@ -917,6 +951,8 @@ mod transport {
     const ISSUED: TxReservation = TxReservation::issue(TransportOrigin(1), 2, 3, 4);
     const LOANED: RxLease = RxLease::issue(TransportOrigin(1), 2, 3);
     const NORMALIZED_ERR: LeaseError<TxReservation> = LeaseError::consumed(UStatusCode::OK);
+    const UNCERTAIN_ERR: LeaseError<TxReservation> =
+        LeaseError::uncertain(UStatusCode::UNAVAILABLE);
     const FOREIGN_ERR: LeaseError<TxReservation> = LeaseError::returned(
         UStatusCode::FAILED_PRECONDITION,
         TxReservation::issue(TransportOrigin(1), 2, 3, 4),
@@ -932,8 +968,16 @@ mod transport {
         assert_ne!(ISSUED, TxReservation::issue(TransportOrigin(9), 2, 3, 4));
         assert_ne!(LOANED, RxLease::issue(TransportOrigin(9), 2, 3));
         assert_eq!(NORMALIZED_ERR.status(), UCode::Internal.into());
+        assert_eq!(NORMALIZED_ERR.exposure(), CommitExposure::NotExposed);
+        assert!(!NORMALIZED_ERR.is_uncertain());
         assert_eq!(NORMALIZED_ERR.into_token(), None);
+        assert_eq!(UNCERTAIN_ERR.status(), UCode::Unavailable.into());
+        assert_eq!(UNCERTAIN_ERR.exposure(), CommitExposure::Uncertain);
+        assert!(UNCERTAIN_ERR.is_uncertain());
+        assert_eq!(UNCERTAIN_ERR.into_token(), None);
         assert_eq!(FOREIGN_ERR.status(), UCode::FailedPrecondition.into());
+        assert_eq!(FOREIGN_ERR.exposure(), CommitExposure::NotExposed);
+        assert!(!FOREIGN_ERR.is_uncertain());
         assert_eq!(
             FOREIGN_ERR.into_token(),
             Some(TxReservation::issue(TransportOrigin(1), 2, 3, 4))
@@ -974,7 +1018,11 @@ mod transport {
         let mut shown = Vec::new();
         let mut show =
             |value: &dyn Debug| shown.extend([format!("{value:?}"), format!("{value:#?}")]);
-        let tx = bus.reserve(route, &frame.as_frame_ref())?;
+        let tx = bus.reserve(
+            route,
+            &frame.as_frame_ref(),
+            if token.is_empty() { None } else { Some(token) },
+        )?;
         bus.slot_mut(&tx)?.copy_from_slice(payload);
         show(&bus);
         bus.commit(tx, Some(u32::try_from(payload.len())?))?;
@@ -1026,6 +1074,16 @@ mod transport {
             let converted: UStatusCode = err.into();
             assert!(!converted.is_ok());
         }
+        let unc: LeaseError<TxReservation> = LeaseError::uncertain(UStatusCode::UNAVAILABLE);
+        assert_eq!(
+            unc.to_string(),
+            "lease refused (exposure uncertain): UNAVAILABLE"
+        );
+        assert_eq!(unc.exposure(), CommitExposure::Uncertain);
+        assert_eq!(UStatusCode::from(unc), UStatusCode::UNAVAILABLE);
+        let unc_ok: LeaseError<TxReservation> = LeaseError::uncertain(UStatusCode::OK);
+        assert_eq!(unc_ok.status(), UStatusCode::INTERNAL);
+        assert_eq!(unc_ok.exposure(), CommitExposure::Uncertain);
     }
 
     #[test]

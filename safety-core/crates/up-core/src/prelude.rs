@@ -47,11 +47,12 @@ pub use crate::attributes::{
     UPriority,
 };
 pub use crate::frame::{
-    AdmissionPath, BidiRoute, DrainMark, FrameMetaRef, PayloadSizing, RouteDirection, RouteHandle,
-    RouteSetup, RouteSpec, RxHeader, RxRoute, TransportOrigin, TxRoute, WireFormatId,
+    AdmissionPath, BidiRoute, DrainMark, DrainProfile, FrameMetaRef, LeaseEvidence,
+    LoanAccessClass, PayloadSizing, RouteDirection, RouteHandle, RouteSetup, RouteSpec, RxHeader,
+    RxRoute, TransportOrigin, TxRoute, WireFormatId,
 };
 pub use crate::hex::HexError;
-pub use crate::lease::LeaseError;
+pub use crate::lease::{CommitExposure, LeaseError, ReleaseOutcome};
 pub use crate::platform::PowerOfTwoAlign;
 pub use crate::profiles::{
     capacity_profile, widen_attributes_into, widen_frame_into, HeaderProfile, WidensTo,

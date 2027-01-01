@@ -316,7 +316,7 @@ fn wire_codec_and_envelope_compose_with_tx_send_with_and_rx_recv() -> Outcome {
         &mut decoded,
     )?;
     assert_eq!(decoded, (0xCAFE, 0xDEAD_BEEF));
-    bus.release(lease)?;
+    assert_eq!(bus.release(lease)?, ReleaseOutcome::ExclusiveScrubbed);
     assert!(bus.verify_free_slots_wiped());
 
     // FrameMeta::decode_attributes_into with WireCodec (CompactWire).
@@ -683,5 +683,408 @@ fn loopback_route_directions_sizing_drain_mark_and_bss_lifecycle() -> Outcome {
         None
     );
     let _ = CompactFrame::EMPTY;
+    Ok(())
+}
+
+struct RoundtripExpect<'a> {
+    encoded_meta: &'a [u8],
+    payload: &'a [u8],
+    access: LoanAccessClass,
+    release: ReleaseOutcome,
+}
+
+/// Generic caller forwarding one frame from an ingress `R: Rx` into an egress
+/// `T: Tx` across `Held` and `SourceAccess` routes, verifying encoded metadata
+/// passthrough, `payload()` refusal on `SourceAccess`, `copy_payload_into()`,
+/// lease evidence, finite drain profiles, release outcomes, and `NotExposed`
+/// commit refusal.
+fn generic_roundtrip<T: Tx, R: Rx>(
+    egress: &mut T,
+    ingress: &mut R,
+    egress_route: RouteHandle,
+    ingress_route: RouteHandle,
+    expect: &RoundtripExpect<'_>,
+) -> Outcome {
+    let profile = ingress.drain_profile(ingress_route)?;
+    assert!(matches!(
+        profile,
+        DrainProfile::CommitOrdered | DrainProfile::BoundedCount { .. }
+    ));
+
+    let mark = ingress.drain_mark();
+    let lease = ingress
+        .poll(ingress_route, mark)?
+        .ok_or("missing polled ingress frame")?;
+
+    // Original encoded metadata bytes preserved verbatim without re-encoding.
+    let raw_meta = ingress.metadata_bytes(&lease)?;
+    assert_eq!(raw_meta, Some(expect.encoded_meta));
+    let meta = ingress.meta(&lease)?;
+    let expected_len = u32::try_from(expect.payload.len())?;
+    assert_eq!(meta.payload_len(), Some(expected_len));
+
+    // Per-arrival lease evidence matches route access class and committed shape.
+    let evidence = ingress.lease_evidence(&lease)?;
+    assert!(evidence.is_valid());
+    assert_eq!(evidence.access_class, expect.access);
+    assert_eq!(evidence.initialized_len, expected_len);
+    assert!(evidence.extent >= expected_len);
+    assert!(evidence.payload_align.is_power_of_two());
+    assert_eq!(evidence.generation, lease.generation());
+
+    // Direct `&[u8]` borrow must succeed on Held and MUST fail on SourceAccess.
+    match expect.access {
+        LoanAccessClass::Held => {
+            assert_eq!(ingress.payload(&lease)?, Some(expect.payload));
+            assert_eq!(ingress.message(&lease)?.payload(), Some(expect.payload));
+        }
+        LoanAccessClass::SourceAccess => {
+            assert_eq!(
+                ingress.payload(&lease),
+                Err(UStatusCode::FAILED_PRECONDITION)
+            );
+            assert_eq!(
+                ingress.message(&lease),
+                Err(UStatusCode::FAILED_PRECONDITION)
+            );
+        }
+    }
+
+    // Undersized copy destination fails closed without touching destination bytes.
+    if !expect.payload.is_empty() {
+        let mut tiny = vec![0xA5u8; expect.payload.len().saturating_sub(1)];
+        assert_eq!(
+            ingress.copy_payload_into(&lease, &mut tiny),
+            Err(UStatusCode::RESOURCE_EXHAUSTED)
+        );
+        assert!(tiny.iter().all(|&b| b == 0xA5));
+    }
+
+    // Forward opaque encoded metadata and payload directly into egress Tx slot.
+    let reservation = egress.reserve(egress_route, &meta, raw_meta)?;
+    let copied_len = {
+        let slot = egress.slot_mut(&reservation)?;
+        ingress
+            .copy_payload_into(&lease, slot)?
+            .ok_or("expected present payload copy")?
+    };
+    assert_eq!(copied_len, expect.payload.len());
+    let written = u32::try_from(copied_len)?;
+    egress.commit(reservation, Some(written))?;
+
+    // Pre-exposure commit failure (written > reserved capacity) MUST report NotExposed.
+    let bad_res = egress.reserve(egress_route, &meta, raw_meta)?;
+    let over_err = egress
+        .commit(bad_res, Some(written.saturating_add(1)))
+        .err()
+        .ok_or("oversized commit must fail")?;
+    assert_eq!(over_err.status(), UStatusCode::INVALID_ARGUMENT);
+    assert_eq!(over_err.exposure(), CommitExposure::NotExposed);
+    assert!(!over_err.is_uncertain());
+    assert!(over_err.into_token().is_none());
+
+    // Release ingress lease and check honest per-route disposition.
+    assert_eq!(ingress.release(lease)?, expect.release);
+    Ok(())
+}
+
+/// Generic caller verifying that a post-exposure commit fault reports
+/// `CommitExposure::Uncertain` (never `NotExposed`), while the exposed frame
+/// remains observable on receive.
+fn generic_uncertain_commit<B: Tx + Rx>(
+    bus: &mut B,
+    route: RouteHandle,
+    meta: &FrameMetaRef<'_>,
+    expect: &RoundtripExpect<'_>,
+    expected_status: UStatusCode,
+) -> Outcome {
+    let reservation = bus.reserve(route, meta, Some(expect.encoded_meta))?;
+    bus.slot_mut(&reservation)?.copy_from_slice(expect.payload);
+    let written = u32::try_from(expect.payload.len())?;
+
+    let err = bus
+        .commit(reservation, Some(written))
+        .err()
+        .ok_or("armed post-exposure commit fault must return Err")?;
+    assert_eq!(err.status(), expected_status);
+    assert_eq!(err.exposure(), CommitExposure::Uncertain);
+    assert!(err.is_uncertain());
+    assert!(err.into_token().is_none());
+
+    // Frame was genuinely exposed to the receiver; caller must not retry.
+    let mark = bus.drain_mark();
+    let lease = bus
+        .poll(route, mark)?
+        .ok_or("uncertain commit must leave exposed frame observable on rx")?;
+    assert_eq!(bus.metadata_bytes(&lease)?, Some(expect.encoded_meta));
+    let mut copied = vec![0u8; expect.payload.len()];
+    assert_eq!(
+        bus.copy_payload_into(&lease, &mut copied)?,
+        Some(expect.payload.len())
+    );
+    assert_eq!(&copied[..], expect.payload);
+    assert_eq!(bus.release(lease)?, expect.release);
+    Ok(())
+}
+
+#[test]
+fn generic_caller_covers_held_source_access_metadata_and_exposure() -> Outcome {
+    /// Non-`Send`, non-`Sync` single-worker wrapper proving `Tx` and `Rx` carry
+    /// no thread-safety supertrait bounds.
+    struct SingleWorkerBus {
+        inner: CompactBus<4, 64>,
+        _not_send_or_sync: core::marker::PhantomData<*const ()>,
+    }
+
+    impl Tx for SingleWorkerBus {
+        fn prepare_tx(
+            &mut self,
+            spec: RouteSpec<'_>,
+            setup: RouteSetup,
+        ) -> Result<RouteHandle, UStatusCode> {
+            self.inner.prepare_tx(spec, setup)
+        }
+        fn retire_tx(&mut self, route: RouteHandle) -> Result<(), UStatusCode> {
+            self.inner.retire_tx(route)
+        }
+        fn reserve(
+            &mut self,
+            route: RouteHandle,
+            meta: &FrameMetaRef<'_>,
+            encoded_meta: Option<&[u8]>,
+        ) -> Result<TxReservation, UStatusCode> {
+            self.inner.reserve(route, meta, encoded_meta)
+        }
+        fn slot_mut(&mut self, reservation: &TxReservation) -> Result<&mut [u8], UStatusCode> {
+            self.inner.slot_mut(reservation)
+        }
+        fn commit(
+            &mut self,
+            reservation: TxReservation,
+            written: Option<u32>,
+        ) -> Result<(), LeaseError<TxReservation>> {
+            self.inner.commit(reservation, written)
+        }
+        fn abort(&mut self, reservation: TxReservation) -> Result<(), LeaseError<TxReservation>> {
+            self.inner.abort(reservation)
+        }
+    }
+
+    impl Rx for SingleWorkerBus {
+        fn prepare_rx(
+            &mut self,
+            spec: RouteSpec<'_>,
+            setup: RouteSetup,
+        ) -> Result<RouteHandle, UStatusCode> {
+            self.inner.prepare_rx(spec, setup)
+        }
+        fn retire_rx(&mut self, route: RouteHandle) -> Result<(), UStatusCode> {
+            self.inner.retire_rx(route)
+        }
+        fn drain_profile(&self, route: RouteHandle) -> Result<DrainProfile, UStatusCode> {
+            self.inner.drain_profile(route)
+        }
+        fn drain_mark(&self) -> DrainMark {
+            self.inner.drain_mark()
+        }
+        fn poll(
+            &mut self,
+            route: RouteHandle,
+            mark: DrainMark,
+        ) -> Result<Option<RxLease>, UStatusCode> {
+            self.inner.poll(route, mark)
+        }
+        fn meta(&self, lease: &RxLease) -> Result<FrameMetaRef<'_>, UStatusCode> {
+            self.inner.meta(lease)
+        }
+        fn metadata_bytes(&self, lease: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+            self.inner.metadata_bytes(lease)
+        }
+        fn lease_evidence(&self, lease: &RxLease) -> Result<LeaseEvidence, UStatusCode> {
+            self.inner.lease_evidence(lease)
+        }
+        fn payload(&self, lease: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+            self.inner.payload(lease)
+        }
+        fn copy_payload_into(
+            &self,
+            lease: &RxLease,
+            dst: &mut [u8],
+        ) -> Result<Option<usize>, UStatusCode> {
+            self.inner.copy_payload_into(lease, dst)
+        }
+        fn release(&mut self, lease: RxLease) -> Result<ReleaseOutcome, LeaseError<RxLease>> {
+            self.inner.release(lease)
+        }
+    }
+
+    let topic: UUri = "/10AB/1/1/8001".parse()?;
+    let format = WireFormatId(1);
+    let spec = RouteSpec::new(&topic, None, format);
+    let header =
+        UAttributesRef::publish(V7_ID, TopicAddress::new(&topic)?)?.with_encoding(EncodingId(1));
+    let raw_meta = b"\x08\x01\x12\x0copaque-attrs";
+    let payload = b"zero-copy-body";
+
+    let mut ingress = SingleWorkerBus {
+        inner: CompactBus::<4, 64>::new(TransportOrigin(21)),
+        _not_send_or_sync: core::marker::PhantomData,
+    };
+    let mut egress = CompactBus::<4, 64>::new(TransportOrigin(22));
+
+    let held_setup = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        64,
+        64,
+    )?
+    .with_max_metadata_len(64);
+    let source_setup = RouteSetup::new(
+        AdmissionPath::SnapshotUntrustedWriter,
+        RouteDirection::Bidirectional,
+        64,
+        64,
+    )?
+    .with_max_metadata_len(64);
+    assert_eq!(held_setup.loan_access_class(), LoanAccessClass::Held);
+    assert_eq!(
+        source_setup.loan_access_class(),
+        LoanAccessClass::SourceAccess
+    );
+
+    let in_held = ingress.prepare_tx(spec, held_setup)?;
+    let in_source = ingress.prepare_rx(spec, source_setup)?;
+    let out_held = egress.prepare_tx(spec, held_setup)?;
+
+    // Seed ingress Held route, forward via live `generic_roundtrip<T: Tx, R: Rx>` into egress.
+    let meta = FrameMetaRef::for_len(&header, Some(payload.len()), format)?;
+    let seed_held = ingress.reserve(in_held, &meta, Some(raw_meta))?;
+    ingress.slot_mut(&seed_held)?.copy_from_slice(payload);
+    ingress.commit(seed_held, Some(u32::try_from(payload.len())?))?;
+
+    let held_expect = RoundtripExpect {
+        encoded_meta: raw_meta,
+        payload,
+        access: LoanAccessClass::Held,
+        release: ReleaseOutcome::ExclusiveScrubbed,
+    };
+    let source_expect = RoundtripExpect {
+        encoded_meta: raw_meta,
+        payload,
+        access: LoanAccessClass::SourceAccess,
+        release: ReleaseOutcome::ExclusiveScrubbed,
+    };
+
+    generic_roundtrip(&mut egress, &mut ingress, out_held, in_held, &held_expect)?;
+
+    // Confirm egress received exact encoded metadata + payload verbatim.
+    let eg_lease1 = egress
+        .poll(out_held, egress.drain_mark())?
+        .ok_or("missing forwarded Held frame")?;
+    assert_eq!(egress.metadata_bytes(&eg_lease1)?, Some(&raw_meta[..]));
+    assert_eq!(egress.payload(&eg_lease1)?, Some(&payload[..]));
+    assert_eq!(
+        egress.release(eg_lease1)?,
+        ReleaseOutcome::ExclusiveScrubbed
+    );
+
+    // Seed ingress SourceAccess route, forward via live `generic_roundtrip<T: Tx, R: Rx>`
+    // (`payload()` MUST fail with FAILED_PRECONDITION; `copy_payload_into()` copies out).
+    let seed_src = ingress.reserve(in_source, &meta, Some(raw_meta))?;
+    ingress.slot_mut(&seed_src)?.copy_from_slice(payload);
+    ingress.commit(seed_src, Some(u32::try_from(payload.len())?))?;
+
+    generic_roundtrip(
+        &mut egress,
+        &mut ingress,
+        out_held,
+        in_source,
+        &source_expect,
+    )?;
+
+    // Confirm egress received exact encoded metadata + payload verbatim from SourceAccess ingress.
+    let eg_lease2 = egress
+        .poll(out_held, egress.drain_mark())?
+        .ok_or("missing forwarded SourceAccess frame")?;
+    assert_eq!(egress.metadata_bytes(&eg_lease2)?, Some(&raw_meta[..]));
+    assert_eq!(egress.payload(&eg_lease2)?, Some(&payload[..]));
+    assert_eq!(
+        egress.release(eg_lease2)?,
+        ReleaseOutcome::ExclusiveScrubbed
+    );
+
+    // Absent payload on SourceAccess still refuses `payload()`, returns `Ok(None)` from `copy_payload_into`.
+    let absent_hdr = UAttributesRef::publish(V7_ID, TopicAddress::new(&topic)?)?;
+    let absent_meta = FrameMetaRef::for_len(&absent_hdr, None, format)?;
+    let tx_abs = ingress.reserve(in_source, &absent_meta, Some(raw_meta))?;
+    ingress.commit(tx_abs, None)?;
+    let abs_lease = ingress
+        .poll(in_source, ingress.drain_mark())?
+        .ok_or("missing absent-payload lease")?;
+    assert_eq!(
+        ingress.payload(&abs_lease),
+        Err(UStatusCode::FAILED_PRECONDITION)
+    );
+    let mut untouched = [0xCCu8; 4];
+    assert_eq!(ingress.copy_payload_into(&abs_lease, &mut untouched)?, None);
+    assert_eq!(untouched, [0xCCu8; 4]);
+    let abs_ev = ingress.lease_evidence(&abs_lease)?;
+    assert_eq!(abs_ev.initialized_len, 0);
+    assert_eq!(abs_ev.extent, 0);
+    assert_eq!(abs_ev.access_class, LoanAccessClass::SourceAccess);
+    assert_eq!(
+        ingress.release(abs_lease)?,
+        ReleaseOutcome::ExclusiveScrubbed
+    );
+
+    // `Rx::recv` on SourceAccess fails with FAILED_PRECONDITION and still releases the lease.
+    let tx_recv = ingress.reserve(
+        in_source,
+        &FrameMetaRef::for_len(&header, Some(4), format)?,
+        None,
+    )?;
+    ingress.slot_mut(&tx_recv)?.copy_from_slice(b"test");
+    ingress.commit(tx_recv, Some(4))?;
+    assert_eq!(
+        ingress.recv(in_source, ingress.drain_mark(), |_| Ok(())),
+        Err(UStatusCode::FAILED_PRECONDITION)
+    );
+    assert_eq!(ingress.inner.free_slots(), 4);
+    assert!(ingress.inner.verify_free_slots_wiped());
+
+    // Encoded metadata boundary checks: empty Some(&[]) -> INVALID_ARGUMENT; > route max -> OUT_OF_RANGE.
+    let meta4 = FrameMetaRef::for_len(&header, Some(4), format)?;
+    assert_eq!(
+        ingress.reserve(in_held, &meta4, Some(&[])),
+        Err(UStatusCode::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        ingress.reserve(in_held, &meta4, Some(&[0xABu8; 65])),
+        Err(UStatusCode::OUT_OF_RANGE)
+    );
+
+    // Post-exposure Uncertain commit fault via `generic_uncertain_commit` (plus OK normalization).
+    ingress.inner.arm_commit_ack_loss(UStatusCode::UNAVAILABLE);
+    generic_uncertain_commit(
+        &mut ingress,
+        in_held,
+        &meta,
+        &held_expect,
+        UStatusCode::UNAVAILABLE,
+    )?;
+
+    ingress.inner.arm_commit_ack_loss(UStatusCode::OK);
+    generic_uncertain_commit(
+        &mut ingress,
+        in_source,
+        &meta,
+        &source_expect,
+        UStatusCode::INTERNAL,
+    )?;
+
+    assert_eq!(ingress.inner.free_slots(), 4);
+    assert!(ingress.inner.verify_free_slots_wiped());
+    assert_eq!(egress.free_slots(), 4);
+    assert!(egress.verify_free_slots_wiped());
     Ok(())
 }

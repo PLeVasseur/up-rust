@@ -52,8 +52,11 @@
 //! ```
 
 use crate::attributes::UMessage;
-use crate::frame::{DrainMark, FrameMetaRef, RouteHandle, RouteSetup, RouteSpec, WireFormatId};
-use crate::lease::{LeaseError, RxLease, TxReservation};
+use crate::frame::{
+    DrainMark, DrainProfile, FrameMetaRef, LeaseEvidence, RouteHandle, RouteSetup, RouteSpec,
+    WireFormatId,
+};
+use crate::lease::{LeaseError, ReleaseOutcome, RxLease, TxReservation};
 use crate::status::UStatusCode;
 
 /// Normalize a raw `OK` refusal fail-closed to `INTERNAL`.
@@ -130,10 +133,17 @@ pub(crate) fn zero_tail(buf: &mut [u8], written: usize) {
 
 /// Synchronous transmit capability over bounded, linearly-leased slots.
 ///
+/// Intentionally omits `Send` and `Sync` supertraits so single-worker
+/// thread-confined shared-memory loans implement `Tx` directly without
+/// cross-thread synchronization wrappers.
+///
 /// Backends implement the six primitive operations (`prepare_tx`, `retire_tx`,
-/// `reserve`, `slot_mut`, `commit`, `abort`). Callers can compose zero-copy
-/// encoders directly through [`Tx::send_with`] or publish complete messages
-/// through [`Tx::send`].
+/// `reserve`, `slot_mut`, `commit`, `abort`). Callers that need opaque
+/// wire-encoded metadata passthrough or explicit
+/// [`CommitExposure`](crate::lease::CommitExposure) handling on failure should
+/// drive `reserve`, `slot_mut`, and `commit` directly; callers publishing
+/// structured messages without raw metadata passthrough can compose through
+/// [`Tx::send_with`] or [`Tx::send`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not implement `up_core::Tx`",
     note = "use `up_core::loopback::Loopback` or a transport backend implementing `Tx`"
@@ -146,8 +156,8 @@ pub trait Tx {
     /// * [`UStatusCode::INVALID_ARGUMENT`] if `spec` endpoints are invalid.
     /// * [`UStatusCode::FAILED_PRECONDITION`] if `setup` forbids sending or asks
     ///   for an unsupported alignment.
-    /// * [`UStatusCode::RESOURCE_EXHAUSTED`] if the payload limit or route table
-    ///   exceeds backend capacity.
+    /// * [`UStatusCode::RESOURCE_EXHAUSTED`] if the payload limit, metadata
+    ///   limit, or route table exceeds backend capacity.
     #[must_use = "handle transmit route admission failures"]
     fn prepare_tx(
         &mut self,
@@ -164,22 +174,31 @@ pub trait Tx {
     #[must_use = "handle transmit route retirement failures"]
     fn retire_tx(&mut self, route: RouteHandle) -> Result<(), UStatusCode>;
 
-    /// Reserve a zeroed transmit slot on `route` described by `meta`.
+    /// Reserve a zeroed transmit slot on `route` described by `meta`, with
+    /// optional original wire-encoded metadata bytes (`encoded_meta`).
+    ///
+    /// Passing `Some(bytes)` lets an opaque forwarder place unchanged ingress
+    /// metadata bytes directly into an egress slot without decode/re-encode
+    /// mutation. Passing `None` requests structured metadata handling (for
+    /// example in-memory storage or backend-managed encoding).
     ///
     /// # Errors
     ///
     /// * [`UStatusCode::NOT_FOUND`] if `route` is closed or foreign.
     /// * [`UStatusCode::FAILED_PRECONDITION`] if `route` does not permit sending.
     /// * [`UStatusCode::INVALID_ARGUMENT`] if `meta` fails validation or disagrees
-    ///   with `route`.
-    /// * [`UStatusCode::OUT_OF_RANGE`] if the described payload exceeds the route limit.
-    /// * [`UStatusCode::RESOURCE_EXHAUSTED`] if no slot is free or header text
-    ///   exceeds backend profile capacity.
+    ///   with `route`, or if `encoded_meta` is `Some(&[])` or required by a
+    ///   raw-only backend when `None` is passed.
+    /// * [`UStatusCode::OUT_OF_RANGE`] if the described payload or `encoded_meta`
+    ///   exceeds the route limit.
+    /// * [`UStatusCode::RESOURCE_EXHAUSTED`] if no slot is free or header text /
+    ///   encoded metadata exceeds backend capacity.
     #[must_use = "commit or abort the slot reservation"]
     fn reserve(
         &mut self,
         route: RouteHandle,
         meta: &FrameMetaRef<'_>,
+        encoded_meta: Option<&[u8]>,
     ) -> Result<TxReservation, UStatusCode>;
 
     /// Borrow the writable payload slice of a live `reservation`.
@@ -195,11 +214,18 @@ pub trait Tx {
     ///
     /// # Errors
     ///
-    /// Returns [`LeaseError<TxReservation>`]: foreign tokens are returned intact
-    /// via [`LeaseError::into_token`], whereas local refusals (invalid length,
-    /// sizing mismatch, closed route, or exhausted sequence) consume and wipe
-    /// the slot.
-    #[must_use = "handle commit refusals or recover a foreign reservation"]
+    /// Returns [`LeaseError<TxReservation>`]:
+    ///
+    /// * Foreign tokens are returned intact via [`LeaseError::into_token`] with
+    ///   [`CommitExposure::NotExposed`](crate::lease::CommitExposure::NotExposed).
+    /// * Local pre-send refusals (invalid length, sizing mismatch, closed route,
+    ///   or exhausted sequence) consume and wipe the slot and report
+    ///   [`CommitExposure::NotExposed`](crate::lease::CommitExposure::NotExposed).
+    /// * Post-handoff failures where a receiver may already have seen the frame
+    ///   consume the reservation without claiming a wipe and report
+    ///   [`CommitExposure::Uncertain`](crate::lease::CommitExposure::Uncertain);
+    ///   callers must not retry after uncertain exposure.
+    #[must_use = "handle commit refusals, check exposure, or recover a foreign reservation"]
     fn commit(
         &mut self,
         reservation: TxReservation,
@@ -215,11 +241,14 @@ pub trait Tx {
     #[must_use = "handle abort refusals or recover a foreign reservation"]
     fn abort(&mut self, reservation: TxReservation) -> Result<(), LeaseError<TxReservation>>;
 
-    /// Reserve a slot on `route`, populate it in place via `write`, and commit
-    /// the returned byte count.
+    /// Reserve a slot on `route` without raw encoded metadata, populate it in
+    /// place via `write`, and commit the returned byte count.
     ///
     /// If `write` fails or returns an invalid length, the reservation is aborted
-    /// and wiped before returning the error.
+    /// and wiped before returning the error. Callers that need
+    /// [`CommitExposure`](crate::lease::CommitExposure) distinction or encoded
+    /// metadata passthrough should call [`Tx::reserve`] and [`Tx::commit`]
+    /// directly.
     ///
     /// # Errors
     ///
@@ -242,7 +271,7 @@ pub trait Tx {
     where
         F: FnOnce(&mut [u8]) -> Result<usize, UStatusCode>,
     {
-        let reservation = match self.reserve(route, meta) {
+        let reservation = match self.reserve(route, meta, None) {
             Ok(token) => token,
             Err(code) => return Err(code),
         };
@@ -268,6 +297,10 @@ pub trait Tx {
 
     /// Validate and publish a complete [`UMessage`] on `route` under wire `format`.
     ///
+    /// Callers that need [`CommitExposure`](crate::lease::CommitExposure)
+    /// distinction or encoded metadata passthrough should call [`Tx::reserve`]
+    /// and [`Tx::commit`] directly.
+    ///
     /// # Errors
     ///
     /// * [`UStatusCode::INVALID_ARGUMENT`] if `msg` lacks attributes, fails
@@ -291,7 +324,7 @@ pub trait Tx {
             Ok(()) => {}
             Err(code) => return Err(code),
         }
-        let reservation = match self.reserve(route, &meta) {
+        let reservation = match self.reserve(route, &meta, None) {
             Ok(token) => token,
             Err(code) => return Err(code),
         };
@@ -318,10 +351,19 @@ pub trait Tx {
 
 /// Synchronous receive capability over bounded, linearly-leased slots.
 ///
-/// Backends implement the seven primitive operations (`prepare_rx`, `retire_rx`,
-/// `drain_mark`, `poll`, `meta`, `payload`, `release`). Callers can inspect
-/// loaned frames directly as [`UMessage`] via [`Rx::message`] or process and
-/// auto-release one frame in a single call via [`Rx::recv`].
+/// Intentionally omits `Send` and `Sync` supertraits so single-worker
+/// thread-confined shared-memory loans implement `Rx` directly without
+/// cross-thread synchronization wrappers.
+///
+/// Backends implement the eleven primitive operations (`prepare_rx`,
+/// `retire_rx`, `drain_profile`, `drain_mark`, `poll`, `meta`,
+/// `metadata_bytes`, `lease_evidence`, `payload`, `copy_payload_into`,
+/// `release`). Callers on [`LoanAccessClass::Held`](crate::frame::LoanAccessClass::Held)
+/// routes can also inspect loaned frames directly as [`UMessage`] via
+/// [`Rx::message`] or process and auto-release one frame via [`Rx::recv`].
+/// Routes configured for
+/// [`LoanAccessClass::SourceAccess`](crate::frame::LoanAccessClass::SourceAccess)
+/// refuse direct `&[u8]` payload borrows and require [`Rx::copy_payload_into`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not implement `up_core::Rx`",
     note = "use `up_core::loopback::Loopback` or a transport backend implementing `Rx`"
@@ -334,8 +376,8 @@ pub trait Rx {
     /// * [`UStatusCode::INVALID_ARGUMENT`] if `spec` endpoints are invalid.
     /// * [`UStatusCode::FAILED_PRECONDITION`] if `setup` forbids receiving or asks
     ///   for an unsupported alignment.
-    /// * [`UStatusCode::RESOURCE_EXHAUSTED`] if the payload limit or route table
-    ///   exceeds backend capacity.
+    /// * [`UStatusCode::RESOURCE_EXHAUSTED`] if the payload limit, metadata
+    ///   limit, or route table exceeds backend capacity.
     #[must_use = "handle receive route admission failures"]
     fn prepare_rx(
         &mut self,
@@ -352,11 +394,27 @@ pub trait Rx {
     #[must_use = "handle receive route retirement failures"]
     fn retire_rx(&mut self, route: RouteHandle) -> Result<(), UStatusCode>;
 
-    /// Capture a [`DrainMark`] bounding a finite receive drain loop.
+    /// Report the finite-drain profile enforced by [`Self::poll`] on `route`.
+    ///
+    /// # Errors
+    ///
+    /// * [`UStatusCode::NOT_FOUND`] if `route` is closed or foreign.
+    /// * [`UStatusCode::FAILED_PRECONDITION`] if `route` does not permit receiving.
+    #[must_use = "handle route lookup failures when querying drain profile"]
+    fn drain_profile(&self, route: RouteHandle) -> Result<DrainProfile, UStatusCode>;
+
+    /// Capture a [`DrainMark`] bounding a finite receive drain loop according
+    /// to [`Self::drain_profile`].
     fn drain_mark(&self) -> DrainMark;
 
-    /// Loan the oldest ready frame on `route` committed before `mark`, or
-    /// `Ok(None)` when none is waiting.
+    /// Loan the next ready frame on `route` permitted under `mark`, or
+    /// `Ok(None)` when none is available or the finite drain bound for `mark`
+    /// has been reached.
+    ///
+    /// Under [`DrainProfile::CommitOrdered`], only frames committed strictly
+    /// before `mark` are eligible. Under [`DrainProfile::BoundedCount`], at
+    /// most `max_frames` frames are delivered for one fixed `mark`, which may
+    /// include concurrent arrivals up to that bound.
     ///
     /// # Errors
     ///
@@ -366,7 +424,7 @@ pub trait Rx {
     fn poll(&mut self, route: RouteHandle, mark: DrainMark)
         -> Result<Option<RxLease>, UStatusCode>;
 
-    /// Borrow the frame metadata of a live receive `lease`.
+    /// Borrow the structured frame metadata of a live receive `lease`.
     ///
     /// # Errors
     ///
@@ -374,30 +432,90 @@ pub trait Rx {
     #[must_use = "handle stale receive leases"]
     fn meta(&self, lease: &RxLease) -> Result<FrameMetaRef<'_>, UStatusCode>;
 
-    /// Borrow the committed payload bytes of a live receive `lease` (`None` when
-    /// the frame carried no payload, `Some(&[])` for a present empty payload).
+    /// Borrow the original wire-encoded metadata bytes of a live receive `lease`,
+    /// or `Ok(None)` if the frame carried no raw encoded metadata bytes.
+    ///
+    /// Shared-memory and forwarding backends return `Ok(Some(bytes))` so an
+    /// opaque forwarder can pass unchanged metadata bytes into [`Tx::reserve`]
+    /// without re-encoding.
     ///
     /// # Errors
     ///
     /// [`UStatusCode::FAILED_PRECONDITION`] if `lease` is stale or foreign.
     #[must_use = "handle stale receive leases"]
+    fn metadata_bytes(&self, lease: &RxLease) -> Result<Option<&[u8]>, UStatusCode>;
+
+    /// Report per-arrival [`LeaseEvidence`] (alignment, extent, initialized
+    /// length, generation, and [`LoanAccessClass`](crate::frame::LoanAccessClass))
+    /// for a live receive `lease`.
+    ///
+    /// # Errors
+    ///
+    /// [`UStatusCode::FAILED_PRECONDITION`] if `lease` is stale or foreign.
+    #[must_use = "handle stale receive leases"]
+    fn lease_evidence(&self, lease: &RxLease) -> Result<LeaseEvidence, UStatusCode>;
+
+    /// Borrow the committed payload bytes of a live receive `lease` (`None` when
+    /// the frame carried no payload, `Some(&[])` for a present empty payload).
+    ///
+    /// Backends MUST refuse with [`UStatusCode::FAILED_PRECONDITION`] when
+    /// `lease` belongs to a
+    /// [`LoanAccessClass::SourceAccess`](crate::frame::LoanAccessClass::SourceAccess)
+    /// route; callers on `SourceAccess` routes must use [`Self::copy_payload_into`].
+    ///
+    /// # Errors
+    ///
+    /// [`UStatusCode::FAILED_PRECONDITION`] if `lease` is stale, foreign, or
+    /// belongs to a [`LoanAccessClass::SourceAccess`](crate::frame::LoanAccessClass::SourceAccess)
+    /// route.
+    #[must_use = "handle stale receive leases or SourceAccess refusals"]
     fn payload(&self, lease: &RxLease) -> Result<Option<&[u8]>, UStatusCode>;
 
-    /// Release `lease`, freeing and wiping its slot for future reuse.
+    /// Copy the committed payload bytes of a live receive `lease` into `dst`,
+    /// returning `Ok(None)` for an absent payload or `Ok(Some(len))` when `len`
+    /// bytes were copied into `dst[..len]`.
+    ///
+    /// Supports both [`LoanAccessClass::Held`](crate::frame::LoanAccessClass::Held)
+    /// and [`LoanAccessClass::SourceAccess`](crate::frame::LoanAccessClass::SourceAccess)
+    /// routes, enabling shared-memory backends to copy out via volatile reads
+    /// without handing `&[u8]` over untrusted shared memory to callers.
+    ///
+    /// # Errors
+    ///
+    /// * [`UStatusCode::FAILED_PRECONDITION`] if `lease` is stale or foreign.
+    /// * [`UStatusCode::RESOURCE_EXHAUSTED`] if `dst` is smaller than the
+    ///   committed payload length (`dst` is left untouched).
+    #[must_use = "handle stale receive leases or undersized copy buffers"]
+    fn copy_payload_into(
+        &self,
+        lease: &RxLease,
+        dst: &mut [u8],
+    ) -> Result<Option<usize>, UStatusCode>;
+
+    /// Release `lease`, returning the honest per-route [`ReleaseOutcome`].
+    ///
+    /// Shared-memory backends with read-only subscriber views do not wipe
+    /// shared slots and report [`ReleaseOutcome::SharedRelinquished`];
+    /// exclusively-owned backends that scrub the slot report
+    /// [`ReleaseOutcome::ExclusiveScrubbed`]; backends with positive
+    /// confirmation of physical return-queue reclamation report
+    /// [`ReleaseOutcome::PhysicallyReturned`].
     ///
     /// # Errors
     ///
     /// Returns [`LeaseError<RxLease>`], returning foreign tokens intact via
     /// [`LeaseError::into_token`].
-    #[must_use = "handle release refusals or recover a foreign lease"]
-    fn release(&mut self, lease: RxLease) -> Result<(), LeaseError<RxLease>>;
+    #[must_use = "handle release refusals, check release outcome, or recover a foreign lease"]
+    fn release(&mut self, lease: RxLease) -> Result<ReleaseOutcome, LeaseError<RxLease>>;
 
     /// Borrow a live receive `lease` as a first-class [`UMessage`].
     ///
     /// # Errors
     ///
-    /// [`UStatusCode::FAILED_PRECONDITION`] if `lease` is stale or foreign.
-    #[must_use = "handle stale receive leases"]
+    /// [`UStatusCode::FAILED_PRECONDITION`] if `lease` is stale, foreign, or
+    /// belongs to a [`LoanAccessClass::SourceAccess`](crate::frame::LoanAccessClass::SourceAccess)
+    /// route (because [`Self::payload`] refuses direct borrows).
+    #[must_use = "handle stale receive leases or SourceAccess refusals"]
     fn message(&self, lease: &RxLease) -> Result<UMessage<'_>, UStatusCode> {
         let frame_meta = match self.meta(lease) {
             Ok(meta) => meta,
@@ -410,11 +528,17 @@ pub trait Rx {
         Ok(UMessage::new(frame_meta.attributes().clone(), bytes))
     }
 
-    /// Poll at most one frame on `route` below `mark`, pass its borrowed
-    /// [`UMessage`] to `visit`, and always release the lease before returning.
+    /// Poll at most one frame on `route` permitted under `mark`, pass its
+    /// borrowed [`UMessage`] to `visit`, and always release the lease via
+    /// [`Self::release`] before returning.
     ///
-    /// Returns `Ok(None)` when no frame is ready below `mark`, or `Ok(Some(val))`
-    /// when a frame was visited and its lease released cleanly.
+    /// Returns `Ok(None)` when no frame is available under `mark`, or
+    /// `Ok(Some(val))` when a frame was visited and its lease released cleanly.
+    /// Routes configured for
+    /// [`LoanAccessClass::SourceAccess`](crate::frame::LoanAccessClass::SourceAccess)
+    /// fail with [`UStatusCode::FAILED_PRECONDITION`] from [`Self::message`]
+    /// while still releasing the polled lease; use [`Self::poll`],
+    /// [`Self::copy_payload_into`], and [`Self::release`] on those routes.
     ///
     /// # Errors
     ///
@@ -443,7 +567,7 @@ pub trait Rx {
             Err(status) => Err(status),
         };
         match self.release(lease) {
-            Ok(()) => match outcome {
+            Ok(_) => match outcome {
                 Ok(value) => Ok(Some(value)),
                 Err(status) => Err(status),
             },

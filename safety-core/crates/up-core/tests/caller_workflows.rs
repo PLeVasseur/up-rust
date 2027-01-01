@@ -338,8 +338,8 @@ mod transport {
     use up_core::profiles::CompactBus;
     use up_core::time::TtlMs;
     use up_core::{
-        EncodingId, FrameMetaRef, RouteHandle, RouteSpec, Rx, Tx, UAttributesRef, UCode, UMessage,
-        UStatusCode, UUri, WireFormatId,
+        EncodingId, FrameMetaRef, ReleaseOutcome, RouteHandle, RouteSpec, Rx, Tx, UAttributesRef,
+        UCode, UMessage, UStatusCode, UUri, WireFormatId,
     };
 
     const FORMAT: WireFormatId = WireFormatId(1);
@@ -361,12 +361,12 @@ mod transport {
             meta: &FrameMetaRef<'_>,
         ) -> Outcome {
             let route = issuer.prepare_tx(spec, setup(8)?)?;
-            let tx = issuer.reserve(route, meta)?;
+            let tx = issuer.reserve(route, meta, None)?;
             let err = other.abort(tx).err().ok_or("foreign abort")?;
             assert_eq!(err.status(), UCode::FailedPrecondition.into());
             ok(issuer.abort(err.into_token().ok_or("abort lost writer")?))?;
 
-            let tx = issuer.reserve(route, meta)?;
+            let tx = issuer.reserve(route, meta, None)?;
             assert_eq!(tx.generation(), 1);
             issuer.slot_mut(&tx)?.copy_from_slice(b"A");
             let err = other.commit(tx, Some(1)).err().ok_or("foreign commit")?;
@@ -381,9 +381,9 @@ mod transport {
             assert_eq!(err.status(), UCode::FailedPrecondition.into());
             let rx = err.into_token().ok_or("release lost reader")?;
             assert_eq!(issuer.payload(&rx)?, Some(&b"A"[..]));
-            ok(issuer.release(rx))?;
+            assert_eq!(ok(issuer.release(rx))?, ReleaseOutcome::ExclusiveScrubbed);
 
-            let tx = issuer.reserve(route, meta)?;
+            let tx = issuer.reserve(route, meta, None)?;
             assert_eq!(tx.generation(), 2);
             ok(issuer.abort(tx))?;
             assert_eq!((issuer.free_slots(), other.free_slots()), (1, 1));
@@ -419,7 +419,7 @@ mod transport {
             );
             assert_eq!(bus.poll(route, bus.drain_mark())?, None);
             assert_eq!(
-                bus.reserve(route, &wrong.as_frame_ref()),
+                bus.reserve(route, &wrong.as_frame_ref(), None),
                 Err(UCode::InvalidArgument.into())
             );
             assert_eq!(bus.free_slots(), 1);
@@ -450,7 +450,7 @@ mod transport {
         let mut bus = CompactBus::<2, 64>::new(TransportOrigin(1));
         let route = bus.prepare_tx(RouteSpec::new(&topic, None, FORMAT), setup(64)?)?;
 
-        let tx = bus.reserve(route, &meta)?;
+        let tx = bus.reserve(route, &meta, None)?;
         bus.slot_mut(&tx)?.copy_from_slice(b"sixteen bytes...");
         ok(bus.commit(tx, Some(16)))?;
 
@@ -458,7 +458,7 @@ mod transport {
         while let Some(lease) = bus.poll(route, mark)? {
             assert_eq!(bus.payload(&lease)?, Some(&b"sixteen bytes..."[..]));
             assert_eq!(bus.message(&lease)?.source(), Some(&topic));
-            ok(bus.release(lease))?;
+            assert_eq!(ok(bus.release(lease))?, ReleaseOutcome::ExclusiveScrubbed);
         }
         assert_eq!(bus.free_slots(), 2);
         Ok(())
@@ -491,7 +491,7 @@ mod transport {
             }
             let meta = msg.to_frame_meta_ref(FORMAT)?;
             assert_eq!(
-                bus.reserve(route, &meta),
+                bus.reserve(route, &meta, None),
                 Err(UCode::ResourceExhausted.into())
             );
             let Some(lease) = bus.poll(route, bus.drain_mark())? else {
@@ -499,7 +499,8 @@ mod transport {
             };
             assert_eq!(bus.payload(&lease)?, Some(&payload[..]));
             assert_eq!(bus.meta(&lease)?.attributes().token, Some(&token[..]));
-            ok(bus.release(lease))
+            assert_eq!(ok(bus.release(lease))?, ReleaseOutcome::ExclusiveScrubbed);
+            Ok(())
         }
         round_trip::<1, 0, 0>()?;
         round_trip::<3, 65, 1>()?;
@@ -525,7 +526,7 @@ mod transport {
             };
             assert_eq!(bus.payload(&lease)?, expected_payload);
             assert_eq!(bus.message(&lease)?, *sent);
-            ok(bus.release(lease))?;
+            assert_eq!(ok(bus.release(lease))?, ReleaseOutcome::ExclusiveScrubbed);
         }
         Ok(())
     }
