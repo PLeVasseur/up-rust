@@ -108,13 +108,22 @@ impl ListenerGuard {
     ///
     /// # Errors
     ///
-    /// `NOT_FOUND` if this guard was already revoked or unregistered, otherwise the transport's
-    /// refusal.
+    /// `NOT_FOUND` if this guard was already revoked or unregistered, `FAILED_PRECONDITION` if an
+    /// asynchronous [`Self::unregister`] is currently in flight, otherwise the transport's refusal.
     pub fn revoke(&self) -> Result<(), UStatus> {
-        if self.state.swap(GUARD_INACTIVE, Ordering::AcqRel) == GUARD_INACTIVE {
-            return Err(UStatus::from_code(UCode::NotFound));
+        match self.state.compare_exchange(
+            GUARD_ACTIVE,
+            GUARD_INACTIVE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => self.handle.revoke(self.id).map_err(UStatus::for_refusal),
+            Err(GUARD_UNREGISTERING) => Err(UStatus::fail(
+                UCode::FailedPrecondition,
+                "listener unregistration already in progress",
+            )),
+            Err(_) => Err(UStatus::from_code(UCode::NotFound)),
         }
-        self.handle.revoke(self.id).map_err(UStatus::for_refusal)
     }
 
     /// Asynchronously unregisters the listener with cancellation-safe rollback.
@@ -1073,7 +1082,8 @@ mod tests {
         drop(g3);
         assert_eq!(h3.revokes.load(Ordering::SeqCst), 1);
 
-        // 4. Concurrent revoke during pending unregister prevents rollback from reviving guard.
+        // 4. Concurrent revoke during pending unregister is refused without entering the backend;
+        // once the pending unregister is cancelled, rollback restores active state so revoke works.
         let h4 = Arc::new(PendingHandle::new(2));
         let g4 = listener_guard(
             ListenerId::try_issue()?,
@@ -1082,9 +1092,14 @@ mod tests {
         {
             let mut pending = pin!(g4.unregister());
             assert_eq!(pending.as_mut().poll(&mut cx), Poll::Pending);
-            g4.revoke()?;
-            assert_eq!(h4.revokes.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                g4.revoke().err().and_then(|s| s.canonical_code()),
+                Some(UCode::FailedPrecondition)
+            );
+            assert_eq!(h4.revokes.load(Ordering::SeqCst), 0);
         }
+        g4.revoke()?;
+        assert_eq!(h4.revokes.load(Ordering::SeqCst), 1);
         assert_eq!(
             g4.revoke().err().and_then(|s| s.canonical_code()),
             Some(UCode::NotFound)
@@ -1118,6 +1133,83 @@ mod tests {
         }
         drop(g5);
         assert_eq!(h5.revokes.load(Ordering::SeqCst), 0);
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "multi-threaded contention test verifying per-guard teardown serialization"
+    )]
+    fn listener_guard_serializes_concurrent_unregister_and_revoke_on_shared_refs()
+    -> Result<(), UStatus> {
+        use std::sync::Barrier;
+
+        struct SharedRefHandle {
+            refs: AtomicUsize,
+            unregister_entered: Barrier,
+            allow_unregister_return: Barrier,
+        }
+
+        impl ListenerHandle for SharedRefHandle {
+            fn revoke(&self, _id: ListenerId) -> Result<(), UStatus> {
+                self.refs.fetch_sub(1, Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn unregister(&self, _id: ListenerId) -> BoxFuture<'_, Result<(), UStatus>> {
+                Box::pin(async move {
+                    // Decrement shared refcount (2 -> 1), then pause before returning so a
+                    // concurrent `revoke()` attempts to enter the backend while `unregister()`
+                    // has not yet marked the guard inactive.
+                    self.refs.fetch_sub(1, Ordering::SeqCst);
+                    self.unregister_entered.wait();
+                    self.allow_unregister_return.wait();
+                    Ok(())
+                })
+            }
+        }
+
+        let handle = Arc::new(SharedRefHandle {
+            refs: AtomicUsize::new(2),
+            unregister_entered: Barrier::new(2),
+            allow_unregister_return: Barrier::new(2),
+        });
+        let id = ListenerId::try_issue()?;
+        let guard_one = listener_guard(id, Arc::clone(&handle) as Arc<dyn ListenerHandle>);
+        let guard_two = listener_guard(id, Arc::clone(&handle) as Arc<dyn ListenerHandle>);
+
+        let (unreg_res, revoke_res) = std::thread::scope(|scope| {
+            let g1_ref = &guard_one;
+            let h_ref = &handle;
+            let revoker = scope.spawn(move || {
+                h_ref.unregister_entered.wait();
+                let res = g1_ref.revoke();
+                h_ref.allow_unregister_return.wait();
+                res
+            });
+            let mut fut = pin!(guard_one.unregister());
+            let mut cx = Context::from_waker(Waker::noop());
+            let unreg = match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(res) => res,
+                Poll::Pending => panic!("blocking test future must resolve on first poll"),
+            };
+            let rev = revoker.join().expect("revoker thread");
+            (unreg, rev)
+        });
+
+        assert_eq!(unreg_res, Ok(()));
+        assert_eq!(
+            revoke_res.err().and_then(|s| s.canonical_code()),
+            Some(UCode::FailedPrecondition)
+        );
+        // Guard 1 decremented refs exactly once (2 -> 1); guard 2 remains live.
+        assert_eq!(handle.refs.load(Ordering::SeqCst), 1);
+
+        drop(guard_one);
+        assert_eq!(handle.refs.load(Ordering::SeqCst), 1);
+        drop(guard_two);
+        assert_eq!(handle.refs.load(Ordering::SeqCst), 0);
         Ok(())
     }
 

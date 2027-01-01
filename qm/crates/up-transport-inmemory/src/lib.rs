@@ -41,8 +41,8 @@ use up_rust::platform::SystemWallClock;
 pub use up_rust::platform::{MonotonicClock, StdMonotonicClock, WallClock};
 use up_rust::transport::spi::{self, ListenerHandle};
 use up_rust::{
-    BoxFuture, CommitError, ListenerId, SendFuture, TransportId, TransportIdentity, UListener,
-    UTransport,
+    BoxFuture, CommitError, Exposure, ListenerId, SendFuture, TransportId, TransportIdentity,
+    UListener, UTransport,
 };
 pub use up_rust::{
     LocalAuthority, MessageFilter, MessageFilterError, UAttributes, UMessage, UStatus,
@@ -100,14 +100,21 @@ impl CallbackStack {
         }
     }
 
-    fn any(&self, pred: impl Fn(ActiveCallback) -> bool) -> bool {
-        self.inline
-            .iter()
-            .take(self.inline_len)
-            .flatten()
-            .copied()
-            .any(&pred)
-            || self.overflow.iter().copied().any(pred)
+    fn is_empty(&self) -> bool {
+        self.inline_len == 0 && self.overflow.is_empty()
+    }
+
+    fn top(&self) -> Option<ActiveCallback> {
+        if let Some(entry) = self.overflow.last() {
+            Some(*entry)
+        } else if self.inline_len > 0 {
+            self.inline
+                .get(self.inline_len.saturating_sub(1))
+                .copied()
+                .flatten()
+        } else {
+            None
+        }
     }
 }
 
@@ -149,21 +156,18 @@ impl Drop for ActiveCallbackScope {
     }
 }
 
-fn is_in_any_callback_for(transport_id: TransportId) -> bool {
-    ACTIVE_CALLBACKS.with(|stack| {
-        stack
-            .borrow()
-            .any(|entry| entry.transport_id == transport_id)
-    })
+fn is_in_any_callback() -> bool {
+    ACTIVE_CALLBACKS.with(|stack| !stack.borrow().is_empty())
 }
 
-fn is_in_callback(transport_id: TransportId, listener_id: ListenerId, invocation_id: u64) -> bool {
+fn is_top_callback(transport_id: TransportId, listener_id: ListenerId, invocation_id: u64) -> bool {
     ACTIVE_CALLBACKS.with(|stack| {
-        stack.borrow().any(|entry| {
-            entry.transport_id == transport_id
-                && entry.listener_id == listener_id
-                && entry.invocation_id == invocation_id
-        })
+        stack.borrow().top()
+            == Some(ActiveCallback {
+                transport_id,
+                listener_id,
+                invocation_id,
+            })
     })
 }
 
@@ -459,6 +463,7 @@ impl From<TransportError> for UStatus {
 #[derive(Debug, Default)]
 struct DeliveryTrackerState {
     remaining: usize,
+    error: Option<TransportError>,
     waker: Option<Waker>,
 }
 
@@ -487,12 +492,12 @@ impl DeliveryTracker {
         }
     }
 
-    fn poll_complete(&self, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll_complete(&self, cx: &mut Context<'_>) -> Poll<Option<TransportError>> {
         let Ok(mut state) = self.state.lock() else {
-            return Poll::Ready(());
+            return Poll::Ready(Some(TransportError::Poisoned));
         };
         if state.remaining == 0 {
-            return Poll::Ready(());
+            return Poll::Ready(state.error);
         }
         state.waker = Some(cx.waker().clone());
         Poll::Pending
@@ -502,6 +507,16 @@ impl DeliveryTracker {
 #[derive(Debug)]
 struct DeliveryHandle {
     tracker: Arc<DeliveryTracker>,
+}
+
+impl DeliveryHandle {
+    fn record_error(&self, err: TransportError) {
+        if let Ok(mut state) = self.tracker.state.lock()
+            && state.error.is_none()
+        {
+            state.error = Some(err);
+        }
+    }
 }
 
 impl Drop for DeliveryHandle {
@@ -654,15 +669,17 @@ impl Wake for TaskWakeState {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.woken.store(true, Ordering::Release);
-        if let Ok(mut state) = self.driver.mu.lock() {
-            state.has_work = true;
+        if let Ok(state) = self.driver.mu.lock() {
+            self.woken.store(true, Ordering::Release);
             self.driver.cv.notify_one();
+            drop(state);
         }
     }
 }
 
 struct DriverTask {
+    core: Arc<Core>,
+    listener_id: ListenerId,
     fut: BoxFuture<'static, ()>,
     wake_state: Arc<TaskWakeState>,
 }
@@ -671,7 +688,6 @@ struct DriverTask {
 struct DriverState {
     tasks: VecDeque<DriverTask>,
     shutdown: bool,
-    has_work: bool,
 }
 
 struct DriverInner {
@@ -710,7 +726,6 @@ fn driver_loop(inner: Arc<DriverInner>) {
                     task.wake_state.woken.store(false, Ordering::Release);
                     break task;
                 }
-                state.has_work = false;
                 let Ok(next) = inner.cv.wait(state) else {
                     return;
                 };
@@ -721,16 +736,47 @@ fn driver_loop(inner: Arc<DriverInner>) {
         let mut task = task;
         let waker = Waker::from(Arc::clone(&task.wake_state));
         let mut cx = Context::from_waker(&waker);
-        match task.fut.as_mut().poll(&mut cx) {
-            Poll::Ready(()) => {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            task.fut.as_mut().poll(&mut cx)
+        }));
+        match outcome {
+            Ok(Poll::Ready(())) => {
                 drop(task);
             }
-            Poll::Pending => {
+            Ok(Poll::Pending) => {
                 let Ok(mut state) = inner.mu.lock() else {
                     drop(task);
                     return;
                 };
                 state.tasks.push_back(task);
+            }
+            Err(_) => {
+                // Isolate panicking listener callbacks: drop only this task so its running guard
+                // and completion tracker release cleanly while the driver stays alive for other
+                // listeners (and any queued messages behind the panicked invocation).
+                let DriverTask {
+                    core,
+                    listener_id,
+                    fut,
+                    wake_state,
+                } = task;
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    drop(fut);
+                }));
+                drop(wake_state);
+                while !inner.mu.lock().map(|state| state.shutdown).unwrap_or(true) {
+                    let Some((guard, (reg, msg, delivery))) =
+                        claim_push_registration(&core, listener_id)
+                    else {
+                        break;
+                    };
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        drive_claimed_push(Arc::clone(&core), guard, reg, msg, delivery);
+                    }));
+                    if res.is_ok() {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -830,7 +876,6 @@ impl Core {
         };
         if let Ok(mut dstate) = inner.mu.lock() {
             dstate.tasks.push_back(task);
-            dstate.has_work = true;
             inner.cv.notify_one();
         }
         if slot.thread.is_none() {
@@ -899,7 +944,7 @@ impl Future for UnregisterFuture {
             return Poll::Ready(Err(UStatus::from_code(UCode::NotFound)));
         }
 
-        let (outcome, dropped_owed, wake_list) = {
+        let (outcome, removed_slot, dropped_owed, wake_list) = {
             let mut state = match this.core.lock_state() {
                 Ok(guard) => guard,
                 Err(err) => {
@@ -966,7 +1011,7 @@ impl Future for UnregisterFuture {
                 dropped_owed = std::mem::take(owed);
 
                 let blocked = running_invocation
-                    .is_some_and(|inv_id| !is_in_callback(this.core.id, this.id, inv_id));
+                    .is_some_and(|inv_id| !is_top_callback(this.core.id, this.id, inv_id));
                 if blocked {
                     if let Some((_, existing)) = unregister_wakers
                         .iter_mut()
@@ -983,14 +1028,15 @@ impl Future for UnregisterFuture {
             }
 
             if remove_slot {
-                state.listeners.swap_remove(pos);
+                let removed = state.listeners.swap_remove(pos);
                 this.completed = true;
-                (Poll::Ready(Ok(())), dropped_owed, wake_list)
+                (Poll::Ready(Ok(())), Some(removed), dropped_owed, wake_list)
             } else {
-                (Poll::Pending, dropped_owed, wake_list)
+                (Poll::Pending, None, dropped_owed, wake_list)
             }
         };
 
+        drop(removed_slot);
         drop(dropped_owed);
         for (_, waker) in wake_list {
             waker.wake();
@@ -1020,7 +1066,7 @@ impl Drop for UnregisterFuture {
 
 impl ListenerHandle for Shared {
     fn revoke(&self, id: ListenerId) -> Result<(), UStatus> {
-        let (dropped_owed, wake_list) =
+        let (removed_slot, dropped_owed, wake_list) =
             {
                 let mut state = self.core.lock_state().map_err(UStatus::from)?;
                 let Some(pos) = state.listeners.iter().position(|slot| {
@@ -1048,11 +1094,14 @@ impl ListenerHandle for Shared {
                         remove_slot = true;
                     }
                 }
-                if remove_slot {
-                    state.listeners.swap_remove(pos);
-                }
-                (dropped_owed, wake_list)
+                let removed = if remove_slot {
+                    Some(state.listeners.swap_remove(pos))
+                } else {
+                    None
+                };
+                (removed, dropped_owed, wake_list)
             };
+        drop(removed_slot);
         drop(dropped_owed);
         for (_, waker) in wake_list {
             waker.wake();
@@ -1937,21 +1986,29 @@ where
             return Poll::Ready(Ok(()));
         }
 
-        if let (Some(transport), Some(msg)) = (this.transport.take(), this.message.take()) {
-            let core = Arc::clone(&transport.shared.core);
-            let (push_ids, tracker) = match transport.admit_classic_send(msg, &this.observed) {
-                Ok(admitted) => admitted,
-                Err(err) => {
+        if let Some(msg) = this.message.take() {
+            let (core, push_ids, tracker) = {
+                let Some(transport) = this.transport.as_ref() else {
                     this.done = true;
-                    return Poll::Ready(Err(CommitError::not_exposed(UStatus::from(err))));
+                    return Poll::Ready(Ok(()));
+                };
+                let core = Arc::clone(&transport.shared.core);
+                match transport.admit_classic_send(msg, &this.observed) {
+                    Ok((push_ids, tracker)) => (core, push_ids, tracker),
+                    Err(err) => {
+                        this.transport = None;
+                        this.done = true;
+                        return Poll::Ready(Err(CommitError::not_exposed(UStatus::from(err))));
+                    }
                 }
             };
-            drop(transport);
             pump_push_registrations(&core, &push_ids);
 
-            // Per `UTransport::send`, a send invoked from inside a listener callback completes as
-            // soon as the message is accepted so nested sends never deadlock on their own caller.
-            if is_in_any_callback_for(core.id) {
+            // Per `UTransport::send`, a send invoked from inside any listener callback completes as
+            // soon as the message is accepted so nested sends (including cross-transport cycles)
+            // never deadlock on an active callback.
+            if is_in_any_callback() {
+                this.transport = None;
                 this.done = true;
                 return Poll::Ready(Ok(()));
             }
@@ -1959,11 +2016,22 @@ where
         }
 
         if let Some(tracker) = &this.tracker {
-            if tracker.poll_complete(cx).is_pending() {
-                return Poll::Pending;
+            match tracker.poll_complete(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(err) => {
+                    this.tracker = None;
+                    if let Some(err) = err {
+                        this.transport = None;
+                        this.done = true;
+                        let commit_err =
+                            CommitError::try_new(UStatus::from(err), Exposure::Uncertain)
+                                .unwrap_or_else(CommitError::not_exposed);
+                        return Poll::Ready(Err(commit_err));
+                    }
+                }
             }
-            this.tracker = None;
         }
+        this.transport = None;
         this.done = true;
         Poll::Ready(Ok(()))
     }
@@ -2102,10 +2170,14 @@ impl ListenerGuard {
         if !self.active {
             return Ok(());
         }
-        let mut state = self.shared.lock_state()?;
-        self.active = false;
-        remove_listener(&mut state, self.id);
-        self.shared.core.listener_cv.notify_all();
+        let removed = {
+            let mut state = self.shared.lock_state()?;
+            self.active = false;
+            let removed = remove_listener(&mut state, self.id);
+            self.shared.core.listener_cv.notify_all();
+            removed
+        };
+        drop(removed);
         Ok(())
     }
 }
@@ -2116,10 +2188,14 @@ impl Drop for ListenerGuard {
             return;
         }
         self.active = false;
-        if let Ok(mut state) = self.shared.core.state.lock() {
-            remove_listener(&mut state, self.id);
+        let removed = if let Ok(mut state) = self.shared.core.state.lock() {
+            let removed = remove_listener(&mut state, self.id);
             self.shared.core.listener_cv.notify_all();
-        }
+            removed
+        } else {
+            None
+        };
+        drop(removed);
     }
 }
 
@@ -2616,6 +2692,57 @@ struct PushRunningGuard {
 
 type ClaimedItem = (Arc<PushRegistration>, UMessage, Option<DeliveryHandle>);
 
+fn pop_next_live_owed(
+    core: &Core,
+    state: &mut State,
+    pos: usize,
+    dropped: &mut Vec<(QueuedMessage, Option<TransportError>)>,
+) -> Option<QueuedMessage> {
+    let mut sampled: Option<Result<ClockSample, TransportError>> = None;
+    loop {
+        let front = {
+            let Some(ListenerSlot {
+                sink: ListenerSink::Push { owed, .. },
+                ..
+            }) = state.listeners.get_mut(pos)
+            else {
+                return None;
+            };
+            owed.pop_front()?
+        };
+
+        let Some(deadline) = front.deadline else {
+            return Some(front);
+        };
+
+        let need_wall = deadline.wall_ms.is_some();
+        let needs_resample = match sampled {
+            None => true,
+            Some(Ok(sample)) => need_wall && sample.wall_ms.is_none(),
+            Some(Err(_)) => false,
+        };
+        if needs_resample {
+            sampled = Some(core.sample_clocks_locked(state, need_wall));
+        }
+
+        match sampled {
+            Some(Ok(sample)) if !deadline.is_expired(sample) => return Some(front),
+            Some(Ok(_)) => dropped.push((front, None)),
+            Some(Err(err)) => dropped.push((front, Some(err))),
+            None => dropped.push((front, Some(TransportError::ClockUnavailable))),
+        }
+    }
+}
+
+fn release_discarded(dropped: Vec<(QueuedMessage, Option<TransportError>)>) {
+    for (msg, err) in dropped {
+        if let (Some(handle), Some(err)) = (&msg.delivery, err) {
+            handle.record_error(err);
+        }
+        drop(msg);
+    }
+}
+
 impl PushRunningGuard {
     fn advance_or_release(&mut self) -> Option<ClaimedItem> {
         if !self.armed {
@@ -2626,7 +2753,6 @@ impl PushRunningGuard {
                 self.armed = false;
                 return None;
             };
-            let now = self.core.sample_clocks_locked(&mut state, false).ok();
             let Some(pos) = state.listeners.iter().position(|slot| slot.id == self.id) else {
                 self.armed = false;
                 return None;
@@ -2653,7 +2779,7 @@ impl PushRunningGuard {
                     ..
                 }) = state.listeners.get_mut(pos)
                 {
-                    dropped.extend(owed.drain(..));
+                    dropped.extend(owed.drain(..).map(|m| (m, None)));
                     *running_invocation = None;
                     wake_list = std::mem::take(unregister_wakers);
                 }
@@ -2661,25 +2787,7 @@ impl PushRunningGuard {
                 (None, dropped, wake_list)
             } else {
                 let mut dropped = Vec::new();
-                let next_msg = if let Some(sample) = now
-                    && let Some(ListenerSlot {
-                        sink: ListenerSink::Push { owed, .. },
-                        ..
-                    }) = state.listeners.get_mut(pos)
-                {
-                    let mut chosen = None;
-                    while let Some(front) = owed.pop_front() {
-                        if front.is_expired(sample) {
-                            dropped.push(front);
-                        } else {
-                            chosen = Some(front);
-                            break;
-                        }
-                    }
-                    chosen
-                } else {
-                    None
-                };
+                let next_msg = pop_next_live_owed(&self.core, &mut state, pos, &mut dropped);
 
                 if let Some(queued) = next_msg {
                     let next_inv = state.alloc_invocation_id();
@@ -2731,7 +2839,7 @@ impl PushRunningGuard {
             }
         };
 
-        drop(dropped);
+        release_discarded(dropped);
         for (_, waker) in wake_list {
             waker.wake();
         }
@@ -2773,7 +2881,6 @@ fn claim_push_registration(
 ) -> Option<(PushRunningGuard, ClaimedItem)> {
     let (claimed, dropped) = {
         let mut state = core.state.lock().ok()?;
-        let now = core.sample_clocks_locked(&mut state, false).ok()?;
         let pos = state.listeners.iter().position(|slot| slot.id == id)?;
         let can_claim = matches!(
             state.listeners.get(pos),
@@ -2791,21 +2898,7 @@ fn claim_push_registration(
         }
 
         let mut dropped = Vec::new();
-        let mut next_msg = None;
-        if let Some(ListenerSlot {
-            sink: ListenerSink::Push { owed, .. },
-            ..
-        }) = state.listeners.get_mut(pos)
-        {
-            while let Some(front) = owed.pop_front() {
-                if front.is_expired(now) {
-                    dropped.push(front);
-                } else {
-                    next_msg = Some(front);
-                    break;
-                }
-            }
-        }
+        let next_msg = pop_next_live_owed(core, &mut state, pos, &mut dropped);
 
         let claimed = if let Some(queued) = next_msg {
             let inv_id = state.alloc_invocation_id();
@@ -2837,7 +2930,7 @@ fn claim_push_registration(
         };
         (claimed, dropped)
     };
-    drop(dropped);
+    release_discarded(dropped);
     claimed
 }
 
@@ -2931,6 +3024,7 @@ fn drive_claimed_push(
                 let Some(driver_inner) = core.ensure_driver_inner() else {
                     return;
                 };
+                let listener_id = guard.id;
                 let wake_state = Arc::new(TaskWakeState {
                     woken: AtomicBool::new(false),
                     driver: driver_inner,
@@ -2945,7 +3039,12 @@ fn drive_claimed_push(
                 let waker = Waker::from(Arc::clone(&wake_state));
                 let mut cx = Context::from_waker(&waker);
                 if fut.as_mut().poll(&mut cx).is_pending() {
-                    core.spawn_driver_task(DriverTask { fut, wake_state });
+                    core.spawn_driver_task(DriverTask {
+                        core: Arc::clone(&core),
+                        listener_id,
+                        fut,
+                        wake_state,
+                    });
                 }
                 return;
             }
@@ -3019,10 +3118,12 @@ fn poll_waiter_state(
     }
 }
 
-fn remove_listener(state: &mut State, id: ListenerId) {
-    if let Some(idx) = state.listeners.iter().position(|slot| slot.id == id) {
-        state.listeners.swap_remove(idx);
-    }
+fn remove_listener(state: &mut State, id: ListenerId) -> Option<ListenerSlot> {
+    state
+        .listeners
+        .iter()
+        .position(|slot| slot.id == id)
+        .map(|idx| state.listeners.swap_remove(idx))
 }
 
 fn remove_waiter(state: &mut State, waiter_id: u64) -> bool {

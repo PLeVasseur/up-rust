@@ -1771,3 +1771,829 @@ fn creation_time_ttl_boundary_tie_and_mid_fanout_expiry() {
     block_on(g_first.unregister()).unwrap();
     block_on(g_second.unregister()).unwrap();
 }
+
+#[test]
+fn listener_drop_revoking_sibling_guard_does_not_deadlock() {
+    struct GuardHolder {
+        _held: ClassicListenerGuard,
+    }
+
+    impl UListener for GuardHolder {
+        fn on_receive(&self, _message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+
+    // Case 1: `unregister()` drops the last Arc to listener A, whose Drop revokes B's guard.
+    let topic_b1 = uri("/36/1/1/8001");
+    let topic_a1 = uri("/36/1/1/8002");
+    let guard_b1 = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_b1,
+        None,
+        Arc::new(RecordingListener::sync_fast_path()),
+    ))
+    .unwrap();
+    let guard_a1 = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_a1,
+        None,
+        Arc::new(GuardHolder { _held: guard_b1 }),
+    ))
+    .unwrap();
+    assert_eq!(transport.listener_count().unwrap(), 2);
+    block_on(guard_a1.unregister()).unwrap();
+    assert_eq!(transport.listener_count().unwrap(), 0);
+
+    // Case 2: synchronous `revoke()` follows the same non-deadlocking drop-outside-lock path.
+    let topic_b2 = uri("/36/1/1/8003");
+    let topic_a2 = uri("/36/1/1/8004");
+    let guard_b2 = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_b2,
+        None,
+        Arc::new(RecordingListener::sync_fast_path()),
+    ))
+    .unwrap();
+    let guard_a2 = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_a2,
+        None,
+        Arc::new(GuardHolder { _held: guard_b2 }),
+    ))
+    .unwrap();
+    assert_eq!(transport.listener_count().unwrap(), 2);
+    guard_a2.revoke().unwrap();
+    assert_eq!(transport.listener_count().unwrap(), 0);
+}
+
+#[test]
+fn send_owned_retains_driver_until_self_unregistering_yielding_callback_completes() {
+    struct OneShotYieldingListener {
+        guard: Mutex<Option<ClassicListenerGuard>>,
+        recorded: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl UListener for OneShotYieldingListener {
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                let guard = self.guard.lock().expect("guard mutex").take();
+                if let Some(g) = guard {
+                    g.unregister().await.expect("self-unregister succeeds");
+                    drop(g);
+                }
+                YieldN { remaining: 2 }.await;
+                self.recorded
+                    .lock()
+                    .expect("recorded mutex")
+                    .push(payload_bytes(&message).to_vec());
+            })
+        }
+    }
+
+    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let topic = uri("/37/1/1/8001");
+    let listener = Arc::new(OneShotYieldingListener {
+        guard: Mutex::new(None),
+        recorded: Mutex::new(Vec::new()),
+    });
+    let guard = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&listener) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    *listener.guard.lock().expect("guard mutex") = Some(guard);
+
+    // Move the last transport Arc into `send_owned`: the listener drops its guard before yielding,
+    // so `send_owned` must keep the transport driver alive until delivery completes.
+    let send_fut = UTransport::send_owned(transport, publish_msg(9_301, &topic, b"one-shot"));
+    block_on(send_fut).unwrap();
+    assert_eq!(
+        *listener.recorded.lock().expect("recorded mutex"),
+        vec![b"one-shot".to_vec()]
+    );
+}
+
+#[test]
+fn cross_transport_nested_send_completes_without_deadlock() {
+    struct ListenerA {
+        transport_b: Arc<InMemoryTransport>,
+        topic_b: UUri,
+        b_sent_reply: Arc<ExternalGate>,
+        reply_done: Arc<ExternalGate>,
+        received: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl UListener for ListenerA {
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                let bytes = payload_bytes(&message).to_vec();
+                self.received
+                    .lock()
+                    .expect("a received")
+                    .push(bytes.clone());
+                if bytes == b"start" {
+                    // Send to transport B while inside A's callback: must resolve on acceptance.
+                    UTransport::send(
+                        self.transport_b.as_ref(),
+                        publish_msg(9_402, &self.topic_b, b"to-b"),
+                    )
+                    .await
+                    .expect("nested send A -> B completes upon acceptance");
+                    // Stay busy until B has resumed on B's driver and sent its reply back to A.
+                    GateWait(Arc::clone(&self.b_sent_reply)).await;
+                } else if bytes == b"reply" {
+                    self.reply_done.mark_done();
+                }
+            })
+        }
+    }
+
+    struct ListenerB {
+        transport_a: Arc<InMemoryTransport>,
+        topic_a: UUri,
+        b_sent_reply: Arc<ExternalGate>,
+    }
+
+    impl UListener for ListenerB {
+        fn on_receive(&self, _message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                // Move execution onto transport B's driver thread.
+                YieldN { remaining: 1 }.await;
+                // Reply to transport A while A's registration is still busy: must resolve on acceptance.
+                UTransport::send(
+                    self.transport_a.as_ref(),
+                    publish_msg(9_403, &self.topic_a, b"reply"),
+                )
+                .await
+                .expect("nested send B -> busy A completes upon acceptance");
+                self.b_sent_reply.open();
+            })
+        }
+    }
+
+    let transport_a = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let transport_b = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let topic_a = uri("/38/1/1/8001");
+    let topic_b = uri("/38/1/1/8002");
+    let b_sent_reply = ExternalGate::new();
+    let reply_done = ExternalGate::new();
+
+    let listener_a = Arc::new(ListenerA {
+        transport_b: Arc::clone(&transport_b),
+        topic_b: topic_b.clone(),
+        b_sent_reply: Arc::clone(&b_sent_reply),
+        reply_done: Arc::clone(&reply_done),
+        received: Mutex::new(Vec::new()),
+    });
+    let listener_b = Arc::new(ListenerB {
+        transport_a: Arc::clone(&transport_a),
+        topic_a: topic_a.clone(),
+        b_sent_reply: Arc::clone(&b_sent_reply),
+    });
+
+    let g_a = block_on(UTransport::register_listener(
+        transport_a.as_ref(),
+        &topic_a,
+        None,
+        Arc::clone(&listener_a) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let g_b = block_on(UTransport::register_listener(
+        transport_b.as_ref(),
+        &topic_b,
+        None,
+        Arc::clone(&listener_b) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    block_on(UTransport::send(
+        transport_a.as_ref(),
+        publish_msg(9_401, &topic_a, b"start"),
+    ))
+    .unwrap();
+    reply_done.wait_done(1);
+
+    assert_eq!(
+        *listener_a.received.lock().expect("a received"),
+        vec![b"start".to_vec(), b"reply".to_vec()]
+    );
+    block_on(g_a.unregister()).unwrap();
+    block_on(g_b.unregister()).unwrap();
+}
+
+#[test]
+fn failed_clock_at_claim_or_advance_never_strands_timeless_or_ttl_messages() {
+    use std::collections::VecDeque;
+
+    struct ScriptedClock {
+        ticks: Mutex<VecDeque<Option<u64>>>,
+        calls: AtomicUsize,
+    }
+
+    impl ScriptedClock {
+        fn new(seq: &[Option<u64>]) -> Arc<Self> {
+            Arc::new(Self {
+                ticks: Mutex::new(seq.iter().copied().collect()),
+                calls: AtomicUsize::new(0),
+            })
+        }
+
+        fn set_steady(&self, tick: Option<u64>) {
+            let mut g = self.ticks.lock().expect("scripted clock mutex");
+            g.clear();
+            g.push_back(tick);
+        }
+    }
+
+    impl MonotonicClock for ScriptedClock {
+        fn tick_ms(&self) -> Option<u64> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            let mut g = self.ticks.lock().expect("scripted clock mutex");
+            if g.len() > 1 {
+                g.pop_front().flatten()
+            } else {
+                g.front().copied().flatten()
+            }
+        }
+    }
+
+    // Part A: Timeless (`ttl == 0`) publish succeeds without sampling the clock at claim.
+    let clock_a = ScriptedClock::new(&[Some(100), None]);
+    let transport_a = Arc::new(InMemoryTransport::with_clock(
+        TransportConfig {
+            max_queue_len: 1,
+            ..TransportConfig::default()
+        },
+        Arc::clone(&clock_a) as Arc<dyn MonotonicClock>,
+    ));
+    let topic_a = uri("/39/1/1/8001");
+    let rec_a = Arc::new(RecordingListener::sync_fast_path());
+    let g_a = block_on(UTransport::register_listener(
+        transport_a.as_ref(),
+        &topic_a,
+        None,
+        Arc::clone(&rec_a) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    block_on(UTransport::send(
+        transport_a.as_ref(),
+        publish_msg(9_501, &topic_a, b"timeless-claim"),
+    ))
+    .unwrap();
+    assert_eq!(clock_a.calls.load(Ordering::Acquire), 1);
+    assert_eq!(
+        rec_a
+            .take()
+            .into_iter()
+            .map(|m| payload_bytes(&m).to_vec())
+            .collect::<Vec<_>>(),
+        vec![b"timeless-claim".to_vec()]
+    );
+    block_on(g_a.unregister()).unwrap();
+
+    // Part B: TTL-bearing message facing a failed clock at claim is cleanly discarded (not
+    // stranded) with `Unavailable` + `Exposure::Uncertain`, freeing the 1-slot queue on recovery.
+    let clock_b = ScriptedClock::new(&[Some(100), None]);
+    let transport_b = Arc::new(InMemoryTransport::with_clock(
+        TransportConfig {
+            max_queue_len: 1,
+            ..TransportConfig::default()
+        },
+        Arc::clone(&clock_b) as Arc<dyn MonotonicClock>,
+    ));
+    let topic_b = uri("/39/1/1/8002");
+    let rec_b = Arc::new(RecordingListener::sync_fast_path());
+    let g_b = block_on(UTransport::register_listener(
+        transport_b.as_ref(),
+        &topic_b,
+        None,
+        Arc::clone(&rec_b) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    let err = block_on(UTransport::send(
+        transport_b.as_ref(),
+        publish_msg_ttl(9_502, &topic_b, 500, b"ttl-claim-fail"),
+    ))
+    .unwrap_err();
+    assert_eq!(err.exposure(), Exposure::Uncertain);
+    assert_eq!(err.status().canonical_code(), Some(UCode::Unavailable));
+    assert!(rec_b.take().is_empty());
+
+    clock_b.set_steady(Some(105));
+    block_on(UTransport::send(
+        transport_b.as_ref(),
+        publish_msg_ttl(9_503, &topic_b, 500, b"after-claim-recovery"),
+    ))
+    .unwrap();
+    assert_eq!(
+        rec_b
+            .take()
+            .into_iter()
+            .map(|m| payload_bytes(&m).to_vec())
+            .collect::<Vec<_>>(),
+        vec![b"after-claim-recovery".to_vec()]
+    );
+    block_on(g_b.unregister()).unwrap();
+
+    // Part C: Failed clock at `advance_or_release` cleanly discards a queued TTL-bearing message
+    // while still delivering a queued timeless message without sampling the clock.
+    struct GateFirstListener {
+        first_gate: Arc<ExternalGate>,
+        received: Mutex<Vec<Vec<u8>>>,
+        calls: AtomicUsize,
+    }
+
+    impl UListener for GateFirstListener {
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                let seq = self.calls.fetch_add(1, Ordering::AcqRel);
+                if seq == 0 {
+                    self.first_gate.mark_entered();
+                    GateWait(Arc::clone(&self.first_gate)).await;
+                }
+                self.received
+                    .lock()
+                    .expect("gate-first received")
+                    .push(payload_bytes(&message).to_vec());
+                self.first_gate.mark_done();
+            })
+        }
+    }
+
+    let clock_c = ManualClock::at(200);
+    let transport_c = Arc::new(InMemoryTransport::with_clock(
+        TransportConfig {
+            max_queue_len: 2,
+            ..TransportConfig::default()
+        },
+        Arc::clone(&clock_c) as Arc<dyn MonotonicClock>,
+    ));
+    let topic_c = uri("/39/1/1/8003");
+    let first_gate = ExternalGate::new();
+    let listener_c = Arc::new(GateFirstListener {
+        first_gate: Arc::clone(&first_gate),
+        received: Mutex::new(Vec::new()),
+        calls: AtomicUsize::new(0),
+    });
+    let g_c = block_on(UTransport::register_listener(
+        transport_c.as_ref(),
+        &topic_c,
+        None,
+        Arc::clone(&listener_c) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    let mut s1 = pin!(UTransport::send(
+        transport_c.as_ref(),
+        publish_msg_ttl(9_510, &topic_c, 500, b"first"),
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(s1.as_mut().poll(&mut cx).is_pending());
+    first_gate.wait_entered();
+
+    let mut s2 = pin!(UTransport::send(
+        transport_c.as_ref(),
+        publish_msg_ttl(9_511, &topic_c, 500, b"queued-ttl"),
+    ));
+    assert!(s2.as_mut().poll(&mut cx).is_pending());
+
+    let mut s3 = pin!(UTransport::send(
+        transport_c.as_ref(),
+        publish_msg(9_512, &topic_c, b"queued-timeless"),
+    ));
+    assert!(s3.as_mut().poll(&mut cx).is_pending());
+
+    // Fail the clock before msg 1 completes so `advance_or_release` sees `None`:
+    // msg 2 (TTL-bearing) must fail cleanly without stranding, and msg 3 (timeless) must deliver.
+    clock_c.set(None);
+    first_gate.open();
+
+    block_on(s1).unwrap();
+    let s2_err = block_on(s2).unwrap_err();
+    assert_eq!(s2_err.exposure(), Exposure::Uncertain);
+    assert_eq!(s2_err.status().canonical_code(), Some(UCode::Unavailable));
+    block_on(s3).unwrap();
+    first_gate.wait_done(2);
+
+    assert_eq!(
+        *listener_c.received.lock().expect("gate-first received"),
+        vec![b"first".to_vec(), b"queued-timeless".to_vec()]
+    );
+    clock_c.set(Some(210));
+    block_on(UTransport::send(
+        transport_c.as_ref(),
+        publish_msg_ttl(9_513, &topic_c, 500, b"post-advance-recovery"),
+    ))
+    .unwrap();
+    assert_eq!(
+        listener_c
+            .received
+            .lock()
+            .expect("gate-first received")
+            .len(),
+        3
+    );
+    block_on(g_c.unregister()).unwrap();
+}
+
+#[test]
+fn driver_worker_isolates_panicking_callback_for_unrelated_listeners() {
+    struct PanickingListener {
+        gate: Arc<ExternalGate>,
+        received_after_panic: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl UListener for PanickingListener {
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                let bytes = payload_bytes(&message).to_vec();
+                if bytes == b"boom" {
+                    self.gate.mark_entered();
+                    GateWait(Arc::clone(&self.gate)).await;
+                    panic!("simulated callback panic on driver thread");
+                }
+                self.received_after_panic
+                    .lock()
+                    .expect("after panic")
+                    .push(bytes);
+                self.gate.mark_done();
+            })
+        }
+    }
+
+    struct HealthyParkedListener {
+        gate: Arc<ExternalGate>,
+        received: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl UListener for HealthyParkedListener {
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                self.gate.mark_entered();
+                GateWait(Arc::clone(&self.gate)).await;
+                self.received
+                    .lock()
+                    .expect("healthy received")
+                    .push(payload_bytes(&message).to_vec());
+                self.gate.mark_done();
+            })
+        }
+    }
+
+    struct PostPanicYieldListener {
+        received: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl UListener for PostPanicYieldListener {
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                YieldN { remaining: 1 }.await;
+                self.received
+                    .lock()
+                    .expect("post-panic received")
+                    .push(payload_bytes(&message).to_vec());
+            })
+        }
+    }
+
+    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let topic_a = uri("/40/1/1/8001");
+    let topic_b = uri("/40/1/1/8002");
+    let topic_c = uri("/40/1/1/8003");
+
+    let panic_gate = ExternalGate::new();
+    let healthy_gate = ExternalGate::new();
+    let listener_a = Arc::new(PanickingListener {
+        gate: Arc::clone(&panic_gate),
+        received_after_panic: Mutex::new(Vec::new()),
+    });
+    let listener_b = Arc::new(HealthyParkedListener {
+        gate: Arc::clone(&healthy_gate),
+        received: Mutex::new(Vec::new()),
+    });
+    let listener_c = Arc::new(PostPanicYieldListener {
+        received: Mutex::new(Vec::new()),
+    });
+
+    let g_a = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_a,
+        None,
+        Arc::clone(&listener_a) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let g_b = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_b,
+        None,
+        Arc::clone(&listener_b) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let g_c = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_c,
+        None,
+        Arc::clone(&listener_c) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    // Park healthy listener B on the driver thread first.
+    let mut send_b = pin!(UTransport::send(
+        transport.as_ref(),
+        publish_msg(9_601, &topic_b, b"healthy-msg"),
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(send_b.as_mut().poll(&mut cx).is_pending());
+    healthy_gate.wait_entered();
+
+    // Park panicking listener A on the driver thread and queue a follow-up message behind it.
+    let mut send_a_boom = pin!(UTransport::send(
+        transport.as_ref(),
+        publish_msg(9_602, &topic_a, b"boom"),
+    ));
+    assert!(send_a_boom.as_mut().poll(&mut cx).is_pending());
+    panic_gate.wait_entered();
+
+    let mut send_a_after = pin!(UTransport::send(
+        transport.as_ref(),
+        publish_msg(9_603, &topic_a, b"after-boom"),
+    ));
+    assert!(send_a_after.as_mut().poll(&mut cx).is_pending());
+
+    // Trigger the panic on the driver thread; both A sends complete and driver stays alive.
+    panic_gate.open();
+    block_on(send_a_boom).unwrap();
+    block_on(send_a_after).unwrap();
+    panic_gate.wait_done(1);
+    assert_eq!(
+        *listener_a.received_after_panic.lock().expect("after panic"),
+        vec![b"after-boom".to_vec()]
+    );
+
+    // Unrelated parked listener B still resumes and completes cleanly on the surviving driver.
+    healthy_gate.open();
+    block_on(send_b).unwrap();
+    healthy_gate.wait_done(1);
+    assert_eq!(
+        *listener_b.received.lock().expect("healthy received"),
+        vec![b"healthy-msg".to_vec()]
+    );
+
+    // Subsequent async work on a third listener C still runs on the driver thread.
+    block_on(UTransport::send(
+        transport.as_ref(),
+        publish_msg(9_604, &topic_c, b"post-panic-ok"),
+    ))
+    .unwrap();
+    assert_eq!(
+        *listener_c.received.lock().expect("post-panic received"),
+        vec![b"post-panic-ok".to_vec()]
+    );
+
+    block_on(g_a.unregister()).unwrap();
+    block_on(g_b.unregister()).unwrap();
+    block_on(g_c.unregister()).unwrap();
+}
+
+#[test]
+fn nested_inline_listener_cannot_unregister_caller_before_caller_finishes() {
+    struct CallerListenerA {
+        transport: Arc<InMemoryTransport>,
+        topic_b: UUri,
+        b_finished_unreg: Arc<AtomicBool>,
+        a_finished: Arc<AtomicBool>,
+        a_saw_early_unreg: Arc<AtomicBool>,
+    }
+
+    impl UListener for CallerListenerA {
+        fn on_receive(&self, _message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                // Send to B on the same transport: B runs inline with TLS stack `[A, B]` and
+                // awaits `guard_a.unregister()`. B must park instead of treating A as self.
+                UTransport::send(
+                    self.transport.as_ref(),
+                    publish_msg(9_702, &self.topic_b, b"trigger-b"),
+                )
+                .await
+                .expect("nested send A -> B completes upon acceptance");
+                // Yield once so if B had wrongly completed unregister, we observe it before A exits.
+                YieldN { remaining: 1 }.await;
+                if self.b_finished_unreg.load(Ordering::Acquire) {
+                    self.a_saw_early_unreg.store(true, Ordering::Release);
+                }
+                self.a_finished.store(true, Ordering::Release);
+            })
+        }
+    }
+
+    struct CalleeListenerB {
+        guard_a: Mutex<Option<ClassicListenerGuard>>,
+        a_finished: Arc<AtomicBool>,
+        b_finished_unreg: Arc<AtomicBool>,
+        b_saw_a_finished: Arc<AtomicBool>,
+        b_done: Arc<ExternalGate>,
+    }
+
+    impl UListener for CalleeListenerB {
+        fn on_receive(&self, _message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                let guard_a = self.guard_a.lock().expect("guard_a mutex").take();
+                if let Some(g_a) = guard_a {
+                    g_a.unregister()
+                        .await
+                        .expect("unregister A completes after A finishes");
+                }
+                self.b_finished_unreg.store(true, Ordering::Release);
+                self.b_saw_a_finished
+                    .store(self.a_finished.load(Ordering::Acquire), Ordering::Release);
+                self.b_done.mark_done();
+            })
+        }
+    }
+
+    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let topic_a = uri("/41/1/1/8001");
+    let topic_b = uri("/41/1/1/8002");
+
+    let a_finished = Arc::new(AtomicBool::new(false));
+    let b_finished_unreg = Arc::new(AtomicBool::new(false));
+    let a_saw_early_unreg = Arc::new(AtomicBool::new(false));
+    let b_saw_a_finished = Arc::new(AtomicBool::new(false));
+    let b_done = ExternalGate::new();
+
+    let listener_a = Arc::new(CallerListenerA {
+        transport: Arc::clone(&transport),
+        topic_b: topic_b.clone(),
+        b_finished_unreg: Arc::clone(&b_finished_unreg),
+        a_finished: Arc::clone(&a_finished),
+        a_saw_early_unreg: Arc::clone(&a_saw_early_unreg),
+    });
+    let listener_b = Arc::new(CalleeListenerB {
+        guard_a: Mutex::new(None),
+        a_finished: Arc::clone(&a_finished),
+        b_finished_unreg: Arc::clone(&b_finished_unreg),
+        b_saw_a_finished: Arc::clone(&b_saw_a_finished),
+        b_done: Arc::clone(&b_done),
+    });
+
+    let g_a = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_a,
+        None,
+        Arc::clone(&listener_a) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    *listener_b.guard_a.lock().expect("guard_a mutex") = Some(g_a);
+
+    let g_b = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic_b,
+        None,
+        Arc::clone(&listener_b) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    block_on(UTransport::send(
+        transport.as_ref(),
+        publish_msg(9_701, &topic_a, b"start-a"),
+    ))
+    .unwrap();
+    b_done.wait_done(1);
+
+    assert!(!a_saw_early_unreg.load(Ordering::Acquire));
+    assert!(b_saw_a_finished.load(Ordering::Acquire));
+    assert_eq!(transport.listener_count().unwrap(), 1);
+    block_on(g_b.unregister()).unwrap();
+    assert_eq!(transport.listener_count().unwrap(), 0);
+}
+
+#[test]
+fn concurrent_unregister_and_revoke_on_guard_one_preserves_sibling_guard_messages() {
+    struct GatedSharedListener {
+        gate: Arc<ExternalGate>,
+        calls: AtomicUsize,
+        received: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl UListener for GatedSharedListener {
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                let seq = self.calls.fetch_add(1, Ordering::AcqRel);
+                if seq == 0 {
+                    self.gate.mark_entered();
+                    GateWait(Arc::clone(&self.gate)).await;
+                }
+                self.received
+                    .lock()
+                    .expect("shared received")
+                    .push(payload_bytes(&message).to_vec());
+                self.gate.mark_done();
+            })
+        }
+    }
+
+    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let topic = uri("/42/1/1/8001");
+    let gate = ExternalGate::new();
+    let listener = Arc::new(GatedSharedListener {
+        gate: Arc::clone(&gate),
+        calls: AtomicUsize::new(0),
+        received: Mutex::new(Vec::new()),
+    });
+
+    // Register the same listener Arc twice so `refs == 2` behind one shared slot.
+    let g1 = Arc::new(
+        block_on(UTransport::register_listener(
+            transport.as_ref(),
+            &topic,
+            None,
+            Arc::clone(&listener) as Arc<dyn UListener>,
+        ))
+        .unwrap(),
+    );
+    let g2 = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&listener) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    assert_eq!(g1.id(), g2.id());
+
+    // Queue msg 2 behind busy msg 1.
+    let mut s1 = pin!(UTransport::send(
+        transport.as_ref(),
+        publish_msg(9_801, &topic, b"msg-1"),
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(s1.as_mut().poll(&mut cx).is_pending());
+    gate.wait_entered();
+
+    let mut s2 = pin!(UTransport::send(
+        transport.as_ref(),
+        publish_msg(9_802, &topic, b"msg-2"),
+    ));
+    assert!(s2.as_mut().poll(&mut cx).is_pending());
+
+    // Race `g1.unregister()` and `g1.revoke()` across threads: at most one may enter the backend.
+    let start = Barrier::new(2);
+    let (unreg_res, revoke_res) = thread::scope(|scope| {
+        let g1_unreg = Arc::clone(&g1);
+        let g1_rev = Arc::clone(&g1);
+        let start_ref = &start;
+        let t_unreg = scope.spawn(move || {
+            start_ref.wait();
+            block_on(g1_unreg.unregister())
+        });
+        let t_rev = scope.spawn(move || {
+            start_ref.wait();
+            g1_rev.revoke()
+        });
+        (t_unreg.join().unwrap(), t_rev.join().unwrap())
+    });
+
+    let ok_count = usize::from(unreg_res.is_ok()) + usize::from(revoke_res.is_ok());
+    assert_eq!(ok_count, 1, "exactly one teardown on guard 1 may succeed");
+    if let Err(err) = unreg_res {
+        assert!(
+            matches!(
+                err.canonical_code(),
+                Some(UCode::FailedPrecondition | UCode::NotFound)
+            ),
+            "unexpected unregister error: {err:?}"
+        );
+    }
+    if let Err(err) = revoke_res {
+        assert!(
+            matches!(
+                err.canonical_code(),
+                Some(UCode::FailedPrecondition | UCode::NotFound)
+            ),
+            "unexpected revoke error: {err:?}"
+        );
+    }
+
+    // Sibling guard 2 stays live and its queued message 2 is preserved and delivered.
+    assert_eq!(transport.listener_count().unwrap(), 1);
+    drop(g1);
+    assert_eq!(transport.listener_count().unwrap(), 1);
+
+    gate.open();
+    block_on(s1).unwrap();
+    block_on(s2).unwrap();
+    gate.wait_done(2);
+    assert_eq!(
+        *listener.received.lock().expect("shared received"),
+        vec![b"msg-1".to_vec(), b"msg-2".to_vec()]
+    );
+
+    block_on(g2.unregister()).unwrap();
+    assert_eq!(transport.listener_count().unwrap(), 0);
+}
