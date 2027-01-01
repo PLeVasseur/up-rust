@@ -16,6 +16,7 @@ publish = false
 # stay self-contained without workspace lint inheritance.
 [lints.rust]
 unsafe_code = "forbid"
+dead_code = "deny"
 missing_docs = "deny"
 unused_must_use = "deny"
 unreachable_pub = "deny"
@@ -48,6 +49,7 @@ alloc_instead_of_core = "deny"
 disallowed_methods = "forbid"
 disallowed_types = "forbid"
 disallowed_macros = "forbid"
+ignore_without_reason = "deny"
 # Public API shape. `clippy.toml` makes these apply to exported items.
 must_use_candidate = "deny"
 missing_errors_doc = "deny"

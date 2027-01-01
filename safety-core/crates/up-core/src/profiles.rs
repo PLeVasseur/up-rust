@@ -295,8 +295,6 @@ macro_rules! define_profile_mod {
                 crate::loopback::Loopback<SLOTS, MTU, TOKEN_CAP, TRACE_CAP>;
             /// Loopback transport sized for 1500-byte Ethernet payloads.
             pub type EthernetLoopback<const SLOTS: usize> = Loopback<SLOTS, 1500>;
-            /// Bare-metal MCU messaging endpoint for this capacity profile.
-            pub type McuEndpoint<T> = crate::messaging::McuEndpoint<T, TOKEN_CAP, TRACE_CAP>;
         }
     };
 }

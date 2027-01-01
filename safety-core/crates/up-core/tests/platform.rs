@@ -8,7 +8,6 @@ use up_core::platform::{
     usize_to_u64, write_u16, write_u32, write_u48, write_u64, CapacityProfile, Endian,
     NativeAbiDescriptor, PowerOfTwoAlign, TargetProfile, WordWidth,
 };
-use up_core::wire::{layout_admits, UpNativeLayout};
 
 const LE32: TargetProfile = TargetProfile {
     width: WordWidth::Bits32,
@@ -139,16 +138,6 @@ fn rejected_writes_are_atomic() {
     }
 }
 
-struct BigWord;
-impl UpNativeLayout for BigWord {
-    const LAYOUT_ID: u32 = 4;
-    const GENERATION: u32 = 1;
-    const LITTLE_ENDIAN: bool = false;
-    const SIZE: usize = 8;
-    const INITIALIZED: usize = 8;
-    const ALIGN: usize = 8;
-}
-
 #[test]
 fn capacity_profile_fits_on_checks_every_boundary() {
     let base = CapacityProfile {
@@ -219,103 +208,24 @@ fn capacity_profile_fits_on_checks_every_boundary() {
     }
 }
 
-macro_rules! decl_layout {
-    ($name:ident, $id:expr, $gen:expr, $le:expr, $size:expr, $init:expr, $align:expr) => {
-        struct $name;
-        impl UpNativeLayout for $name {
-            const LAYOUT_ID: u32 = $id;
-            const GENERATION: u32 = $gen;
-            const LITTLE_ENDIAN: bool = $le;
-            const SIZE: usize = $size;
-            const INITIALIZED: usize = $init;
-            const ALIGN: usize = $align;
-        }
-    };
-}
-
-#[test]
-fn native_layout_from_layout_checks_preconditions_and_zst() {
-    decl_layout!(ZeroId, 0, 1, true, 8, 8, 8);
-    decl_layout!(ZeroGen, 4, 0, true, 8, 8, 8);
-    decl_layout!(ZeroSize, 4, 1, true, 0, 0, 8);
-    decl_layout!(ZeroSizeBadInit, 4, 1, true, 0, 1, 8);
-    decl_layout!(PartialInit, 4, 1, true, 8, 4, 8);
-    decl_layout!(ZeroAlign, 4, 1, true, 8, 8, 0);
-    decl_layout!(OddAlign, 4, 1, true, 8, 8, 3);
-    decl_layout!(UnalignedSize, 4, 1, true, 12, 12, 8);
-
-    assert!(NativeAbiDescriptor::from_layout::<BigWord>(LE32, Some(7)).is_some());
-    assert_eq!(
-        NativeAbiDescriptor::from_layout::<OddAlign>(LE32, None),
-        None
-    );
-
-    // Zero-sized layouts (SIZE == 0, INITIALIZED == 0) are admitted cleanly.
-    let zst = NativeAbiDescriptor::from_layout::<ZeroSize>(LE32, None);
-    assert_eq!(
-        zst.map(|d| (d.size_bytes, d.initialized_bytes)),
-        Some((0, 0))
-    );
-    assert_eq!(
-        NativeAbiDescriptor::from_layout::<ZeroSizeBadInit>(LE32, None),
-        None
-    );
-
-    #[cfg(target_pointer_width = "64")]
-    {
-        decl_layout!(HugeSize, 4, 1, true, 1usize << 32, 1usize << 32, 8);
-        decl_layout!(HugeInit, 4, 1, true, 8, 1usize << 32, 8);
-        decl_layout!(HugeAlign, 4, 1, true, 8, 8, 1usize << 32);
-
-        // Geometry predicate accepts (2^32, 2^32, 8), while NativeAbiDescriptor refuses u32 overflow.
-        assert!(layout_admits::<HugeSize>(1usize << 32, 8));
-        assert_eq!(
-            NativeAbiDescriptor::from_layout::<HugeSize>(BE64, None),
-            None
-        );
-        assert_eq!(
-            NativeAbiDescriptor::from_layout::<HugeInit>(BE64, None),
-            None
-        );
-        assert_eq!(
-            NativeAbiDescriptor::from_layout::<HugeAlign>(BE64, None),
-            None
-        );
-    }
-
-    assert_eq!(NativeAbiDescriptor::from_layout::<ZeroId>(LE32, None), None);
-    assert_eq!(
-        NativeAbiDescriptor::from_layout::<ZeroGen>(LE32, None),
-        None
-    );
-    assert_eq!(
-        NativeAbiDescriptor::from_layout::<PartialInit>(LE32, None),
-        None
-    );
-    assert_eq!(
-        NativeAbiDescriptor::from_layout::<ZeroAlign>(LE32, None),
-        None
-    );
-    assert_eq!(
-        NativeAbiDescriptor::from_layout::<UnalignedSize>(LE32, None),
-        None
-    );
-    assert_eq!(
-        NativeAbiDescriptor::from_layout::<BigWord>(LE32, Some(0)),
-        None
-    );
-}
-
 #[test]
 fn native_admission_checks_every_boundary_and_zst() -> Result<(), Box<dyn Error>> {
-    let d =
-        NativeAbiDescriptor::from_layout::<BigWord>(LE32, Some(7)).ok_or("valid BigWord layout")?;
+    let a8 = PowerOfTwoAlign::new(8).ok_or("alignment 8")?;
+    let a4 = PowerOfTwoAlign::new(4).ok_or("alignment 4")?;
     let be32 = TargetProfile {
         endian: Endian::Big,
         ..LE32
     };
-    let a8 = d.align;
-    let a4 = PowerOfTwoAlign::new(4).ok_or("alignment 4")?;
+    let d = NativeAbiDescriptor {
+        layout_id: 4,
+        generation: 1,
+        size_bytes: 8,
+        initialized_bytes: 8,
+        align: a8,
+        endian: Endian::Big,
+        width: WordWidth::Bits32,
+        native_abi: Some(7),
+    };
 
     assert!(d.admits_on(be32, 8, a8, a8));
     assert!(d.agrees(&d));

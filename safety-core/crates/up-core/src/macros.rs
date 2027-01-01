@@ -17,9 +17,6 @@
 /// Delegates to [`crate::UUri::local`] inside a `const { ... }` block. Fails
 /// at compile time (`E0080`) if `instance_id == 0`.
 ///
-/// Callers with `#![forbid(clippy::panic)]` can call [`crate::UUri::local`]
-/// directly inside an explicit `const` `match` instead of this macro.
-///
 /// # Examples
 ///
 /// ```
@@ -40,7 +37,6 @@
 macro_rules! local_uuri {
     ($type_id:expr, $instance_id:expr, $major:expr, $resource:expr $(,)?) => {
         const {
-            #[allow(clippy::panic)]
             match $crate::uri::UUri::local($type_id, $instance_id, $major, $resource) {
                 ::core::result::Result::Ok(uri) => uri,
                 ::core::result::Result::Err(_) => {
@@ -78,7 +74,6 @@ macro_rules! local_uuri {
 macro_rules! local_uuri_ref {
     ($type_id:expr, $instance_id:expr, $major:expr, $resource:expr $(,)?) => {
         const {
-            #[allow(clippy::panic)]
             match $crate::uri::UUriRef::local($type_id, $instance_id, $major, $resource) {
                 ::core::result::Result::Ok(view) => view,
                 ::core::result::Result::Err(_) => {
@@ -119,7 +114,6 @@ macro_rules! local_uuri_ref {
 macro_rules! local_topic {
     ($uri:expr $(,)?) => {
         const {
-            #[allow(clippy::panic)]
             match $crate::attributes::TopicAddress::local($uri) {
                 ::core::result::Result::Ok(addr) => addr,
                 ::core::result::Result::Err($crate::attributes::EndpointError::Malformed(
@@ -173,7 +167,6 @@ macro_rules! local_topic {
 macro_rules! local_method {
     ($uri:expr $(,)?) => {
         const {
-            #[allow(clippy::panic)]
             match $crate::attributes::MethodAddress::local($uri) {
                 ::core::result::Result::Ok(addr) => addr,
                 ::core::result::Result::Err($crate::attributes::EndpointError::Malformed(
@@ -225,7 +218,6 @@ macro_rules! local_method {
 macro_rules! local_reply {
     ($uri:expr $(,)?) => {
         const {
-            #[allow(clippy::panic)]
             match $crate::attributes::ReplyAddress::local($uri) {
                 ::core::result::Result::Ok(addr) => addr,
                 ::core::result::Result::Err($crate::attributes::EndpointError::Malformed(
@@ -284,7 +276,6 @@ macro_rules! local_reply {
 macro_rules! uuid_v7 {
     ($text:expr $(,)?) => {
         const {
-            #[allow(clippy::panic)]
             match $crate::uuid::UUID::parse_uprotocol_array($text) {
                 ::core::result::Result::Ok(id) => id,
                 ::core::result::Result::Err($crate::uuid::UuidError::MisplacedHyphen) => {
@@ -335,7 +326,6 @@ macro_rules! uuid_v7 {
 macro_rules! route_setup {
     ($path:ident, $dir:ident, $align:expr, $max_payload:expr $(,)?) => {
         const {
-            #[allow(clippy::panic)]
             match $crate::frame::RouteSetup::new(
                 $crate::frame::AdmissionPath::$path,
                 $crate::frame::RouteDirection::$dir,

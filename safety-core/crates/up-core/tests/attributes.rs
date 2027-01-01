@@ -9,17 +9,16 @@ mod common;
 use common::{TRACE_00, V4_ID, V7_ID, V7_REPLY_ID};
 use std::sync::Mutex;
 use up_core::attributes::{
-    EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, SendDecision,
-    SendOutcomes, SendRefusal, TokenBuf, TopicAddress, TraceParent, TraceRules, UAttributes,
-    UAttributesError, UAttributesRef, UAttributesValidationError as E, UMessage, UMessageType,
-    UPriority,
+    EncodingClass, EncodingId, EndpointError, MethodAddress, ReplyAddress, TokenBuf, TopicAddress,
+    TraceParent, TraceRules, UAttributes, UAttributesError, UAttributesRef,
+    UAttributesValidationError as E, UMessage, UMessageType, UPriority,
 };
 use up_core::profiles::{
     EcuAttributes, EcuFrame, EcuTraceParent, LargeTokenAttributes, StandardAttributes,
     StandardFrame,
 };
 use up_core::uri::UUriError;
-use up_core::{AuthorityName, RefusalCode, UCode, UStatusCode, UUri, WireFormatId, UUID};
+use up_core::{AuthorityName, UCode, UStatusCode, UUri, WireFormatId, UUID};
 
 const fn v7() -> UUID {
     V7_ID
@@ -69,13 +68,6 @@ fn fields(name: &[u8], type_id: u64, instance: u64, major: u64, resource: u64) -
 
 fn address(resource: u64) -> &'static UUri {
     fields(b"vcu.my_vin", 0x10AB, 1, 1, resource)
-}
-
-fn refusal(code: UCode) -> RefusalCode {
-    match RefusalCode::from_code(code) {
-        Some(refused) => refused,
-        None => panic!("not a refusal"),
-    }
 }
 
 fn base(kind: UMessageType) -> UAttributesRef<'static> {
@@ -166,9 +158,8 @@ fn gherkin_uattributes_uuid_validation() {
                 }),
                 payload: None,
             };
-            let decision = SendDecision::decide(&message, SendOutcomes::accepted());
-            assert_eq!(decision, SendDecision::Invalid(E::InvalidId));
-            assert_eq!(decision.code(), UCode::InvalidArgument);
+            assert_eq!(message.validate(), Err(E::InvalidId));
+            assert!(!message.can_send());
         }
     }
     let Ok(good) = UUID::parse_hyphenated(b"00000000-0001-7000-8000-0000000000ab") else {
@@ -181,10 +172,8 @@ fn gherkin_uattributes_uuid_validation() {
         }),
         payload: None,
     };
-    assert_eq!(
-        SendDecision::decide(&message, SendOutcomes::accepted()).code(),
-        UCode::Ok
-    );
+    assert_eq!(message.validate(), Ok(()));
+    assert!(message.can_send());
 }
 
 fn check_invalid(
@@ -785,9 +774,7 @@ fn encodings() {
 }
 
 #[test]
-fn send_decisions_follow_the_refusal_order() {
-    let unavailable = refusal(UCode::Unavailable);
-    let denied = refusal(UCode::PermissionDenied);
+fn message_validation_and_traceparent_rules() {
     let good = UMessage {
         attributes: Some(publish()),
         payload: None,
@@ -798,6 +785,7 @@ fn send_decisions_follow_the_refusal_order() {
     };
     assert!(good.can_send() && good.can_send_with(TraceRules::NonEmptyExtension));
     assert!(!bad.can_send());
+    assert_eq!(bad.validate(), Err(E::MissingAttributes));
     assert!(!UMessage {
         attributes: Some(publish()),
         payload: Some(b""),
@@ -812,38 +800,8 @@ fn send_decisions_follow_the_refusal_order() {
     }
     .can_send());
 
-    let earlier = SendRefusal {
-        code: denied,
-        cause: 7,
-    };
-    let failure = SendRefusal {
-        code: unavailable,
-        cause: 9,
-    };
-    let mut outcomes = SendOutcomes {
-        earlier: Some(earlier),
-        is_in_domain: false,
-        failure: Some(failure),
-    };
-    let invalid = SendDecision::decide(&bad, outcomes);
-    assert_eq!(invalid, SendDecision::Invalid(E::MissingAttributes));
-    assert_eq!(invalid.code(), UCode::InvalidArgument);
-    let refused = SendDecision::decide(&good, outcomes);
-    assert_eq!(refused, SendDecision::Earlier(earlier));
-    assert_eq!(refused.code(), UCode::PermissionDenied);
-    outcomes.earlier = None;
-    let outside = SendDecision::decide(&good, outcomes);
-    assert_eq!(outside, SendDecision::OutOfRange);
-    assert_eq!(outside.code(), UCode::OutOfRange);
-    outcomes.is_in_domain = true;
-    let failed = SendDecision::decide(&good, outcomes);
-    assert_eq!(failed, SendDecision::Runtime(failure));
-    assert_eq!(failed.code(), UCode::Unavailable);
-    outcomes.failure = None;
-    assert_eq!(outcomes, SendOutcomes::accepted());
-    let handed = SendDecision::decide(&good, outcomes);
-    assert_eq!(handed, SendDecision::Handed(&good));
-    assert_eq!(handed.code(), UCode::Ok);
+    assert_eq!(good.validate(), Ok(()));
+    assert!(good.can_send());
     let bare: &[u8] = b"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-";
     let traced = UMessage {
         attributes: Some(UAttributesRef {
@@ -852,16 +810,15 @@ fn send_decisions_follow_the_refusal_order() {
         }),
         payload: None,
     };
+    assert_eq!(traced.validate(), Ok(()));
+    assert!(traced.can_send());
     assert_eq!(
-        SendDecision::decide(&traced, outcomes),
-        SendDecision::Handed(&traced)
-    );
-    assert_eq!(
-        SendDecision::decide_with(TraceRules::NonEmptyExtension, &traced, outcomes),
-        SendDecision::Invalid(E::InvalidTraceparent(
+        traced.validate_with(TraceRules::NonEmptyExtension),
+        Err(E::InvalidTraceparent(
             up_core::attributes::TraceParentError::EmptyExtension
         ))
     );
+    assert!(!traced.can_send_with(TraceRules::NonEmptyExtension));
 }
 
 /// Every reason, in the order the rules are checked: each row breaks one more

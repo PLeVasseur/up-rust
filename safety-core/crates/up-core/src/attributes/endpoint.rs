@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Address roles, kind-specific typed header builders, and headers built from them.
+//! Address roles and typed header constructors.
 //!
 //! `source` and `sink` are both a [`UUri`], and an RPC address pair is easy to
-//! write the wrong way round. The constructors and typed header builders below
-//! encode each role and message kind in the type system, so swapped addresses
-//! and illegal field combinations do not compile.
+//! write the wrong way round. The address witnesses below encode each role in
+//! the type system, so swapped addresses do not compile.
 
 use super::header::{same_uuid, same_uuid_const};
 use super::kind::{is_rpc_priority, UPriority};
 use super::validate::{check_publish_sink, UAttributesValidationError};
-use super::{EncodingId, UAttributesRef, UMessageType};
-use crate::diag::{FaultCode, DOMAIN_ENDPOINT};
+use super::{UAttributesRef, UMessageType};
 use crate::frame::RxHeader;
-use crate::status::{RefusalCode, UCode, UStatusCode};
+use crate::status::{RefusalCode, UStatusCode};
 use crate::time::TtlMs;
 use crate::uri::{UUri, UUriError};
 use crate::uuid::UUID;
@@ -43,18 +41,6 @@ impl EndpointError {
     /// Canonical non-success status code for this refusal.
     pub const fn to_status_code(self) -> UStatusCode {
         self.refusal_code().to_status_code()
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_ENDPOINT`].
-    pub const fn fault_code(self) -> FaultCode {
-        let detail = match self {
-            EndpointError::Malformed(_) => 1,
-            EndpointError::Wildcard => 2,
-            EndpointError::NotTopic => 3,
-            EndpointError::NotMethod => 4,
-            EndpointError::NotReply => 5,
-        };
-        FaultCode::for_domain_refusal(DOMAIN_ENDPOINT, detail, self.refusal_code())
     }
 }
 
@@ -299,8 +285,7 @@ impl<'a> AuthoritySink<'a> {
 
 /// RPC-eligible priority classes (`CS4`, `CS5`, `CS6`).
 ///
-/// Using this type on [`RequestHeader`] and [`crate::messaging::RpcClient`] makes
-/// sub-`CS4` RPC priorities a compile-time error.
+/// Using this type makes sub-`CS4` RPC priorities unrepresentable at compile time.
 #[must_use]
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash))]
@@ -568,322 +553,5 @@ impl<'a> UAttributesRef<'a> {
             request_id: Some(req_id),
             ..UAttributesRef::empty()
         })
-    }
-}
-
-/// Kind-specific builder for a valid Publish header.
-///
-/// Exposes only Publish-legal setters (no `token`, `permission_level`, or `commstatus`,
-/// and restricts optional sinks to [`AuthoritySink`]).
-///
-/// ```compile_fail,E0599
-/// use up_core::attributes::PublishHeader;
-/// use up_core::{TopicAddress, UUID};
-/// fn forbidden(id: UUID, topic: TopicAddress<'_>) {
-///     let _ = PublishHeader::new(id, topic).unwrap().with_token(b"secret");
-/// }
-/// ```
-#[must_use]
-pub struct PublishHeader<'a> {
-    header: UAttributesRef<'a>,
-}
-
-impl<'a> PublishHeader<'a> {
-    /// Start a Publish header from a concrete topic.
-    ///
-    /// # Errors
-    ///
-    /// [`UAttributesValidationError::InvalidId`] if `id` is not a uProtocol UUID.
-    #[must_use = "handle an invalid UUID"]
-    pub const fn new(
-        id: UUID,
-        source: TopicAddress<'a>,
-    ) -> Result<Self, UAttributesValidationError> {
-        match UAttributesRef::publish(id, source) {
-            Ok(header) => Ok(Self { header }),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Restrict publication to one remote authority.
-    #[must_use = "use the updated publish header"]
-    pub const fn with_authority_sink(mut self, sink: AuthoritySink<'a>) -> Self {
-        self.header = self.header.with_sink(sink.uri());
-        self
-    }
-
-    /// Set the priority class.
-    #[must_use = "use the updated publish header"]
-    pub const fn with_priority(mut self, priority: UPriority) -> Self {
-        self.header = self.header.with_priority(priority);
-        self
-    }
-
-    /// Set a validated positive time to live ([`TtlMs`]).
-    #[must_use = "use the updated publish header"]
-    pub const fn with_ttl(mut self, ttl: TtlMs) -> Self {
-        self.header = self.header.with_ttl_ms(ttl);
-        self
-    }
-
-    /// Attach a borrowed W3C traceparent.
-    #[must_use = "use the updated publish header"]
-    pub const fn with_traceparent(mut self, traceparent: &'a [u8]) -> Self {
-        self.header = self.header.with_traceparent(traceparent);
-        self
-    }
-
-    /// Set the payload encoding identifier.
-    #[must_use = "use the updated publish header"]
-    pub const fn with_encoding(mut self, encoding: EncodingId) -> Self {
-        self.header = self.header.with_encoding(encoding);
-        self
-    }
-
-    /// Borrow the underlying [`UAttributesRef`].
-    #[must_use = "borrows the underlying header"]
-    pub const fn as_attributes_ref(&self) -> &UAttributesRef<'a> {
-        &self.header
-    }
-
-    /// Unwrap the underlying [`UAttributesRef`].
-    pub const fn into_attributes_ref(self) -> UAttributesRef<'a> {
-        self.header
-    }
-}
-
-/// Kind-specific builder for a valid Notification header.
-///
-/// Exposes only Notification-legal setters (no `token`, `permission_level`, or `commstatus`).
-#[must_use]
-pub struct NotificationHeader<'a> {
-    header: UAttributesRef<'a>,
-}
-
-impl<'a> NotificationHeader<'a> {
-    /// Start a Notification header from `source` to `sink`.
-    ///
-    /// # Errors
-    ///
-    /// [`UAttributesValidationError::InvalidId`] if `id` is not a uProtocol UUID.
-    #[must_use = "handle an invalid UUID"]
-    pub const fn new(
-        id: UUID,
-        source: TopicAddress<'a>,
-        sink: ReplyAddress<'a>,
-    ) -> Result<Self, UAttributesValidationError> {
-        match UAttributesRef::notification(id, source, sink) {
-            Ok(header) => Ok(Self { header }),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Set the priority class.
-    #[must_use = "use the updated notification header"]
-    pub const fn with_priority(mut self, priority: UPriority) -> Self {
-        self.header = self.header.with_priority(priority);
-        self
-    }
-
-    /// Set a validated positive time to live ([`TtlMs`]).
-    #[must_use = "use the updated notification header"]
-    pub const fn with_ttl(mut self, ttl: TtlMs) -> Self {
-        self.header = self.header.with_ttl_ms(ttl);
-        self
-    }
-
-    /// Attach a borrowed W3C traceparent.
-    #[must_use = "use the updated notification header"]
-    pub const fn with_traceparent(mut self, traceparent: &'a [u8]) -> Self {
-        self.header = self.header.with_traceparent(traceparent);
-        self
-    }
-
-    /// Set the payload encoding identifier.
-    #[must_use = "use the updated notification header"]
-    pub const fn with_encoding(mut self, encoding: EncodingId) -> Self {
-        self.header = self.header.with_encoding(encoding);
-        self
-    }
-
-    /// Borrow the underlying [`UAttributesRef`].
-    #[must_use = "borrows the underlying header"]
-    pub const fn as_attributes_ref(&self) -> &UAttributesRef<'a> {
-        &self.header
-    }
-
-    /// Unwrap the underlying [`UAttributesRef`].
-    pub const fn into_attributes_ref(self) -> UAttributesRef<'a> {
-        self.header
-    }
-}
-
-/// Kind-specific builder for a valid RPC Request header.
-///
-/// Requires a validated positive [`TtlMs`] and accepts only [`RpcPriority`] (`CS4..=CS6`).
-///
-/// ```compile_fail,E0308
-/// use up_core::attributes::RequestHeader;
-/// use up_core::time::TtlMs;
-/// use up_core::{MethodAddress, ReplyAddress, UPriority, UUID};
-/// fn sub_rpc(id: UUID, caller: ReplyAddress<'_>, method: MethodAddress<'_>) {
-///     let _ = RequestHeader::new(id, caller, method, TtlMs::MS_500)
-///         .unwrap()
-///         .with_priority(UPriority::CS1);
-/// }
-/// ```
-#[must_use]
-pub struct RequestHeader<'a> {
-    header: UAttributesRef<'a>,
-}
-
-impl<'a> RequestHeader<'a> {
-    /// Start a Request header from `source` to `sink` with positive [`TtlMs`] and default `CS4`.
-    ///
-    /// # Errors
-    ///
-    /// [`UAttributesValidationError::InvalidId`] if `id` is not a uProtocol UUID.
-    #[must_use = "handle an invalid UUID"]
-    pub const fn new(
-        id: UUID,
-        source: ReplyAddress<'a>,
-        sink: MethodAddress<'a>,
-        ttl: TtlMs,
-    ) -> Result<Self, UAttributesValidationError> {
-        match UAttributesRef::request_typed(id, source, sink, ttl) {
-            Ok(header) => Ok(Self { header }),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Set an RPC-eligible priority (`CS4`, `CS5`, or `CS6`).
-    #[must_use = "use the updated request header"]
-    pub const fn with_priority(mut self, priority: RpcPriority) -> Self {
-        self.header = self.header.with_priority(priority.to_priority());
-        self
-    }
-
-    /// Set the request permission level.
-    #[must_use = "use the updated request header"]
-    pub const fn with_permission_level(mut self, level: u32) -> Self {
-        self.header = self.header.with_permission_level(level);
-        self
-    }
-
-    /// Attach borrowed request credential bytes.
-    #[must_use = "use the updated request header"]
-    pub const fn with_token(mut self, token: &'a [u8]) -> Self {
-        self.header = self.header.with_token(token);
-        self
-    }
-
-    /// Attach a borrowed W3C traceparent.
-    #[must_use = "use the updated request header"]
-    pub const fn with_traceparent(mut self, traceparent: &'a [u8]) -> Self {
-        self.header = self.header.with_traceparent(traceparent);
-        self
-    }
-
-    /// Set the payload encoding identifier.
-    #[must_use = "use the updated request header"]
-    pub const fn with_encoding(mut self, encoding: EncodingId) -> Self {
-        self.header = self.header.with_encoding(encoding);
-        self
-    }
-
-    /// Borrow the underlying [`UAttributesRef`].
-    #[must_use = "borrows the underlying header"]
-    pub const fn as_attributes_ref(&self) -> &UAttributesRef<'a> {
-        &self.header
-    }
-
-    /// Unwrap the underlying [`UAttributesRef`].
-    pub const fn into_attributes_ref(self) -> UAttributesRef<'a> {
-        self.header
-    }
-}
-
-/// Kind-specific builder for a valid RPC Response header.
-///
-/// Preserves reversed addresses, correlation identifier, priority, and TTL from the request,
-/// rejects responses reusing the request identifier, and exposes only Response-legal setters
-/// (no `token` or `permission_level`).
-#[must_use]
-pub struct ResponseHeader<'a> {
-    header: UAttributesRef<'a>,
-}
-
-impl<'a> ResponseHeader<'a> {
-    /// Start a Response header answering a borrowed request header.
-    ///
-    /// # Errors
-    ///
-    /// As for [`UAttributesRef::response_to`].
-    #[must_use = "handle an invalid request header or UUID"]
-    pub fn to_request(
-        request: &UAttributesRef<'a>,
-        id: UUID,
-    ) -> Result<Self, UAttributesValidationError> {
-        match UAttributesRef::response_to(request, id) {
-            Ok(header) => Ok(Self { header }),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Start a Response header from a compact `Copy` [`RxHeader`] and route-bound addresses.
-    ///
-    /// # Errors
-    ///
-    /// As for [`UAttributesRef::response_from_header`].
-    #[must_use = "handle an invalid received request header or UUID"]
-    pub const fn from_header(
-        id: UUID,
-        request: RxHeader,
-        method: MethodAddress<'a>,
-        caller: ReplyAddress<'a>,
-    ) -> Result<Self, UAttributesValidationError> {
-        match UAttributesRef::response_from_header(id, request, method, caller) {
-            Ok(header) => Ok(Self { header }),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Set the response communication status code.
-    #[must_use = "use the updated response header"]
-    pub const fn with_commstatus(mut self, code: UStatusCode) -> Self {
-        self.header = self.header.with_commstatus(code);
-        self
-    }
-
-    /// Set the response communication status from a canonical [`UCode`].
-    #[must_use = "use the updated response header"]
-    pub const fn with_ucode(mut self, code: UCode) -> Self {
-        self.header = self.header.with_ucode(code);
-        self
-    }
-
-    /// Attach a borrowed W3C traceparent.
-    #[must_use = "use the updated response header"]
-    pub const fn with_traceparent(mut self, traceparent: &'a [u8]) -> Self {
-        self.header = self.header.with_traceparent(traceparent);
-        self
-    }
-
-    /// Set the payload encoding identifier.
-    #[must_use = "use the updated response header"]
-    pub const fn with_encoding(mut self, encoding: EncodingId) -> Self {
-        self.header = self.header.with_encoding(encoding);
-        self
-    }
-
-    /// Borrow the underlying [`UAttributesRef`].
-    #[must_use = "borrows the underlying header"]
-    pub const fn as_attributes_ref(&self) -> &UAttributesRef<'a> {
-        &self.header
-    }
-
-    /// Unwrap the underlying [`UAttributesRef`].
-    pub const fn into_attributes_ref(self) -> UAttributesRef<'a> {
-        self.header
     }
 }

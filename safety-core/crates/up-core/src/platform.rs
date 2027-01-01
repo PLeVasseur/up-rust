@@ -15,8 +15,6 @@
 #[cfg(not(any(target_pointer_width = "32", target_pointer_width = "64")))]
 compile_error!("up-core supports only 32-bit and 64-bit pointer widths");
 
-use crate::wire::UpNativeLayout;
-
 /// Exclusive upper bound of a 48-bit unsigned integer (`2^48`).
 const U48_LIMIT: u64 = 0x0001_0000_0000_0000;
 
@@ -88,7 +86,7 @@ pub enum Endian {
 }
 
 impl Endian {
-    /// Convert a boolean little-endian indicator (such as `UpNativeLayout::LITTLE_ENDIAN`).
+    /// Convert a boolean little-endian indicator into an explicit [`Endian`].
     #[must_use = "use the declared byte order"]
     pub const fn from_little_endian(little_endian: bool) -> Self {
         if little_endian {
@@ -420,8 +418,8 @@ const fn same_opt_u64(left: Option<u64>, right: Option<u64>) -> bool {
     }
 }
 
-/// Neutral native ABI descriptor closing the unchecked `UpNativeLayout::LITTLE_ENDIAN`
-/// gap in `wire::layout_admits`.
+/// Neutral native ABI descriptor recording layout identity, size, alignment,
+/// byte order, and pointer width for peer agreement and admission checks.
 #[must_use]
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
@@ -445,54 +443,6 @@ pub struct NativeAbiDescriptor {
 }
 
 impl NativeAbiDescriptor {
-    /// Construct and validate from [`UpNativeLayout`] constants, deriving `endian` from
-    /// `L::LITTLE_ENDIAN` (never silently copying `target.endian`) and `width` from `target.width`.
-    ///
-    /// Returns `None` on zero ID/generation, `u32` overflow on `SIZE`/`INITIALIZED`/`ALIGN`,
-    /// partial initialization (`INITIALIZED != SIZE`), non-power-of-two alignment, unaligned size,
-    /// or `Some(0)` ABI tag. Zero-sized types (`SIZE == 0` and `INITIALIZED == 0`) are admitted.
-    #[must_use]
-    pub const fn from_layout<L: UpNativeLayout>(
-        target: TargetProfile,
-        native_abi: Option<u64>,
-    ) -> Option<Self> {
-        if L::LAYOUT_ID == 0 || L::GENERATION == 0 {
-            return None;
-        }
-        let Some(size_bytes) = usize_to_u32(L::SIZE) else {
-            return None;
-        };
-        let Some(initialized_bytes) = usize_to_u32(L::INITIALIZED) else {
-            return None;
-        };
-        if initialized_bytes != size_bytes {
-            return None;
-        }
-        let Some(align_u32) = usize_to_u32(L::ALIGN) else {
-            return None;
-        };
-        let Some(align) = PowerOfTwoAlign::new(align_u32) else {
-            return None;
-        };
-        let align_mask = align.bytes().wrapping_sub(1);
-        if (size_bytes & align_mask) != 0 {
-            return None;
-        }
-        if same_opt_u64(native_abi, Some(0)) {
-            return None;
-        }
-        Some(Self {
-            layout_id: L::LAYOUT_ID,
-            generation: L::GENERATION,
-            size_bytes,
-            initialized_bytes,
-            align,
-            endian: Endian::from_little_endian(L::LITTLE_ENDIAN),
-            width: target.width,
-            native_abi,
-        })
-    }
-
     /// Full pure admission predicate on `target`: nonzero ID/generation, full initialization
     /// (`initialized_bytes == size_bytes`, admitting `0` for ZSTs), `size_bytes % align == 0`,
     /// fits `slot_len` and `target.width.object_max()`, exact width and endian match, alignment

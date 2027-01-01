@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests for scoped `profiles::*`, collision-free `prelude`, `HeaderProfile` /
 //! `WidensTo` 21-pair lattice, `MAX_*_BYTES` const-asserts, credential-length-redacted
-//! `BudgetExceeded`, `FrameMetaRef`, `FrameMeta::init_validated`, `RoutePort`,
-//! `UZeroCopyRefSubmit`, and `LoanReader` / `LoanTransform` capacity erasure.
+//! `BudgetExceeded`, `FrameMetaRef`, `FrameMeta::init_validated`, and cross-profile
+//! `Tx`/`Rx` forwarding.
 
 mod common;
 
@@ -262,167 +262,89 @@ fn budget_exceeded_and_frame_meta_ref_redact_token_bytes_and_length() -> Outcome
     Ok(())
 }
 
-/// Capacity-agnostic reader (`0` const generics) reused across Compact, Ecu, and Standard buses.
-struct CountingReader {
-    frames: u32,
-    total_bytes: u32,
-    saw_token: bool,
-}
-
-impl LoanReader for CountingReader {
-    fn read(&mut self, meta: &FrameMetaRef<'_>, bytes: Option<&[u8]>) -> Result<(), UStatusCode> {
-        self.frames = self.frames.wrapping_add(1);
-        self.total_bytes = self
-            .total_bytes
-            .wrapping_add(meta.payload_len().unwrap_or(0));
-        self.saw_token |= meta.attributes().token.is_some();
-        let _ = bytes;
-        Ok(())
-    }
-}
-
-/// Capacity-agnostic transform (`0` const generics) reused across heterogeneous profiles.
-struct InvertPayload;
-
-impl LoanTransform for InvertPayload {
-    fn apply(
-        &mut self,
-        _rx_meta: &FrameMetaRef<'_>,
-        input: Option<&[u8]>,
-        output: &mut [u8],
-    ) -> Result<u32, UStatusCode> {
-        let Some(src) = input else {
-            return Ok(0);
-        };
-        let mut cur = SlotCursor::new();
-        for &b in src {
-            cur.put_u8(output, !b)?;
-        }
-        cur.finish()
-    }
-}
-
 #[test]
-fn loan_erasure_reuses_one_reader_and_transform_and_bridges_cross_profile() -> Outcome {
+fn cross_profile_tx_rx_forwarding_and_capacity_enforcement() -> Outcome {
     let topic: UUri = "/10AB/1/1/8001".parse()?;
     let reply: UUri = "/BB/1/1/0".parse()?;
     let method: UUri = "/AA/1/1/7".parse()?;
 
-    let pub_hdr =
-        UAttributesRef::publish(V7_ID, TopicAddress::new(&topic)?)?.with_encoding(EncodingId(1));
-    let pub_meta = FrameMetaRef::describe(&pub_hdr, Some(b"ping"), WireFormatId(1))?;
-
+    let pub_msg =
+        UMessage::publish(V7_ID, TopicAddress::new(&topic)?)?.with_payload(EncodingId(1), b"ping");
     let setup = bidi_setup(32)?;
 
     let mut compact_bus = compact::Loopback::<2, 32>::new(TransportOrigin(1));
     let mut ecu_bus = ecu::Loopback::<2, 32>::new(TransportOrigin(2));
     let mut std_bus = standard::Loopback::<2, 32>::new(TransportOrigin(3));
 
-    let c_rt = compact_bus.prepare_loan_route_ref(&pub_meta, setup)?;
-    let e_rt = ecu_bus.prepare_loan_route_ref(&pub_meta, setup)?;
+    let pub_spec = RouteSpec::new(&topic, None, WireFormatId(1));
+    let c_rt = compact_bus.prepare_tx(pub_spec, setup)?;
+    let e_rt = ecu_bus.prepare_tx(pub_spec, setup)?;
 
-    // Publish via FrameMetaRef (no owned FrameMeta allocated on caller stack).
-    publish_ref_with(&mut compact_bus, c_rt, &pub_meta, &mut SliceWriter(b"ping"))
-        .map_err(|e| e.status().to_string())?;
+    // Publish directly via UMessage on Compact bus, forward zero-copy into ECU bus.
+    compact_bus.send(c_rt, &pub_msg, WireFormatId(1))?;
 
-    // Cross-profile zero-copy forwarder using capacity-erased LoanReader + UZeroCopyRefSubmit:
-    struct Forward<'a, B> {
-        dst: &'a mut B,
-        route: RouteHandle,
-    }
-    impl<B: UZeroCopyTransportCore<512, 128> + UZeroCopyRefSubmit> LoanReader for Forward<'_, B> {
-        fn read(
-            &mut self,
-            meta: &FrameMetaRef<'_>,
-            bytes: Option<&[u8]>,
-        ) -> Result<(), UStatusCode> {
-            publish_ref_with(
-                self.dst,
-                self.route,
-                meta,
-                &mut SliceWriter(bytes.unwrap_or(&[])),
-            )
-            .map_err(|e| e.status())
-        }
-    }
-
-    let c_mark = compact_bus.loan_drain_mark();
-    let mut fwd = Forward {
-        dst: &mut ecu_bus,
-        route: e_rt,
-    };
+    let c_mark = compact_bus.drain_mark();
     assert_eq!(
-        receive_with(&mut compact_bus, c_rt, c_mark, &mut fwd).map_err(|e| e.to_string())?,
-        ReceiveOutcome::Frame
+        compact_bus.recv(c_rt, c_mark, |msg| ecu_bus.send(e_rt, msg, WireFormatId(1)))?,
+        Some(())
     );
 
-    // Same capacity-erased CountingReader reads from ECU bus AND Standard bus.
-    let mut reader = CountingReader {
-        frames: 0,
-        total_bytes: 0,
-        saw_token: false,
-    };
-    let e_mark = ecu_bus.loan_drain_mark();
+    let mut frames = 0u32;
+    let mut total_bytes = 0usize;
+    let mut saw_token = false;
+    let e_mark = ecu_bus.drain_mark();
     assert_eq!(
-        receive_with(&mut ecu_bus, e_rt, e_mark, &mut reader).map_err(|e| e.to_string())?,
-        ReceiveOutcome::Frame
+        ecu_bus.recv(e_rt, e_mark, |msg| {
+            frames += 1;
+            total_bytes += msg.payload_len().unwrap_or(0);
+            saw_token |= msg.attributes().and_then(|a| a.token).is_some();
+            Ok(())
+        })?,
+        Some(())
     );
-    assert_eq!(
-        (reader.frames, reader.total_bytes, reader.saw_token),
-        (1, 4, false)
-    );
+    assert_eq!((frames, total_bytes, saw_token), (1, 4, false));
 
     // Standard request with 600 B token: fits StandardBus, refused with ResourceExhausted on EcuBus
     // before reserving or mutating any slot.
     let big_token = [b'T'; 600];
-    let req_hdr = UAttributesRef::request(
+    let req_msg = UMessage::request(
         V7_ID,
         ReplyAddress::new(&reply)?,
         MethodAddress::new(&method)?,
-        500,
+        TtlMs::MS_500,
     )?
-    .with_encoding(EncodingId(1))
-    .with_token(&big_token);
-    let req_meta = FrameMetaRef::describe(&req_hdr, Some(b"ok"), WireFormatId(2))?;
+    .with_token(&big_token)
+    .with_payload(EncodingId(1), b"ok");
+    let req_meta = req_msg.to_frame_meta_ref(WireFormatId(2))?;
+    let req_spec = RouteSpec::new(&reply, Some(&method), WireFormatId(2));
 
-    let s_rt = std_bus.prepare_loan_route_ref(&req_meta, setup)?;
-    let e_req_rt = ecu_bus.prepare_loan_route_ref(&req_meta, setup)?;
+    let s_rt = std_bus.prepare_tx(req_spec, setup)?;
+    let e_req_rt = ecu_bus.prepare_tx(req_spec, setup)?;
 
     assert_eq!(
-        ecu_bus.reserve_loan_ref(e_req_rt, &req_meta),
+        ecu_bus.reserve(e_req_rt, &req_meta),
         Err(UCode::ResourceExhausted.into())
     );
     assert_eq!(ecu_bus.free_slots(), 2);
 
-    publish_ref_with(&mut std_bus, s_rt, &req_meta, &mut SliceWriter(b"ok"))
-        .map_err(|e| e.status().to_string())?;
+    std_bus.send(s_rt, &req_msg, WireFormatId(2))?;
 
-    // Capacity-erased LoanTransform runs on StandardBus without <2048, 128>.
-    let s_mark = std_bus.loan_drain_mark();
-    let RxPoll::Frame(rx) = std_bus.try_receive_loan(s_rt, s_mark)? else {
-        return Err("missing standard frame".into());
-    };
-    let tx = std_bus.reserve_loan_ref(s_rt, &req_meta)?;
-    let mut xform = InvertPayload;
+    let s_mark = std_bus.drain_mark();
     assert_eq!(
-        transform_with(&mut std_bus, rx, tx, true, &mut xform).map_err(|e| e.to_string())?,
-        2
+        std_bus.recv(s_rt, s_mark, |msg| {
+            frames += 1;
+            total_bytes += msg.payload_len().unwrap_or(0);
+            saw_token |= msg.attributes().and_then(|a| a.token).is_some();
+            Ok(())
+        })?,
+        Some(())
     );
-
-    let s_mark2 = std_bus.loan_drain_mark();
-    assert_eq!(
-        receive_with(&mut std_bus, s_rt, s_mark2, &mut reader).map_err(|e| e.to_string())?,
-        ReceiveOutcome::Frame
-    );
-    assert_eq!(
-        (reader.frames, reader.total_bytes, reader.saw_token),
-        (2, 6, true)
-    );
+    assert_eq!((frames, total_bytes, saw_token), (2, 6, true));
     Ok(())
 }
 
 #[test]
-fn init_validated_and_route_port_round_trip() -> Outcome {
+fn init_validated_and_send_with_round_trip() -> Outcome {
     let topic: UUri = "/10AB/1/1/8001".parse()?;
     let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0005);
     let hdr = UAttributesRef::publish(id, TopicAddress::new(&topic)?)?.with_encoding(EncodingId(2));
@@ -444,40 +366,28 @@ fn init_validated_and_route_port_round_trip() -> Outcome {
     assert_eq!(frame.payload_len(), Some(4));
     assert_eq!(frame.wire_format(), WireFormatId(3));
 
-    // RoutePort binds (bus, route) and serves owned, ref, and erased receive operations.
     let setup = bidi_setup(32)?;
     let mut bus = ecu::Loopback::<2, 32>::new(TransportOrigin(6));
     let mref = FrameMetaRef::from(&frame);
-    let route = bus.prepare_loan_route_ref(&mref, setup)?;
+    let route = bus.prepare_tx(RouteSpec::new(&topic, None, WireFormatId(3)), setup)?;
 
-    let mut port = RoutePort::new(&mut bus, route);
-    assert_eq!(port.route(), route);
-    port.publish_ref_with(&mref, &mut SliceWriter(b"ab12"))
-        .map_err(|e| e.to_string())?;
-    port.publish_with(&frame, &mut SliceWriter(b"cd34"))
-        .map_err(|e| e.to_string())?;
+    bus.send_with(route, &mref, |slot| {
+        slot[..4].copy_from_slice(b"ab12");
+        Ok(4)
+    })?;
+    bus.send_with(route, &mref, |slot| {
+        slot[..4].copy_from_slice(b"cd34");
+        Ok(4)
+    })?;
 
-    let mut reader = CountingReader {
-        frames: 0,
-        total_bytes: 0,
-        saw_token: false,
-    };
-    let mark = port.drain_mark();
-    assert_eq!(
-        port.receive_with(mark, &mut reader)
-            .map_err(|e| e.to_string())?,
-        ReceiveOutcome::Frame
-    );
-    assert_eq!(
-        port.receive_with(mark, &mut reader)
-            .map_err(|e| e.to_string())?,
-        ReceiveOutcome::Frame
-    );
-    assert_eq!(
-        port.receive_with(mark, &mut reader)
-            .map_err(|e| e.to_string())?,
-        ReceiveOutcome::Empty
-    );
-    assert_eq!((reader.frames, reader.total_bytes), (2, 8));
+    let mut received = Vec::new();
+    let mark = bus.drain_mark();
+    while let Some(bytes) =
+        bus.recv(route, mark, |msg| Ok(msg.payload().unwrap_or(&[]).to_vec()))?
+    {
+        received.push(bytes);
+    }
+    assert_eq!(received, [b"ab12".to_vec(), b"cd34".to_vec()]);
+    assert_eq!(bus.free_slots(), 2);
     Ok(())
 }

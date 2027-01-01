@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Borrowed headers and messages.
 
-use super::{EncodingId, UMessageType, UPriority};
+use super::{
+    EncodingId, MethodAddress, ReplyAddress, TopicAddress, UAttributesValidationError,
+    UMessageType, UPriority,
+};
+use crate::frame::{FrameMetaRef, WireFormatId};
 use crate::status::{bytes_eq, UCode, UStatusCode};
 use crate::time::{evaluate_expiry, DurationMs, EpochMs, ExpiryStatus, TtlMs};
 use crate::uri::UUri;
@@ -163,14 +167,279 @@ impl PartialEq for UAttributesRef<'_> {
 
 impl Eq for UAttributesRef<'_> {}
 
-/// A message (`UMessage`). Absence of attributes or payload remains
-/// observable, and a present empty payload is `Some(&[])`.
+/// A first-class uProtocol message (`UMessage`).
+///
+/// Pairs an optional borrowed header ([`UAttributesRef`]) with an optional
+/// payload slice. Absence of attributes or payload remains observable, and a
+/// present empty payload (`Some(&[])`) stays distinct from an absent payload
+/// (`None`).
 #[must_use]
 pub struct UMessage<'a> {
     /// Optional header.
     pub attributes: Option<UAttributesRef<'a>>,
     /// Optional payload.
     pub payload: Option<&'a [u8]>,
+}
+
+impl<'a> UMessage<'a> {
+    /// An empty message with neither attributes nor payload.
+    #[must_use = "a message with unset attributes and payload"]
+    pub const fn empty() -> Self {
+        UMessage {
+            attributes: None,
+            payload: None,
+        }
+    }
+
+    /// Construct a message from a borrowed header and optional payload slice.
+    #[must_use = "use the constructed message"]
+    pub const fn new(attributes: UAttributesRef<'a>, payload: Option<&'a [u8]>) -> Self {
+        UMessage {
+            attributes: Some(attributes),
+            payload,
+        }
+    }
+
+    /// Construct a Publish message from `source` with no payload attached yet.
+    ///
+    /// Chain [`Self::with_payload`] to attach an encoded payload.
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesValidationError::InvalidId`] if `id` is not a uProtocol UUID.
+    #[must_use = "handle an invalid message identifier"]
+    pub const fn publish(
+        id: UUID,
+        source: TopicAddress<'a>,
+    ) -> Result<Self, UAttributesValidationError> {
+        match UAttributesRef::publish(id, source) {
+            Ok(header) => Ok(Self::new(header, None)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Construct a Notification message from `source` to `sink` with no payload attached yet.
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesValidationError::InvalidId`] if `id` is not a uProtocol UUID.
+    #[must_use = "handle an invalid message identifier"]
+    pub const fn notification(
+        id: UUID,
+        source: TopicAddress<'a>,
+        sink: ReplyAddress<'a>,
+    ) -> Result<Self, UAttributesValidationError> {
+        match UAttributesRef::notification(id, source, sink) {
+            Ok(header) => Ok(Self::new(header, None)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Construct an RPC Request message from `source` to `sink` with positive [`TtlMs`].
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesValidationError::InvalidId`] if `id` is not a uProtocol UUID.
+    #[must_use = "handle an invalid message identifier"]
+    pub const fn request(
+        id: UUID,
+        source: ReplyAddress<'a>,
+        sink: MethodAddress<'a>,
+        ttl: TtlMs,
+    ) -> Result<Self, UAttributesValidationError> {
+        match UAttributesRef::request_typed(id, source, sink, ttl) {
+            Ok(header) => Ok(Self::new(header, None)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Construct an RPC Response message answering a borrowed request header.
+    ///
+    /// # Errors
+    ///
+    /// As for [`UAttributesRef::response`].
+    #[must_use = "handle an invalid request header or response UUID"]
+    pub fn response(
+        id: UUID,
+        request: &UAttributesRef<'a>,
+    ) -> Result<Self, UAttributesValidationError> {
+        match UAttributesRef::response(id, request) {
+            Ok(header) => Ok(Self::new(header, None)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Construct an RPC Response message answering this request message.
+    ///
+    /// # Errors
+    ///
+    /// [`UAttributesValidationError::MissingAttributes`] if `self.attributes`
+    /// is `None`, otherwise as for [`UAttributesRef::response`].
+    #[must_use = "handle a missing or invalid request message"]
+    pub fn response_to(&self, id: UUID) -> Result<Self, UAttributesValidationError> {
+        match &self.attributes {
+            Some(request) => Self::response(id, request),
+            None => Err(UAttributesValidationError::MissingAttributes),
+        }
+    }
+
+    /// Attach a payload slice together with its [`EncodingId`], keeping payload
+    /// presence and header encoding coupled.
+    #[must_use = "use the updated message"]
+    pub const fn with_payload(mut self, encoding: EncodingId, payload: &'a [u8]) -> Self {
+        if let Some(header) = self.attributes {
+            self.attributes = Some(header.with_encoding(encoding));
+        }
+        self.payload = Some(payload);
+        self
+    }
+
+    /// Set the destination or authority-restriction sink on the header, if present.
+    #[must_use = "use the updated message"]
+    pub const fn with_sink(mut self, sink: &'a UUri) -> Self {
+        if let Some(header) = self.attributes {
+            self.attributes = Some(header.with_sink(sink));
+        }
+        self
+    }
+
+    /// Set the priority class on the header, if present.
+    #[must_use = "use the updated message"]
+    pub const fn with_priority(mut self, priority: UPriority) -> Self {
+        if let Some(header) = self.attributes {
+            self.attributes = Some(header.with_priority(priority));
+        }
+        self
+    }
+
+    /// Set a validated positive time to live on the header, if present.
+    #[must_use = "use the updated message"]
+    pub const fn with_ttl(mut self, ttl: TtlMs) -> Self {
+        if let Some(header) = self.attributes {
+            self.attributes = Some(header.with_ttl_ms(ttl));
+        }
+        self
+    }
+
+    /// Attach borrowed request credentials on the header, if present.
+    #[must_use = "use the updated message"]
+    pub const fn with_token(mut self, token: &'a [u8]) -> Self {
+        if let Some(header) = self.attributes {
+            self.attributes = Some(header.with_token(token));
+        }
+        self
+    }
+
+    /// Set the permission level on the header, if present.
+    #[must_use = "use the updated message"]
+    pub const fn with_permission_level(mut self, level: u32) -> Self {
+        if let Some(header) = self.attributes {
+            self.attributes = Some(header.with_permission_level(level));
+        }
+        self
+    }
+
+    /// Set the response communication status on the header, if present.
+    #[must_use = "use the updated message"]
+    pub const fn with_commstatus(mut self, code: UStatusCode) -> Self {
+        if let Some(header) = self.attributes {
+            self.attributes = Some(header.with_commstatus(code));
+        }
+        self
+    }
+
+    /// Attach a borrowed W3C traceparent on the header, if present.
+    #[must_use = "use the updated message"]
+    pub const fn with_traceparent(mut self, traceparent: &'a [u8]) -> Self {
+        if let Some(header) = self.attributes {
+            self.attributes = Some(header.with_traceparent(traceparent));
+        }
+        self
+    }
+
+    /// Borrow the message header, if present.
+    #[must_use]
+    pub const fn attributes(&self) -> Option<&UAttributesRef<'a>> {
+        match &self.attributes {
+            Some(header) => Some(header),
+            None => None,
+        }
+    }
+
+    /// Borrow the payload bytes, if present.
+    #[must_use]
+    pub const fn payload(&self) -> Option<&'a [u8]> {
+        self.payload
+    }
+
+    /// Length of the payload in bytes, or `None` when no payload is present.
+    #[must_use]
+    pub const fn payload_len(&self) -> Option<usize> {
+        match self.payload {
+            Some(bytes) => Some(bytes.len()),
+            None => None,
+        }
+    }
+
+    /// Message kind from the header, if present.
+    #[must_use]
+    pub const fn kind(&self) -> Option<UMessageType> {
+        match &self.attributes {
+            Some(header) => header.kind,
+            None => None,
+        }
+    }
+
+    /// Message identifier from the header, if present.
+    #[must_use]
+    pub const fn id(&self) -> Option<UUID> {
+        match &self.attributes {
+            Some(header) => header.id,
+            None => None,
+        }
+    }
+
+    /// Source address from the header, if present.
+    #[must_use]
+    pub const fn source(&self) -> Option<&'a UUri> {
+        match &self.attributes {
+            Some(header) => header.source,
+            None => None,
+        }
+    }
+
+    /// Sink address from the header, if present.
+    #[must_use]
+    pub const fn sink(&self) -> Option<&'a UUri> {
+        match &self.attributes {
+            Some(header) => header.sink,
+            None => None,
+        }
+    }
+
+    /// Payload encoding from the header, if present.
+    #[must_use]
+    pub const fn encoding(&self) -> Option<EncodingId> {
+        match &self.attributes {
+            Some(header) => header.encoding,
+            None => None,
+        }
+    }
+
+    /// Describe this message as capacity-erased [`FrameMetaRef`] for wire `format`.
+    ///
+    /// # Errors
+    ///
+    /// * [`UStatusCode::INVALID_ARGUMENT`] if `attributes` is `None` or payload
+    ///   presence disagrees with `encoding`.
+    /// * [`UStatusCode::OUT_OF_RANGE`] if the payload length exceeds `u32::MAX`.
+    #[must_use = "handle a message that cannot be described as a frame"]
+    pub fn to_frame_meta_ref(&self, format: WireFormatId) -> Result<FrameMetaRef<'a>, UStatusCode> {
+        match &self.attributes {
+            Some(header) => FrameMetaRef::describe(header, self.payload, format),
+            None => Err(UStatusCode::INVALID_ARGUMENT),
+        }
+    }
 }
 
 impl Clone for UMessage<'_> {

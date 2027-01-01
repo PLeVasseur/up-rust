@@ -39,7 +39,6 @@ pub use crate::time::Entropy62;
 pub use issuer::{UuidIssuer, UuidV7State};
 pub use safety::{SafetyIdIssuer, SafetyIdRefusal, SafetySeed74};
 
-use crate::diag::{FaultCode, DOMAIN_UUID};
 use crate::hex::{decode_byte, decode_u16, decode_u32, encode_byte_lower, HexError};
 use crate::status::{RefusalCode, UStatusCode};
 use crate::time::{evaluate_expiry, DurationMs, EpochMs, ExpiryStatus, TtlMs};
@@ -112,22 +111,6 @@ impl UuidError {
     /// Canonical non-success status code for this refusal.
     pub const fn to_status_code(self) -> UStatusCode {
         self.refusal_code().to_status_code()
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_UUID`].
-    pub const fn fault_code(self) -> FaultCode {
-        let detail = match self {
-            UuidError::InvalidLength => 1,
-            UuidError::MisplacedHyphen => 2,
-            UuidError::InvalidDigit => 3,
-            UuidError::WrongVersion => 4,
-            UuidError::WrongVariant => 5,
-            UuidError::OutOfRange => 6,
-            UuidError::StaleRevision => 7,
-            UuidError::ClockRollback => 8,
-            UuidError::CounterExhausted => 9,
-        };
-        FaultCode::for_domain_refusal(DOMAIN_UUID, detail, self.refusal_code())
     }
 }
 

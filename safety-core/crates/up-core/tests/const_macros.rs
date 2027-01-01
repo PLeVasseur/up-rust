@@ -2,12 +2,11 @@
 //! Strict-lint external consumer tests for compile-time domain literal macros
 //! and zero-loop `const fn` domain constructors.
 
-#![forbid(unsafe_code)]
+#![forbid(unsafe_code, clippy::panic)]
 #![deny(
     missing_docs,
     unused_must_use,
     elided_lifetimes_in_paths,
-    clippy::panic,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,

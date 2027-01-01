@@ -6,7 +6,7 @@
 //! # Verification
 //! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Prelude`, `UPProtocol.Spec.Basics.Status`
 //! - **Proof bridge:** `UpCoreStatusHex.Status` (`ucode_round_trip`, `refusal_nonzero`)
-//! - **Bare-metal ELF probes:** `elf:audit_status`, `elf:audit_diag`
+//! - **Bare-metal ELF probes:** `elf:audit_status`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, open signed
 //!   `UStatusCode` preservation, redacted `UStatus::Debug`.
 //!
@@ -32,8 +32,6 @@
 //! assert!(UStatus::success().into_result().is_ok());
 //! ```
 
-use crate::diag::FaultCode;
-
 /// Actionable recovery and safety-supervisor classification (`1 B`, `Copy`, zero `core::fmt`).
 ///
 /// Discriminants `1..=6` leave `0` as the niche for `Option<FaultClass>::None`.
@@ -44,10 +42,10 @@ use crate::diag::FaultCode;
 pub enum FaultClass {
     /// Transient transport, deadline, or concurrency conflict
     /// (`Unavailable`, `Aborted`, `DeadlineExceeded`). Retry with backoff only
-    /// when [`crate::transport::Exposure::NotExposed`].
+    /// when the frame was not exposed.
     Transient = 1,
     /// Bounded pool, slot, queue, counter, or profile capacity exhausted
-    /// (`ResourceExhausted`). Run `service()`, apply backpressure, or shed load.
+    /// (`ResourceExhausted`). Apply backpressure or shed load.
     Capacity = 2,
     /// Malformed input, grammar/role/bounds violation, or wrong state
     /// (`InvalidArgument`, `OutOfRange`, `FailedPrecondition`, `NotFound`,
@@ -59,8 +57,8 @@ pub enum FaultClass {
     /// Caller-cancelled or unimplemented capability (`Cancelled`, `Unimplemented`).
     Unsupported = 5,
     /// Internal invariant breach, corruption, non-canonical wire status, or
-    /// uncertain frame exposure (`Internal`, `DataLoss`, `Unknown`, unrecognized
-    /// raw `i32`, or [`crate::transport::Exposure::Uncertain`]). Latch DEM fault and alert supervisor.
+    /// uncertain frame exposure (`Internal`, `DataLoss`, `Unknown`, or
+    /// unrecognized raw `i32`). Latch DEM fault and alert supervisor.
     Integrity = 6,
 }
 
@@ -75,19 +73,6 @@ impl FaultClass {
             FaultClass::Security => 4,
             FaultClass::Unsupported => 5,
             FaultClass::Integrity => 6,
-        }
-    }
-
-    /// Packed [`FaultCode`] flag bits corresponding to this class.
-    #[must_use]
-    pub const fn flags(self) -> u8 {
-        match self {
-            FaultClass::Transient => FaultCode::FLAG_RETRYABLE,
-            FaultClass::Capacity => FaultCode::FLAG_RETRYABLE | FaultCode::FLAG_CAPACITY,
-            FaultClass::ProtocolViolation => FaultCode::FLAG_PROTOCOL,
-            FaultClass::Security => FaultCode::FLAG_SECURITY,
-            FaultClass::Unsupported => 0,
-            FaultClass::Integrity => FaultCode::FLAG_INTEGRITY,
         }
     }
 
@@ -343,11 +328,6 @@ impl UCode {
             None => false,
         }
     }
-
-    /// Packed 4-byte [`FaultCode`] (`FaultCode::NONE` for [`UCode::Ok`]).
-    pub const fn fault_code(self) -> FaultCode {
-        FaultCode::from_ucode(self)
-    }
 }
 
 impl PartialEq for UCode {
@@ -516,11 +496,6 @@ impl UStatusCode {
             Some(fc) => fc.is_integrity_fault(),
             None => false,
         }
-    }
-
-    /// Packed 4-byte [`FaultCode`] (`FaultCode::NONE` for success `0`).
-    pub const fn fault_code(self) -> FaultCode {
-        FaultCode::from_status_code(self)
     }
 }
 
@@ -696,11 +671,6 @@ impl NonZeroStatusCode {
     pub const fn is_integrity_fault(self) -> bool {
         self.fault_class().is_integrity_fault()
     }
-
-    /// Packed 4-byte [`FaultCode`] under [`crate::diag::DOMAIN_STATUS`].
-    pub const fn fault_code(self) -> FaultCode {
-        FaultCode::from_nonzero(self)
-    }
 }
 
 /// A code that is never success (`RefusalCode`). Construct via the 16 named
@@ -848,11 +818,6 @@ impl RefusalCode {
     #[must_use]
     pub const fn is_integrity_fault(self) -> bool {
         self.refused_code.is_integrity_fault()
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`crate::diag::DOMAIN_STATUS`].
-    pub const fn fault_code(self) -> FaultCode {
-        FaultCode::from_refusal(self)
     }
 }
 
@@ -1095,7 +1060,7 @@ pub(crate) fn bytes_eq(left: &[u8], right: &[u8]) -> bool {
 mod cold {
     use super::{FaultClass, NonZeroStatusCode, RefusalCode, UCode, UStatus, UStatusCode};
     use crate::attributes::{
-        BudgetExceeded, EndpointError, SendRefusal, TraceParentError, UAttributesError,
+        BudgetExceeded, EndpointError, TraceParentError, UAttributesError,
         UAttributesValidationError,
     };
     use crate::hex::HexError;
@@ -1135,7 +1100,6 @@ mod cold {
         UUriError,
         UuidError,
         SafetyIdRefusal,
-        SendRefusal,
         UAttributesValidationError,
         BudgetExceeded,
         TraceParentError,

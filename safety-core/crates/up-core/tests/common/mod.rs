@@ -9,8 +9,7 @@ use core::hash::{Hash, Hasher};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use up_core::frame::{AdmissionPath, RouteDirection, RouteSetup, WireFormatId};
-use up_core::transport::{CommitRefused, Exposure};
-use up_core::wire::{USerializedWireCore, USerializedWireOwned};
+use up_core::wire::WireCodec;
 use up_core::{
     EncodingId, FrameMeta, TopicAddress, UAttributes, UAttributesRef, UCode, UMessageType,
     UStatusCode, UUri, UUID,
@@ -66,15 +65,6 @@ pub(crate) fn ok<T, E: Display>(result: Result<T, E>) -> Result<T, Box<dyn Error
 
 pub(crate) fn refused<T>(code: UCode) -> Result<T, UStatusCode> {
     Err(code.into())
-}
-
-pub(crate) fn checked_error(status: UStatusCode, exposure: Exposure) -> CommitRefused {
-    CommitRefused::new(status, exposure)
-        .unwrap_or_else(|| CommitRefused::not_exposed(UStatusCode::INTERNAL))
-}
-
-pub(crate) fn pre_fill(status: UStatusCode) -> CommitRefused {
-    checked_error(status, Exposure::NotExposed)
 }
 
 pub(crate) fn route_setup(
@@ -148,7 +138,7 @@ pub(crate) struct CompactWire<const T: usize, const R: usize> {
     pub(crate) mask: u8,
 }
 
-impl<const T: usize, const R: usize> USerializedWireCore for CompactWire<T, R> {
+impl<const T: usize, const R: usize> WireCodec for CompactWire<T, R> {
     type Message = UAttributes<T, R>;
 
     fn wire_format(&self) -> WireFormatId {
@@ -221,13 +211,5 @@ impl<const T: usize, const R: usize> USerializedWireCore for CompactWire<T, R> {
             ..UAttributesRef::empty()
         };
         out.copy_from_raw_ref(&header).map_err(|_| bad)
-    }
-}
-
-impl<const T: usize, const R: usize> USerializedWireOwned for CompactWire<T, R> {
-    fn decode(&self, input: &[u8]) -> Result<UAttributes<T, R>, UStatusCode> {
-        let mut out = UAttributes::empty_raw();
-        self.decode_into(input, &mut out)?;
-        Ok(out)
     }
 }

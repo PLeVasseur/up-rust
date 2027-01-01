@@ -46,10 +46,9 @@
 use crate::attributes::{BudgetExceeded, EncodingId, UAttributes, UAttributesRef, UMessageType};
 use crate::status::{UCode, UStatusCode};
 use crate::time::{evaluate_expiry, DurationMs, EpochMs, ExpiryStatus, TtlMs};
-use crate::transport::CommitRefused;
 use crate::uri::UUri;
 use crate::uuid::UUID;
-use crate::wire::USerializedWireCore;
+use crate::wire::WireCodec;
 
 /// Largest payload length that a frame can describe.
 const MAX_FRAME_LEN: usize = 0xFFFF_FFFF;
@@ -160,8 +159,7 @@ impl<'a> RouteSpec<'a> {
         }
     }
 
-    /// Convert this descriptor into a borrowed [`FrameMetaRef`] with absent payload
-    /// for [`crate::transport::UZeroCopyRefSubmit::prepare_loan_route_ref`].
+    /// Convert this descriptor into a borrowed [`FrameMetaRef`] with absent payload.
     #[must_use = "pass the borrowed metadata to route preparation"]
     pub const fn as_frame_meta_ref(self) -> FrameMetaRef<'a> {
         FrameMetaRef {
@@ -761,13 +759,6 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> FrameMeta<TOKEN_CAP, TRACE_
         let _ = dst.copy_from_meta_ref(src);
     }
 
-    /// Initialize the target slot field-wise from an equally bounded frame and mark it present.
-    /// No conversion, fallible revalidation, or `Option<Self>` temporary intervenes after admission.
-    pub(crate) fn write_slot(&self, dst: &mut Self, present: &mut bool) {
-        *present = true;
-        self.write_to(dst);
-    }
-
     /// Clear inline header storage in place before retiring or discarding a frame.
     pub fn clear(&mut self) {
         self.attributes.clear();
@@ -799,7 +790,7 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> FrameMeta<TOKEN_CAP, TRACE_
         payload_len: Option<usize>,
     ) -> Result<(), UStatusCode>
     where
-        W: USerializedWireCore<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
+        W: WireCodec<Message = UAttributes<TOKEN_CAP, TRACE_CAP>>,
     {
         let over_limit = match payload_len {
             Some(len) => len > MAX_FRAME_LEN,
@@ -812,7 +803,12 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> FrameMeta<TOKEN_CAP, TRACE_
             Ok(()) => {}
             Err(refusal) => {
                 self.clear();
-                return Err(CommitRefused::not_exposed(refusal).status());
+                let status = if refusal.is_ok() {
+                    UStatusCode::INTERNAL
+                } else {
+                    refusal
+                };
+                return Err(status);
             }
         }
         match checked_len(payload_len, self.attributes.encoding().is_some()) {
@@ -826,13 +822,6 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> FrameMeta<TOKEN_CAP, TRACE_
                 Err(refusal)
             }
         }
-    }
-
-    /// Copy to caller storage only after the payload has been accepted.
-    pub(crate) fn write_to(&self, out: &mut Self) {
-        self.attributes.snapshot_into(&mut out.attributes);
-        out.payload_len = self.payload_len;
-        out.format = self.format;
     }
 
     /// Check the actual payload presence and all default header rules before
@@ -1239,18 +1228,11 @@ impl Eq for RouteHandle {}
 /// Trying to pass an [`RxRoute`] where a `TxRoute` is required fails to compile:
 ///
 /// ```compile_fail,E0308
-/// use up_core::frame::RxRoute;
-/// use up_core::loan::{publish_tx_with, SliceWriter};
-/// use up_core::profiles::CompactBus;
-/// use up_core::FrameMetaRef;
+/// use up_core::frame::{RxRoute, TxRoute};
 ///
-/// fn reject_rx_on_tx(
-///     bus: &mut CompactBus<2, 32>,
-///     rx_route: RxRoute,
-///     metadata: &FrameMetaRef<'_>,
-/// ) {
-///     let mut writer = SliceWriter(b"hi");
-///     let _ = publish_tx_with(bus, rx_route, metadata, &mut writer);
+/// fn take_tx(_: TxRoute) {}
+/// fn reject_rx_on_tx(rx_route: RxRoute) {
+///     take_tx(rx_route);
 /// }
 /// ```
 #[must_use]
@@ -1303,21 +1285,11 @@ impl Eq for TxRoute {}
 /// Trying to pass a [`TxRoute`] where an `RxRoute` is required fails to compile:
 ///
 /// ```compile_fail,E0308
-/// use up_core::frame::{DrainMark, TxRoute};
-/// use up_core::loan::{receive_rx_with, LoanReader};
-/// use up_core::profiles::CompactBus;
-/// use up_core::{FrameMetaRef, UStatusCode};
+/// use up_core::frame::{RxRoute, TxRoute};
 ///
-/// struct Noop;
-/// impl LoanReader for Noop {
-///     fn read(&mut self, _: &FrameMetaRef<'_>, _: Option<&[u8]>) -> Result<(), UStatusCode> {
-///         Ok(())
-///     }
-/// }
-///
-/// fn reject_tx_on_rx(bus: &mut CompactBus<2, 32>, tx_route: TxRoute, mark: DrainMark) {
-///     let mut reader = Noop;
-///     let _ = receive_rx_with(bus, tx_route, mark, &mut reader);
+/// fn take_rx(_: RxRoute) {}
+/// fn reject_tx_on_rx(tx_route: TxRoute) {
+///     take_rx(tx_route);
 /// }
 /// ```
 #[must_use]

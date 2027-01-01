@@ -6,7 +6,6 @@
 
 use super::text::{BoundedText, MAX_TEXT_LEN};
 use super::UAttributesError;
-use crate::diag::{FaultCode, DOMAIN_TRACE_PARENT};
 use crate::status::{bytes_eq, RefusalCode, UStatusCode};
 
 /// An owned traceparent of at most `N` bytes. Holding one does not mean it is valid: check it
@@ -194,22 +193,6 @@ impl TraceParentError {
     /// Canonical non-success status code for this refusal.
     pub const fn to_status_code(self) -> UStatusCode {
         self.refusal_code().to_status_code()
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_TRACE_PARENT`].
-    pub const fn fault_code(self) -> FaultCode {
-        let detail = match self {
-            TraceParentError::BadLength => 1,
-            TraceParentError::MalformedSyntax => 2,
-            TraceParentError::BadSeparator => 3,
-            TraceParentError::NonHex => 4,
-            TraceParentError::ForbiddenVersion => 5,
-            TraceParentError::ZeroTraceId => 6,
-            TraceParentError::ZeroParentId => 7,
-            TraceParentError::InvalidExtension => 8,
-            TraceParentError::EmptyExtension => 9,
-        };
-        FaultCode::for_domain_refusal(DOMAIN_TRACE_PARENT, detail, self.refusal_code())
     }
 }
 

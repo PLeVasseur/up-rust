@@ -52,7 +52,108 @@
 
 use crate::frame::{DrainMark, RouteHandle, TransportOrigin};
 use crate::status::{UCode, UStatusCode};
-use crate::transport::{CommitRefused, ReturnRefused};
+
+const fn normalize_refusal(status: UStatusCode) -> UStatusCode {
+    if status.is_ok() {
+        UStatusCode::INTERNAL
+    } else {
+        status
+    }
+}
+
+/// Linear custody refusal for a [`TxReservation`] or [`RxLease`].
+///
+/// When a foreign transport refuses a token issued by another origin,
+/// [`Self::into_token`] recovers the intact token so the caller can return or
+/// abort it at its issuing transport. Converting via `From<LeaseError<T>> for
+/// UStatusCode` propagates the refusal status directly with `?`.
+#[must_use = "inspect the refusal status or recover a foreign token"]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct LeaseError<T> {
+    status: UStatusCode,
+    token: Option<T>,
+}
+
+impl<T> LeaseError<T> {
+    /// Construct a custody refusal with an explicit status and optional recovered token.
+    ///
+    /// A raw [`UStatusCode::OK`] is normalized fail-closed to [`UStatusCode::INTERNAL`].
+    pub const fn new(status: UStatusCode, token: Option<T>) -> Self {
+        Self {
+            status: normalize_refusal(status),
+            token,
+        }
+    }
+
+    /// Refusal where the token was consumed (stale local token, invalid length, or exhausted sequence).
+    pub const fn consumed(status: UStatusCode) -> Self {
+        Self::new(status, None)
+    }
+
+    /// Refusal where the intact foreign token is returned to the caller.
+    pub const fn returned(status: UStatusCode, token: T) -> Self {
+        Self::new(status, Some(token))
+    }
+
+    /// Non-success status explaining why the custody transition was refused.
+    pub const fn status(&self) -> UStatusCode {
+        self.status
+    }
+
+    /// Borrow the recovered foreign token, if any.
+    #[must_use]
+    pub const fn token(&self) -> Option<&T> {
+        match &self.token {
+            Some(token) => Some(token),
+            None => None,
+        }
+    }
+
+    /// Take ownership of the recovered foreign token, if any.
+    #[must_use = "commit, abort, or release the recovered token at its issuer"]
+    pub fn into_token(self) -> Option<T> {
+        self.token
+    }
+}
+
+impl LeaseError<TxReservation> {
+    /// Reject a reservation: return it intact if foreign, consume it if local.
+    pub(crate) fn rejected_tx(local_origin: TransportOrigin, reservation: TxReservation) -> Self {
+        if reservation.origin() != local_origin {
+            Self::returned(UStatusCode::FAILED_PRECONDITION, reservation)
+        } else {
+            Self::consumed(UStatusCode::FAILED_PRECONDITION)
+        }
+    }
+}
+
+impl LeaseError<RxLease> {
+    /// Reject a lease: return it intact if foreign, consume it if local.
+    pub(crate) fn rejected_rx(local_origin: TransportOrigin, loan: RxLease) -> Self {
+        if loan.origin() != local_origin {
+            Self::returned(UStatusCode::FAILED_PRECONDITION, loan)
+        } else {
+            Self::consumed(UStatusCode::FAILED_PRECONDITION)
+        }
+    }
+}
+
+impl<T> From<LeaseError<T>> for UStatusCode {
+    fn from(error: LeaseError<T>) -> Self {
+        error.status
+    }
+}
+
+#[cfg(not(charon))]
+impl<T> core::fmt::Display for LeaseError<T> {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "lease refused: {}", self.status)
+    }
+}
+
+#[cfg(not(charon))]
+impl<T: core::fmt::Debug> core::error::Error for LeaseError<T> {}
 
 /// The custody state of one slot of a [`LeaseTable`].
 #[must_use]
@@ -118,10 +219,8 @@ impl TxReservation {
     ///
     /// This constructor is intended **only** for transport backend
     /// implementations (for example, a DMA ring or shared-memory pool that
-    /// implements [`UOwnedTransportCore`](crate::transport::UOwnedTransportCore) or
-    /// [`UZeroCopyTransportCore`](crate::UZeroCopyTransportCore) without
-    /// embedding [`LeaseTable`]) and conformance tests exercising refusal of
-    /// forged or stale tokens.
+    /// implements [`Tx`](crate::Tx) without embedding [`LeaseTable`]) and
+    /// conformance tests exercising refusal of forged or stale tokens.
     ///
     /// Application callers must obtain reservations only from a transport's
     /// reserve methods and must never synthesize or duplicate a reservation
@@ -207,9 +306,8 @@ impl RxLease {
     ///
     /// This constructor is intended **only** for transport backend
     /// implementations (for example, a DMA ring or shared-memory pool that
-    /// implements [`UZeroCopyTransportCore`](crate::UZeroCopyTransportCore)
-    /// without embedding [`LeaseTable`]) and conformance tests exercising
-    /// refusal of forged or stale loans.
+    /// implements [`Rx`](crate::Rx) without embedding [`LeaseTable`]) and
+    /// conformance tests exercising refusal of forged or stale loans.
     ///
     /// Application callers must obtain loans only from a transport's receive
     /// methods and must never synthesize or duplicate a loan from
@@ -556,14 +654,18 @@ impl<const N: usize> LeaseTable<N> {
     /// reserved capacity and [`UCode::ResourceExhausted`] when the commit
     /// sequence is spent; both return the slot to `Free`.
     #[must_use = "handle a refused commit"]
-    pub fn commit(&mut self, reservation: TxReservation, len: u32) -> Result<(), CommitRefused> {
+    pub fn commit(
+        &mut self,
+        reservation: TxReservation,
+        len: u32,
+    ) -> Result<(), LeaseError<TxReservation>> {
         let cell = match self.live_tx(&reservation) {
             Some(cell) => cell,
-            None => return Err(CommitRefused::rejected(self.origin, reservation)),
+            None => return Err(LeaseError::rejected_tx(self.origin, reservation)),
         };
         if len > cell.capacity {
             self.store(reservation.slot, recycled(cell));
-            return Err(CommitRefused::not_exposed(UStatusCode::from_code(
+            return Err(LeaseError::consumed(UStatusCode::from_code(
                 UCode::InvalidArgument,
             )));
         }
@@ -571,7 +673,7 @@ impl<const N: usize> LeaseTable<N> {
             Some(next) => next,
             None => {
                 self.store(reservation.slot, recycled(cell));
-                return Err(CommitRefused::not_exposed(UStatusCode::from_code(
+                return Err(LeaseError::consumed(UStatusCode::from_code(
                     UCode::ResourceExhausted,
                 )));
             }
@@ -598,13 +700,13 @@ impl<const N: usize> LeaseTable<N> {
     /// [`UCode::FailedPrecondition`] for a stale, foreign or capacity-mismatched reservation (the
     /// table is unchanged).
     #[must_use = "handle a stale reservation"]
-    pub fn abort(&mut self, reservation: TxReservation) -> Result<(), CommitRefused> {
+    pub fn abort(&mut self, reservation: TxReservation) -> Result<(), LeaseError<TxReservation>> {
         match self.live_tx(&reservation) {
             Some(cell) => {
                 self.store(reservation.slot, recycled(cell));
                 Ok(())
             }
-            None => Err(CommitRefused::rejected(self.origin, reservation)),
+            None => Err(LeaseError::rejected_tx(self.origin, reservation)),
         }
     }
 
@@ -689,7 +791,7 @@ impl<const N: usize> LeaseTable<N> {
     /// [`UCode::FailedPrecondition`] for a stale or foreign loan (the table
     /// is unchanged).
     #[must_use = "handle a stale loan"]
-    pub fn unloan(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
+    pub fn unloan(&mut self, loan: RxLease) -> Result<(), LeaseError<RxLease>> {
         match self.live(
             loan.is_local,
             loan.origin,
@@ -711,7 +813,7 @@ impl<const N: usize> LeaseTable<N> {
                 );
                 Ok(())
             }
-            None => Err(ReturnRefused::rejected(self.origin, loan)),
+            None => Err(LeaseError::rejected_rx(self.origin, loan)),
         }
     }
 
@@ -722,7 +824,7 @@ impl<const N: usize> LeaseTable<N> {
     /// [`UCode::FailedPrecondition`] for a stale or foreign loan (the table
     /// is unchanged).
     #[must_use = "handle a stale loan"]
-    pub fn release(&mut self, loan: RxLease) -> Result<(), ReturnRefused> {
+    pub fn release(&mut self, loan: RxLease) -> Result<(), LeaseError<RxLease>> {
         match self.live(
             loan.is_local,
             loan.origin,
@@ -734,7 +836,7 @@ impl<const N: usize> LeaseTable<N> {
                 self.store(loan.slot, recycled(cell));
                 Ok(())
             }
-            None => Err(ReturnRefused::rejected(self.origin, loan)),
+            None => Err(LeaseError::rejected_rx(self.origin, loan)),
         }
     }
     /// Drop the frame in `slot` if it is ready on `route`, and free the slot.

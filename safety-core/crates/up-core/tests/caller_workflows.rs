@@ -140,15 +140,13 @@ mod attributes {
     use super::{Outcome, V7_ID};
     use std::collections::{BTreeMap, HashMap};
     use up_core::attributes::{
-        EndpointError, SendDecision, SendOutcomes, SendRefusal, UAttributesError,
-        UAttributesValidationError, UMessage,
+        EndpointError, UAttributesError, UAttributesValidationError, UMessage,
     };
     use up_core::hex;
     use up_core::profiles::EcuAttributes;
     use up_core::{
-        EncodingId, MethodAddress, RefusalCode, ReplyAddress, TopicAddress, UAttributes,
-        UAttributesRef, UCode, UMessageType, UPriority, UStatus, UStatusCode, UUri, UuidIssuer,
-        UUID,
+        EncodingId, MethodAddress, ReplyAddress, TopicAddress, UAttributes, UAttributesRef, UCode,
+        UMessageType, UPriority, UStatusCode, UUri, UuidIssuer, UUID,
     };
 
     /// 1. Normal use: a client sends a request with a token, and the server
@@ -164,12 +162,9 @@ mod attributes {
         let mut request = UAttributesRef::request(id, source, sink, 1_000)?;
         request.token = Some(b"credential");
         request.encoding = Some(EncodingId(1));
-        let message = UMessage {
-            attributes: Some(request),
-            payload: Some(b"question"),
-        };
-        let decision = SendDecision::decide(&message, SendOutcomes::accepted());
-        assert_eq!(decision, SendDecision::Handed(&message));
+        let message = UMessage::new(request, Some(b"question"));
+        assert!(message.can_send());
+        assert_eq!(message.validate(), Ok(()));
 
         let received: EcuAttributes = match &message.attributes {
             Some(header) => EcuAttributes::from_ref(header)?,
@@ -313,20 +308,9 @@ mod attributes {
 
         let mut payload = [0; 4];
         let length = hex::decode_into(b"0a0b", &mut payload).map_err(|_| "hex")?;
-        let message = UMessage {
-            attributes: Some(header),
-            payload: payload.get(..length),
-        };
-        let code = RefusalCode::from_code(UCode::Unavailable).ok_or("a refusal")?;
-        let failure = SendOutcomes {
-            failure: Some(SendRefusal { code, cause: 7 }),
-            ..SendOutcomes::accepted()
-        };
-        let decision = SendDecision::decide(&message, failure);
-        assert_eq!(
-            UStatus::from_code(decision.code()).canonical_code(),
-            Some(UCode::Unavailable)
-        );
+        let message = UMessage::new(header, payload.get(..length));
+        assert!(message.can_send());
+        assert_eq!(message.validate(), Ok(()));
 
         let mut queues: BTreeMap<UPriority, u32> = BTreeMap::new();
         for raw in [6, 1, 6] {
@@ -351,62 +335,57 @@ mod transport {
     use std::collections::HashMap;
     use up_core::frame::TransportOrigin;
     use up_core::loopback::Loopback;
-    use up_core::profiles::{CompactBus, CompactFrame};
-    use up_core::transport::{deliver_copy, publish_copy, RxCopy, RxPoll};
+    use up_core::profiles::CompactBus;
+    use up_core::time::TtlMs;
     use up_core::{
-        EncodingId, FrameMeta, RouteHandle, UAttributesRef, UCode, UUri, UZeroCopyTransportCore,
-        WireFormatId,
+        EncodingId, FrameMetaRef, RouteHandle, RouteSpec, Rx, Tx, UAttributesRef, UCode, UMessage,
+        UStatusCode, UUri, WireFormatId,
     };
 
     const FORMAT: WireFormatId = WireFormatId(1);
 
     #[test]
     fn foreign_refusals_return_custody_to_the_issuer() -> Outcome {
-        use up_core::transport::{Exposure, UOwnedTransportCore};
         let topic: UUri = "/10AB/1/1/8001".parse()?;
-        let frame = pub_frame(&topic, Some(1), FORMAT)?;
+        let frame = pub_frame::<0, 0>(&topic, Some(1), FORMAT)?;
+        let meta = frame.as_frame_ref();
+        let spec = RouteSpec::new(&topic, None, FORMAT);
         let mut a = CompactBus::<1, 8>::new(TransportOrigin(1));
         let mut b = CompactBus::<1, 8>::new(TransportOrigin(2));
-        recover(&mut a, &mut b, &frame)?;
-        recover(&mut b, &mut a, &frame)?;
+        recover(&mut a, &mut b, spec, &meta)?;
+        recover(&mut b, &mut a, spec, &meta)?;
         fn recover(
             issuer: &mut CompactBus<1, 8>,
             other: &mut CompactBus<1, 8>,
-            frame: &CompactFrame,
+            spec: RouteSpec<'_>,
+            meta: &FrameMetaRef<'_>,
         ) -> Outcome {
-            let route = issuer.prepare_loan_route(frame, setup(8)?)?;
-            let tx = issuer.reserve_loan(route, frame)?;
-            let err = other.abort_loan(tx).err().ok_or("foreign abort")?;
+            let route = issuer.prepare_tx(spec, setup(8)?)?;
+            let tx = issuer.reserve(route, meta)?;
+            let err = other.abort(tx).err().ok_or("foreign abort")?;
             assert_eq!(err.status(), UCode::FailedPrecondition.into());
-            ok(issuer.abort_loan(err.into_reservation().ok_or("abort lost writer")?))?;
-            let owned = route;
-            let tx = issuer.reserve_owned(owned, Some(1))?;
+            ok(issuer.abort(err.into_token().ok_or("abort lost writer")?))?;
+
+            let tx = issuer.reserve(route, meta)?;
             assert_eq!(tx.generation(), 1);
-            let err = other.abort_owned(tx).err().ok_or("foreign owned abort")?;
-            ok(issuer.abort_owned(err.into_reservation().ok_or("owned abort lost writer")?))?;
-            let tx = issuer.reserve_loan(route, frame)?;
-            assert_eq!(tx.generation(), 2);
             issuer.slot_mut(&tx)?.copy_from_slice(b"A");
-            let err = other
-                .commit_loan(tx, Some(1))
-                .err()
-                .ok_or("foreign commit")?;
+            let err = other.commit(tx, Some(1)).err().ok_or("foreign commit")?;
             assert_eq!(err.status(), UCode::FailedPrecondition.into());
-            assert_eq!(err.exposure(), Exposure::NotExposed);
             assert_eq!((issuer.free_slots(), other.free_slots()), (0, 1));
-            ok(issuer.commit_loan(err.into_reservation().ok_or("commit lost writer")?, Some(1)))?;
-            let RxPoll::Frame(rx) = issuer.try_receive_loan(route, issuer.loan_drain_mark())?
-            else {
+            ok(issuer.commit(err.into_token().ok_or("commit lost writer")?, Some(1)))?;
+
+            let Some(rx) = issuer.poll(route, issuer.drain_mark())? else {
                 return Err("lost publication".into());
             };
-            let err = other.return_loan(rx).err().ok_or("foreign return")?;
+            let err = other.release(rx).err().ok_or("foreign release")?;
             assert_eq!(err.status(), UCode::FailedPrecondition.into());
-            let rx = err.into_loan().ok_or("return lost reader")?;
-            assert_eq!(issuer.view(&rx)?, Some(&b"A"[..]));
-            ok(issuer.return_loan(rx))?;
-            let tx = issuer.reserve_loan(route, frame)?;
-            assert_eq!(tx.generation(), 3);
-            ok(issuer.abort_loan(tx))?;
+            let rx = err.into_token().ok_or("release lost reader")?;
+            assert_eq!(issuer.payload(&rx)?, Some(&b"A"[..]));
+            ok(issuer.release(rx))?;
+
+            let tx = issuer.reserve(route, meta)?;
+            assert_eq!(tx.generation(), 2);
+            ok(issuer.abort(tx))?;
             assert_eq!((issuer.free_slots(), other.free_slots()), (1, 1));
             Ok(())
         }
@@ -414,9 +393,7 @@ mod transport {
     }
 
     #[test]
-    fn prepared_endpoints_bind_copy_loan_and_owned() -> Outcome {
-        use up_core::transport::UOwnedTransportCore;
-        use up_core::UTransportCore;
+    fn prepared_endpoints_bind_send_and_reserve() -> Outcome {
         let topic: UUri = "/10AB/1/1/8001".parse()?;
         let other: UUri = "/10AB/1/1/8002".parse()?;
         let first: UUri = "//first/FFFF/FFFF/FF/FFFF".parse()?;
@@ -431,120 +408,35 @@ mod transport {
             (Some(&first), &topic, Some(&second)),
         ] {
             let mut bus = CompactBus::<1, 8>::new(TransportOrigin(11));
-            let prepared = make(&topic, bound, false)?;
             let wrong = make(source, sink, true)?;
             let good = make(&topic, bound, true)?;
-            let classic = bus.prepare_classic_route(&prepared, setup(8)?)?;
-            let (loan, owned) = (classic, classic);
-            let mut out = make(&topic, bound, false)?;
-            let mut bytes = [0];
-            let err = bus
-                .send(classic, &wrong, Some(b"X"))
-                .err()
-                .ok_or("classic exposed")?;
-            assert_eq!(err.status(), UCode::InvalidArgument.into());
+            let route = bus.prepare_tx(RouteSpec::new(&topic, bound, FORMAT), setup(8)?)?;
+
+            let wrong_msg = UMessage::new(wrong.attributes().as_attributes_ref(), Some(b"X"));
             assert_eq!(
-                bus.try_receive_classic(classic, bus.classic_drain_mark(), &mut out, &mut bytes)?,
-                RxCopy::Empty
-            );
-            assert_eq!(
-                bus.reserve_loan(loan, &wrong),
+                bus.send(route, &wrong_msg, FORMAT),
                 Err(UCode::InvalidArgument.into())
             );
+            assert_eq!(bus.poll(route, bus.drain_mark())?, None);
             assert_eq!(
-                bus.try_receive_loan(loan, bus.loan_drain_mark())?,
-                RxPoll::Empty
+                bus.reserve(route, &wrong.as_frame_ref()),
+                Err(UCode::InvalidArgument.into())
             );
             assert_eq!(bus.free_slots(), 1);
-            let tx = bus.reserve_owned(owned, Some(1))?;
-            let err = bus
-                .handoff(tx, &wrong, Some(b"X"))
-                .err()
-                .ok_or("owned exposed")?;
-            assert_eq!(err.status(), UCode::InvalidArgument.into());
-            assert_eq!(
-                bus.try_receive_owned(owned, bus.owned_drain_mark(), &mut out, &mut bytes)?,
-                RxCopy::Empty
-            );
-            assert_eq!(bus.free_slots(), 0);
-            let tx = err.into_reservation().ok_or("lost unfilled writer")?;
-            assert_eq!(tx.generation(), 0);
-            ok(bus.handoff(tx, &good, Some(b"O")))?;
-            assert_eq!(
-                bus.try_receive_owned(owned, bus.owned_drain_mark(), &mut out, &mut bytes)?,
-                RxCopy::Frame {
-                    payload_len: Some(1)
-                }
-            );
-            assert_eq!((&out, bytes), (&good, *b"O"));
-            bus.send(classic, &good, Some(b"C"))?;
-            assert_eq!(
-                bus.try_receive_classic(classic, bus.classic_drain_mark(), &mut out, &mut bytes)?,
-                RxCopy::Frame {
-                    payload_len: Some(1)
-                }
-            );
-            assert_eq!((&out, bytes), (&good, *b"C"));
-            ok(publish_copy(&mut bus, loan, &good, Some(b"L")))?;
-            let RxPoll::Frame(rx) = bus.try_receive_loan(loan, bus.loan_drain_mark())? else {
-                return Err("missing loan".into());
-            };
-            assert_eq!(bus.lease_meta(&rx)?, &good);
-            ok(bus.return_loan(rx))?;
+
+            let good_msg = UMessage::new(good.attributes().as_attributes_ref(), Some(b"O"));
+            bus.send(route, &good_msg, FORMAT)?;
+            let mark = bus.drain_mark();
+            let got = bus.recv(route, mark, |rx| {
+                assert_eq!(
+                    rx.attributes(),
+                    Some(&good.attributes().as_attributes_ref())
+                );
+                Ok(rx.payload().unwrap_or(&[]).to_vec())
+            })?;
+            assert_eq!(got, Some(b"O".to_vec()));
             assert_eq!(bus.free_slots(), 1);
         }
-        Ok(())
-    }
-
-    #[test]
-    fn all_three_capabilities_share_one_bus() -> Outcome {
-        use up_core::transport::UOwnedTransportCore;
-        use up_core::{UTransportCore, UZeroCopyTransportCore};
-        let topic: UUri = "/B/1/1/8001".parse()?;
-        let frame = pub_frame(&topic, Some(1), FORMAT)?;
-        let mut out = pub_frame(&topic, None, FORMAT)?;
-        let mut bytes = [0];
-        let mut bus = CompactBus::<3, 8>::new(TransportOrigin(12));
-        let classic = bus.prepare_classic_route(&frame, setup(8)?)?;
-        let owned = bus.prepare_owned_route(&frame, setup(8)?)?;
-        let loan = bus.prepare_loan_route(&frame, setup(8)?)?;
-
-        bus.send(classic, &frame, Some(b"C"))?;
-        let mark = bus.classic_drain_mark();
-        assert_eq!(
-            bus.try_receive_classic(classic, mark, &mut out, &mut bytes)?,
-            RxCopy::Frame {
-                payload_len: Some(1)
-            }
-        );
-        assert_eq!((&out, bytes), (&frame, *b"C"));
-
-        let tx = bus.reserve_owned(owned, None)?;
-        ok(bus.abort_owned(tx))?;
-        let tx = bus.reserve_owned(owned, Some(1))?;
-        ok(bus.handoff(tx, &frame, Some(b"O")))?;
-        let mark = bus.owned_drain_mark();
-        assert_eq!(
-            bus.try_receive_owned(owned, mark, &mut out, &mut bytes)?,
-            RxCopy::Frame {
-                payload_len: Some(1)
-            }
-        );
-        assert_eq!((&out, bytes), (&frame, *b"O"));
-
-        let tx = bus.reserve_loan(loan, &frame)?;
-        ok(bus.abort_loan(tx))?;
-        let tx = bus.reserve_loan(loan, &frame)?;
-        bus.slot_mut(&tx)?.copy_from_slice(b"Z");
-        ok(bus.commit_loan(tx, Some(1)))?;
-        let mark = bus.loan_drain_mark();
-        let RxPoll::Frame(rx) = bus.try_receive_loan(loan, mark)? else {
-            return Err("missing loan".into());
-        };
-        assert_eq!(bus.view(&rx)?, Some(&b"Z"[..]));
-        assert_eq!(bus.lease_meta(&rx)?, &frame);
-        ok(bus.return_loan(rx))?;
-        assert_eq!(bus.free_slots(), 3);
         Ok(())
     }
 
@@ -553,160 +445,139 @@ mod transport {
     #[test]
     fn normal_use() -> Outcome {
         let topic: UUri = "/B/1/1/8001".parse()?;
-        let frame = pub_frame(&topic, Some(16), FORMAT)?;
+        let frame = pub_frame::<0, 0>(&topic, Some(16), FORMAT)?;
+        let meta = frame.as_frame_ref();
         let mut bus = CompactBus::<2, 64>::new(TransportOrigin(1));
-        let route = bus.prepare_loan_route(&frame, setup(64)?)?;
+        let route = bus.prepare_tx(RouteSpec::new(&topic, None, FORMAT), setup(64)?)?;
 
-        let tx = bus.reserve_loan(route, &frame)?;
+        let tx = bus.reserve(route, &meta)?;
         bus.slot_mut(&tx)?.copy_from_slice(b"sixteen bytes...");
-        ok(bus.commit_loan(tx, Some(16)))?;
+        ok(bus.commit(tx, Some(16)))?;
 
-        let mark = bus.loan_drain_mark();
-        while let RxPoll::Frame(loan) = bus.try_receive_loan(route, mark)? {
-            assert_eq!(bus.view(&loan)?, Some(&b"sixteen bytes..."[..]));
-            assert_eq!(bus.lease_meta(&loan)?.attributes().source(), Some(&topic));
-            ok(bus.return_loan(loan))?;
+        let mark = bus.drain_mark();
+        while let Some(lease) = bus.poll(route, mark)? {
+            assert_eq!(bus.payload(&lease)?, Some(&b"sixteen bytes..."[..]));
+            assert_eq!(bus.message(&lease)?.source(), Some(&topic));
+            ok(bus.release(lease))?;
         }
         assert_eq!(bus.free_slots(), 2);
         Ok(())
     }
 
-    /// 2. Refusal then retry: a refused handoff gives the reservation back and
-    ///    leaves the frame as it was.
-    mod owned {
-        use super::{ok, pub_frame, setup, Outcome, FORMAT};
-        use up_core::frame::TransportOrigin;
-        use up_core::profiles::CompactBus;
-        use up_core::transport::UOwnedTransportCore;
-        use up_core::{UCode, UUri};
-
-        #[test]
-        fn refusal_then_retry() -> Outcome {
-            let topic: UUri = "/B/1/1/8001".parse()?;
-            let frame = pub_frame(&topic, Some(4), FORMAT)?;
-            let mut bus = CompactBus::<1, 8>::new(TransportOrigin(1));
-            let route = bus.prepare_owned_route(&frame, setup(8)?)?;
-            let tx = bus.reserve_owned(route, Some(4))?;
-            let refusal = match bus.handoff(tx, &frame, Some(b"too long")) {
-                Err(refusal) => refusal,
-                Ok(()) => return Err("accepted".into()),
-            };
-            assert_eq!(refusal.status(), UCode::InvalidArgument.into());
-            let tx = refusal
-                .into_reservation()
-                .ok_or("the reservation is still ours")?;
-            ok(bus.handoff(tx, &frame, Some(b"fits")))?;
-            assert_eq!(bus.free_slots(), 0);
-            Ok(())
-        }
-    }
-
-    /// 3. Capacities: slots, slot size and text sizes are the deployment's
+    /// 2. Capacities: slots, slot size and text sizes are the deployment's
     ///    choice, zero included.
     #[test]
     fn deployment_capacities() -> Outcome {
         fn round_trip<const SLOTS: usize, const MTU: usize, const TOKEN: usize>() -> Outcome {
             let (token, payload) = (vec![b't'; TOKEN], vec![b'p'; MTU]);
-            let reply: up_core::UUri = "/BB/1/1/0".parse()?;
-            let method: up_core::UUri = "/AA/1/1/7".parse()?;
-            let mut header = UAttributesRef::request(
+            let reply: UUri = "/BB/1/1/0".parse()?;
+            let method: UUri = "/AA/1/1/7".parse()?;
+            let msg = UMessage::request(
                 V7_ID,
                 up_core::ReplyAddress::new(&reply)?,
                 up_core::MethodAddress::new(&method)?,
-                1000,
-            )?;
-            header.encoding = Some(EncodingId(1));
-            header.token = Some(&token);
-            header.validate(true)?;
+                TtlMs::SEC_1,
+            )?
+            .with_token(&token)
+            .with_payload(EncodingId(1), &payload);
 
-            let frame = FrameMeta::<TOKEN, 0>::describe(&header, Some(&payload), FORMAT)?;
             let mut bus = Loopback::<SLOTS, MTU, TOKEN, 0>::new(TransportOrigin(1));
-            let route = bus.prepare_loan_route(&frame, setup(u32::try_from(MTU)?)?)?;
+            let route = bus.prepare_tx(
+                RouteSpec::new(&reply, Some(&method), FORMAT),
+                setup(u32::try_from(MTU)?)?,
+            )?;
             for _ in 0..SLOTS {
-                ok(publish_copy(&mut bus, route, &frame, Some(&payload)))?;
+                bus.send(route, &msg, FORMAT)?;
             }
-            let full = bus.reserve_loan(route, &frame).err();
-            assert_eq!(full, Some(UCode::ResourceExhausted.into()));
-            let RxPoll::Frame(loan) = bus.try_receive_loan(route, bus.loan_drain_mark())? else {
+            let meta = msg.to_frame_meta_ref(FORMAT)?;
+            assert_eq!(
+                bus.reserve(route, &meta),
+                Err(UCode::ResourceExhausted.into())
+            );
+            let Some(lease) = bus.poll(route, bus.drain_mark())? else {
                 return Err("no frame".into());
             };
-            assert_eq!(bus.view(&loan)?, Some(&payload[..]));
-            assert!(bus.lease_meta(&loan)?.attributes().token() == Some(&token[..]));
-            ok(bus.return_loan(loan))
+            assert_eq!(bus.payload(&lease)?, Some(&payload[..]));
+            assert_eq!(bus.meta(&lease)?.attributes().token, Some(&token[..]));
+            ok(bus.release(lease))
         }
         round_trip::<1, 0, 0>()?;
         round_trip::<3, 65, 1>()?;
         round_trip::<5, 1500, 512>()
     }
 
-    /// 4. Presence: an absent payload and an empty one arrive as they were sent.
+    /// 3. Presence: an absent payload and an empty one arrive as they were sent.
     #[test]
     fn absent_is_not_empty() -> Outcome {
         let topic: UUri = "/B/1/1/8001".parse()?;
-        let absent = pub_frame(&topic, None, FORMAT)?;
-        let empty = pub_frame(&topic, Some(0), FORMAT)?;
+        let absent = UMessage::publish(V7_ID, up_core::TopicAddress::new(&topic)?)?;
+        let empty = UMessage::publish(V7_ID, up_core::TopicAddress::new(&topic)?)?
+            .with_payload(EncodingId(1), b"");
         assert!(absent != empty);
         let mut bus = CompactBus::<2, 8>::new(TransportOrigin(1));
-        let route = bus.prepare_loan_route(&absent, setup(8)?)?;
-        ok(publish_copy(&mut bus, route, &absent, None))?;
-        ok(publish_copy(&mut bus, route, &empty, Some(&[])))?;
-        for (sent, payload) in [(&absent, None), (&empty, Some(&[][..]))] {
-            let mark = bus.loan_drain_mark();
-            let RxPoll::Frame(loan) = bus.try_receive_loan(route, mark)? else {
+        let route = bus.prepare_tx(RouteSpec::new(&topic, None, FORMAT), setup(8)?)?;
+        bus.send(route, &absent, FORMAT)?;
+        bus.send(route, &empty, FORMAT)?;
+        for (sent, expected_payload) in [(&absent, None), (&empty, Some(&[][..]))] {
+            let mark = bus.drain_mark();
+            let Some(lease) = bus.poll(route, mark)? else {
                 return Err("no frame".into());
             };
-            assert_eq!(bus.view(&loan)?, payload);
-            assert!(bus.lease_meta(&loan)? == sent);
-            ok(bus.return_loan(loan))?;
+            assert_eq!(bus.payload(&lease)?, expected_payload);
+            assert_eq!(bus.message(&lease)?, *sent);
+            ok(bus.release(lease))?;
         }
         Ok(())
     }
 
-    /// 5. Downstream composition: code that knows only the trait, explicit
-    ///    custody handling, and routes as map keys.
+    /// 4. Downstream composition: generic relay over `Rx` + `Tx` with routes as map keys.
     #[test]
     fn downstream_composition() -> Outcome {
-        fn relay<const N: usize, const P: usize>(
-            from: &mut impl UZeroCopyTransportCore<N, P>,
-            to: &mut impl UZeroCopyTransportCore<N, P>,
+        fn relay<S: Rx, D: Tx>(
+            from: &mut S,
+            to: &mut D,
             routes: &HashMap<RouteHandle, RouteHandle>,
-            scratch: (&mut FrameMeta<N, P>, &mut [u8]),
-        ) -> Result<u32, Box<dyn core::error::Error>> {
-            let (meta, payload) = scratch;
-            let mut moved = 0;
-            for (source, target) in routes {
-                let mark = from.loan_drain_mark();
-                while let RxCopy::Frame { payload_len } =
-                    ok(deliver_copy(from, *source, mark, meta, payload))?
+            format: WireFormatId,
+        ) -> Result<u32, UStatusCode> {
+            let mut moved = 0u32;
+            for (&source, &target) in routes {
+                let mark = from.drain_mark();
+                while from
+                    .recv(source, mark, |msg| to.send(target, msg, format))?
+                    .is_some()
                 {
-                    let body = payload_len.and_then(|len| payload.get(..len as usize));
-                    ok(publish_copy(to, *target, meta, body))?;
                     moved += 1;
                 }
             }
             Ok(moved)
         }
         let topic: UUri = "/B/1/1/8001".parse()?;
-        let mut frame = pub_frame(&topic, Some(2), FORMAT)?;
+        let msg = UMessage::publish(V7_ID, up_core::TopicAddress::new(&topic)?)?
+            .with_payload(EncodingId(1), b"hi");
+        let spec = RouteSpec::new(&topic, None, FORMAT);
         let mut inside = CompactBus::<2, 8>::new(TransportOrigin(1));
         let mut outside = CompactBus::<2, 8>::new(TransportOrigin(2));
-        let source = inside.prepare_loan_route(&frame, setup(8)?)?;
-        let target = outside.prepare_loan_route(&frame, setup(8)?)?;
-        ok(publish_copy(&mut inside, source, &frame, Some(b"hi")))?;
+        let source = inside.prepare_tx(spec, setup(8)?)?;
+        let target = outside.prepare_tx(spec, setup(8)?)?;
+        inside.send(source, &msg, FORMAT)?;
 
         let routes = HashMap::from([(source, target)]);
-        let moved = relay(
-            &mut inside,
-            &mut outside,
-            &routes,
-            (&mut frame, &mut [0; 8]),
-        )?;
+        let moved = relay(&mut inside, &mut outside, &routes, FORMAT)?;
         assert_eq!((moved, outside.free_slots()), (1, 1));
-        // A route of the other transport is refused by name.
-        let refusal = publish_copy(&mut inside, target, &frame, Some(b"hi")).err();
-        let shown = refusal.map(|refusal| refusal.to_string());
-        let expected = "commit refused with NOT_FOUND: no receiver has seen the frame";
-        assert_eq!(shown.as_deref(), Some(expected));
+
+        // A route of the other transport is refused by origin.
+        assert_eq!(
+            inside.send(target, &msg, FORMAT),
+            Err(UStatusCode::NOT_FOUND)
+        );
+        // Header + payload match on the destination bus.
+        let mut out_header = UAttributesRef::empty();
+        let got = outside.recv(target, outside.drain_mark(), |rx| {
+            out_header.encoding = rx.encoding();
+            Ok(rx.payload().unwrap_or(&[]).to_vec())
+        })?;
+        assert_eq!(got, Some(b"hi".to_vec()));
+        assert_eq!(out_header.encoding, Some(EncodingId(1)));
         Ok(())
     }
 }

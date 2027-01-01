@@ -186,7 +186,6 @@ mod cold {
     impl core::error::Error for SafetyIdRefusal {}
 }
 
-use crate::diag::{FaultCode, DOMAIN_UUID};
 use crate::status::{RefusalCode, UStatusCode};
 
 /// Why [`SafetyIdIssuer::next_id`] issued no UUID
@@ -211,14 +210,6 @@ impl SafetyIdRefusal {
     /// Canonical non-success status code for this refusal.
     pub const fn to_status_code(self) -> UStatusCode {
         self.refusal_code().to_status_code()
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_UUID`] (detail `10`).
-    pub const fn fault_code(self) -> FaultCode {
-        let detail = match self {
-            SafetyIdRefusal::PeriodExhausted => 10,
-        };
-        FaultCode::for_domain_refusal(DOMAIN_UUID, detail, self.refusal_code())
     }
 }
 

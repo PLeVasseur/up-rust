@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Synchronous zero-copy transport traits: [`Tx`] and [`Rx`].
+//!
+//! # Verification
+//! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Transport.Core`
+//! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, zero external
+//!   dependencies, linear slot custody via [`TxReservation`] and [`RxLease`].
+//!
+//! [`Tx`] covers route preparation, slot reservation, zero-copy writes, commit,
+//! and abort, plus first-class [`Tx::send`] and closure-driven [`Tx::send_with`]
+//! helpers. [`Rx`] covers receive route preparation, bounded polling below a
+//! [`DrainMark`], zero-copy payload inspection, lease release, and first-class
+//! [`Rx::message`] and [`Rx::recv`] helpers.
+//!
+//! ```
+//! use up_core::frame::{AdmissionPath, TransportOrigin};
+//! use up_core::profiles::CompactBus;
+//! use up_core::{
+//!     EncodingId, RouteDirection, RouteSetup, RouteSpec, Rx, TopicAddress, Tx, UMessage,
+//!     UStatusCode, UUri, WireFormatId, UUID,
+//! };
+//!
+//! let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
+//! let topic: UUri = "/10AB/1/1/8001".parse()?;
+//! let msg = UMessage::publish(id, TopicAddress::new(&topic)?)?
+//!     .with_payload(EncodingId(1), b"hello");
+//!
+//! let mut bus = CompactBus::<2, 32>::new(TransportOrigin(1));
+//! let setup = RouteSetup::new(
+//!     AdmissionPath::DirectTrustedSealed,
+//!     RouteDirection::Bidirectional,
+//!     8,
+//!     32,
+//! )?;
+//! let route = bus.prepare_tx(RouteSpec::new(&topic, None, WireFormatId(1)), setup)?;
+//! bus.send(route, &msg, WireFormatId(1))?;
+//!
+//! let mark = bus.drain_mark();
+//! let mut seen = [0u8; 5];
+//! let got = bus.recv(route, mark, |rx_msg| {
+//!     if let Some(bytes) = rx_msg.payload() {
+//!         seen.copy_from_slice(bytes);
+//!     }
+//!     Ok(rx_msg.id())
+//! })?;
+//! assert_eq!(got, Some(Some(id)));
+//! assert_eq!(&seen, b"hello");
+//! assert_eq!(bus.free_slots(), 2);
+//! # Ok::<(), UStatusCode>(())
+//! ```
+
+use crate::attributes::UMessage;
+use crate::frame::{DrainMark, FrameMetaRef, RouteHandle, RouteSetup, RouteSpec, WireFormatId};
+use crate::lease::{LeaseError, RxLease, TxReservation};
+use crate::status::UStatusCode;
+
+/// Normalize a raw `OK` refusal fail-closed to `INTERNAL`.
+const fn fail_closed(status: UStatusCode) -> UStatusCode {
+    if status.is_ok() {
+        UStatusCode::INTERNAL
+    } else {
+        status
+    }
+}
+
+/// Copy `src` into `dst` starting at `offset`; return `false` leaving `dst`
+/// untouched if out of bounds.
+pub(crate) fn copy_into(dst: &mut [u8], offset: usize, src: &[u8]) -> bool {
+    let Some(stop) = offset.checked_add(src.len()) else {
+        return false;
+    };
+    match dst.get_mut(offset..stop) {
+        Some(target) => {
+            target.copy_from_slice(src);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Zero every byte of `buf` starting at `written` using guarded `split_at_mut`
+/// (avoiding `RangeFrom` slice indexing for Aeneas extraction).
+pub(crate) fn zero_tail(buf: &mut [u8], written: usize) {
+    if written < buf.len() {
+        let (_head, tail) = buf.split_at_mut(written);
+        tail.fill(0);
+    }
+}
+
+/// Synchronous transmit capability over bounded, linearly-leased slots.
+///
+/// Backends implement the six primitive operations (`prepare_tx`, `retire_tx`,
+/// `reserve`, `slot_mut`, `commit`, `abort`). Callers can compose zero-copy
+/// encoders directly through [`Tx::send_with`] or publish complete messages
+/// through [`Tx::send`].
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not implement `up_core::Tx`",
+    note = "use `up_core::loopback::Loopback` or a transport backend implementing `Tx`"
+)]
+pub trait Tx {
+    /// Admit a transmit (or bidirectional) route for `spec` under `setup`.
+    ///
+    /// # Errors
+    ///
+    /// * [`UStatusCode::INVALID_ARGUMENT`] if `spec` endpoints are invalid.
+    /// * [`UStatusCode::FAILED_PRECONDITION`] if `setup` forbids sending or asks
+    ///   for an unsupported alignment.
+    /// * [`UStatusCode::RESOURCE_EXHAUSTED`] if the payload limit or route table
+    ///   exceeds backend capacity.
+    #[must_use = "handle transmit route admission failures"]
+    fn prepare_tx(
+        &mut self,
+        spec: RouteSpec<'_>,
+        setup: RouteSetup,
+    ) -> Result<RouteHandle, UStatusCode>;
+
+    /// Retire a previously prepared route and discard any frames still queued on it.
+    ///
+    /// # Errors
+    ///
+    /// [`UStatusCode::NOT_FOUND`] for a route handle from another origin or a
+    /// generation that was never admitted.
+    #[must_use = "handle transmit route retirement failures"]
+    fn retire_tx(&mut self, route: RouteHandle) -> Result<(), UStatusCode>;
+
+    /// Reserve a zeroed transmit slot on `route` described by `meta`.
+    ///
+    /// # Errors
+    ///
+    /// * [`UStatusCode::NOT_FOUND`] if `route` is closed or foreign.
+    /// * [`UStatusCode::FAILED_PRECONDITION`] if `route` does not permit sending.
+    /// * [`UStatusCode::INVALID_ARGUMENT`] if `meta` fails validation or disagrees
+    ///   with `route`.
+    /// * [`UStatusCode::OUT_OF_RANGE`] if the described payload exceeds the route limit.
+    /// * [`UStatusCode::RESOURCE_EXHAUSTED`] if no slot is free or header text
+    ///   exceeds backend profile capacity.
+    #[must_use = "commit or abort the slot reservation"]
+    fn reserve(
+        &mut self,
+        route: RouteHandle,
+        meta: &FrameMetaRef<'_>,
+    ) -> Result<TxReservation, UStatusCode>;
+
+    /// Borrow the writable payload slice of a live `reservation`.
+    ///
+    /// # Errors
+    ///
+    /// [`UStatusCode::FAILED_PRECONDITION`] if `reservation` is stale or foreign.
+    #[must_use = "handle invalid reservation borrows"]
+    fn slot_mut(&mut self, reservation: &TxReservation) -> Result<&mut [u8], UStatusCode>;
+
+    /// Publish `reservation` with `written` payload bytes (`None` for an absent
+    /// payload, `Some(0)` for a present empty payload).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LeaseError<TxReservation>`]: foreign tokens are returned intact
+    /// via [`LeaseError::into_token`], whereas local refusals (invalid length,
+    /// sizing mismatch, closed route, or exhausted sequence) consume and wipe
+    /// the slot.
+    #[must_use = "handle commit refusals or recover a foreign reservation"]
+    fn commit(
+        &mut self,
+        reservation: TxReservation,
+        written: Option<u32>,
+    ) -> Result<(), LeaseError<TxReservation>>;
+
+    /// Abort `reservation`, releasing and wiping its slot without exposing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LeaseError<TxReservation>`], returning foreign tokens intact
+    /// via [`LeaseError::into_token`].
+    #[must_use = "handle abort refusals or recover a foreign reservation"]
+    fn abort(&mut self, reservation: TxReservation) -> Result<(), LeaseError<TxReservation>>;
+
+    /// Reserve a slot on `route`, populate it in place via `write`, and commit
+    /// the returned byte count.
+    ///
+    /// If `write` fails or returns an invalid length, the reservation is aborted
+    /// and wiped before returning the error.
+    ///
+    /// # Errors
+    ///
+    /// Returns any reservation, slot-access, closure, length-validation, or
+    /// commit refusal (normalizing a bogus `OK` closure error to `INTERNAL`).
+    #[must_use = "handle zero-copy send failures"]
+    fn send_with<F>(
+        &mut self,
+        route: RouteHandle,
+        meta: &FrameMetaRef<'_>,
+        write: F,
+    ) -> Result<(), UStatusCode>
+    where
+        F: FnOnce(&mut [u8]) -> Result<usize, UStatusCode>,
+    {
+        let reservation = match self.reserve(route, meta) {
+            Ok(token) => token,
+            Err(status) => return Err(status),
+        };
+        let written = match self.slot_mut(&reservation) {
+            Ok(slot) => match write(slot) {
+                Ok(len) => len,
+                Err(status) => {
+                    let _ = self.abort(reservation);
+                    return Err(fail_closed(status));
+                }
+            },
+            Err(status) => {
+                let _ = self.abort(reservation);
+                return Err(status);
+            }
+        };
+        if written > 0xFFFF_FFFF {
+            let _ = self.abort(reservation);
+            return Err(UStatusCode::OUT_OF_RANGE);
+        }
+        let commit_len = match meta.payload_len() {
+            Some(_) => Some(written as u32),
+            None => {
+                if written == 0 {
+                    None
+                } else {
+                    let _ = self.abort(reservation);
+                    return Err(UStatusCode::INVALID_ARGUMENT);
+                }
+            }
+        };
+        match self.commit(reservation, commit_len) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(error.status()),
+        }
+    }
+
+    /// Validate and publish a complete [`UMessage`] on `route` under wire `format`.
+    ///
+    /// # Errors
+    ///
+    /// * [`UStatusCode::INVALID_ARGUMENT`] if `msg` lacks attributes, fails
+    ///   header validation, violates payload/encoding coupling, or disagrees
+    ///   with `route`.
+    /// * [`UStatusCode::OUT_OF_RANGE`] if the payload exceeds 32 bits or the
+    ///   route's maximum payload length.
+    /// * Any transport reservation, slot-access, or commit refusal.
+    #[must_use = "handle message send failures"]
+    fn send(
+        &mut self,
+        route: RouteHandle,
+        msg: &UMessage<'_>,
+        format: WireFormatId,
+    ) -> Result<(), UStatusCode> {
+        let meta = match msg.to_frame_meta_ref(format) {
+            Ok(meta) => meta,
+            Err(status) => return Err(status),
+        };
+        match meta.validate_for_send() {
+            Ok(()) => {}
+            Err(status) => return Err(status),
+        }
+        let payload = msg.payload;
+        self.send_with(route, &meta, |slot| match payload {
+            None => Ok(0),
+            Some(bytes) => {
+                if copy_into(slot, 0, bytes) {
+                    Ok(bytes.len())
+                } else {
+                    Err(UStatusCode::RESOURCE_EXHAUSTED)
+                }
+            }
+        })
+    }
+}
+
+/// Synchronous receive capability over bounded, linearly-leased slots.
+///
+/// Backends implement the seven primitive operations (`prepare_rx`, `retire_rx`,
+/// `drain_mark`, `poll`, `meta`, `payload`, `release`). Callers can inspect
+/// loaned frames directly as [`UMessage`] via [`Rx::message`] or process and
+/// auto-release one frame in a single call via [`Rx::recv`].
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not implement `up_core::Rx`",
+    note = "use `up_core::loopback::Loopback` or a transport backend implementing `Rx`"
+)]
+pub trait Rx {
+    /// Admit a receive (or bidirectional) route for `spec` under `setup`.
+    ///
+    /// # Errors
+    ///
+    /// * [`UStatusCode::INVALID_ARGUMENT`] if `spec` endpoints are invalid.
+    /// * [`UStatusCode::FAILED_PRECONDITION`] if `setup` forbids receiving or asks
+    ///   for an unsupported alignment.
+    /// * [`UStatusCode::RESOURCE_EXHAUSTED`] if the payload limit or route table
+    ///   exceeds backend capacity.
+    #[must_use = "handle receive route admission failures"]
+    fn prepare_rx(
+        &mut self,
+        spec: RouteSpec<'_>,
+        setup: RouteSetup,
+    ) -> Result<RouteHandle, UStatusCode>;
+
+    /// Retire a previously prepared route and discard any frames still queued on it.
+    ///
+    /// # Errors
+    ///
+    /// [`UStatusCode::NOT_FOUND`] for a route handle from another origin or a
+    /// generation that was never admitted.
+    #[must_use = "handle receive route retirement failures"]
+    fn retire_rx(&mut self, route: RouteHandle) -> Result<(), UStatusCode>;
+
+    /// Capture a [`DrainMark`] bounding a finite receive drain loop.
+    fn drain_mark(&self) -> DrainMark;
+
+    /// Loan the oldest ready frame on `route` committed before `mark`, or
+    /// `Ok(None)` when none is waiting.
+    ///
+    /// # Errors
+    ///
+    /// * [`UStatusCode::NOT_FOUND`] if `route` is closed or foreign.
+    /// * [`UStatusCode::FAILED_PRECONDITION`] if `route` does not permit receiving.
+    #[must_use = "release any returned receive lease"]
+    fn poll(&mut self, route: RouteHandle, mark: DrainMark)
+        -> Result<Option<RxLease>, UStatusCode>;
+
+    /// Borrow the frame metadata of a live receive `lease`.
+    ///
+    /// # Errors
+    ///
+    /// [`UStatusCode::FAILED_PRECONDITION`] if `lease` is stale or foreign.
+    #[must_use = "handle stale receive leases"]
+    fn meta(&self, lease: &RxLease) -> Result<FrameMetaRef<'_>, UStatusCode>;
+
+    /// Borrow the committed payload bytes of a live receive `lease` (`None` when
+    /// the frame carried no payload, `Some(&[])` for a present empty payload).
+    ///
+    /// # Errors
+    ///
+    /// [`UStatusCode::FAILED_PRECONDITION`] if `lease` is stale or foreign.
+    #[must_use = "handle stale receive leases"]
+    fn payload(&self, lease: &RxLease) -> Result<Option<&[u8]>, UStatusCode>;
+
+    /// Release `lease`, freeing and wiping its slot for future reuse.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LeaseError<RxLease>`], returning foreign tokens intact via
+    /// [`LeaseError::into_token`].
+    #[must_use = "handle release refusals or recover a foreign lease"]
+    fn release(&mut self, lease: RxLease) -> Result<(), LeaseError<RxLease>>;
+
+    /// Borrow a live receive `lease` as a first-class [`UMessage`].
+    ///
+    /// # Errors
+    ///
+    /// [`UStatusCode::FAILED_PRECONDITION`] if `lease` is stale or foreign.
+    #[must_use = "handle stale receive leases"]
+    fn message(&self, lease: &RxLease) -> Result<UMessage<'_>, UStatusCode> {
+        let frame_meta = match self.meta(lease) {
+            Ok(meta) => meta,
+            Err(status) => return Err(status),
+        };
+        let bytes = match self.payload(lease) {
+            Ok(payload) => payload,
+            Err(status) => return Err(status),
+        };
+        Ok(UMessage::new(frame_meta.attributes().clone(), bytes))
+    }
+
+    /// Poll at most one frame on `route` below `mark`, pass its borrowed
+    /// [`UMessage`] to `visit`, and always release the lease before returning.
+    ///
+    /// Returns `Ok(None)` when no frame is ready below `mark`, or `Ok(Some(val))`
+    /// when a frame was visited and its lease released cleanly.
+    ///
+    /// # Errors
+    ///
+    /// Returns any poll, inspection, visitor, or lease-release refusal
+    /// (normalizing a bogus `OK` visitor error to `INTERNAL`).
+    #[must_use = "handle receive failures"]
+    fn recv<T, F>(
+        &mut self,
+        route: RouteHandle,
+        mark: DrainMark,
+        visit: F,
+    ) -> Result<Option<T>, UStatusCode>
+    where
+        F: FnOnce(&UMessage<'_>) -> Result<T, UStatusCode>,
+    {
+        let lease = match self.poll(route, mark) {
+            Ok(Some(token)) => token,
+            Ok(None) => return Ok(None),
+            Err(status) => return Err(status),
+        };
+        let outcome = match self.message(&lease) {
+            Ok(msg) => match visit(&msg) {
+                Ok(value) => Ok(value),
+                Err(status) => Err(fail_closed(status)),
+            },
+            Err(status) => Err(status),
+        };
+        match self.release(lease) {
+            Ok(()) => match outcome {
+                Ok(value) => Ok(Some(value)),
+                Err(status) => Err(status),
+            },
+            Err(error) => match outcome {
+                Ok(_) => Err(error.status()),
+                Err(status) => Err(status),
+            },
+        }
+    }
+}

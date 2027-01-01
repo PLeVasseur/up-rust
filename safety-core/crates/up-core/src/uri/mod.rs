@@ -44,7 +44,6 @@ mod tests;
 
 pub use render::UriTextBuf;
 
-use crate::diag::{FaultCode, DOMAIN_URI};
 use crate::status::{RefusalCode, UStatusCode};
 
 /// Maximum UTF-8 byte length of a `UUri` authority (`UUri.wellFormed`).
@@ -242,11 +241,6 @@ impl UUriError {
     /// Canonical non-success status code for this refusal.
     pub const fn to_status_code(self) -> UStatusCode {
         self.refusal_code().to_status_code()
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_URI`].
-    pub const fn fault_code(self) -> FaultCode {
-        FaultCode::for_domain_refusal(DOMAIN_URI, self.code(), self.refusal_code())
     }
 }
 

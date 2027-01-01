@@ -9,7 +9,6 @@ use super::{
     EncodingId, TraceParent, TraceRules, UAttributesError, UAttributesRef,
     UAttributesValidationError, UMessageType, UPriority,
 };
-use crate::diag::{FaultCode, DOMAIN_ATTRIBUTES};
 use crate::status::{RefusalCode, UStatusCode};
 use crate::time::{evaluate_expiry, DurationMs, EpochMs, ExpiryStatus, TtlMs};
 use crate::uri::{AuthorityName, EntityId, UUri};
@@ -58,17 +57,6 @@ impl BudgetExceeded {
             HeaderTextField::Token => UAttributesError::TokenTooLong,
             HeaderTextField::TraceParent => UAttributesError::TraceParentTooLong,
         }
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_ATTRIBUTES`] (`detail 6..=7`).
-    ///
-    /// Records the overflowing field kind only — never token bytes or token length.
-    pub const fn fault_code(self) -> FaultCode {
-        let detail = match self.field {
-            HeaderTextField::Token => 6,
-            HeaderTextField::TraceParent => 7,
-        };
-        FaultCode::for_domain_refusal(DOMAIN_ATTRIBUTES, detail, self.refusal_code())
     }
 }
 
@@ -199,7 +187,7 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
     ///
     /// Use this (or [`Self::EMPTY`]) to initialize destination storage before
     /// calling [`Self::init_validated`], [`Self::copy_from_raw_ref`], or
-    /// [`USerializedWireCore::decode_into`](crate::wire::USerializedWireCore::decode_into).
+    /// [`WireCodec::decode_into`](crate::wire::WireCodec::decode_into).
     #[must_use = "an empty header destination"]
     pub const fn empty_raw() -> Self {
         Self {
@@ -424,24 +412,6 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> UAttributes<TOKEN_CAP, TRAC
             traceparent,
             encoding: view.encoding,
         })
-    }
-
-    /// Same-capacity field-wise snapshot directly into destination storage
-    /// without materializing a borrowed [`UAttributesRef`] stack temporary.
-    #[inline(never)]
-    pub(crate) fn snapshot_into(&self, dst: &mut Self) {
-        dst.token.put_into(self.token.as_bytes());
-        TraceParent::put_into(&mut dst.traceparent, self.traceparent());
-        dst.kind = self.kind;
-        dst.id = self.id;
-        copy_uuri_into(&mut dst.source, self.source());
-        copy_uuri_into(&mut dst.sink, self.sink());
-        dst.priority = self.priority;
-        dst.ttl = self.ttl;
-        dst.permission_level = self.permission_level;
-        dst.request_id = self.request_id;
-        dst.commstatus = self.commstatus;
-        dst.encoding = self.encoding;
     }
 
     /// Borrow as the header that was copied.

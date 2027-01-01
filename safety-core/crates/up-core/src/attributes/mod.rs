@@ -4,10 +4,10 @@
 //! # Verification
 //! - **Formal spec (`v0.11.5`):** `UPProtocol.Spec.Basics.UAttributes`
 //! - **Proof bridge:** `UpCoreAttributes.Endpoint`, `UpCoreAttributes.Owned`,
-//!   `UpCoreAttributes.Text`, `UpCoreAttributes.Send` (`topic_new_spec`,
-//!   `owned_validate_spec`, `bounded_copy_from_bytes_spec`, `decide_spec`)
+//!   `UpCoreAttributes.Text` (`topic_new_spec`,
+//!   `owned_validate_spec`, `bounded_copy_from_bytes_spec`)
 //! - **Bare-metal ELF probes:** `elf:audit_kinds`, `elf:audit_validate`,
-//!   `elf:audit_text`, `elf:audit_constructors`, `elf:audit_send`
+//!   `elf:audit_text`, `elf:audit_constructors`
 //! - **Safety bounds:** `#![no_std]`, `#![forbid(unsafe_code)]`, 0 external deps,
 //!   fail-closed capacity checks, credential scrubbing on clear/overwrite.
 //!
@@ -16,8 +16,7 @@
 //! | [`UAttributesRef`] | Borrowed header. Build it with [`publish`](UAttributesRef::publish), [`notification`](UAttributesRef::notification), [`request`](UAttributesRef::request) or [`response`](UAttributesRef::response), then set optional fields. |
 //! | [`TopicAddress`], [`MethodAddress`], [`ReplyAddress`] | Checked address roles, so a swapped source and sink does not compile. |
 //! | [`UAttributes`] | Owned header. The token and traceparent capacities are const generics; text that does not fit is refused, never shortened. |
-//! | [`UMessage`] | Optional header and optional payload. |
-//! | [`SendDecision`] | Checked submission. |
+//! | [`UMessage`] | First-class message combining optional header and optional payload. |
 //!
 //! [`UAttributesRef::validate`] is the fail-closed send check (`valid`) and
 //! names the first rule a header breaks.
@@ -30,11 +29,9 @@
 //! belongs to a wire crate.
 //!
 //! ```
-//! use up_core::attributes::{
-//!     SendDecision, SendOutcomes, UAttributesValidationError, UMessage,
-//! };
+//! use up_core::attributes::UAttributesValidationError;
 //! use up_core::profiles::ecu::Attributes as EcuAttributes;
-//! use up_core::{EncodingId, TopicAddress, UAttributesRef, UStatusCode, UUri, UUID};
+//! use up_core::{EncodingId, TopicAddress, UAttributesRef, UMessage, UStatusCode, UUri, UUID};
 //!
 //! let id = UUID::from_words(0x0190_0000_0000_7abc, 0x8000_0000_0000_0001);
 //! let topic: UUri = "//vehicle-1/10AB/1/1/8001".parse()?;
@@ -47,9 +44,8 @@
 //! let owned = EcuAttributes::from_ref(&header)?;
 //! assert_eq!(owned.source(), Some(&topic));
 //!
-//! let message = UMessage { attributes: Some(header), payload: Some(b"21.5") };
-//! let decision = SendDecision::decide(&message, SendOutcomes::accepted());
-//! assert_eq!(decision, SendDecision::Handed(&message));
+//! let message = UMessage::new(header, Some(b"21.5"));
+//! assert!(message.can_send());
 //! # Ok::<(), UStatusCode>(())
 //! ```
 
@@ -60,27 +56,23 @@ mod endpoint;
 mod header;
 mod kind;
 mod owned;
-mod send;
 mod text;
 mod trace;
 mod validate;
 
 pub use encoding::{EncodingClass, EncodingId};
 pub use endpoint::{
-    AuthoritySink, EndpointError, MethodAddress, NotificationHeader, PublishHeader, ReplyAddress,
-    RequestHeader, ResponseHeader, RpcPriority, TopicAddress,
+    AuthoritySink, EndpointError, MethodAddress, ReplyAddress, RpcPriority, TopicAddress,
 };
 pub(crate) use header::{same_u32, same_uuri};
 pub use header::{UAttributesRef, UMessage};
 pub use kind::{UMessageType, UPriority};
-pub(crate) use owned::{copy_uuri, text_too_long};
+pub(crate) use owned::copy_uuri;
 pub use owned::{BudgetExceeded, HeaderTextField, UAttributes};
-pub use send::{SendDecision, SendOutcomes, SendRefusal};
 pub use text::{ct_eq_bytes, TokenBuf};
 pub use trace::{TraceParent, TraceParentError, TraceRules};
 pub use validate::UAttributesValidationError;
 
-use crate::diag::{FaultCode, DOMAIN_ATTRIBUTES};
 use crate::status::{RefusalCode, UStatusCode};
 
 /// Why a value cannot be represented.
@@ -116,19 +108,5 @@ impl UAttributesError {
     /// Canonical non-success status code for this refusal.
     pub const fn to_status_code(self) -> UStatusCode {
         self.refusal_code().to_status_code()
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_ATTRIBUTES`].
-    ///
-    /// [`UAttributesError::TokenTooLong`] records the variant ID only — never token bytes or length.
-    pub const fn fault_code(self) -> FaultCode {
-        let detail = match self {
-            UAttributesError::UnknownMessageType => 1,
-            UAttributesError::UnknownPriority => 2,
-            UAttributesError::EncodingTooWide => 3,
-            UAttributesError::TokenTooLong => 4,
-            UAttributesError::TraceParentTooLong => 5,
-        };
-        FaultCode::for_domain_refusal(DOMAIN_ATTRIBUTES, detail, self.refusal_code())
     }
 }

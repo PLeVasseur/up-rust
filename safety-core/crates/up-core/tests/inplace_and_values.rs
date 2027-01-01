@@ -9,12 +9,11 @@ mod common;
 use common::{TRACE_00, V7_ID as ID_A, V7_REPLY_ID as ID_B};
 use core::error::Error;
 use up_core::attributes::{
-    SendDecision, SendOutcomes, SendRefusal, TokenBuf, TraceParent, TraceParentError, TraceRules,
-    UAttributesError, UMessage,
+    TokenBuf, TraceParent, TraceParentError, TraceRules, UAttributesError, UMessage,
 };
 use up_core::frame::TransportOrigin;
 use up_core::hex::HexError;
-use up_core::loan::{ReceiveFault, WriteFault};
+use up_core::lease::{LeaseError, RxLease};
 use up_core::loopback::Loopback;
 use up_core::profiles::{EcuAttributes, LargeTokenAttributes, StandardAttributes};
 use up_core::time::{Entropy62, EpochMs};
@@ -310,15 +309,15 @@ fn value_types_and_conversion_lattice() -> Result<(), Box<dyn Error>> {
         UStatusCode::RESOURCE_EXHAUSTED,
     );
     check(
-        WriteFault::Slot(UStatusCode::OK).into(),
+        LeaseError::<RxLease>::consumed(UStatusCode::OK).into(),
         UStatusCode::INTERNAL,
     );
     check(
-        ReceiveFault::Poll(UStatusCode::OK).into(),
-        UStatusCode::INTERNAL,
+        LeaseError::<RxLease>::consumed(UStatusCode::ABORTED).into(),
+        UStatusCode::ABORTED,
     );
 
-    // UAttributesRef::{with_sink, is_expired_at, priority_class}, From<&UAttributes>, SendDecision::handed.
+    // UAttributesRef::{with_sink, is_expired_at, priority_class}, From<&UAttributes>, UMessage validation.
     let notif =
         UAttributesRef::publish(ID_A, TopicAddress::new(&TOPIC_CONST)?)?.with_sink(&REPLY_CONST);
     assert_eq!(notif.sink, Some(&REPLY_CONST));
@@ -341,21 +340,10 @@ fn value_types_and_conversion_lattice() -> Result<(), Box<dyn Error>> {
     let borrowed_from_owned = UAttributesRef::from(&owned_req);
     assert_eq!(borrowed_from_owned, req);
 
-    let msg = UMessage {
-        attributes: Some(req),
-        payload: None,
-    };
-    let decision = SendDecision::decide(&msg, SendOutcomes::accepted());
-    assert_eq!(decision.handed(), Some(&msg));
-    let outcomes = SendOutcomes {
-        earlier: Some(SendRefusal {
-            code: RefusalCode::UNAVAILABLE,
-            cause: 1,
-        }),
-        ..SendOutcomes::accepted()
-    };
-    let refused = SendDecision::decide(&msg, outcomes);
-    assert_eq!(refused.handed(), None);
+    let msg = UMessage::new(req, None);
+    assert!(msg.can_send());
+    assert_eq!(msg.validate(), Ok(()));
+    assert!(!UMessage::empty().can_send());
     let _ = Loopback::<1, 8, 0, 0>::new(TransportOrigin(9));
 
     Ok(())

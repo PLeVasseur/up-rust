@@ -25,7 +25,6 @@
 //! assert_eq!(bytes, [0xab, 0x01]);
 //! ```
 
-use crate::diag::{FaultCode, DOMAIN_HEX};
 use crate::status::{RefusalCode, UStatusCode};
 
 /// Why a hexadecimal conversion was refused.
@@ -64,17 +63,6 @@ impl HexError {
     /// Canonical non-success status code for this refusal.
     pub const fn to_status_code(self) -> UStatusCode {
         self.refusal_code().to_status_code()
-    }
-
-    /// Packed 4-byte [`FaultCode`] under [`DOMAIN_HEX`].
-    pub const fn fault_code(self) -> FaultCode {
-        let detail = match self {
-            HexError::InvalidDigit => 1,
-            HexError::InvalidLength => 2,
-            HexError::NibbleOutOfRange => 3,
-            HexError::OutputTooSmall => 4,
-        };
-        FaultCode::for_domain_refusal(DOMAIN_HEX, detail, self.refusal_code())
     }
 }
 

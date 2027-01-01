@@ -8,8 +8,7 @@
 
 use super::{
     AuthoritySink, BudgetExceeded, EncodingId, EndpointError, HeaderTextField, MethodAddress,
-    NotificationHeader, PublishHeader, ReplyAddress, RequestHeader, ResponseHeader, RpcPriority,
-    SendRefusal, TokenBuf, TopicAddress, TraceParent, TraceParentError, UAttributes,
+    ReplyAddress, RpcPriority, TokenBuf, TopicAddress, TraceParent, TraceParentError, UAttributes,
     UAttributesError, UAttributesRef, UAttributesValidationError, UMessage, UMessageType,
     UPriority,
 };
@@ -173,34 +172,6 @@ impl<const TOKEN_CAP: usize, const TRACE_CAP: usize> fmt::Debug
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_header("UAttributes", &self.as_attributes_ref(), f)
-    }
-}
-
-impl fmt::Debug for PublishHeader<'_> {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt_header("PublishHeader", self.as_attributes_ref(), f)
-    }
-}
-
-impl fmt::Debug for NotificationHeader<'_> {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt_header("NotificationHeader", self.as_attributes_ref(), f)
-    }
-}
-
-impl fmt::Debug for RequestHeader<'_> {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt_header("RequestHeader", self.as_attributes_ref(), f)
-    }
-}
-
-impl fmt::Debug for ResponseHeader<'_> {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt_header("ResponseHeader", self.as_attributes_ref(), f)
     }
 }
 
@@ -375,15 +346,6 @@ impl core::error::Error for UAttributesValidationError {
         }
     }
 }
-
-impl fmt::Display for SendRefusal {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "send refused with {} (cause {})", self.code, self.cause)
-    }
-}
-
-impl core::error::Error for SendRefusal {}
 
 impl core::fmt::Display for UPriority {
     #[inline]

@@ -7,11 +7,11 @@
 Allocation-free, wire-format-agnostic `#![no_std]` safety core of `up-rust`.
 
 - `#![no_std]` · `#![forbid(unsafe_code)]` · `0` external dependencies · `0` heap allocations
-- Wire-format agnostic: Protobuf, XCDR2, SOME/IP, and E2E codecs live in separate one-way wire crates implementing `wire::USerializedWireCore` / `wire::UNativeWire` / `wire::WireEnvelope`.
+- Wire-format agnostic: Protobuf, XCDR2, SOME/IP, and E2E codecs live in separate one-way wire crates implementing `wire::WireCodec` and `wire::WireEnvelope`.
 - Explicit `#![no_std]` capacity profiles (`profiles::compact`, `traced`, `narrow`, `ecu`, `standard`, `large_token`) with compile-time widening proofs (`profiles::WidensTo`).
-- Curated 31-item crate root plus 17 cohesive public modules (`attributes`, `diag`, `frame`, `hex`, `lease`, `loan`, `loopback`, `messaging`, `platform`, `prelude`, `profiles`, `status`, `time`, `transport`, `uri`, `uuid`, `wire`).
+- Curated 35-item crate root across 14 public modules (`attributes`, `frame`, `hex`, `lease`, `loopback`, `platform`, `prelude`, `profiles`, `status`, `time`, `transport`, `uri`, `uuid`, `wire`).
 
-## Quick Start (`#![no_std]` Compact MCU Loopback)
+## Quick Start (`#![no_std]` Compact Loopback)
 
 ```rust
 use up_core::prelude::*;
@@ -19,23 +19,19 @@ use up_core::profiles::compact::*;
 
 const TOPIC_URI: UUri = local_uuri!(0x10AB, 1, 1, 0x8001);
 const TOPIC: TopicAddress<'static> = local_topic!(&TOPIC_URI);
+const MSG_ID: UUID = uuid_v7!(b"0190e4c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f");
 const SETUP: RouteSetup = route_setup!(DirectTrustedSealed, Bidirectional, 8, 32);
 
-let mut ep = McuEndpoint { transport: Loopback::<2, 32>::new(TransportOrigin(1)), issuer: UuidIssuer::EMPTY };
-let pub_h = ep.open_publisher(TOPIC, EncodingId(1), WireFormatId(1), SETUP)?;
-let sub_h = Subscriber::from_route(pub_h.route(), Some(EncodingId(1)), WireFormatId(1));
-ep.send_bytes(pub_h, (EpochMs::from_millis(1_700_000_000_000), Entropy62::from_u64_masked(1)), b"hi").abandon_err()?;
-```
+let mut bus = Loopback::<2, 32>::new(TransportOrigin(1));
+let route = bus.prepare_tx(RouteSpec::new(&TOPIC_URI, None, WireFormatId(1)), SETUP)?;
+let msg = UMessage::publish(MSG_ID, TOPIC)?.with_payload(EncodingId(1), b"hi");
+bus.send(route, &msg, WireFormatId(1))?;
 
-Run the three self-contained `#![no_std]`-clean examples on host:
-
-```bash
-cargo run --manifest-path safety-core/Cargo.toml --example ecu_loopback
-cargo run --manifest-path safety-core/Cargo.toml --example mcu_rpc
-cargo run --manifest-path safety-core/Cargo.toml --example custom_wire_codec
+let mark = bus.drain_mark();
+let received = bus.recv(route, mark, |rx| Ok(rx.payload_len()))?;
+assert_eq!(received, Some(Some(2)));
 ```
 
 ## Verification
 
-- **Formal proofs:** Lean 4 (`v4.36.0`) refinement proofs in `proofs/UpCoreAllProofs.lean` against pinned `up-spec-lean4` `v0.11.5`, replayed via `up proofs` + `nanoda_bin`.
-- **Bare-metal ELF:** Static 5-ISA stack, ROM, `.data == 0`, symbol hygiene, and QEMU smoke audits (`thumbv7em-none-eabihf`, `riscv32imac-unknown-none-elf`, `aarch64-unknown-none-softfloat`, `armv7r-none-eabihf`, `armv8r-none-eabihf`) via `up elf audit`.
+- **Library & docs checks:** `cargo +1.88.0 fmt --check`, `cargo +1.88.0 clippy --manifest-path safety-core/Cargo.toml --all-targets -- -D warnings`, `RUSTFLAGS="--cfg charon" cargo +1.88.0 check --manifest-path safety-core/Cargo.toml --lib`, `RUSTDOCFLAGS="-D warnings" cargo +1.88.0 doc --manifest-path safety-core/Cargo.toml --no-deps`, `cargo +1.88.0 test --manifest-path safety-core/Cargo.toml`, and `cargo +1.88.0 check --manifest-path safety-core/Cargo.toml --target thumbv7em-none-eabihf --lib`.

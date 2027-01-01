@@ -111,8 +111,7 @@ mod tests {
 
     use super::*;
     use crate::attributes::{AuthoritySink, RpcPriority, UPriority};
-    use crate::loan::{ReceiveFault, WriteFault};
-    use crate::transport::ReturnRefused;
+    use crate::lease::{LeaseError, RxLease};
     use crate::uri::UUri;
 
     #[test]
@@ -136,20 +135,9 @@ mod tests {
         assert!(NonZeroStatusCode::CANCELLED < NonZeroStatusCode::INTERNAL);
         assert!(RefusalCode::CANCELLED < RefusalCode::INTERNAL);
 
-        assert_eq!(
-            RefusalCode::from(WriteFault::Slot(UStatusCode::ABORTED)),
-            RefusalCode::ABORTED
-        );
-        assert_eq!(
-            RefusalCode::from(ReceiveFault::Poll(UStatusCode::from_raw(99))),
-            RefusalCode::INTERNAL
-        );
-
-        let return_refused = ReturnRefused::consumed(UStatusCode::ABORTED);
-        assert_eq!(
-            alloc::format!("{return_refused}"),
-            "return refused: ABORTED"
-        );
+        let lease_err: LeaseError<RxLease> = LeaseError::consumed(UStatusCode::ABORTED);
+        assert_eq!(alloc::format!("{lease_err}"), "lease refused: ABORTED");
+        assert_eq!(UStatusCode::from(lease_err), UStatusCode::ABORTED);
         assert_eq!(alloc::format!("{}", RpcPriority::CS5), "CS5");
         assert_eq!(UPriority::from(RpcPriority::CS5), UPriority::CS5);
         assert_eq!(DurationMs::from(TtlMs::MS_500).as_millis(), 500);
