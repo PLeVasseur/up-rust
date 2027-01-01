@@ -372,9 +372,18 @@ fn absent_and_empty_payloads_stay_apart() -> TestResult {
 
     // A header that contradicts the payload never reaches a transport.
     let (absent, present) = (header(2, false)?, header(2, true)?);
-    assert!(UMessage::from_parts(absent.clone(), Some(Vec::new())).is_err());
-    assert!(LoanRequest::new(loans, &absent, Some(0)).is_err());
-    assert!(LoanRequest::new(loans, &present, None).is_err());
+    assert_eq!(
+        UMessage::from_parts(absent.clone(), Some(Vec::new())),
+        Err(up_rust::UAttributesValidationError::MissingEncoding)
+    );
+    assert_eq!(
+        LoanRequest::new(loans, &absent, Some(0)),
+        Err(up_rust::UAttributesValidationError::MissingEncoding)
+    );
+    assert_eq!(
+        LoanRequest::new(loans, &present, None),
+        Err(up_rust::UAttributesValidationError::UnexpectedEncoding)
+    );
     let empty = OwnedPayload::from_vec(Vec::new());
     let refused = OwnedFrame::from_parts(absent.clone(), Some(empty));
     let refused = refused.err().ok_or("the header has no encoding")?;
@@ -394,7 +403,15 @@ fn absent_and_empty_payloads_stay_apart() -> TestResult {
     // An owned reservation without a payload does not take an empty one.
     let room = block_on(net.reserve_owned(owned, None))?;
     let frame = OwnedFrame::from(message(3, Some(b""))?);
-    assert!(room.commit(frame).is_err());
+    let refused = room
+        .commit(frame)
+        .err()
+        .ok_or("reservation has no payload")?;
+    assert_eq!(refused.exposure(), Exposure::NotExposed);
+    assert_eq!(
+        refused.status().canonical_code(),
+        Some(UCode::InvalidArgument)
+    );
     Ok(())
 }
 
@@ -521,7 +538,12 @@ fn addresses_mean_the_same_on_every_transport() -> TestResult {
     // Swapping the two addresses of a request is refused, and never sent.
     let (caller, method): (UUri, UUri) = ("/A/1/1/0".parse()?, "/B/1/1/7".parse()?);
     let request = UAttributes::request(id(2), caller.clone(), method.clone(), 1_000)?;
-    assert!(UAttributes::request(id(2), method.clone(), caller.clone(), 1_000).is_err());
+    assert_eq!(
+        UAttributes::request(id(2), method.clone(), caller.clone(), 1_000),
+        Err(up_rust::UAttributesValidationError::InvalidSource(
+            up_rust::up_core::attributes::EndpointError::NotReply
+        ))
+    );
     let response = UAttributes::response(id(3), &request)?.with_commstatus(UCode::Ok);
     assert_eq!(response.validate(false), Ok(()));
     assert_eq!(

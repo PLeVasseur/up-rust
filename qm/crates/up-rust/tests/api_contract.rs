@@ -442,19 +442,33 @@ fn an_encoder_appends_or_leaves_the_output_alone() -> TestResult {
         }
     }
     let mut out = b"kept".to_vec();
-    assert!(Even.encode(&1, &mut out).is_err());
+    assert_eq!(
+        downstream::code(Even.encode(&1, &mut out)),
+        Some(UCode::InvalidArgument)
+    );
     assert_eq!(out, b"kept");
     Even.encode(&2, &mut out)?;
     assert_eq!(out, b"kept\x02");
-    assert!(UMessage::encode(header(1, true)?, &1, &Even).is_err());
-    assert!(UMessage::encode(header(1, false)?, &2, &Even).is_err());
+    assert_eq!(
+        UMessage::encode(header(1, true)?, &1, &Even),
+        Err(UStatus::from_code(UCode::InvalidArgument))
+    );
+    assert_eq!(
+        UMessage::encode(header(1, false)?, &2, &Even),
+        Err(UStatus::from(
+            up_rust::UAttributesValidationError::MissingEncoding
+        ))
+    );
 
     let sent = header(2, true)?;
     let mut bytes = Vec::new();
     TestCodec.encode(&sent, &mut bytes)?;
     assert_eq!(TestCodec.decode(&bytes)?, sent);
     bytes.push(0);
-    assert!(TestCodec.decode(&bytes).is_err());
+    assert_eq!(
+        downstream::code(TestCodec.decode(&bytes)),
+        Some(UCode::InvalidArgument)
+    );
     Ok(())
 }
 

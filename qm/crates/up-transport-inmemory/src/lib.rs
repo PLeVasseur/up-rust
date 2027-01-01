@@ -15,8 +15,9 @@
 //! allocation, RAII [`ListenerGuard`] drop and [`ListenerGuard::revoke`] wake parked
 //! [`ListenerReceiver`] threads promptly, single-response RPC correlation assigns monotonic waiter
 //! IDs, resolves endpoints against [`LocalAuthority`], checks TTL freshness before dequeue on both
-//! waiter and listener paths, and every lock acquisition and condvar wait refuses poisoned mutexes
-//! fail-closed without recovery.
+//! waiter and listener paths against an injectable [`MonotonicClock`] (defaulting to
+//! [`StdMonotonicClock`]), refuses unreliable or regressing clock samples fail-closed with
+//! [`TransportError::ClockUnavailable`], and refuses poisoned mutexes fail-closed without recovery.
 
 use std::collections::VecDeque;
 use std::error::Error;
@@ -24,9 +25,10 @@ use std::fmt;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub use up_core::{EncodingId, UCode, UMessageType, UUID, UUri};
+pub use up_rust::platform::{MonotonicClock, StdMonotonicClock};
 use up_rust::transport::spi::{self, ListenerHandle};
 use up_rust::{
     BoxFuture, CommitError, ListenerId, SendFuture, TransportId, TransportIdentity, UListener,
@@ -42,12 +44,27 @@ const MAX_CV_WAIT_SLICE: Duration = Duration::from_secs(3_600);
 
 type PushBatch = (Vec<Arc<dyn UListener>>, Option<UMessage>);
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "in-memory transport monotonic TTL deadline source"
-)]
-fn monotonic_now() -> Instant {
-    Instant::now()
+enum TransportClock {
+    System(StdMonotonicClock),
+    Custom(Arc<dyn MonotonicClock>),
+}
+
+impl TransportClock {
+    fn tick_ms(&self) -> Option<u64> {
+        match self {
+            Self::System(clock) => clock.tick_ms(),
+            Self::Custom(clock) => clock.tick_ms(),
+        }
+    }
+}
+
+impl fmt::Debug for TransportClock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::System(clock) => f.debug_tuple("System").field(clock).finish(),
+            Self::Custom(_) => f.write_str("Custom(..)"),
+        }
+    }
 }
 
 #[expect(
@@ -64,20 +81,29 @@ fn wait_timeout<'a>(
         .map_err(|_| TransportError::Poisoned)
 }
 
-/// Computes a finite monotonic deadline for `now + timeout`, saturating cleanly down to the
-/// largest representable future [`Instant`] if `timeout` overflows platform `Instant` range.
-fn saturating_deadline(now: Instant, timeout: Duration) -> Instant {
-    if let Some(deadline) = now.checked_add(timeout) {
-        return deadline;
+/// Converts a wait [`Duration`] into whole milliseconds, rounding any non-zero sub-millisecond
+/// remainder up so sub-millisecond waits never collapse to zero and saturating at `u64::MAX`.
+fn duration_to_ms_ceil(timeout: Duration) -> u64 {
+    if timeout.is_zero() {
+        return 0;
     }
-    let mut secs = timeout.as_secs() / 2;
-    while secs > 0 {
-        if let Some(deadline) = now.checked_add(Duration::from_secs(secs)) {
-            return deadline;
-        }
-        secs /= 2;
-    }
-    now
+    let whole_ms = timeout.as_millis();
+    let has_subms = timeout
+        .subsec_nanos()
+        .checked_rem(1_000_000)
+        .is_some_and(|rem| rem != 0);
+    let ceil_ms = if has_subms {
+        whole_ms.saturating_add(1)
+    } else {
+        whole_ms
+    };
+    u64::try_from(ceil_ms).unwrap_or(u64::MAX)
+}
+
+/// Computes a finite monotonic millisecond deadline for `now_ms + timeout`, saturating cleanly
+/// at `u64::MAX` rather than overflowing.
+fn saturating_deadline_ms(now_ms: u64, timeout: Duration) -> u64 {
+    now_ms.saturating_add(duration_to_ms_ceil(timeout))
 }
 
 /// Compares two concrete URIs after resolving any unnamed (`""`) authority against `local`.
@@ -165,6 +191,8 @@ pub enum TransportError {
     Timeout,
     /// The single-response [`RpcWaiter`] already completed or expired.
     AlreadyCompleted,
+    /// The monotonic clock returned no sample or moved backwards.
+    ClockUnavailable,
     /// The internal transport mutex was poisoned; all operations refuse fail-closed.
     Poisoned,
 }
@@ -190,6 +218,9 @@ impl fmt::Display for TransportError {
             Self::Expired => f.write_str("message or RPC TTL expired"),
             Self::Timeout => f.write_str("wait timed out before deadline"),
             Self::AlreadyCompleted => f.write_str("RPC waiter already completed"),
+            Self::ClockUnavailable => {
+                f.write_str("monotonic clock sample unavailable or regressed")
+            }
             Self::Poisoned => f.write_str("internal lock poisoned"),
         }
     }
@@ -222,6 +253,7 @@ impl From<TransportError> for UStatus {
             | TransportError::InvalidMessage(_) => UCode::InvalidArgument,
             TransportError::Expired | TransportError::Timeout => UCode::DeadlineExceeded,
             TransportError::AlreadyCompleted => UCode::FailedPrecondition,
+            TransportError::ClockUnavailable => UCode::Unavailable,
             TransportError::Poisoned => UCode::Internal,
         };
         UStatus::fail(code, error.to_string())
@@ -231,12 +263,12 @@ impl From<TransportError> for UStatus {
 #[derive(Debug)]
 struct QueuedMessage {
     message: UMessage,
-    deadline: Option<Instant>,
+    deadline_ms: Option<u64>,
 }
 
 impl QueuedMessage {
-    fn is_expired(&self, now: Instant) -> bool {
-        self.deadline.is_some_and(|deadline| now >= deadline)
+    fn is_expired(&self, now_ms: u64) -> bool {
+        self.deadline_ms.is_some_and(|deadline| now_ms >= deadline)
     }
 }
 
@@ -280,14 +312,16 @@ struct RpcWaiterSlot {
     request_id: UUID,
     expected_responder: UUri,
     expected_caller: UUri,
-    deadline: Instant,
+    deadline_ms: u64,
     response: Option<QueuedMessage>,
 }
 
 #[derive(Debug, Default)]
 struct State {
     next_waiter_id: u64,
+    last_tick_ms: Option<u64>,
     parked_receivers: usize,
+    parked_waiters: usize,
     listeners: Vec<ListenerSlot>,
     waiters: Vec<RpcWaiterSlot>,
     pull_queue: VecDeque<QueuedMessage>,
@@ -298,6 +332,7 @@ struct Shared {
     id: TransportId,
     config: TransportConfig,
     local_authority: LocalAuthority,
+    clock: TransportClock,
     state: Mutex<State>,
     listener_cv: Condvar,
     rpc_cv: Condvar,
@@ -306,6 +341,20 @@ struct Shared {
 impl Shared {
     fn lock_state(&self) -> Result<MutexGuard<'_, State>, TransportError> {
         self.state.lock().map_err(|_| TransportError::Poisoned)
+    }
+
+    fn sample_clock_locked(&self, state: &mut State) -> Result<u64, TransportError> {
+        let tick = self
+            .clock
+            .tick_ms()
+            .ok_or(TransportError::ClockUnavailable)?;
+        if let Some(prev) = state.last_tick_ms
+            && tick < prev
+        {
+            return Err(TransportError::ClockUnavailable);
+        }
+        state.last_tick_ms = Some(tick);
+        Ok(tick)
     }
 }
 
@@ -360,20 +409,53 @@ pub struct InMemoryTransport {
 }
 
 impl InMemoryTransport {
-    /// Creates a new transport with an unnamed local authority and empty tables
-    /// (allocates only the shared state header).
+    /// Creates a new transport with an unnamed local authority, the default [`StdMonotonicClock`],
+    /// and empty tables (allocates only the shared state header).
     pub fn new(config: TransportConfig) -> Self {
         Self::with_local_authority(config, LocalAuthority::unnamed())
     }
 
-    /// Creates a new transport bound to a validated [`LocalAuthority`] and empty tables.
+    /// Creates a new transport bound to a validated [`LocalAuthority`], the default
+    /// [`StdMonotonicClock`], and empty tables.
     pub fn with_local_authority(config: TransportConfig, local_authority: LocalAuthority) -> Self {
+        Self::from_parts(
+            config,
+            local_authority,
+            TransportClock::System(StdMonotonicClock::new()),
+        )
+    }
+
+    /// Creates a new transport with an unnamed local authority and an injected [`MonotonicClock`].
+    ///
+    /// Every TTL, expiry, and wait deadline reads from `clock`. When driving a manual or virtual
+    /// clock alongside blocked receivers or RPC waiters, call [`Self::sweep_expired`] after
+    /// advancing `clock` so parked callers re-check deadlines immediately.
+    pub fn with_clock(config: TransportConfig, clock: Arc<dyn MonotonicClock>) -> Self {
+        Self::with_local_authority_and_clock(config, LocalAuthority::unnamed(), clock)
+    }
+
+    /// Creates a new transport bound to a validated [`LocalAuthority`] and an injected
+    /// [`MonotonicClock`].
+    pub fn with_local_authority_and_clock(
+        config: TransportConfig,
+        local_authority: LocalAuthority,
+        clock: Arc<dyn MonotonicClock>,
+    ) -> Self {
+        Self::from_parts(config, local_authority, TransportClock::Custom(clock))
+    }
+
+    fn from_parts(
+        config: TransportConfig,
+        local_authority: LocalAuthority,
+        clock: TransportClock,
+    ) -> Self {
         let id = TransportId::try_issue().unwrap_or(TransportId(0));
         Self {
             shared: Arc::new(Shared {
                 id,
                 config,
                 local_authority,
+                clock,
                 state: Mutex::new(State::default()),
                 listener_cv: Condvar::new(),
                 rpc_cv: Condvar::new(),
@@ -406,16 +488,53 @@ impl InMemoryTransport {
     ///
     /// # Errors
     ///
-    /// [`TransportError::Poisoned`] if the internal state lock is poisoned.
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
+    /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn pending_rpc_count(&self) -> Result<usize, TransportError> {
         let mut state = self.shared.lock_state()?;
-        let now = monotonic_now();
+        let now = self.shared.sample_clock_locked(&mut state)?;
         let before = state.waiters.len();
-        state.waiters.retain(|w| now < w.deadline);
+        state.waiters.retain(|w| now < w.deadline_ms);
         if state.waiters.len() < before {
             self.shared.rpc_cv.notify_all();
         }
         Ok(state.waiters.len())
+    }
+
+    /// Evicts expired pending RPC waiters, expired queued listener messages, and expired pull
+    /// messages at the current clock sample, and wakes parked receivers and RPC waiters so they
+    /// re-evaluate deadlines immediately.
+    ///
+    /// Returns the total number of expired entries evicted.
+    ///
+    /// # Errors
+    ///
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
+    /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
+    pub fn sweep_expired(&self) -> Result<usize, TransportError> {
+        let mut state = self.shared.lock_state()?;
+        let now = self.shared.sample_clock_locked(&mut state)?;
+        let mut evicted = 0usize;
+
+        let waiters_before = state.waiters.len();
+        state.waiters.retain(|w| now < w.deadline_ms);
+        evicted = evicted.saturating_add(waiters_before.saturating_sub(state.waiters.len()));
+
+        for slot in &mut state.listeners {
+            if let ListenerSink::Queue { queue, .. } = &mut slot.sink {
+                let before = queue.len();
+                queue.retain(|q| !q.is_expired(now));
+                evicted = evicted.saturating_add(before.saturating_sub(queue.len()));
+            }
+        }
+
+        let pull_before = state.pull_queue.len();
+        state.pull_queue.retain(|q| !q.is_expired(now));
+        evicted = evicted.saturating_add(pull_before.saturating_sub(state.pull_queue.len()));
+
+        self.shared.listener_cv.notify_all();
+        self.shared.rpc_cv.notify_all();
+        Ok(evicted)
     }
 
     /// Registers a bounded synchronous queue listener, rejecting invalid filters, duplicates, and
@@ -490,6 +609,7 @@ impl InMemoryTransport {
     ///   unrepresentable TTL deadline.
     /// * [`TransportError::QueueFull`] if any matching listener queue is full (atomic: no partial
     ///   fan-out occurs).
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn publish(&self, msg: UMessage) -> Result<usize, TransportError> {
         self.deliver_uncorrelated(msg, UMessageType::Publish, false)
@@ -505,6 +625,7 @@ impl InMemoryTransport {
     /// * [`TransportError::PayloadTooLarge`] if payload exceeds [`TransportConfig::max_payload_bytes`].
     /// * [`TransportError::InvalidMessage`] if `msg` is not a valid `Notification` message.
     /// * [`TransportError::QueueFull`] if any matching listener queue is full (atomic).
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn send_notification(&self, msg: UMessage) -> Result<usize, TransportError> {
         self.deliver_uncorrelated(msg, UMessageType::Notification, true)
@@ -520,6 +641,7 @@ impl InMemoryTransport {
     /// * [`TransportError::RpcCapacityExceeded`] if [`TransportConfig::max_pending_rpcs`] is reached.
     /// * [`TransportError::NoMatchingListener`] if no active listener matches the request.
     /// * [`TransportError::QueueFull`] if a matching listener queue is full.
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn send_request(&self, msg: UMessage) -> Result<RpcWaiter, TransportError> {
         self.validate_payload(&msg)?;
@@ -552,15 +674,15 @@ impl InMemoryTransport {
         let expected_responder = sink.clone();
         let expected_caller = attrs.source().clone();
 
-        let (push_targets, msg_for_push, waiter_id, deadline) = {
+        let (push_targets, msg_for_push, waiter_id, deadline_ms) = {
             let mut state = self.shared.lock_state()?;
-            let now = monotonic_now();
-            let deadline = now
-                .checked_add(Duration::from_millis(u64::from(ttl_ms)))
+            let now = self.shared.sample_clock_locked(&mut state)?;
+            let deadline_ms = now
+                .checked_add(u64::from(ttl_ms))
                 .ok_or(TransportError::InvalidMessage("TTL overflow"))?;
 
             let before = state.waiters.len();
-            state.waiters.retain(|w| now < w.deadline);
+            state.waiters.retain(|w| now < w.deadline_ms);
             if state.waiters.len() < before {
                 self.shared.rpc_cv.notify_all();
             }
@@ -612,7 +734,7 @@ impl InMemoryTransport {
                 request_id,
                 expected_responder,
                 expected_caller,
-                deadline,
+                deadline_ms,
                 response: None,
             });
 
@@ -620,14 +742,14 @@ impl InMemoryTransport {
                 &mut state.listeners,
                 &self.shared.local_authority,
                 msg,
-                Some(deadline),
+                Some(deadline_ms),
                 queue_matches,
                 !push_targets.is_empty(),
             );
             if queue_matches > 0 {
                 self.shared.listener_cv.notify_all();
             }
-            (push_targets, remaining_msg, waiter_id, deadline)
+            (push_targets, remaining_msg, waiter_id, deadline_ms)
         };
 
         deliver_push_sync(push_targets, msg_for_push);
@@ -636,7 +758,7 @@ impl InMemoryTransport {
             shared: Arc::clone(&self.shared),
             waiter_id,
             request_id,
-            deadline,
+            deadline_ms,
             completed: false,
         })
     }
@@ -654,6 +776,7 @@ impl InMemoryTransport {
     /// * [`TransportError::Expired`] if the correlated request TTL has already elapsed.
     /// * [`TransportError::CorrelationMismatch`] if response endpoints do not match the request.
     /// * [`TransportError::DuplicateResponse`] if a response was already correlated for `reqid`.
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn send_response(&self, msg: UMessage) -> Result<(), TransportError> {
         self.validate_payload(&msg)?;
@@ -673,14 +796,14 @@ impl InMemoryTransport {
         };
 
         let mut state = self.shared.lock_state()?;
-        let now = monotonic_now();
+        let now = self.shared.sample_clock_locked(&mut state)?;
         let own_deadline = compute_optional_deadline(now, attrs.ttl())?;
 
         let Some(idx) = state.waiters.iter().position(|w| w.request_id == reqid) else {
             return Err(TransportError::NoMatchingRequest);
         };
 
-        let is_expired = state.waiters.get(idx).is_some_and(|w| now >= w.deadline);
+        let is_expired = state.waiters.get(idx).is_some_and(|w| now >= w.deadline_ms);
         if is_expired {
             state.waiters.swap_remove(idx);
             self.shared.rpc_cv.notify_all();
@@ -702,11 +825,12 @@ impl InMemoryTransport {
             return Err(TransportError::DuplicateResponse);
         }
 
-        let effective_deadline =
-            own_deadline.map_or(waiter.deadline, |resp_dl| resp_dl.min(waiter.deadline));
+        let effective_deadline = own_deadline.map_or(waiter.deadline_ms, |resp_dl| {
+            resp_dl.min(waiter.deadline_ms)
+        });
         waiter.response = Some(QueuedMessage {
             message: msg,
-            deadline: Some(effective_deadline),
+            deadline_ms: Some(effective_deadline),
         });
         self.shared.rpc_cv.notify_all();
         Ok(())
@@ -756,8 +880,8 @@ impl InMemoryTransport {
         }
         let (queue_matches, push_targets, msg_for_push) = {
             let mut state = self.shared.lock_state()?;
-            let now = monotonic_now();
-            let deadline = compute_optional_deadline(now, attrs.ttl())?;
+            let now = self.shared.sample_clock_locked(&mut state)?;
+            let deadline_ms = compute_optional_deadline(now, attrs.ttl())?;
             let max_q = self.shared.config.max_queue_len;
             let (queue_matches, push_matches) = check_matching_listeners(
                 &mut state.listeners,
@@ -785,7 +909,7 @@ impl InMemoryTransport {
                 &mut state.listeners,
                 &self.shared.local_authority,
                 msg,
-                deadline,
+                deadline_ms,
                 queue_matches,
                 !push_targets.is_empty(),
             );
@@ -814,8 +938,8 @@ impl InMemoryTransport {
         }
 
         let mut state = self.shared.lock_state()?;
-        let now = monotonic_now();
-        let deadline = compute_optional_deadline(now, attrs.ttl())?;
+        let now = self.shared.sample_clock_locked(&mut state)?;
+        let deadline_ms = compute_optional_deadline(now, attrs.ttl())?;
         let max_q = self.shared.config.max_queue_len;
 
         // If this is a Response matching a pending sync RpcWaiter, validate correlation before
@@ -832,7 +956,7 @@ impl InMemoryTransport {
                 ));
             };
             if let Some(idx) = state.waiters.iter().position(|w| w.request_id == reqid) {
-                let is_expired = state.waiters.get(idx).is_some_and(|w| now >= w.deadline);
+                let is_expired = state.waiters.get(idx).is_some_and(|w| now >= w.deadline_ms);
                 if is_expired {
                     state.waiters.swap_remove(idx);
                     self.shared.rpc_cv.notify_all();
@@ -879,7 +1003,7 @@ impl InMemoryTransport {
             observed.store(true, Ordering::Release);
             state.pull_queue.push_back(QueuedMessage {
                 message: msg,
-                deadline,
+                deadline_ms,
             });
             return Ok((Vec::new(), None));
         }
@@ -911,11 +1035,12 @@ impl InMemoryTransport {
                 msg_opt.take()
             };
             if let Some(waiter_msg) = for_waiter {
-                let effective_deadline =
-                    deadline.map_or(waiter.deadline, |resp_dl| resp_dl.min(waiter.deadline));
+                let effective_deadline = deadline_ms.map_or(waiter.deadline_ms, |resp_dl| {
+                    resp_dl.min(waiter.deadline_ms)
+                });
                 waiter.response = Some(QueuedMessage {
                     message: waiter_msg,
-                    deadline: Some(effective_deadline),
+                    deadline_ms: Some(effective_deadline),
                 });
                 self.shared.rpc_cv.notify_all();
             }
@@ -926,7 +1051,7 @@ impl InMemoryTransport {
                 &mut state.listeners,
                 &self.shared.local_authority,
                 m,
-                deadline,
+                deadline_ms,
                 queue_matches,
                 !push_targets.is_empty(),
             )
@@ -981,7 +1106,10 @@ impl UTransport for InMemoryTransport {
         Box::pin(async move {
             let filter = MessageFilter::new(source, sink)?;
             let mut state = self.shared.lock_state().map_err(UStatus::from)?;
-            let now = monotonic_now();
+            let now = self
+                .shared
+                .sample_clock_locked(&mut state)
+                .map_err(UStatus::from)?;
             state.pull_queue.retain(|q| !q.is_expired(now));
             let pos = state
                 .pull_queue
@@ -1093,9 +1221,9 @@ impl Drop for ListenerGuard {
 }
 
 #[derive(Clone, Copy)]
-enum WaitDeadline {
+enum WaitMode {
     Unbounded,
-    Finite(Instant),
+    Timeout(Duration),
 }
 
 /// Bounded message receiver paired with a [`ListenerGuard`].
@@ -1112,10 +1240,12 @@ impl ListenerReceiver {
     /// # Errors
     ///
     /// * [`TransportError::ListenerClosed`] if the paired [`ListenerGuard`] was dropped or revoked.
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn try_recv(&self) -> Result<Option<UMessage>, TransportError> {
         let mut state = self.shared.lock_state()?;
-        poll_listener_locked(&mut state, self.id, monotonic_now())
+        let now = self.shared.sample_clock_locked(&mut state)?;
+        poll_listener_locked(&mut state, self.id, now)
     }
 
     /// Blocks until a fresh message arrives or the paired [`ListenerGuard`] is dropped or revoked.
@@ -1123,35 +1253,40 @@ impl ListenerReceiver {
     /// # Errors
     ///
     /// * [`TransportError::ListenerClosed`] if the paired [`ListenerGuard`] was dropped or revoked.
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn recv(&self) -> Result<UMessage, TransportError> {
-        self.recv_with_mode(WaitDeadline::Unbounded)
+        self.recv_with_mode(WaitMode::Unbounded)
     }
 
     /// Blocks up to `timeout` until a fresh message arrives or the listener is revoked.
     ///
-    /// Overflowing durations saturate to the largest representable finite deadline rather than
-    /// downgrading to an unbounded wait.
+    /// Overflowing durations saturate to the largest representable finite millisecond deadline
+    /// rather than downgrading to an unbounded wait.
     ///
     /// # Errors
     ///
     /// * [`TransportError::Timeout`] if `timeout` elapses before a fresh message arrives.
     /// * [`TransportError::ListenerClosed`] if the paired [`ListenerGuard`] was dropped or revoked.
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<UMessage, TransportError> {
-        let deadline = saturating_deadline(monotonic_now(), timeout);
-        self.recv_with_mode(WaitDeadline::Finite(deadline))
+        self.recv_with_mode(WaitMode::Timeout(timeout))
     }
 
-    fn recv_with_mode(&self, mode: WaitDeadline) -> Result<UMessage, TransportError> {
+    fn recv_with_mode(&self, mode: WaitMode) -> Result<UMessage, TransportError> {
         let mut state = self.shared.lock_state()?;
+        let mut now = self.shared.sample_clock_locked(&mut state)?;
+        let deadline_ms = match mode {
+            WaitMode::Unbounded => None,
+            WaitMode::Timeout(timeout) => Some(saturating_deadline_ms(now, timeout)),
+        };
         loop {
-            let now = monotonic_now();
             if let Some(msg) = poll_listener_locked(&mut state, self.id, now)? {
                 return Ok(msg);
             }
-            state = match mode {
-                WaitDeadline::Unbounded => {
+            state = match deadline_ms {
+                None => {
                     state.parked_receivers = state.parked_receivers.saturating_add(1);
                     let mut next = self
                         .shared
@@ -1161,18 +1296,16 @@ impl ListenerReceiver {
                     next.parked_receivers = next.parked_receivers.saturating_sub(1);
                     next
                 }
-                WaitDeadline::Finite(dl) if now >= dl => return Err(TransportError::Timeout),
-                WaitDeadline::Finite(dl) => {
+                Some(dl) if now >= dl => return Err(TransportError::Timeout),
+                Some(dl) => {
+                    let remaining = Duration::from_millis(dl.saturating_sub(now));
                     state.parked_receivers = state.parked_receivers.saturating_add(1);
-                    let mut next = wait_timeout(
-                        &self.shared.listener_cv,
-                        state,
-                        dl.saturating_duration_since(now),
-                    )?;
+                    let mut next = wait_timeout(&self.shared.listener_cv, state, remaining)?;
                     next.parked_receivers = next.parked_receivers.saturating_sub(1);
                     next
                 }
             };
+            now = self.shared.sample_clock_locked(&mut state)?;
         }
     }
 }
@@ -1200,7 +1333,7 @@ pub struct RpcWaiter {
     shared: Arc<Shared>,
     waiter_id: u64,
     request_id: UUID,
-    deadline: Instant,
+    deadline_ms: u64,
     completed: bool,
 }
 
@@ -1216,17 +1349,18 @@ impl RpcWaiter {
     ///
     /// * [`TransportError::Expired`] if the request or response TTL has elapsed.
     /// * [`TransportError::AlreadyCompleted`] if this waiter already returned or expired.
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn try_recv(&mut self) -> Result<Option<UMessage>, TransportError> {
         if self.completed {
             return Err(TransportError::AlreadyCompleted);
         }
         let mut state = self.shared.lock_state()?;
-        let now = monotonic_now();
+        let now = self.shared.sample_clock_locked(&mut state)?;
         poll_waiter_state(
             &mut state,
             self.waiter_id,
-            self.deadline,
+            self.deadline_ms,
             now,
             &mut self.completed,
         )
@@ -1238,9 +1372,10 @@ impl RpcWaiter {
     ///
     /// * [`TransportError::Expired`] if the request or response TTL elapses before dequeue.
     /// * [`TransportError::AlreadyCompleted`] if this waiter already completed.
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn recv(mut self) -> Result<UMessage, TransportError> {
-        self.recv_until(self.deadline)
+        self.recv_with_timeout(None)
     }
 
     /// Waits up to `min(timeout, remaining TTL)` for a fresh correlated response.
@@ -1250,49 +1385,42 @@ impl RpcWaiter {
     /// * [`TransportError::Timeout`] if `timeout` elapses before the request TTL expires.
     /// * [`TransportError::Expired`] if the request or response TTL elapses before dequeue.
     /// * [`TransportError::AlreadyCompleted`] if this waiter already completed.
+    /// * [`TransportError::ClockUnavailable`] if the monotonic clock failed or regressed.
     /// * [`TransportError::Poisoned`] if the internal state lock is poisoned.
     pub fn recv_timeout(&mut self, timeout: Duration) -> Result<UMessage, TransportError> {
-        let wait_deadline = saturating_deadline(monotonic_now(), timeout).min(self.deadline);
-        self.recv_until(wait_deadline)
+        self.recv_with_timeout(Some(timeout))
     }
 
-    fn recv_until(&mut self, wait_deadline: Instant) -> Result<UMessage, TransportError> {
+    fn recv_with_timeout(&mut self, timeout: Option<Duration>) -> Result<UMessage, TransportError> {
         if self.completed {
             return Err(TransportError::AlreadyCompleted);
         }
         let mut state = self.shared.lock_state()?;
+        let mut now = self.shared.sample_clock_locked(&mut state)?;
+        let wait_deadline_ms = match timeout {
+            Some(duration) => saturating_deadline_ms(now, duration).min(self.deadline_ms),
+            None => self.deadline_ms,
+        };
         loop {
-            let now = monotonic_now();
             if let Some(msg) = poll_waiter_state(
                 &mut state,
                 self.waiter_id,
-                self.deadline,
+                self.deadline_ms,
                 now,
                 &mut self.completed,
             )? {
                 return Ok(msg);
             }
-            if now >= wait_deadline {
+            if now >= wait_deadline_ms {
                 return Err(TransportError::Timeout);
             }
-            let remaining = wait_deadline.saturating_duration_since(now);
-            state = wait_timeout(&self.shared.rpc_cv, state, remaining)?;
+            let remaining = Duration::from_millis(wait_deadline_ms.saturating_sub(now));
+            state.parked_waiters = state.parked_waiters.saturating_add(1);
+            let mut next = wait_timeout(&self.shared.rpc_cv, state, remaining)?;
+            next.parked_waiters = next.parked_waiters.saturating_sub(1);
+            state = next;
+            now = self.shared.sample_clock_locked(&mut state)?;
         }
-    }
-
-    #[cfg(test)]
-    fn try_recv_at(&mut self, now: Instant) -> Result<Option<UMessage>, TransportError> {
-        if self.completed {
-            return Err(TransportError::AlreadyCompleted);
-        }
-        let mut state = self.shared.lock_state()?;
-        poll_waiter_state(
-            &mut state,
-            self.waiter_id,
-            self.deadline,
-            now,
-            &mut self.completed,
-        )
     }
 }
 
@@ -1310,11 +1438,12 @@ impl Drop for RpcWaiter {
     }
 }
 
-fn compute_optional_deadline(now: Instant, ttl_ms: u32) -> Result<Option<Instant>, TransportError> {
+fn compute_optional_deadline(now_ms: u64, ttl_ms: u32) -> Result<Option<u64>, TransportError> {
     if ttl_ms == 0 {
         return Ok(None);
     }
-    now.checked_add(Duration::from_millis(u64::from(ttl_ms)))
+    now_ms
+        .checked_add(u64::from(ttl_ms))
         .map(Some)
         .ok_or(TransportError::InvalidMessage("TTL overflow"))
 }
@@ -1323,7 +1452,7 @@ fn check_matching_listeners(
     listeners: &mut [ListenerSlot],
     local: &LocalAuthority,
     attrs: &UAttributes,
-    now: Instant,
+    now_ms: u64,
     max_queue_len: usize,
 ) -> Result<(usize, usize), TransportError> {
     let mut queue_matches = 0usize;
@@ -1338,7 +1467,7 @@ fn check_matching_listeners(
                 receiver_alive,
             } => {
                 if *receiver_alive {
-                    queue.retain(|q| !q.is_expired(now));
+                    queue.retain(|q| !q.is_expired(now_ms));
                     if queue.len() >= max_queue_len {
                         return Err(TransportError::QueueFull);
                     }
@@ -1404,7 +1533,7 @@ fn enqueue_matching_queues(
     listeners: &mut [ListenerSlot],
     local: &LocalAuthority,
     msg: UMessage,
-    deadline: Option<Instant>,
+    deadline_ms: Option<u64>,
     queue_matches: usize,
     keep_for_push: bool,
 ) -> Option<UMessage> {
@@ -1435,7 +1564,7 @@ fn enqueue_matching_queues(
             };
             queue.push_back(QueuedMessage {
                 message: delivered,
-                deadline,
+                deadline_ms,
             });
         }
     }
@@ -1489,7 +1618,7 @@ async fn deliver_push_async(push_targets: Vec<Arc<dyn UListener>>, mut msg: Opti
 fn poll_listener_locked(
     state: &mut State,
     listener_id: ListenerId,
-    now: Instant,
+    now_ms: u64,
 ) -> Result<Option<UMessage>, TransportError> {
     let Some(slot) = state.listeners.iter_mut().find(|l| l.id == listener_id) else {
         return Err(TransportError::ListenerClosed);
@@ -1498,7 +1627,7 @@ fn poll_listener_locked(
         return Err(TransportError::ListenerClosed);
     };
     while let Some(front) = queue.front() {
-        if front.is_expired(now) {
+        if front.is_expired(now_ms) {
             queue.pop_front();
         } else {
             return Ok(queue.pop_front().map(|q| q.message));
@@ -1510,13 +1639,13 @@ fn poll_listener_locked(
 fn poll_waiter_state(
     state: &mut State,
     waiter_id: u64,
-    request_deadline: Instant,
-    now: Instant,
+    request_deadline_ms: u64,
+    now_ms: u64,
     completed: &mut bool,
 ) -> Result<Option<UMessage>, TransportError> {
     // Check request TTL freshness BEFORE dequeuing any response, matching only this waiter's
     // monotonic `waiter_id` so an expired waiter can never clobber a newer waiter reusing the UUID.
-    if now >= request_deadline {
+    if now_ms >= request_deadline_ms {
         remove_waiter(state, waiter_id);
         *completed = true;
         return Err(TransportError::Expired);
@@ -1528,7 +1657,7 @@ fn poll_waiter_state(
     let response_expired = state
         .waiters
         .get(idx)
-        .and_then(|w| w.response.as_ref().map(|q| q.is_expired(now)));
+        .and_then(|w| w.response.as_ref().map(|q| q.is_expired(now_ms)));
     match response_expired {
         Some(true) => {
             state.waiters.swap_remove(idx);

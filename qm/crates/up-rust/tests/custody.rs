@@ -92,8 +92,10 @@ fn a_panicking_fill_publishes_nothing_and_frees_the_slot() -> TestResult {
             slot.fill(0xEE);
             resume_unwind(Box::new("writer defect"))
         });
-    }));
-    assert!(unwound.is_err());
+    }))
+    .err()
+    .ok_or("expected writer unwind")?;
+    assert_eq!(unwound.downcast_ref::<&str>(), Some(&"writer defect"));
     assert_eq!(bus.pool().free_slots(), 1);
     assert_eq!(
         code(block_on(bus.receive_loan(route))),
@@ -268,7 +270,8 @@ fn invented_tokens_match_nothing() -> TestResult {
     let read = block_on(bus.receive_loan(route))?;
     let forged = spi::read_loan(&bus, LoanToken::try_issue(0, 0)?, header.clone(), Some(2))?;
     assert_eq!(code(payload_of(&forged)), refused);
-    assert!(forged.return_loan().is_err());
+    let returned = forged.return_loan().err().ok_or("forged")?;
+    assert_eq!(returned.status().canonical_code(), refused);
     assert_eq!(payload_of(&read)?, Some(b"ok".to_vec()));
     drop(read);
     assert_eq!(bus.pool().free_slots(), 1);
@@ -1074,7 +1077,12 @@ fn headers_and_explicit_core_profiles_round_trip_without_truncation() -> TestRes
     );
     let mut view = request.as_attributes_ref();
     view.ttl = 0;
-    assert!(UAttributes::try_from(&view).is_err());
+    assert_eq!(
+        UAttributes::try_from(&view),
+        Err(up_rust::UAttributesImportError::Validation(
+            up_rust::UAttributesValidationError::MissingTtl
+        ))
+    );
 
     let ecu_req = request
         .clone()
@@ -1097,7 +1105,10 @@ fn headers_and_explicit_core_profiles_round_trip_without_truncation() -> TestRes
     let large_req = request.with_token(AuthToken::try_from(vec![b'c'; AuthToken::MAX_LEN])?);
     let large_core: up_core::profiles::LargeTokenAttributes = large_req.to_core()?;
     assert_eq!(UAttributes::try_from(&large_core)?, large_req);
-    assert!(large_req.to_core::<2048, 55>().is_err());
+    assert_eq!(
+        large_req.to_core::<2048, 55>(),
+        Err(up_rust::up_core::attributes::UAttributesError::TokenTooLong)
+    );
     Ok(())
 }
 
@@ -1151,7 +1162,10 @@ fn abandoning_a_failed_fill_never_reports_success() -> TestResult {
     assert_eq!(error.cause(), &FillCause::Writer(UCode::Ok));
     let refusal = error.abandon().into_status();
     assert_eq!(refusal.canonical_code(), Some(UCode::Internal));
-    assert!(refusal.into_result().is_err());
+    assert_eq!(
+        refusal.into_result().err().and_then(|s| s.canonical_code()),
+        Some(UCode::Internal)
+    );
     assert_eq!(
         (
             bus.pool().free_slots(),
@@ -1179,19 +1193,20 @@ fn abandoning_a_failed_fill_never_reports_success() -> TestResult {
             refusal,
             FillCause::<UCode>::Transport(status.clone()).into_status()
         );
-        assert_eq!(
-            refusal.raw_code(),
-            if raw == 0 {
-                UCode::Internal.to_i32()
-            } else {
-                raw
-            }
-        );
+        let expected_raw = if raw == 0 {
+            UCode::Internal.to_i32()
+        } else {
+            raw
+        };
+        assert_eq!(refusal.raw_code(), expected_raw);
         assert_eq!(
             (refusal.message(), refusal.details()),
             (status.message(), status.details())
         );
-        assert!(refusal.into_result().is_err());
+        assert_eq!(
+            refusal.into_result().err().map(|s| s.raw_code()),
+            Some(expected_raw)
+        );
         assert_eq!(
             (
                 bus.pool().free_slots(),
@@ -1311,15 +1326,15 @@ fn raw_fill_checks_length_refusals_and_fallback() -> TestResult {
         }
     );
     let loan = raw.write_loan()?;
-    assert!(
-        catch_unwind(AssertUnwindSafe(|| {
-            let _ = loan.fill_uninit::<Infallible>(|cursor| {
-                let _ = cursor.put_u8(42);
-                resume_unwind(Box::new("writer defect"))
-            });
-        }))
-        .is_err()
-    );
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        let _ = loan.fill_uninit::<Infallible>(|cursor| {
+            let _ = cursor.put_u8(42);
+            resume_unwind(Box::new("writer defect"))
+        });
+    }))
+    .err()
+    .ok_or("expected writer unwind")?;
+    assert_eq!(unwound.downcast_ref::<&str>(), Some(&"writer defect"));
     assert_eq!(raw.open(), 0);
     assert!(std::mem::size_of::<up_rust::FillError<'_, Infallible>>() <= 128);
     Ok(())
@@ -1470,14 +1485,17 @@ fn cursor_region_parity_overflow_and_unwind() {
         }
     }
     let mut region = [9u8; 4];
-    assert!(
-        catch_unwind(AssertUnwindSafe(|| {
-            UninitWriteCursor::initialize_initialized(&mut region, &mut |cur| {
-                let _ = cur.put_u8(1);
-                resume_unwind(Box::new("writer"))
-            })
-        }))
-        .is_err()
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        UninitWriteCursor::initialize_initialized(&mut region, &mut |cur| {
+            let _ = cur.put_u8(1);
+            resume_unwind(Box::new("writer"))
+        })
+    }));
+    assert_eq!(
+        unwound
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied()),
+        Some("writer")
     );
     assert_eq!(region, [0; 4]);
 }
@@ -1532,7 +1550,12 @@ fn up_core_v2_tx_rx_wire_codec_envelope_umessage_and_lease_error() -> TestResult
     assert_eq!(seen, sent);
 
     // Empty up-core UMessage (missing attributes) is refused fail-closed.
-    assert!(UMessage::try_from(&up_rust::up_core::UMessage::empty()).is_err());
+    assert_eq!(
+        UMessage::try_from(&up_rust::up_core::UMessage::empty()),
+        Err(up_rust::UAttributesImportError::Validation(
+            up_rust::UAttributesValidationError::MissingAttributes
+        ))
+    );
 
     // LeaseError preserves foreign tokens for recovery.
     let foreign = TxReservation::issue(TransportOrigin(99), 0, 0, 8);

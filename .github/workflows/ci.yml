@@ -261,6 +261,9 @@ jobs:
               --manifest-path safety-bindings/Cargo.toml --locked --lib --tests
             MIRIFLAGS="$flags" cargo "+${RUST_NIGHTLY}" miri test \
               --manifest-path qm/Cargo.toml --locked --lib
+            MIRIFLAGS="$flags" cargo "+${RUST_NIGHTLY}" miri test \
+              --manifest-path qm/Cargo.toml --locked \
+              -p up-transport-inmemory --test integration
           done
 
       - name: Record mandatory disclosures

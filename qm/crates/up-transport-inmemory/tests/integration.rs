@@ -3,7 +3,7 @@
 
 #![allow(
     clippy::disallowed_methods,
-    reason = "integration tests spawn threads and sleep to verify blocking wakeups and TTL expiry"
+    reason = "integration tests spawn threads to verify blocking wakeups and concurrent RPCs"
 )]
 #![allow(
     clippy::expect_used,
@@ -15,17 +15,46 @@ use std::pin::pin;
 use std::sync::{Arc, Barrier, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use up_rust::{
     BoxFuture, Capability, Exposure, TransportHandle, TransportIdentity, UListener, UTransport,
 };
 use up_transport_inmemory::{
-    EncodingId, InMemoryTransport, LocalAuthority, TransportConfig, TransportError, UAttributes,
-    UCode, UMessage, UStatus, UUID, UUri,
+    EncodingId, InMemoryTransport, LocalAuthority, MonotonicClock, StdMonotonicClock,
+    TransportConfig, TransportError, UAttributes, UCode, UMessage, UStatus, UUID, UUri,
 };
 
 const RAW: EncodingId = EncodingId(1);
+
+struct ManualClock {
+    now_ms: Mutex<Option<u64>>,
+}
+
+impl ManualClock {
+    fn at(initial_ms: u64) -> Arc<Self> {
+        Arc::new(Self {
+            now_ms: Mutex::new(Some(initial_ms)),
+        })
+    }
+
+    fn set(&self, tick: Option<u64>) {
+        *self.now_ms.lock().expect("test clock mutex not poisoned") = tick;
+    }
+
+    fn advance(&self, delta_ms: u64) {
+        let mut guard = self.now_ms.lock().expect("test clock mutex not poisoned");
+        if let Some(current) = *guard {
+            *guard = Some(current.saturating_add(delta_ms));
+        }
+    }
+}
+
+impl MonotonicClock for ManualClock {
+    fn tick_ms(&self) -> Option<u64> {
+        *self.now_ms.lock().ok()?
+    }
+}
 
 struct ThreadWaker(Thread);
 
@@ -215,7 +244,8 @@ fn guard_drop_and_revoke_wake_parked_receivers_cleanly() {
             .unwrap();
         primed.wait();
 
-        let start = Instant::now();
+        let clock = StdMonotonicClock::new();
+        let before_ms = clock.tick_ms().expect("system monotonic clock sample");
         drop(g_drop);
         g_revoke.revoke().unwrap();
 
@@ -224,8 +254,9 @@ fn guard_drop_and_revoke_wake_parked_receivers_cleanly() {
             h_revoke.join().unwrap(),
             Err(TransportError::ListenerClosed)
         );
+        let after_ms = clock.tick_ms().expect("system monotonic clock sample");
         assert!(
-            start.elapsed() < Duration::from_secs(1),
+            after_ms.saturating_sub(before_ms) < 5_000,
             "parked receivers did not wake promptly"
         );
     });
@@ -388,7 +419,11 @@ fn rpc_local_authority_alias_resolution_accepts_local_and_rejects_remote() {
 
 #[test]
 fn rpc_concurrent_expired_waiters_never_hijack_live_waiter() {
-    let transport = InMemoryTransport::new(TransportConfig::default());
+    let clock = ManualClock::at(1_000);
+    let transport = InMemoryTransport::with_clock(
+        TransportConfig::default(),
+        Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+    );
     let any_caller = uri("//*/FFFF/FFFF/FF/0");
     let caller = uri("/1/1/1/0");
     let service = uri("/2/1/1/1");
@@ -396,14 +431,14 @@ fn rpc_concurrent_expired_waiters_never_hijack_live_waiter() {
         .register_listener(&any_caller, Some(&service))
         .unwrap();
 
-    // First waiter uses id(120) with a short 15ms TTL and is NOT dropped until after reuse.
+    // First waiter uses id(120) with a 50 ms TTL and is NOT dropped until after reuse.
     let mut stale = transport
-        .send_request(req_msg(120, &caller, &service, 15, b"old"))
+        .send_request(req_msg(120, &caller, &service, 50, b"old"))
         .unwrap();
     let _old_req = svc_rx.recv().unwrap();
 
-    // Wait past the first waiter's TTL.
-    thread::sleep(Duration::from_millis(30));
+    // Advance virtual clock deterministically to the exact expiry boundary.
+    clock.advance(50);
 
     // Reuse id(120) for a live RPC running concurrently on another thread.
     let live_waiter = transport
@@ -438,7 +473,11 @@ fn rpc_concurrent_expired_waiters_never_hijack_live_waiter() {
 
 #[test]
 fn rpc_ttl_freshness_rejects_expired_queued_response_before_dequeue() {
-    let transport = InMemoryTransport::new(TransportConfig::default());
+    let clock = ManualClock::at(1_000);
+    let transport = InMemoryTransport::with_clock(
+        TransportConfig::default(),
+        Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+    );
     let any_caller = uri("//*/FFFF/FFFF/FF/0");
     let caller = uri("/1/1/1/0");
     let service = uri("/2/1/1/1");
@@ -446,50 +485,93 @@ fn rpc_ttl_freshness_rejects_expired_queued_response_before_dequeue() {
         .register_listener(&any_caller, Some(&service))
         .unwrap();
 
-    let mut waiter = transport
-        .send_request(req_msg(200, &caller, &service, 20, b"hello"))
+    // Case 1: Queued response stays fresh at deadline - 1, then expires at exact deadline.
+    let mut w_fresh = transport
+        .send_request(req_msg(199, &caller, &service, 50, b"fresh"))
         .unwrap();
+    let req_fresh = svc_rx.recv().unwrap();
+    transport
+        .send_response(resp_msg(198, req_fresh.attributes(), b"still-valid"))
+        .unwrap();
+    clock.advance(49);
+    assert_eq!(
+        payload_bytes(&w_fresh.try_recv().unwrap().expect("fresh at deadline - 1")),
+        b"still-valid"
+    );
 
+    let mut waiter = transport
+        .send_request(req_msg(200, &caller, &service, 50, b"hello"))
+        .unwrap();
     let req = svc_rx.recv().unwrap();
     transport
         .send_response(resp_msg(201, req.attributes(), b"world"))
         .unwrap();
 
-    // Wait past request TTL even though the response was already delivered to the waiter slot.
-    thread::sleep(Duration::from_millis(35));
+    // Advance to exact request deadline even though response was already delivered to waiter slot.
+    clock.advance(50);
     assert_eq!(waiter.try_recv(), Err(TransportError::Expired));
     assert_eq!(transport.pending_rpc_count().unwrap(), 0);
 
-    // Response with shorter own TTL than the request is also rejected before dequeue once stale.
+    // Case 2: Response with shorter own TTL than request is fresh at resp_dl - 1 and expired at resp_dl.
     let mut waiter2 = transport
         .send_request(req_msg(202, &caller, &service, 2_000, b"hello2"))
         .unwrap();
     let req2 = svc_rx.recv().unwrap();
     let short_resp_attrs = UAttributes::response(id(203), req2.attributes())
         .unwrap()
-        .with_ttl(15)
+        .with_ttl(20)
         .with_encoding(RAW);
     let short_resp = UMessage::from_parts(short_resp_attrs, Some(b"short-lived".to_vec())).unwrap();
     transport.send_response(short_resp).unwrap();
-    thread::sleep(Duration::from_millis(25));
+    clock.advance(20);
     assert_eq!(waiter2.try_recv(), Err(TransportError::Expired));
+
+    // Case 3: Response with longer own TTL than request is still capped by the request deadline.
+    let mut waiter3 = transport
+        .send_request(req_msg(204, &caller, &service, 100, b"hello3"))
+        .unwrap();
+    let req3 = svc_rx.recv().unwrap();
+    clock.advance(60);
+    let long_resp_attrs = UAttributes::response(id(205), req3.attributes())
+        .unwrap()
+        .with_ttl(5_000)
+        .with_encoding(RAW);
+    let long_resp = UMessage::from_parts(long_resp_attrs, Some(b"capped".to_vec())).unwrap();
+    transport.send_response(long_resp).unwrap();
+    clock.advance(40);
+    assert_eq!(waiter3.try_recv(), Err(TransportError::Expired));
+    assert_eq!(transport.pending_rpc_count().unwrap(), 0);
 }
 
 #[test]
 fn listener_queue_discards_expired_messages_before_dequeue() {
-    let transport = InMemoryTransport::new(TransportConfig::default());
+    let clock = ManualClock::at(5_000);
+    let transport = InMemoryTransport::with_clock(
+        TransportConfig::default(),
+        Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+    );
     let topic = uri("/1/3/1/8001");
-    let (_guard, rx) = transport.register_listener(&topic, None).unwrap();
+    let (_guard_a, rx_a) = transport.register_listener(&topic, None).unwrap();
+    let (_guard_b, rx_b) = transport
+        .register_listener(&uri("/1/3/1/FFFF"), None)
+        .unwrap();
 
     transport
-        .publish(publish_msg_ttl(300, &topic, 15, b"stale"))
+        .publish(publish_msg_ttl(300, &topic, 50, b"stale"))
         .unwrap();
     transport
         .publish(publish_msg(301, &topic, b"fresh"))
         .unwrap();
 
-    thread::sleep(Duration::from_millis(30));
-    let next = rx.try_recv().unwrap().expect("fresh message survives");
+    // At 49 ms elapsed (deadline - 1), message 300 is still fresh on rx_a.
+    clock.advance(49);
+    let still_fresh = rx_a.try_recv().unwrap().expect("fresh at deadline - 1");
+    assert_eq!(still_fresh.id(), id(300));
+    assert_eq!(payload_bytes(&still_fresh), b"stale");
+
+    // At 50 ms elapsed (exact deadline), message 300 is discarded on rx_b and message 301 is dequeued.
+    clock.advance(1);
+    let next = rx_b.try_recv().unwrap().expect("fresh message survives");
     assert_eq!(next.id(), id(301));
     assert_eq!(payload_bytes(&next), b"fresh");
 }
@@ -581,10 +663,14 @@ fn payload_bound_and_concurrent_blocking_call() {
 
 #[test]
 fn rpc_capacity_drop_cleanup_timeout_resume_and_late_response() {
-    let transport = InMemoryTransport::new(TransportConfig {
-        max_pending_rpcs: 1,
-        ..TransportConfig::default()
-    });
+    let clock = ManualClock::at(1_000);
+    let transport = InMemoryTransport::with_clock(
+        TransportConfig {
+            max_pending_rpcs: 1,
+            ..TransportConfig::default()
+        },
+        Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+    );
     let any_caller = uri("//*/FFFF/FFFF/FF/0");
     let caller = uri("/1/5/1/0");
     let service = uri("/2/5/1/1");
@@ -603,11 +689,12 @@ fn rpc_capacity_drop_cleanup_timeout_resume_and_late_response() {
         TransportError::RpcCapacityExceeded
     );
 
-    // Shorter recv_timeout returns Timeout while keeping the waiter alive.
+    // Zero recv_timeout before TTL returns Timeout while keeping the waiter alive.
     assert_eq!(
-        w1.recv_timeout(Duration::from_millis(5)),
+        w1.recv_timeout(Duration::ZERO),
         Err(TransportError::Timeout)
     );
+    assert_eq!(transport.pending_rpc_count().unwrap(), 1);
     let req1 = svc_rx.recv().unwrap();
     transport
         .send_response(resp_msg(502, req1.attributes(), b"ok1"))
@@ -622,12 +709,12 @@ fn rpc_capacity_drop_cleanup_timeout_resume_and_late_response() {
     assert_eq!(transport.pending_rpc_count().unwrap(), 0);
     let _ = svc_rx.recv().unwrap();
 
-    // Late response sent after request TTL expires is rejected with Expired.
+    // Late response sent at exact request TTL expiry is rejected with Expired.
     let w3 = transport
-        .send_request(req_msg(504, &caller, &service, 15, b"r3"))
+        .send_request(req_msg(504, &caller, &service, 50, b"r3"))
         .unwrap();
     let req3 = svc_rx.recv().unwrap();
-    thread::sleep(Duration::from_millis(25));
+    clock.advance(50);
     assert_eq!(
         transport.send_response(resp_msg(505, req3.attributes(), b"late")),
         Err(TransportError::Expired)
@@ -826,4 +913,135 @@ fn utransport_trait_push_pull_dedup_handle_and_rpc_interop() {
     ))
     .unwrap();
     assert_eq!(payload_bytes(&waiter.recv().unwrap()), b"via-utransport");
+}
+
+#[test]
+fn deterministic_clock_reclaims_queue_pull_and_rpc_capacity_and_wakes_blocked_rpc() {
+    let clock = ManualClock::at(10_000);
+    let authority: LocalAuthority = "ecu-clock".parse().unwrap();
+    let transport = Arc::new(InMemoryTransport::with_local_authority_and_clock(
+        TransportConfig {
+            max_listeners: 4,
+            max_queue_len: 1,
+            max_pending_rpcs: 1,
+            max_payload_bytes: 64,
+        },
+        authority,
+        Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+    ));
+    assert_eq!(
+        transport.local_authority().as_authority().as_str(),
+        "ecu-clock"
+    );
+
+    let topic_local = uri("/21/1/1/8001");
+    let topic_named = uri("//ecu-clock/21/1/1/8001");
+    let pull_topic = uri("/21/1/1/8002");
+    let any_caller = uri("//*/FFFF/FFFF/FF/0");
+    let caller = uri("/21/1/1/0");
+    let service = uri("/22/1/1/1");
+
+    // 1. Listener queue capacity reclaims deterministically at exact TTL boundary.
+    let (_pub_g, pub_rx) = transport.register_listener(&topic_local, None).unwrap();
+    transport
+        .publish(publish_msg_ttl(800, &topic_named, 100, b"first"))
+        .unwrap();
+    clock.advance(99);
+    assert_eq!(
+        transport.publish(publish_msg(801, &topic_named, b"blocked")),
+        Err(TransportError::QueueFull)
+    );
+    clock.advance(1);
+    assert_eq!(
+        transport
+            .publish(publish_msg(802, &topic_named, b"reclaimed"))
+            .unwrap(),
+        1
+    );
+    assert_eq!(payload_bytes(&pub_rx.recv().unwrap()), b"reclaimed");
+
+    // 2. Unmatched UTransport pull queue respects exact TTL boundary and capacity reclamation.
+    block_on(UTransport::send(
+        transport.as_ref(),
+        publish_msg_ttl(803, &pull_topic, 50, b"pull-ttl"),
+    ))
+    .unwrap();
+    clock.advance(49);
+    let full_err = block_on(UTransport::send(
+        transport.as_ref(),
+        publish_msg(804, &pull_topic, b"pull-full"),
+    ))
+    .unwrap_err();
+    assert_eq!(full_err.exposure(), Exposure::NotExposed);
+    assert_eq!(
+        full_err.status().canonical_code(),
+        Some(UCode::ResourceExhausted)
+    );
+    clock.advance(1);
+    assert_eq!(
+        block_on(UTransport::receive(transport.as_ref(), &pull_topic, None))
+            .unwrap_err()
+            .canonical_code(),
+        Some(UCode::NotFound)
+    );
+    block_on(UTransport::send(
+        transport.as_ref(),
+        publish_msg(805, &pull_topic, b"pull-fresh"),
+    ))
+    .unwrap();
+    let pulled = block_on(UTransport::receive(transport.as_ref(), &pull_topic, None)).unwrap();
+    assert_eq!(payload_bytes(&pulled), b"pull-fresh");
+
+    // 3. RPC capacity reclaims deterministically on TTL expiry, and blocked recv() wakes via sweep.
+    let (_svc_g, svc_rx) = transport
+        .register_listener(&any_caller, Some(&service))
+        .unwrap();
+    let w1 = transport
+        .send_request(req_msg(810, &caller, &service, 500, b"r1"))
+        .unwrap();
+    let _req1 = svc_rx.recv().unwrap();
+    clock.advance(499);
+    assert_eq!(
+        transport
+            .send_request(req_msg(811, &caller, &service, 500, b"r2"))
+            .unwrap_err(),
+        TransportError::RpcCapacityExceeded
+    );
+
+    let ready = Barrier::new(2);
+    thread::scope(|scope| {
+        let h_wait = scope.spawn(|| {
+            ready.wait();
+            w1.recv()
+        });
+        ready.wait();
+        clock.advance(1);
+        let _ = transport.sweep_expired().unwrap();
+        assert_eq!(h_wait.join().unwrap(), Err(TransportError::Expired));
+    });
+    assert_eq!(transport.pending_rpc_count().unwrap(), 0);
+
+    // 4. UTransport::send and UTransport::receive refuse fail-closed when clock returns None.
+    clock.set(None);
+    let send_err = block_on(UTransport::send(
+        transport.as_ref(),
+        publish_msg(812, &pull_topic, b"no-clock"),
+    ))
+    .unwrap_err();
+    assert_eq!(send_err.exposure(), Exposure::NotExposed);
+    assert_eq!(send_err.status().canonical_code(), Some(UCode::Unavailable));
+    assert_eq!(
+        block_on(UTransport::receive(transport.as_ref(), &pull_topic, None))
+            .unwrap_err()
+            .canonical_code(),
+        Some(UCode::Unavailable)
+    );
+
+    // 5. Default system clock short recv_timeout smoke check stays Miri-clean.
+    let sys_transport = InMemoryTransport::new(TransportConfig::default());
+    let (_sys_g, sys_rx) = sys_transport.register_listener(&topic_local, None).unwrap();
+    assert_eq!(
+        sys_rx.recv_timeout(Duration::from_millis(2)),
+        Err(TransportError::Timeout)
+    );
 }
