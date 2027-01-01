@@ -12,20 +12,52 @@
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Condvar, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
 use up_rust::{
-    BoxFuture, Capability, Exposure, TransportHandle, TransportIdentity, UListener, UTransport,
+    BoxFuture, Capability, Exposure, ListenerGuard as ClassicListenerGuard, TransportHandle,
+    TransportIdentity, UListener, UTransport,
 };
 use up_transport_inmemory::{
     EncodingId, InMemoryTransport, LocalAuthority, MonotonicClock, StdMonotonicClock,
-    TransportConfig, TransportError, UAttributes, UCode, UMessage, UStatus, UUID, UUri,
+    TransportConfig, TransportError, UAttributes, UCode, UMessage, UStatus, UUID, UUri, WallClock,
 };
 
 const RAW: EncodingId = EncodingId(1);
+const TEST_UUID_EPOCH_MS: u64 = 0x0190_e4c3_1a2b;
+
+struct ManualWallClock {
+    now_ms: Mutex<Option<u64>>,
+}
+
+impl ManualWallClock {
+    fn at(initial_ms: u64) -> Arc<Self> {
+        Arc::new(Self {
+            now_ms: Mutex::new(Some(initial_ms)),
+        })
+    }
+
+    fn advance(&self, delta_ms: u64) {
+        let mut guard = self.now_ms.lock().expect("wall clock mutex not poisoned");
+        if let Some(current) = *guard {
+            *guard = Some(current.saturating_add(delta_ms));
+        }
+    }
+}
+
+impl WallClock for ManualWallClock {
+    fn now_ms(&self) -> Option<u64> {
+        *self.now_ms.lock().ok()?
+    }
+}
+
+fn id_at(wall_ms: u64, n: u64) -> UUID {
+    UUID::from_words((wall_ms << 16) | 0x7000, 0x8000_0000_0000_0000 | n)
+}
 
 struct ManualClock {
     now_ms: Mutex<Option<u64>>,
@@ -300,7 +332,13 @@ fn bounded_per_listener_publish_queue_and_fanout() {
 
 #[test]
 fn rpc_single_request_response_correlation_and_guards() {
-    let transport = InMemoryTransport::new(TransportConfig::default());
+    let mono = ManualClock::at(1_000);
+    let wall = ManualWallClock::at(TEST_UUID_EPOCH_MS);
+    let transport = InMemoryTransport::with_clocks(
+        TransportConfig::default(),
+        Arc::clone(&mono) as Arc<dyn MonotonicClock>,
+        Arc::clone(&wall) as Arc<dyn WallClock>,
+    );
     let any_caller = uri("//*/FFFF/FFFF/FF/0");
     let caller = uri("/1/1/1/0");
     let wrong_caller = uri("/99/1/1/0");
@@ -358,7 +396,12 @@ fn rpc_single_request_response_correlation_and_guards() {
 #[test]
 fn rpc_local_authority_alias_resolution_accepts_local_and_rejects_remote() {
     let authority: LocalAuthority = "ecu-b".parse().unwrap();
-    let transport = InMemoryTransport::with_local_authority(TransportConfig::default(), authority);
+    let clock = ManualClock::at(1_000);
+    let transport = InMemoryTransport::with_local_authority_and_clock(
+        TransportConfig::default(),
+        authority,
+        Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+    );
     let any_caller = uri("//*/FFFF/FFFF/FF/0");
     let caller_local = uri("/1/1/1/0");
     let caller_named = uri("//ecu-b/1/1/1/0");
@@ -401,7 +444,10 @@ fn rpc_local_authority_alias_resolution_accepts_local_and_rejects_remote() {
     assert_eq!(payload_bytes(&waiter2.recv().unwrap()), b"ok-local");
 
     // Case 3: Unnamed local authority does NOT treat `//ecu-b/...` as local alias.
-    let unnamed_transport = InMemoryTransport::new(TransportConfig::default());
+    let unnamed_transport = InMemoryTransport::with_clock(
+        TransportConfig::default(),
+        Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+    );
     let (_u_guard, u_rx) = unnamed_transport
         .register_listener(&any_caller, Some(&service_local))
         .unwrap();
@@ -437,8 +483,8 @@ fn rpc_concurrent_expired_waiters_never_hijack_live_waiter() {
         .unwrap();
     let _old_req = svc_rx.recv().unwrap();
 
-    // Advance virtual clock deterministically to the exact expiry boundary.
-    clock.advance(50);
+    // Advance virtual clock deterministically past the inclusive TTL boundary (`now > deadline`).
+    clock.advance(51);
 
     // Reuse id(120) for a live RPC running concurrently on another thread.
     let live_waiter = transport
@@ -485,7 +531,8 @@ fn rpc_ttl_freshness_rejects_expired_queued_response_before_dequeue() {
         .register_listener(&any_caller, Some(&service))
         .unwrap();
 
-    // Case 1: Queued response stays fresh at deadline - 1, then expires at exact deadline.
+    // Case 1: Queued response stays fresh at exact inclusive deadline (`now == deadline`),
+    // then expires at `deadline + 1`.
     let mut w_fresh = transport
         .send_request(req_msg(199, &caller, &service, 50, b"fresh"))
         .unwrap();
@@ -493,9 +540,9 @@ fn rpc_ttl_freshness_rejects_expired_queued_response_before_dequeue() {
     transport
         .send_response(resp_msg(198, req_fresh.attributes(), b"still-valid"))
         .unwrap();
-    clock.advance(49);
+    clock.advance(50);
     assert_eq!(
-        payload_bytes(&w_fresh.try_recv().unwrap().expect("fresh at deadline - 1")),
+        payload_bytes(&w_fresh.try_recv().unwrap().expect("fresh at deadline tie")),
         b"still-valid"
     );
 
@@ -507,12 +554,12 @@ fn rpc_ttl_freshness_rejects_expired_queued_response_before_dequeue() {
         .send_response(resp_msg(201, req.attributes(), b"world"))
         .unwrap();
 
-    // Advance to exact request deadline even though response was already delivered to waiter slot.
-    clock.advance(50);
+    // Advance 1 ms past request deadline even though response was already delivered to waiter slot.
+    clock.advance(51);
     assert_eq!(waiter.try_recv(), Err(TransportError::Expired));
     assert_eq!(transport.pending_rpc_count().unwrap(), 0);
 
-    // Case 2: Response with shorter own TTL than request is fresh at resp_dl - 1 and expired at resp_dl.
+    // Case 2: Response with shorter own TTL than request is fresh at resp_dl and expired at resp_dl + 1.
     let mut waiter2 = transport
         .send_request(req_msg(202, &caller, &service, 2_000, b"hello2"))
         .unwrap();
@@ -523,7 +570,7 @@ fn rpc_ttl_freshness_rejects_expired_queued_response_before_dequeue() {
         .with_encoding(RAW);
     let short_resp = UMessage::from_parts(short_resp_attrs, Some(b"short-lived".to_vec())).unwrap();
     transport.send_response(short_resp).unwrap();
-    clock.advance(20);
+    clock.advance(21);
     assert_eq!(waiter2.try_recv(), Err(TransportError::Expired));
 
     // Case 3: Response with longer own TTL than request is still capped by the request deadline.
@@ -538,7 +585,7 @@ fn rpc_ttl_freshness_rejects_expired_queued_response_before_dequeue() {
         .with_encoding(RAW);
     let long_resp = UMessage::from_parts(long_resp_attrs, Some(b"capped".to_vec())).unwrap();
     transport.send_response(long_resp).unwrap();
-    clock.advance(40);
+    clock.advance(41);
     assert_eq!(waiter3.try_recv(), Err(TransportError::Expired));
     assert_eq!(transport.pending_rpc_count().unwrap(), 0);
 }
@@ -563,13 +610,13 @@ fn listener_queue_discards_expired_messages_before_dequeue() {
         .publish(publish_msg(301, &topic, b"fresh"))
         .unwrap();
 
-    // At 49 ms elapsed (deadline - 1), message 300 is still fresh on rx_a.
-    clock.advance(49);
-    let still_fresh = rx_a.try_recv().unwrap().expect("fresh at deadline - 1");
+    // At exact 50 ms elapsed (`now == deadline`), message 300 stays live on rx_a.
+    clock.advance(50);
+    let still_fresh = rx_a.try_recv().unwrap().expect("fresh at deadline tie");
     assert_eq!(still_fresh.id(), id(300));
     assert_eq!(payload_bytes(&still_fresh), b"stale");
 
-    // At 50 ms elapsed (exact deadline), message 300 is discarded on rx_b and message 301 is dequeued.
+    // At 51 ms elapsed (`now > deadline`), message 300 is discarded on rx_b and message 301 is dequeued.
     clock.advance(1);
     let next = rx_b.try_recv().unwrap().expect("fresh message survives");
     assert_eq!(next.id(), id(301));
@@ -628,10 +675,15 @@ fn recv_timeout_handles_zero_and_duration_max_overflow_cleanly() {
 
 #[test]
 fn payload_bound_and_concurrent_blocking_call() {
-    let transport = InMemoryTransport::new(TransportConfig {
-        max_payload_bytes: 32,
-        ..TransportConfig::default()
-    });
+    let wall = ManualWallClock::at(TEST_UUID_EPOCH_MS);
+    let transport = InMemoryTransport::with_clocks(
+        TransportConfig {
+            max_payload_bytes: 32,
+            ..TransportConfig::default()
+        },
+        Arc::new(StdMonotonicClock::new()),
+        Arc::clone(&wall) as Arc<dyn WallClock>,
+    );
     let topic = uri("/1/4/1/8001");
     let any_caller = uri("//*/FFFF/FFFF/FF/0");
     let caller = uri("/1/4/1/0");
@@ -709,12 +761,12 @@ fn rpc_capacity_drop_cleanup_timeout_resume_and_late_response() {
     assert_eq!(transport.pending_rpc_count().unwrap(), 0);
     let _ = svc_rx.recv().unwrap();
 
-    // Late response sent at exact request TTL expiry is rejected with Expired.
+    // Late response sent past inclusive request TTL expiry is rejected with Expired.
     let w3 = transport
         .send_request(req_msg(504, &caller, &service, 50, b"r3"))
         .unwrap();
     let req3 = svc_rx.recv().unwrap();
-    clock.advance(50);
+    clock.advance(51);
     assert_eq!(
         transport.send_response(resp_msg(505, req3.attributes(), b"late")),
         Err(TransportError::Expired)
@@ -797,7 +849,8 @@ fn notification_wildcards_local_authority_receiver_drop_and_reregister_isolation
 #[test]
 fn utransport_trait_push_pull_dedup_handle_and_rpc_interop() {
     let authority: LocalAuthority = "device1".parse().unwrap();
-    let transport = Arc::new(InMemoryTransport::with_local_authority(
+    let clock = ManualClock::at(1_000);
+    let transport = Arc::new(InMemoryTransport::with_local_authority_and_clock(
         TransportConfig {
             max_listeners: 4,
             max_queue_len: 2,
@@ -805,6 +858,7 @@ fn utransport_trait_push_pull_dedup_handle_and_rpc_interop() {
             max_payload_bytes: 64,
         },
         authority,
+        Arc::clone(&clock) as Arc<dyn MonotonicClock>,
     ));
     let handle = TransportHandle::new(transport.transport_id())
         .with_classic(Arc::clone(&transport) as Arc<dyn UTransport>)
@@ -941,12 +995,12 @@ fn deterministic_clock_reclaims_queue_pull_and_rpc_capacity_and_wakes_blocked_rp
     let caller = uri("/21/1/1/0");
     let service = uri("/22/1/1/1");
 
-    // 1. Listener queue capacity reclaims deterministically at exact TTL boundary.
+    // 1. Listener queue capacity reclaims deterministically past inclusive TTL boundary.
     let (_pub_g, pub_rx) = transport.register_listener(&topic_local, None).unwrap();
     transport
         .publish(publish_msg_ttl(800, &topic_named, 100, b"first"))
         .unwrap();
-    clock.advance(99);
+    clock.advance(100);
     assert_eq!(
         transport.publish(publish_msg(801, &topic_named, b"blocked")),
         Err(TransportError::QueueFull)
@@ -960,13 +1014,13 @@ fn deterministic_clock_reclaims_queue_pull_and_rpc_capacity_and_wakes_blocked_rp
     );
     assert_eq!(payload_bytes(&pub_rx.recv().unwrap()), b"reclaimed");
 
-    // 2. Unmatched UTransport pull queue respects exact TTL boundary and capacity reclamation.
+    // 2. Unmatched UTransport pull queue respects inclusive TTL boundary and capacity reclamation.
     block_on(UTransport::send(
         transport.as_ref(),
         publish_msg_ttl(803, &pull_topic, 50, b"pull-ttl"),
     ))
     .unwrap();
-    clock.advance(49);
+    clock.advance(50);
     let full_err = block_on(UTransport::send(
         transport.as_ref(),
         publish_msg(804, &pull_topic, b"pull-full"),
@@ -1000,7 +1054,7 @@ fn deterministic_clock_reclaims_queue_pull_and_rpc_capacity_and_wakes_blocked_rp
         .send_request(req_msg(810, &caller, &service, 500, b"r1"))
         .unwrap();
     let _req1 = svc_rx.recv().unwrap();
-    clock.advance(499);
+    clock.advance(500);
     assert_eq!(
         transport
             .send_request(req_msg(811, &caller, &service, 500, b"r2"))
@@ -1044,4 +1098,676 @@ fn deterministic_clock_reclaims_queue_pull_and_rpc_capacity_and_wakes_blocked_rp
         sys_rx.recv_timeout(Duration::from_millis(2)),
         Err(TransportError::Timeout)
     );
+}
+
+#[derive(Default)]
+struct GateState {
+    open: bool,
+    waker: Option<Waker>,
+}
+
+struct ExternalGate {
+    state: Mutex<GateState>,
+    entered: AtomicBool,
+    entered_cv: Condvar,
+    entered_mu: Mutex<bool>,
+    done_cv: Condvar,
+    done_mu: Mutex<usize>,
+}
+
+impl ExternalGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(GateState::default()),
+            entered: AtomicBool::new(false),
+            entered_cv: Condvar::new(),
+            entered_mu: Mutex::new(false),
+            done_cv: Condvar::new(),
+            done_mu: Mutex::new(0),
+        })
+    }
+
+    fn mark_entered(&self) {
+        self.entered.store(true, Ordering::Release);
+        let mut g = self.entered_mu.lock().expect("entered mutex");
+        *g = true;
+        self.entered_cv.notify_all();
+    }
+
+    fn wait_entered(&self) {
+        let mut g = self.entered_mu.lock().expect("entered mutex");
+        while !*g {
+            g = self.entered_cv.wait(g).expect("entered cv");
+        }
+    }
+
+    fn open(&self) {
+        let waker = {
+            let mut g = self.state.lock().expect("gate mutex");
+            g.open = true;
+            g.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+
+    fn mark_done(&self) {
+        let mut g = self.done_mu.lock().expect("done mutex");
+        *g = g.saturating_add(1);
+        self.done_cv.notify_all();
+    }
+
+    fn wait_done(&self, target: usize) {
+        let mut g = self.done_mu.lock().expect("done mutex");
+        while *g < target {
+            g = self.done_cv.wait(g).expect("done cv");
+        }
+    }
+
+    fn done_count(&self) -> usize {
+        *self.done_mu.lock().expect("done mutex")
+    }
+}
+
+struct GateWait(Arc<ExternalGate>);
+
+impl Future for GateWait {
+    type Output = ();
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut g = self.0.state.lock().expect("gate mutex");
+        if g.open {
+            Poll::Ready(())
+        } else {
+            g.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+struct YieldN {
+    remaining: usize,
+}
+
+impl Future for YieldN {
+    type Output = ();
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.remaining == 0 {
+            Poll::Ready(())
+        } else {
+            self.remaining = self.remaining.saturating_sub(1);
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+
+#[test]
+fn send_future_drop_after_acceptance_completes_parked_callback_on_external_wake() {
+    struct ParkedListener {
+        gate: Arc<ExternalGate>,
+        received: Mutex<Vec<UMessage>>,
+    }
+
+    impl UListener for ParkedListener {
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                self.gate.mark_entered();
+                GateWait(Arc::clone(&self.gate)).await;
+                self.received.lock().expect("received mutex").push(message);
+                self.gate.mark_done();
+            })
+        }
+    }
+
+    struct ManyYieldListener {
+        yields: usize,
+        done_gate: Arc<ExternalGate>,
+        received: Mutex<Vec<UMessage>>,
+    }
+
+    impl UListener for ManyYieldListener {
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                YieldN {
+                    remaining: self.yields,
+                }
+                .await;
+                self.received.lock().expect("received mutex").push(message);
+                self.done_gate.mark_done();
+            })
+        }
+    }
+
+    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let topic = uri("/30/1/1/8001");
+
+    let external_gate = ExternalGate::new();
+    let l1 = Arc::new(ParkedListener {
+        gate: Arc::clone(&external_gate),
+        received: Mutex::new(Vec::new()),
+    });
+    let yield_done = ExternalGate::new();
+    let l2 = Arc::new(ManyYieldListener {
+        yields: 100, // strictly greater than 64 polls
+        done_gate: Arc::clone(&yield_done),
+        received: Mutex::new(Vec::new()),
+    });
+    let l3 = Arc::new(RecordingListener::sync_fast_path());
+
+    let g1 = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&l1) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let g2 = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&l2) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let g3 = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&l3) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    // Poll SendFuture once: accepts the message, starts L1/L2/L3, and parks on L1/L2.
+    {
+        let mut send_fut = pin!(UTransport::send(
+            transport.as_ref(),
+            publish_msg(9_001, &topic, b"must-survive-drop"),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(send_fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(send_fut.exposure(), Exposure::Uncertain);
+        // Drop `send_fut` while L1 is awaiting external wake and L2 still needs >64 polls.
+    }
+
+    // L3 already ran synchronously; L2 completes all 100 polls on the transport-owned driver.
+    assert_eq!(l3.take().len(), 1);
+    yield_done.wait_done(1);
+    assert_eq!(l2.received.lock().expect("l2").len(), 1);
+
+    // L1 has entered and is still parked awaiting the external wake.
+    external_gate.wait_entered();
+    assert_eq!(external_gate.done_count(), 0);
+
+    // External wake resumes L1 and runs it to completion even though SendFuture is gone.
+    external_gate.open();
+    external_gate.wait_done(1);
+    let l1_msgs = l1.received.lock().expect("l1");
+    assert_eq!(l1_msgs.len(), 1);
+    assert_eq!(payload_bytes(&l1_msgs[0]), b"must-survive-drop");
+    drop(l1_msgs);
+
+    block_on(g1.unregister()).unwrap();
+    block_on(g2.unregister()).unwrap();
+    block_on(g3.unregister()).unwrap();
+}
+
+#[test]
+fn nested_classic_send_falls_back_to_async_and_busy_sole_rpc_listener_is_not_skipped() {
+    // Part A: Nested Classic send while a sync callback runs on the same busy registration must
+    // NOT discard `Err(message)` when draining — it must fall back to async `on_receive`.
+    struct MixedReentrantListener {
+        transport: Arc<InMemoryTransport>,
+        topic: UUri,
+        async_gate: Arc<ExternalGate>,
+        sync_received: Mutex<Vec<Vec<u8>>>,
+        async_received: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl UListener for MixedReentrantListener {
+        fn try_on_receive(&self, message: UMessage) -> Result<(), UMessage> {
+            let bytes = payload_bytes(&message).to_vec();
+            if bytes == b"trigger" {
+                self.sync_received.lock().expect("sync").push(bytes);
+                // Nested Classic send to the same busy registration while `try_on_receive` runs.
+                block_on(UTransport::send(
+                    self.transport.as_ref(),
+                    publish_msg(9_102, &self.topic, b"nested-async"),
+                ))
+                .expect("nested Classic send succeeds upon acceptance");
+                Ok(())
+            } else {
+                // Request async fallback via `on_receive` (`classic.rs:140`).
+                Err(message)
+            }
+        }
+
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                self.async_gate.mark_entered();
+                GateWait(Arc::clone(&self.async_gate)).await;
+                let bytes = payload_bytes(&message).to_vec();
+                self.async_received.lock().expect("async").push(bytes);
+                self.async_gate.mark_done();
+            })
+        }
+    }
+
+    let clock = ManualClock::at(1_000);
+    let transport = Arc::new(InMemoryTransport::with_clock(
+        TransportConfig::default(),
+        Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+    ));
+    let topic = uri("/31/1/1/8001");
+    let async_gate = ExternalGate::new();
+    let mixed = Arc::new(MixedReentrantListener {
+        transport: Arc::clone(&transport),
+        topic: topic.clone(),
+        async_gate: Arc::clone(&async_gate),
+        sync_received: Mutex::new(Vec::new()),
+        async_received: Mutex::new(Vec::new()),
+    });
+    let g_mixed = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&mixed) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    block_on(UTransport::send(
+        transport.as_ref(),
+        publish_msg(9_101, &topic, b"trigger"),
+    ))
+    .unwrap();
+
+    async_gate.wait_entered();
+    async_gate.open();
+    async_gate.wait_done(1);
+
+    assert_eq!(
+        *mixed.sync_received.lock().expect("sync"),
+        vec![b"trigger".to_vec()]
+    );
+    assert_eq!(
+        *mixed.async_received.lock().expect("async"),
+        vec![b"nested-async".to_vec()]
+    );
+    block_on(g_mixed.unregister()).unwrap();
+
+    // Part B: A busy sole push RPC listener must NOT be skipped after RpcWaiter creation.
+    struct BusySoleRpcListener {
+        transport: Arc<InMemoryTransport>,
+        first_gate: Arc<ExternalGate>,
+        count: AtomicUsize,
+    }
+
+    impl UListener for BusySoleRpcListener {
+        fn on_receive(&self, message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                let seq = self.count.fetch_add(1, Ordering::AcqRel);
+                if seq == 0 {
+                    self.first_gate.mark_entered();
+                    GateWait(Arc::clone(&self.first_gate)).await;
+                    self.transport
+                        .send_response(resp_msg(9_111, message.attributes(), b"reply-1"))
+                        .expect("reply 1");
+                } else {
+                    self.transport
+                        .send_response(resp_msg(9_112, message.attributes(), b"reply-2"))
+                        .expect("reply 2");
+                }
+            })
+        }
+    }
+
+    let any_caller = uri("//*/FFFF/FFFF/FF/0");
+    let caller = uri("/31/1/1/0");
+    let service = uri("/32/1/1/1");
+    let first_gate = ExternalGate::new();
+    let rpc_svc = Arc::new(BusySoleRpcListener {
+        transport: Arc::clone(&transport),
+        first_gate: Arc::clone(&first_gate),
+        count: AtomicUsize::new(0),
+    });
+    let g_rpc = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &any_caller,
+        Some(&service),
+        Arc::clone(&rpc_svc) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    // First RPC enters and pauses on `first_gate`, marking the sole RPC listener busy.
+    let w1 = transport
+        .send_request(req_msg(9_110, &caller, &service, 5_000, b"req-1"))
+        .unwrap();
+    first_gate.wait_entered();
+
+    // Second RPC arrives while the sole listener is busy: must queue and deliver after RPC #1.
+    let w2 = transport
+        .send_request(req_msg(9_120, &caller, &service, 5_000, b"req-2"))
+        .unwrap();
+    first_gate.open();
+
+    assert_eq!(payload_bytes(&w1.recv().unwrap()), b"reply-1");
+    assert_eq!(payload_bytes(&w2.recv().unwrap()), b"reply-2");
+    block_on(g_rpc.unregister()).unwrap();
+}
+
+#[test]
+fn unregister_waits_for_inflight_callback_and_exempts_self_unregister() {
+    struct PausingListener {
+        gate: Arc<ExternalGate>,
+        finished: Arc<AtomicBool>,
+        calls: AtomicUsize,
+    }
+
+    impl UListener for PausingListener {
+        fn on_receive(&self, _message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::AcqRel);
+                self.gate.mark_entered();
+                GateWait(Arc::clone(&self.gate)).await;
+                self.finished.store(true, Ordering::Release);
+                self.gate.mark_done();
+            })
+        }
+    }
+
+    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let topic = uri("/33/1/1/8001");
+    let gate = ExternalGate::new();
+    let finished = Arc::new(AtomicBool::new(false));
+    let listener = Arc::new(PausingListener {
+        gate: Arc::clone(&gate),
+        finished: Arc::clone(&finished),
+        calls: AtomicUsize::new(0),
+    });
+    let guard = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &topic,
+        None,
+        Arc::clone(&listener) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    // Start delivery and drop SendFuture so the callback stays paused mid-flight on the driver.
+    {
+        let mut send_fut = pin!(UTransport::send(
+            transport.as_ref(),
+            publish_msg(9_201, &topic, b"in-flight"),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(send_fut.as_mut().poll(&mut cx).is_pending());
+    }
+    gate.wait_entered();
+    assert!(!finished.load(Ordering::Acquire));
+
+    // Outside task calls `unregister()`: must stay Pending while the callback is still in flight.
+    let mut unreg = pin!(guard.unregister());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(unreg.as_mut().poll(&mut cx).is_pending());
+
+    // Admission is already closed while draining: new sends go to pull queue, not this listener.
+    block_on(UTransport::send(
+        transport.as_ref(),
+        publish_msg(9_202, &topic, b"after-draining"),
+    ))
+    .unwrap();
+    let pulled = block_on(UTransport::receive(transport.as_ref(), &topic, None)).unwrap();
+    assert_eq!(payload_bytes(&pulled), b"after-draining");
+    assert_eq!(listener.calls.load(Ordering::Acquire), 1);
+
+    // Still Pending before the callback finishes.
+    assert!(unreg.as_mut().poll(&mut cx).is_pending());
+    assert!(!finished.load(Ordering::Acquire));
+
+    // Resume the callback and verify `unregister()` completes only after the callback finishes.
+    let release_gate = Arc::clone(&gate);
+    thread::scope(|scope| {
+        let releaser = scope.spawn(move || {
+            release_gate.open();
+        });
+        block_on(unreg).unwrap();
+        assert!(finished.load(Ordering::Acquire));
+        releaser.join().unwrap();
+    });
+    assert_eq!(transport.listener_count().unwrap(), 0);
+
+    // Part B: Self-unregister from inside the callback itself must NOT deadlock.
+    struct SelfUnregisterListener {
+        guard: Mutex<Option<ClassicListenerGuard>>,
+        unregistered: AtomicBool,
+    }
+
+    impl UListener for SelfUnregisterListener {
+        fn on_receive(&self, _message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                let guard = self.guard.lock().expect("guard mutex").take();
+                if let Some(g) = guard {
+                    g.unregister()
+                        .await
+                        .expect("self-unregister must not deadlock");
+                    self.unregistered.store(true, Ordering::Release);
+                }
+            })
+        }
+    }
+
+    let self_topic = uri("/33/1/1/8002");
+    let self_listener = Arc::new(SelfUnregisterListener {
+        guard: Mutex::new(None),
+        unregistered: AtomicBool::new(false),
+    });
+    let self_guard = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &self_topic,
+        None,
+        Arc::clone(&self_listener) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    *self_listener.guard.lock().expect("guard mutex") = Some(self_guard);
+
+    block_on(UTransport::send(
+        transport.as_ref(),
+        publish_msg(9_203, &self_topic, b"self-unreg"),
+    ))
+    .unwrap();
+    assert!(self_listener.unregistered.load(Ordering::Acquire));
+    assert_eq!(transport.listener_count().unwrap(), 0);
+}
+
+#[cfg(not(miri))]
+#[test]
+fn default_constructor_enforces_uuidv7_creation_time_ttl() {
+    use up_rust::platform::SystemWallClock;
+
+    let now_ms = SystemWallClock.now_ms().expect("host wall clock");
+    let transport = InMemoryTransport::new(TransportConfig::default());
+    let topic = uri("/34/1/1/8001");
+    let (_g, rx) = transport.register_listener(&topic, None).unwrap();
+
+    // Backdated UUIDv7 (5 s old with 1 s TTL) must be rejected immediately on default instance.
+    let stale_id = id_at(now_ms.saturating_sub(5_000), 1);
+    let stale_attrs = UAttributes::publish(stale_id, topic.clone())
+        .unwrap()
+        .with_ttl(1_000)
+        .with_encoding(RAW);
+    let stale_msg = UMessage::from_parts(stale_attrs, Some(b"stale".to_vec())).unwrap();
+    assert_eq!(
+        transport.publish(stale_msg.clone()),
+        Err(TransportError::Expired)
+    );
+    let send_err = block_on(UTransport::send(&transport, stale_msg)).unwrap_err();
+    assert_eq!(send_err.exposure(), Exposure::NotExposed);
+    assert_eq!(
+        send_err.status().canonical_code(),
+        Some(UCode::DeadlineExceeded)
+    );
+
+    // Fresh UUIDv7 created at current wall time with generous TTL is accepted and delivered.
+    let fresh_id = id_at(now_ms, 2);
+    let fresh_attrs = UAttributes::publish(fresh_id, topic.clone())
+        .unwrap()
+        .with_ttl(30_000)
+        .with_encoding(RAW);
+    let fresh_msg = UMessage::from_parts(fresh_attrs, Some(b"fresh".to_vec())).unwrap();
+    assert_eq!(transport.publish(fresh_msg).unwrap(), 1);
+    assert_eq!(payload_bytes(&rx.try_recv().unwrap().unwrap()), b"fresh");
+
+    // `with_local_authority` default constructor also enforces UUIDv7 creation-time TTL.
+    let authority: LocalAuthority = "ecu-default".parse().unwrap();
+    let named_transport =
+        InMemoryTransport::with_local_authority(TransportConfig::default(), authority);
+    let stale_named_attrs = UAttributes::publish(id_at(now_ms.saturating_sub(5_000), 3), topic)
+        .unwrap()
+        .with_ttl(1_000)
+        .with_encoding(RAW);
+    assert_eq!(
+        named_transport
+            .publish(UMessage::from_parts(stale_named_attrs, Some(b"stale2".to_vec())).unwrap()),
+        Err(TransportError::Expired)
+    );
+}
+
+#[test]
+fn creation_time_ttl_boundary_tie_and_mid_fanout_expiry() {
+    let mono = ManualClock::at(1_000);
+    let wall = ManualWallClock::at(20_000);
+    let transport = Arc::new(InMemoryTransport::with_clocks(
+        TransportConfig::default(),
+        Arc::clone(&mono) as Arc<dyn MonotonicClock>,
+        Arc::clone(&wall) as Arc<dyn WallClock>,
+    ));
+    let topic = uri("/35/1/1/8001");
+    let (_q_guard, q_rx) = transport.register_listener(&topic, None).unwrap();
+
+    // 1. Creation-time TTL admitted 60 ms after creation keeps only 40 ms remaining (no restart).
+    let created_19940 = id_at(19_940, 1);
+    let attrs_rem = UAttributes::publish(created_19940, topic.clone())
+        .unwrap()
+        .with_ttl(100)
+        .with_encoding(RAW);
+    transport
+        .publish(UMessage::from_parts(attrs_rem, Some(b"rem40".to_vec())).unwrap())
+        .unwrap();
+    // Exact inclusive tie (`wall = 20_040 == 19_940 + 100`) stays live.
+    wall.advance(40);
+    mono.advance(40);
+    assert_eq!(
+        payload_bytes(&q_rx.try_recv().unwrap().expect("live at tie")),
+        b"rem40"
+    );
+
+    // 2. Exact boundary tie at admission (`wall == created + ttl`) stays live; +1 ms expires.
+    let tie_id = id_at(19_940, 2);
+    let tie_attrs = UAttributes::publish(tie_id, topic.clone())
+        .unwrap()
+        .with_ttl(100)
+        .with_encoding(RAW);
+    transport
+        .publish(UMessage::from_parts(tie_attrs, Some(b"tie-admit".to_vec())).unwrap())
+        .unwrap();
+    assert_eq!(
+        payload_bytes(&q_rx.try_recv().unwrap().expect("live on exact tie")),
+        b"tie-admit"
+    );
+
+    wall.advance(1);
+    mono.advance(1);
+    let past_id = id_at(19_940, 3);
+    let past_attrs = UAttributes::publish(past_id, topic.clone())
+        .unwrap()
+        .with_ttl(100)
+        .with_encoding(RAW);
+    assert_eq!(
+        transport.publish(UMessage::from_parts(past_attrs, Some(b"past".to_vec())).unwrap()),
+        Err(TransportError::Expired)
+    );
+    drop(_q_guard);
+
+    // 3. Mid-fanout expiry: slow first callback advances time past TTL before second callback.
+    struct SlowAdvancingListener {
+        mono: Arc<ManualClock>,
+        wall: Arc<ManualWallClock>,
+        advance_ms: u64,
+        received: AtomicUsize,
+    }
+
+    impl UListener for SlowAdvancingListener {
+        fn try_on_receive(&self, _message: UMessage) -> Result<(), UMessage> {
+            self.received.fetch_add(1, Ordering::AcqRel);
+            self.mono.advance(self.advance_ms);
+            self.wall.advance(self.advance_ms);
+            Ok(())
+        }
+
+        fn on_receive(&self, _message: UMessage) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let fanout_topic = uri("/35/1/1/8002");
+    let first = Arc::new(SlowAdvancingListener {
+        mono: Arc::clone(&mono),
+        wall: Arc::clone(&wall),
+        advance_ms: 101,
+        received: AtomicUsize::new(0),
+    });
+    let second = Arc::new(RecordingListener::sync_fast_path());
+    let g_first = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &fanout_topic,
+        None,
+        Arc::clone(&first) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+    let g_second = block_on(UTransport::register_listener(
+        transport.as_ref(),
+        &fanout_topic,
+        None,
+        Arc::clone(&second) as Arc<dyn UListener>,
+    ))
+    .unwrap();
+
+    // Check mid-fanout expiry on `UTransport::send`.
+    let now_wall = wall.now_ms().unwrap();
+    let msg_send = UMessage::from_parts(
+        UAttributes::publish(id_at(now_wall, 10), fanout_topic.clone())
+            .unwrap()
+            .with_ttl(100)
+            .with_encoding(RAW),
+        Some(b"fanout-send".to_vec()),
+    )
+    .unwrap();
+    block_on(UTransport::send(transport.as_ref(), msg_send)).unwrap();
+    assert_eq!(first.received.load(Ordering::Acquire), 1);
+    assert_eq!(
+        second.take().len(),
+        0,
+        "second callback must not run after message expires during first callback"
+    );
+
+    // Check mid-fanout expiry on synchronous `publish` too.
+    let now_wall_2 = wall.now_ms().unwrap();
+    let msg_pub = UMessage::from_parts(
+        UAttributes::publish(id_at(now_wall_2, 11), fanout_topic)
+            .unwrap()
+            .with_ttl(100)
+            .with_encoding(RAW),
+        Some(b"fanout-pub".to_vec()),
+    )
+    .unwrap();
+    assert_eq!(transport.publish(msg_pub).unwrap(), 2);
+    assert_eq!(first.received.load(Ordering::Acquire), 2);
+    assert_eq!(
+        second.take().len(),
+        0,
+        "second callback must not run after message expires during first publish callback"
+    );
+
+    block_on(g_first.unregister()).unwrap();
+    block_on(g_second.unregister()).unwrap();
 }

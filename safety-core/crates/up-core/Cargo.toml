@@ -3,7 +3,7 @@
 name = "up-core"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "Apache-2.0"
 repository = "https://github.com/eclipse-uprotocol/up-rust"
 readme = "README.md"

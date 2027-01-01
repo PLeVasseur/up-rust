@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-# Pinned MSRV / Edition 2021 toolchain for `safety-bindings/`.
-# Bare-metal ELF audits invoke `+1.100.1` with `-Z build-std=core` via `up elf`.
+# Pinned Edition 2021 toolchain for `safety-bindings/` (MSRV 1.89).
+# Bare-metal ELF audits also invoke `+1.100.1` with `-Z build-std=core` via `up elf`.
 
 [toolchain]
-channel = "1.88.0"
+channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]

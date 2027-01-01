@@ -3,7 +3,7 @@
 name = "up-transport-inmemory"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "Apache-2.0"
 description = "Clean-room bounded in-memory uProtocol loopback transport over up-core and up-rust"
 publish = false

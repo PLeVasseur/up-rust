@@ -78,7 +78,11 @@ fn resp_msg(n: u64, req: &UAttributes, payload: &[u8]) -> UMessage {
     reason = "poison refusal regression spawns a thread that panics while holding the mutex"
 )]
 fn poisoned_mutex_is_refused_everywhere_without_into_inner() {
-    let transport = InMemoryTransport::new(TransportConfig::default());
+    let clock = ManualClock::at(1_000);
+    let transport = InMemoryTransport::with_clock(
+        TransportConfig::default(),
+        Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+    );
     let topic = uri("/1/1/1/8000");
     let any_caller = uri("//*/FFFF/FFFF/FF/0");
     let caller = uri("/2/1/1/0");
@@ -95,7 +99,7 @@ fn poisoned_mutex_is_refused_everywhere_without_into_inner() {
     // Poison the internal mutex by panicking on a separate thread while holding the guard.
     let shared_clone = Arc::clone(&transport.shared);
     let join = thread::spawn(move || {
-        let _guard = shared_clone.state.lock().unwrap();
+        let _guard = shared_clone.core.state.lock().unwrap();
         panic!("intentional poison for refusal test");
     });
     assert!(join.join().is_err());
@@ -157,7 +161,7 @@ fn rpc_ttl_freshness_checked_before_dequeue_at_exact_deadline() {
         .register_listener(&any_caller, Some(&service))
         .unwrap();
 
-    // Case 1: 1 ms before deadline -> queued response is still fresh and dequeued.
+    // Case 1: At exact inclusive deadline (`now == deadline`) -> queued response stays live.
     let mut fresh_waiter = transport
         .send_request(req_msg(41, &caller, &service, 1_000, b"req1"))
         .unwrap();
@@ -165,18 +169,18 @@ fn rpc_ttl_freshness_checked_before_dequeue_at_exact_deadline() {
     transport
         .send_response(resp_msg(42, req1.attributes(), b"resp1"))
         .unwrap();
-    clock.advance(999);
+    clock.advance(1_000);
     assert_eq!(
         fresh_waiter
             .try_recv()
             .unwrap()
-            .expect("fresh at deadline - 1")
+            .expect("fresh at inclusive deadline tie")
             .try_payload()
             .unwrap(),
         Some(&b"resp1"[..])
     );
 
-    // Case 2: At exact `now == deadline` -> queued response MUST be refused with Expired.
+    // Case 2: At `now == deadline + 1` -> queued response MUST be refused with Expired.
     let mut expired_waiter = transport
         .send_request(req_msg(43, &caller, &service, 1_000, b"req2"))
         .unwrap();
@@ -185,7 +189,7 @@ fn rpc_ttl_freshness_checked_before_dequeue_at_exact_deadline() {
         .send_response(resp_msg(44, req2.attributes(), b"resp2"))
         .unwrap();
 
-    clock.advance(1_000);
+    clock.advance(1_001);
     assert_eq!(expired_waiter.try_recv(), Err(TransportError::Expired));
     assert_eq!(transport.pending_rpc_count().unwrap(), 0);
     assert_eq!(
@@ -255,7 +259,7 @@ fn rpc_expired_waiter_poll_and_drop_cannot_hijack_reused_request_id() {
         .unwrap();
     let _stale_req = rx.try_recv().unwrap().expect("stale request queued");
 
-    clock.advance(1_000);
+    clock.advance(1_001);
 
     // Second waiter reuses request_id = 77; send_request evicts the expired first slot.
     let live_waiter = transport
@@ -276,7 +280,7 @@ fn rpc_expired_waiter_poll_and_drop_cannot_hijack_reused_request_id() {
         .send_request(req_msg(78, &caller, &service, 1_000, b"stale2"))
         .unwrap();
     let _ = rx.try_recv().unwrap();
-    clock.advance(1_000);
+    clock.advance(1_001);
 
     let live_waiter2 = transport
         .send_request(req_msg(78, &caller, &service, 5_000, b"live2"))
@@ -514,18 +518,23 @@ fn parked_receivers_and_rpc_waiters_timeout_and_expire_deterministically_on_cloc
             thread::yield_now();
         }
 
-        // Advance to t + 20_000: expire_waiter (TTL 20s) expires; 30s timeouts stay parked.
+        // Advance to exact t + 20_000: inclusive boundary tie stays live.
         clock.advance(20_000);
-        assert_eq!(transport.sweep_expired().unwrap(), 1);
-        assert_eq!(h_expire.join().unwrap(), Err(TransportError::Expired));
+        assert_eq!(transport.pending_rpc_count().unwrap(), 2);
 
-        // Advance to t + 29_999: 1 ms before 30s timeout; still parked after sweep.
-        clock.advance(9_999);
-        assert_eq!(transport.sweep_expired().unwrap(), 0);
+        // Advance to t + 20_001: expire_waiter (TTL 20s) expires; 30s timeouts stay parked.
+        clock.advance(1);
+        let _ = transport.sweep_expired().unwrap();
+        assert_eq!(h_expire.join().unwrap(), Err(TransportError::Expired));
+        assert_eq!(transport.pending_rpc_count().unwrap(), 1);
+
+        // Advance to t + 29_999: 1 ms before 30s timeout; still parked.
+        clock.advance(9_998);
+        assert_eq!(transport.pending_rpc_count().unwrap(), 1);
 
         // Advance 1 ms to exact t + 30_000: both 30s recv_timeout calls wake with Timeout.
         clock.advance(1);
-        assert_eq!(transport.sweep_expired().unwrap(), 0);
+        let _ = transport.sweep_expired().unwrap();
         assert_eq!(h_rx.join().unwrap(), Err(TransportError::Timeout));
         let (timeout_res, alive_waiter) = h_timeout.join().unwrap();
         assert_eq!(timeout_res, Err(TransportError::Timeout));

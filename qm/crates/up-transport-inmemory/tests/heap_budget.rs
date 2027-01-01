@@ -18,9 +18,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
 use up_rust::AuthToken;
+use up_rust::platform::SystemWallClock;
 use up_transport_inmemory::{
     EncodingId, InMemoryTransport, TransportConfig, TransportError, UAttributes, UMessage, UUID,
-    UUri,
+    UUri, WallClock,
 };
 
 struct CountingAlloc {
@@ -121,30 +122,37 @@ static ALLOC: CountingAlloc = CountingAlloc::new();
 
 const RAW: EncodingId = EncodingId(1);
 
-fn id(n: u64) -> UUID {
-    UUID::from_words(0x0190_e4c3_1a2b_7000, 0x8000_0000_0000_0000 | n)
+fn id_at(wall_ms: u64, n: u64) -> UUID {
+    UUID::from_words((wall_ms << 16) | 0x7000, 0x8000_0000_0000_0000 | n)
 }
 
 fn uri(text: &str) -> UUri {
     text.parse().expect("valid UUri")
 }
 
-fn publish_msg(n: u64, topic: &UUri, payload: &[u8]) -> UMessage {
-    let attrs = UAttributes::publish(id(n), topic.clone())
+fn publish_msg(wall_ms: u64, n: u64, topic: &UUri, payload: &[u8]) -> UMessage {
+    let attrs = UAttributes::publish(id_at(wall_ms, n), topic.clone())
         .expect("valid publish")
         .with_encoding(RAW);
     UMessage::from_parts(attrs, Some(payload.to_vec())).expect("valid publish msg")
 }
 
-fn req_msg(n: u64, caller: &UUri, service: &UUri, ttl_ms: u32, payload: &[u8]) -> UMessage {
-    let attrs = UAttributes::request(id(n), caller.clone(), service.clone(), ttl_ms)
+fn req_msg(
+    wall_ms: u64,
+    n: u64,
+    caller: &UUri,
+    service: &UUri,
+    ttl_ms: u32,
+    payload: &[u8],
+) -> UMessage {
+    let attrs = UAttributes::request(id_at(wall_ms, n), caller.clone(), service.clone(), ttl_ms)
         .expect("valid request")
         .with_encoding(RAW);
     UMessage::from_parts(attrs, Some(payload.to_vec())).expect("valid req msg")
 }
 
-fn resp_msg(n: u64, req: &UAttributes, payload: &[u8]) -> UMessage {
-    let attrs = UAttributes::response(id(n), req)
+fn resp_msg(wall_ms: u64, n: u64, req: &UAttributes, payload: &[u8]) -> UMessage {
+    let attrs = UAttributes::response(id_at(wall_ms, n), req)
         .expect("valid response")
         .with_encoding(RAW);
     UMessage::from_parts(attrs, Some(payload.to_vec())).expect("valid resp msg")
@@ -157,6 +165,9 @@ fn resp_msg(n: u64, req: &UAttributes, payload: &[u8]) -> UMessage {
 fn standard_workload_stays_within_4096b_live_heap_budget() {
     const HEAP_BUDGET_BYTES: usize = 4_096;
 
+    let base_wall_ms = SystemWallClock
+        .now_ms()
+        .expect("host wall clock sample available");
     let topic = uri("/1/1/1/8001");
     let named_dup_topic = uri("//ecu.local/5/1/1/8005");
     let any_caller = uri("//*/FFFF/FFFF/FF/0");
@@ -194,13 +205,13 @@ fn standard_workload_stays_within_4096b_live_heap_budget() {
 
         assert_eq!(
             transport
-                .publish(publish_msg(1, &topic, &payload_pub_1))
+                .publish(publish_msg(base_wall_ms, 1, &topic, &payload_pub_1))
                 .unwrap(),
             1
         );
         assert_eq!(
             transport
-                .publish(publish_msg(2, &topic, &payload_pub_2))
+                .publish(publish_msg(base_wall_ms, 2, &topic, &payload_pub_2))
                 .unwrap(),
             1
         );
@@ -217,11 +228,18 @@ fn standard_workload_stays_within_4096b_live_heap_budget() {
             .register_listener(&any_caller, Some(&service))
             .unwrap();
         let waiter = transport
-            .send_request(req_msg(3, &caller, &service, 2_000, &payload_req))
+            .send_request(req_msg(
+                base_wall_ms,
+                3,
+                &caller,
+                &service,
+                60_000,
+                &payload_req,
+            ))
             .unwrap();
         let req = rpc_rx.recv().unwrap();
         assert_eq!(req.try_payload().unwrap(), Some(payload_req.as_slice()));
-        let resp_to_send = resp_msg(4, req.attributes(), &payload_resp);
+        let resp_to_send = resp_msg(base_wall_ms, 4, req.attributes(), &payload_resp);
         drop(req);
         transport.send_response(resp_to_send).unwrap();
         let resp = waiter.recv().unwrap();
@@ -242,20 +260,27 @@ fn standard_workload_stays_within_4096b_live_heap_budget() {
             TransportError::DuplicateListener
         );
         transport
-            .publish(publish_msg(10, &topic, &payload_pub_1))
+            .publish(publish_msg(base_wall_ms, 10, &topic, &payload_pub_1))
             .unwrap();
         transport
-            .publish(publish_msg(11, &topic, &payload_pub_2))
+            .publish(publish_msg(base_wall_ms, 11, &topic, &payload_pub_2))
             .unwrap();
 
         let (rpc_guard, rpc_rx) = transport
             .register_listener(&any_caller, Some(&service))
             .unwrap();
         let waiter = transport
-            .send_request(req_msg(12, &caller, &service, 2_000, &payload_req))
+            .send_request(req_msg(
+                base_wall_ms,
+                12,
+                &caller,
+                &service,
+                60_000,
+                &payload_req,
+            ))
             .unwrap();
         let req = rpc_rx.recv().unwrap();
-        let resp_to_send = resp_msg(13, req.attributes(), &payload_resp);
+        let resp_to_send = resp_msg(base_wall_ms, 13, req.attributes(), &payload_resp);
         drop(req);
         transport.send_response(resp_to_send).unwrap();
         assert_eq!(
@@ -324,10 +349,13 @@ fn standard_workload_stays_within_4096b_live_heap_budget() {
     // Realistic multi-payload (64 B, 256 B, 512 B, 1,024 B), multi-listener, authenticated
     // (`AuthToken` + W3C `traceparent`), overlapping-RPC workloads run sequentially in the same
     // GlobalAlloc harness test so no sibling test thread perturbs global allocation accounting.
-    verify_realistic_multi_payload_workloads().expect("realistic multi-payload workloads pass");
+    verify_realistic_multi_payload_workloads(base_wall_ms)
+        .expect("realistic multi-payload workloads pass");
 }
 
-fn verify_realistic_multi_payload_workloads() -> Result<(), Box<dyn std::error::Error>> {
+fn verify_realistic_multi_payload_workloads(
+    base_wall_ms: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
     let any_caller = uri("//*/FFFF/FFFF/FF/0");
     let caller = uri("/2/1/1/0");
     let service = uri("/3/1/1/1");
@@ -354,25 +382,29 @@ fn verify_realistic_multi_payload_workloads() -> Result<(), Box<dyn std::error::
             for i in 0..4u64 {
                 let idx = usize::try_from(i % 3).unwrap_or(0);
                 let target = topics.get(idx).ok_or("topic index in bounds")?;
-                let attrs = UAttributes::publish(id(1_000 + i), target.clone())?
+                let attrs = UAttributes::publish(id_at(base_wall_ms, 1_000 + i), target.clone())?
                     .with_traceparent(traceparent)?
                     .with_encoding(RAW);
                 transport.publish(UMessage::from_parts(attrs, Some(payload.clone()))?)?;
             }
 
             let tok = AuthToken::try_new(&token_bytes)?;
-            let req_attrs =
-                UAttributes::request(id(2_000), caller.clone(), service.clone(), 2_000)?
-                    .with_token(tok)
-                    .with_traceparent(traceparent)?
-                    .with_encoding(RAW);
+            let req_attrs = UAttributes::request(
+                id_at(base_wall_ms, 2_000),
+                caller.clone(),
+                service.clone(),
+                60_000,
+            )?
+            .with_token(tok)
+            .with_traceparent(traceparent)?
+            .with_encoding(RAW);
             let waiter =
                 transport.send_request(UMessage::from_parts(req_attrs, Some(payload.clone()))?)?;
 
             // Hold `req` alive while constructing and sending the response (no premature drop).
             let req = rpc_rx.recv()?;
             assert_eq!(req.try_payload()?, Some(payload.as_slice()));
-            let resp_attrs = UAttributes::response(id(2_001), req.attributes())?
+            let resp_attrs = UAttributes::response(id_at(base_wall_ms, 2_001), req.attributes())?
                 .with_traceparent(traceparent)?
                 .with_encoding(RAW);
             let resp_msg = UMessage::from_parts(resp_attrs, Some(payload.clone()))?;

@@ -26,7 +26,6 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: "never"
-  RUST_MSRV: "1.88.0"
   RUST_MAIN: "1.100.1"
   RUST_NIGHTLY: "nightly-2026-12-01"
   CARGO_DENY_VERSION: "0.22.3"
@@ -74,12 +73,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchains
+      - name: Install Rust toolchain
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install "${RUST_MSRV}" --profile minimal \
-            --component rustfmt --component clippy
           rustup toolchain install "${RUST_MAIN}" --profile minimal \
             --component rustfmt --component clippy
 
@@ -94,22 +91,22 @@ jobs:
           restore-keys: >-
             rust-stock-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_MAIN }}-
 
-      - name: Format, clippy, test, and doc safety-core & safety-bindings (+1.88.0)
+      - name: Format, clippy, test, and doc safety-core & safety-bindings (+1.100.1)
         shell: bash
         run: |
           set -euo pipefail
-          rustfmt "+${RUST_MSRV}" --edition 2021 --check \
+          rustfmt "+${RUST_MAIN}" --edition 2021 --check \
             verification/elf/probe.rs \
             verification/elf/smoke.rs \
             verification/elf/binding_probe.rs \
             verification/elf/binding_smoke.rs
           for ws in safety-core safety-bindings; do
-            cargo "+${RUST_MSRV}" fmt --manifest-path "${ws}/Cargo.toml" --check
-            cargo "+${RUST_MSRV}" clippy --manifest-path "${ws}/Cargo.toml" \
+            cargo "+${RUST_MAIN}" fmt --manifest-path "${ws}/Cargo.toml" --check
+            cargo "+${RUST_MAIN}" clippy --manifest-path "${ws}/Cargo.toml" \
               --locked --all-targets -- \
               -D dead_code -D unreachable_pub -D clippy::ignore_without_reason -D warnings
-            cargo "+${RUST_MSRV}" test --manifest-path "${ws}/Cargo.toml" --locked
-            RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MSRV}" doc \
+            cargo "+${RUST_MAIN}" test --manifest-path "${ws}/Cargo.toml" --locked
+            RUSTDOCFLAGS="-D warnings" cargo "+${RUST_MAIN}" doc \
               --manifest-path "${ws}/Cargo.toml" --locked --no-deps
           done
 

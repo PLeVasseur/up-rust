@@ -178,7 +178,9 @@ impl ListenerId {
 
 /// The classic transport capability: complete owned [`UMessage`] values.
 ///
-/// It suits network transports such as Zenoh, MQTT 5 and SOME/IP.
+/// It suits network transports that carry complete uProtocol messages such as Zenoh, MQTT 5,
+/// and CloudEvents. Service-oriented SOME/IP bindings map uProtocol fields onto SOME/IP
+/// RPC/event payloads outside the full-envelope Classic `UTransport` model.
 ///
 /// # Filters
 ///
