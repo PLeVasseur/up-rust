@@ -21,20 +21,20 @@ pub mod header {
         UStatusCode::from_code(UCode::InvalidArgument)
     }
 
-    /// Encodes the header of `frame` into the front of `slot`, places the payload behind it,
-    /// and volatile-zeroes every byte past the encoded header (`padding`, `payload`, `unused`)
-    /// on success.
+    /// Encodes the header of `frame` at the front of `slot` and aligns the payload relative to
+    /// the slot's actual address. On success, volatile-zeroes every byte past the encoded
+    /// header (`padding`, `payload`, `unused`).
     ///
     /// Once header encoding begins, `slot` is guarded internally by [`ScrubRef`]: any codec
-    /// refusal, [`FrameLayout::for_aligned_slot`] refusal, or unwind volatile-scrubs all of
-    /// `slot` before returning.
+    /// refusal, [`FrameLayout::open`] refusal, or unwind volatile-scrubs all of `slot` before
+    /// returning.
     ///
     /// For shared slots, prefer [`super::SlotCustody::grant`] or [`super::SlotCustody::write_slot`],
     /// which encode into private caller scratch before touching slot memory.
     ///
     /// # Errors
     /// [`UCode::InvalidArgument`] when the frame fails [`FrameMeta::validate_for_send`], its wire
-    /// format disagrees with `codec`, or [`FrameLayout::for_aligned_slot`] refuses it; otherwise
+    /// format disagrees with `codec`, or the aligned frame does not fit. Otherwise returns
     /// the codec's refusal.
     #[must_use = "handle a header that does not fit"]
     pub fn write_header<C, const TOKEN_CAP: usize, const TRACE_CAP: usize>(
@@ -56,8 +56,14 @@ pub mod header {
         };
         let mut slot_guard = ScrubRef::new(slot);
         let header_len = encode_checked(codec, frame.attributes(), &mut slot_guard)?;
-        let layout =
-            FrameLayout::for_aligned_slot(setup, header_len, payload_len, slot_guard.len())?;
+        let layout = FrameLayout::open(
+            setup,
+            slot_guard.as_ptr().addr(),
+            slot_guard.len(),
+            0,
+            header_len,
+            payload_len,
+        )?;
         if let Some(rest) = slot_guard.get_mut(header_len..) {
             crate::uninit::volatile_zero(rest);
         }

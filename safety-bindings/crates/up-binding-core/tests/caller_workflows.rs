@@ -24,7 +24,7 @@ use up_binding_core::local::{
     SlotStorage,
 };
 use up_binding_core::platform::Align64;
-use up_binding_core::{Snapshot, WriterTrust};
+use up_binding_core::{FrameLayout, Snapshot, WriterTrust};
 use up_core::frame::{AdmissionPath, DrainMark, PayloadSizing, TransportOrigin};
 use up_core::lease::{RxLease, TxReservation};
 use up_core::transport::{
@@ -394,6 +394,7 @@ fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
     let mut raw_slot = [0xAAu8; 128];
     let layout = write_header(&scribbling, &setup(64)?, &frame(Some(8))?, &mut raw_slot)?;
     assert_eq!(layout.metadata_len(), 1);
+    assert_eq!((raw_slot.as_ptr().addr() + layout.payload_offset()) % 64, 0);
     assert_eq!(raw_slot[0], 0x42);
     assert!(raw_slot[1..].iter().all(|b| *b == 0));
 
@@ -417,6 +418,34 @@ fn admission_pinned_sizing_private_scratch_and_unsent_tail() -> TestResult {
     };
     custody.abort(tx).map_err(|e| e.status())?;
     assert!(custody.verify_free_slots_wiped());
+    Ok(())
+}
+
+#[test]
+fn write_header_aligns_the_payload_in_a_shifted_slot() -> TestResult {
+    #[repr(align(64))]
+    struct Backing([u8; 129]);
+
+    let mut backing = Backing([0xAA; 129]);
+    let raw_slot = &mut backing.0[1..];
+    let base = raw_slot.as_ptr().addr();
+    let codec = FixedTopicWire::new(topic()?);
+    let sent = frame(Some(8))?;
+    let route = setup(64)?;
+    let layout = write_header(&codec, &route, &sent, raw_slot)?;
+    assert_eq!((base + layout.payload_offset()) % 64, 0);
+    assert_eq!(
+        FrameLayout::verify_received(&route, base, raw_slot.len(), layout.extents()),
+        Ok(layout)
+    );
+
+    let short = &mut raw_slot[..layout.payload_offset() + 7];
+    short.fill(0xAA);
+    assert_eq!(
+        write_header(&codec, &route, &sent, short),
+        Err(UStatusCode::INVALID_ARGUMENT)
+    );
+    assert!(short.iter().all(|byte| *byte == 0));
     Ok(())
 }
 

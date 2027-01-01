@@ -381,8 +381,8 @@ fn write_header_scrubs_slot_on_refusal_and_read_frame_into_validates_in_place() 
     assert_eq!(codec.encoded_calls.get(), 1);
     assert_eq!(small_slot, [0u8; 20]);
 
-    let mut good_slot = [0xCCu8; 48];
-    let layout = write_header(&codec, &setup, &frame, &mut good_slot).expect("fits");
+    let mut good_slot = CacheAligned::<_, Align16>::new([0xCCu8; 48]);
+    let layout = write_header(&codec, &setup, &frame, &mut good_slot[..]).expect("fits");
     assert_eq!(layout.metadata_len(), 12);
     assert_eq!(layout.payload_offset(), 16);
     assert_eq!(&good_slot[..12], b"SECRET-TOKEN");

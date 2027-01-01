@@ -21,7 +21,7 @@ mapfile -t dep_flags < <(jq -r 'select(.reason=="compiler-artifact") | .filename
 # requires an explicit expectation, just like a new unnumbered example.
 transport_expectation() {
   local file=${1%:*} source
-  [[ "$file" == "$repo"/qm/crates/up-rust/src/transport/* ]] || return 1
+  [[ "$2" != - && "$file" == "$repo"/qm/crates/up-rust/src/transport/* ]] || return 1
   source=$(<"$2")
   case "${file#"$repo"/qm/crates/up-rust/src/transport/}:$source" in
     'classic.rs:let fake = up_rust::ListenerId(42);')
@@ -84,16 +84,24 @@ while IFS= read -r -d '' file; do
       if (block) {
         if (sub(/\*\/.*/, "", line)) block = 0
         sub(/^[[:space:]]*\* ?/, "", line)
-      } else if (!sub(/^[[:space:]]*\/\/[\/!] ?/, "", line)) next
-      sub(/^([[:space:]]*> ?)+/, "", line)
+      } else if (!sub(/^[[:space:]]*\/\/[\/!] ?/, "", line) &&
+                 line !~ /#!?[[:space:]]*\[[[:space:]]*doc[[:space:]]*=/) next
       info = line
+      while (sub(/^[[:space:]]*(>|([-+*]|[0-9]+[.)])[[:space:]]+)/, "", info)) {}
       sub(/^[[:space:]]*/, "", info)
     }
     !in_cf {
-      if (!match(info, /^(```+|~~~+)/)) next
+      if (!match(info, /^(```+|~~~+)/) ||
+          substr(info, RLENGTH + 1) !~ /(^|[,[:space:]])compile_fail([,[:space:]]|$)/) {
+        if (match(info, /(```+|~~~+)[^"`]*compile_fail([^[:alnum:]_]|$)/)) {
+          tags = substr(info, RSTART)
+          sub(/[\\"].*/, "", tags)
+          if (tags !~ /E[0-9][0-9][0-9][0-9]/) printf "BARE\t%s:%d\t-\t-\n", f, NR
+        }
+        next
+      }
       fence = substr(info, 1, RLENGTH)
       info = substr(info, RLENGTH + 1)
-      if (info !~ /(^|[,[:space:]])compile_fail([,[:space:]]|$)/) next
       if (info ~ /(^|[,[:space:]])E[0-9][0-9][0-9][0-9]([,[:space:]]|$)/) next
       in_cf = 1
       exp_s = ""
@@ -111,6 +119,7 @@ while IFS= read -r -d '' file; do
       next
     }
     {
+      sub(/^([[:space:]]*> ?)+/, "", line)
       if (sub(/^\/\/[[:space:]]*compile_fail_expect:[[:space:]]*/, "", line)) {
         exp_s = line
       } else {
