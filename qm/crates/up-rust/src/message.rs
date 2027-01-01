@@ -6,7 +6,7 @@ use std::fmt;
 use up_core::attributes::UAttributesValidationError;
 use up_core::{UCode, UUID};
 
-use crate::attributes::UAttributes;
+use crate::attributes::{UAttributes, UAttributesImportError};
 use crate::status::UStatus;
 use crate::wire::{WireDecoder, WireEncoder};
 use crate::{ByteChunk, PayloadConversionError};
@@ -183,6 +183,20 @@ impl UMessage {
         (self.attributes, self.payload)
     }
 
+    /// Borrows this message as a first-class [`up_core::UMessage`] for synchronous [`up_core::Tx`]
+    /// backends.
+    ///
+    /// # Errors
+    ///
+    /// `FAILED_PRECONDITION` if an external payload owner drifted in extent.
+    pub fn try_as_core_message(&self) -> Result<up_core::UMessage<'_>, UStatus> {
+        let payload = self.try_payload()?;
+        Ok(up_core::UMessage::new(
+            self.attributes.as_attributes_ref(),
+            payload,
+        ))
+    }
+
     /// Preserve absence, move an exclusive vector or copy a checked shared range.
     ///
     /// ```
@@ -212,6 +226,22 @@ impl UMessage {
                 ))
             }
         }
+    }
+}
+
+impl TryFrom<&up_core::UMessage<'_>> for UMessage {
+    type Error = UAttributesImportError;
+
+    fn try_from(core: &up_core::UMessage<'_>) -> Result<Self, Self::Error> {
+        let Some(header) = core.attributes() else {
+            return Err(UAttributesImportError::Validation(
+                UAttributesValidationError::MissingAttributes,
+            ));
+        };
+        header.validate(core.payload().is_some())?;
+        let attributes = UAttributes::try_from(header)?;
+        let payload = core.payload().map(|bytes| ByteChunk::from(bytes.to_vec()));
+        Ok(Self::from_valid_parts(attributes, payload))
     }
 }
 

@@ -45,6 +45,8 @@
 use crate::attributes::UAttributes;
 use crate::status::UStatus;
 
+pub use up_core::wire::{NoEnvelope, WireCodec, WireEnvelope, decode_framed, encode_framed};
+
 /// Encodes values of type `T`.
 pub trait WireEncoder<T: ?Sized>: Send + Sync {
     /// Appends the encoding of `value` to `out`.

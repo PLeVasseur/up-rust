@@ -15,6 +15,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "up-transport-inmemory"
+version = "0.1.0"
+dependencies = [
+ "up-core",
+ "up-rust",
+]
+
+[[package]]
 name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

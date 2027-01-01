@@ -10,11 +10,10 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use up_core::attributes::UAttributesValidationError;
-use up_core::transport::ServiceReport;
 use up_core::{FrameMeta, RouteHandle, UCode, UStatusCode, WireFormatId};
 
 use super::error::{
-    CommitError, FillCause, FillError, ForwardError, LoanAdoptError, LoanReturnError,
+    CommitError, Exposure, FillCause, FillError, ForwardError, LoanAdoptError, LoanReturnError,
     RouteForwardError,
 };
 use super::handle::TransportIdentity;
@@ -22,6 +21,18 @@ use super::spi::{CounterU64, FillRefused, LoanPort, LoanToken, TokenRefused, iss
 use super::{BoxFuture, CommitReceipt};
 use crate::attributes::UAttributes;
 use crate::status::UStatus;
+
+/// Outcome of one bounded transport maintenance pass ([`UZeroCopyByteTransport::service`]).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[must_use]
+pub struct ServiceReport {
+    /// Deferred maintenance items completed during this call.
+    pub completed: u32,
+    /// Items that faulted and could not be reclaimed during this call.
+    pub faulted: u32,
+    /// Whether additional pending maintenance work remains for a subsequent call.
+    pub more_work: bool,
+}
 
 /// The next domain. `0` is the exhaustion sentinel after issuing `u64::MAX`.
 static NEXT_DOMAIN: CounterU64 = CounterU64::new(1);
@@ -116,8 +127,8 @@ impl<'r> LoanRequest<'r> {
         self.payload_len
     }
 
-    /// The request as frame metadata, for a transport over a synchronous
-    /// [`UZeroCopyTransportCore`](up_core::UZeroCopyTransportCore).
+    /// The request as frame metadata, for a transport over synchronous
+    /// [`Tx`](up_core::Tx) and [`Rx`](up_core::Rx) traits.
     ///
     /// # Errors
     ///
@@ -764,7 +775,7 @@ async fn forward_received<'a>(
                     Some(loan) => ForwardError::holding(status, loan),
                     None => ForwardError::after_return(CommitError::refused(
                         status,
-                        up_core::transport::Exposure::Uncertain,
+                        Exposure::Uncertain,
                     )),
                 })
             }

@@ -10,13 +10,12 @@ use std::task::{Context, Poll};
 use up_core::status::UCode;
 
 use super::classic::{ExposureWitness, SendFuture, UTransport};
-use super::error::CommitError;
+use super::error::{CommitError, Exposure};
 use super::owned::UOwnedTransport;
 use super::spi::{CounterU64, issue_nonzero_u64};
 use super::zero_copy::UZeroCopyByteTransport;
 use crate::message::UMessage;
 use crate::status::UStatus;
-use up_core::transport::Exposure;
 
 /// Monotonic allocator for process-unique transport IDs issued via [`TransportId::try_issue`].
 static NEXT_TRANSPORT_ID: CounterU64 = CounterU64::new(1);
@@ -99,10 +98,65 @@ impl fmt::Display for Capability {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use up_rust::{Capability, InMemoryTransport, TransportHandle, TransportId, UCode};
+/// use up_rust::transport::spi::{ReservationPort, ReservationTicket};
+/// use up_rust::{
+///     BoxFuture, Capability, CommitError, CommitReceipt, ListenerGuard, OwnedFrame,
+///     OwnedReservation, OwnedSendError, RouteHandle, SendFuture, TransportHandle, TransportId,
+///     TransportIdentity, UCode, UListener, UMessage, UOwnedTransport, UStatus, UTransport, UUri,
+/// };
+///
+/// struct StubTransport(TransportId);
+/// impl TransportIdentity for StubTransport {
+///     fn transport_id(&self) -> TransportId { self.0 }
+/// }
+/// impl UTransport for StubTransport {
+///     fn send(&self, _msg: UMessage) -> SendFuture<'_> {
+///         SendFuture::from_ready(Ok(()))
+///     }
+///     fn send_owned(self: Arc<Self>, _msg: UMessage) -> SendFuture<'static> {
+///         SendFuture::from_ready(Ok(()))
+///     }
+///     fn register_listener<'a>(
+///         &'a self,
+///         _source: &'a UUri,
+///         _sink: Option<&'a UUri>,
+///         _listener: Arc<dyn UListener>,
+///     ) -> BoxFuture<'a, Result<ListenerGuard, UStatus>> {
+///         Box::pin(async { Err(UCode::Unimplemented.into()) })
+///     }
+/// }
+/// impl ReservationPort for StubTransport {
+///     fn commit_reserved(
+///         &self,
+///         _ticket: ReservationTicket,
+///         frame: OwnedFrame,
+///     ) -> Result<CommitReceipt<'_>, OwnedSendError> {
+///         Err(OwnedSendError::not_exposed(UCode::Unimplemented.into(), frame))
+///     }
+///     fn commit_reserved_owned(
+///         self: Arc<Self>,
+///         _ticket: ReservationTicket,
+///         frame: OwnedFrame,
+///     ) -> Result<CommitReceipt<'static>, OwnedSendError> {
+///         Err(OwnedSendError::not_exposed(UCode::Unimplemented.into(), frame))
+///     }
+///     fn abort_reserved(&self, _ticket: ReservationTicket) {}
+/// }
+/// impl UOwnedTransport for StubTransport {
+///     fn reserve_owned(
+///         &self,
+///         _route: RouteHandle,
+///         _len: Option<usize>,
+///     ) -> BoxFuture<'_, Result<OwnedReservation<'_>, UStatus>> {
+///         Box::pin(async { Err(UCode::Unimplemented.into()) })
+///     }
+///     fn receive_owned(&self, _route: RouteHandle) -> BoxFuture<'_, Result<OwnedFrame, UStatus>> {
+///         Box::pin(async { Err(UCode::Unimplemented.into()) })
+///     }
+/// }
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let local = Arc::new(InMemoryTransport::try_new(TransportId(1))?);
+/// let local = Arc::new(StubTransport(TransportId(1)));
 /// let handle = TransportHandle::new(TransportId(1))
 ///     .with_classic(local.clone())?
 ///     .with_owned(local)?;
@@ -110,8 +164,8 @@ impl fmt::Display for Capability {
 /// assert!(handle.zero_copy().is_none());
 ///
 /// // A capability of another transport is refused.
-/// let other = Arc::new(InMemoryTransport::try_new(TransportId(2))?);
-/// let refused = handle.with_zero_copy(other);
+/// let other = Arc::new(StubTransport(TransportId(2)));
+/// let refused = handle.with_classic(other);
 /// assert_eq!(refused.err().and_then(|s| s.canonical_code()), Some(UCode::InvalidArgument));
 /// # Ok(())
 /// # }
@@ -295,7 +349,7 @@ impl TransportHandle {
     /// # Errors
     ///
     /// `UNIMPLEMENTED` (`NotExposed`) without a classic capability, otherwise the transport's
-    /// [`CommitError`] preserving [`Exposure`](up_core::transport::Exposure).
+    /// [`CommitError`] preserving [`Exposure`].
     pub fn send(&self, message: UMessage) -> HandleSendFuture<'_> {
         let send = match &self.classic {
             Some(classic) => classic.send(message),

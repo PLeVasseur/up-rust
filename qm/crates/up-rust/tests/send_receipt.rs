@@ -8,21 +8,18 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use downstream::network::NetworkTransport;
 use downstream::{Recorder, TestResult, Yield, block_on, lock, message, poll_once, topic};
 use up_rust::transport::spi::{ReservationPort, ReservationTicket, owned_reservation};
 use up_rust::{
-    BoxFuture, ByteChunk, CommitError, CommitReceipt, Exposure, InMemoryTransport, ListenerGuard,
+    BoxFuture, ByteChunk, CommitError, CommitReceipt, Exposure, ListenerGuard, LocalAuthority,
     OwnedFrame, OwnedPayload, OwnedReservation, OwnedSendError, RouteHandle, SendFuture,
     TransportHandle, TransportId, TransportIdentity, TransportOrigin, UCode, UListener, UMessage,
-    UOwnedTransport, UStatus, UTransport, UUri, ZeroCopyPool,
+    UOwnedTransport, UStatus, UTransport, UUri,
 };
 
-fn classic_bus(id: u64) -> Result<InMemoryTransport, UStatus> {
-    InMemoryTransport::try_with_pool(
-        TransportId(id),
-        InMemoryTransport::DEFAULT_CAPACITY,
-        ZeroCopyPool::try_new(0, 0)?,
-    )
+fn classic_bus(id: u64) -> Result<NetworkTransport, UStatus> {
+    NetworkTransport::new(TransportId(id), LocalAuthority::unnamed())
 }
 
 #[derive(Default)]
@@ -392,8 +389,8 @@ fn shared_range_pointer_and_last_drop() -> TestResult {
             .ok_or("chunk")?;
         assert_eq!(part.try_as_slice()?.as_ptr(), ptr);
     }
-    block_on(a.drain())?;
-    block_on(b.drain())?;
+    block_on(a.unregister())?;
+    block_on(b.unregister())?;
     drop(chunk);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     drop(slow);

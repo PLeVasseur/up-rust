@@ -87,7 +87,7 @@ use std::pin::Pin;
 
 pub use classic::{ExposureWitness, ListenerId, SendFuture, UListener, UTransport};
 pub use error::{
-    CommitError, FillCause, FillError, ForwardError, LoanAdoptError, LoanReturnError,
+    CommitError, Exposure, FillCause, FillError, ForwardError, LoanAdoptError, LoanReturnError,
     OwnedFrameError, OwnedSendError, PayloadConversionError, RouteForwardError,
 };
 pub use filter::{LocalAuthority, LocalAuthorityError, MessageFilter, MessageFilterError};
@@ -99,8 +99,9 @@ pub use owned::{
 pub use route::{OwnedBudget, OwnedRouteConfig, OwnedRouteError};
 pub use spi::{ListenerGuard, UninitWriteCursor};
 pub use zero_copy::{
-    FilledLoan, ForwardPath, LoanRequest, ReadLoan, RxLoanPoll, UZeroCopyByteTransport, WriteLoan,
-    ZeroCopyDomain, forward_loan, forward_loan_into, forward_route,
+    FilledLoan, ForwardPath, LoanRequest, ReadLoan, RxLoanPoll, ServiceReport,
+    UZeroCopyByteTransport, WriteLoan, ZeroCopyDomain, forward_loan, forward_loan_into,
+    forward_route,
 };
 
 /// A boxed, `Send` future: used directly or inside [`SendFuture`].

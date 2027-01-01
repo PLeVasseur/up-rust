@@ -3,5 +3,9 @@
 # The Edition 2024 QM workspace (ISO 26262 Quality Management scope, std, non-ASIL).
 # Separate Cargo.lock and target/; shares no workspace with safety-core/ or safety-bindings/.
 [workspace]
-members = ["crates/up-rust"]
+members = ["crates/up-rust", "crates/up-transport-inmemory"]
 resolver = "3"
+
+[profile.release]
+overflow-checks = true
+panic = "abort"

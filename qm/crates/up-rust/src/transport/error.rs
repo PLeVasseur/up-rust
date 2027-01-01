@@ -9,12 +9,30 @@ use std::fmt;
 
 use up_core::UCode;
 use up_core::attributes::UAttributesValidationError;
-use up_core::transport::Exposure;
 
 use super::owned::{OwnedFrame, OwnedPayload};
 use super::zero_copy::{ReadLoan, WriteLoan};
 use crate::attributes::UAttributes;
 use crate::status::{INTERNAL_REFUSAL, UStatus};
+
+/// Whether peers or receivers may have observed a frame whose publication failed.
+#[must_use]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Exposure {
+    /// No receiver can observe the frame; retrying is safe.
+    NotExposed,
+    /// A receiver may have observed the frame; retrying may duplicate delivery.
+    Uncertain,
+}
+
+impl fmt::Display for Exposure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotExposed => "no receiver has seen the frame",
+            Self::Uncertain => "a receiver may have seen the frame",
+        })
+    }
+}
 
 /// A failed conversion, with the untouched input for recovery.
 ///
@@ -161,7 +179,9 @@ impl fmt::Display for OwnedSendError {
 /// `exposure` says whether sending the message again could deliver it twice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// ```compile_fail,E0277
-/// fn discard(refusal: up_rust::up_core::transport::CommitRefused) -> up_rust::CommitError {
+/// fn discard(
+///     refusal: up_rust::LeaseError<up_rust::up_core::lease::TxReservation>,
+/// ) -> up_rust::CommitError {
 ///     refusal.into()
 /// }
 /// ```

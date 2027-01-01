@@ -34,7 +34,7 @@ const ENTROPY_MASK: u64 = (1 << 62) - 1;
 ///     assert!(next > previous);
 ///     previous = next;
 /// }
-/// assert_eq!(ids.issued(), 101);
+/// assert_eq!(ids.issued()?, 101);
 /// # Ok::<(), UStatus>(())
 /// ```
 ///
@@ -173,12 +173,15 @@ impl UuidGenerator {
         Ok(issued?)
     }
     /// Number of successful issuances.
-    #[must_use]
-    pub fn issued(&self) -> u64 {
-        match self.state.lock() {
-            Ok(state) => state.issuer.revision(),
-            Err(e) => e.get_ref().issuer.revision(),
-        }
+    ///
+    /// # Errors
+    ///
+    /// `INTERNAL` if the internal generator lock is poisoned.
+    pub fn issued(&self) -> Result<u64, UStatus> {
+        self.state
+            .lock()
+            .map(|state| state.issuer.revision())
+            .map_err(|_| UStatus::from(UCode::Internal))
     }
     /// Recover the issuer for persistence.
     ///
@@ -201,7 +204,6 @@ impl Default for UuidGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::PoisonError;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Clock(Mutex<Option<u64>>);
     impl WallClock for Clock {
@@ -211,7 +213,7 @@ mod tests {
     }
     impl Clock {
         fn set(&self, value: Option<u64>) {
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = value;
+            *self.0.lock().expect("test clock mutex not poisoned") = value;
         }
     }
     struct Draw(Result<u64, UStatus>);
@@ -240,9 +242,9 @@ mod tests {
             std::panic::resume_unwind(Box::new("ambient"));
         }));
         assert!(error.is_err());
-        assert_eq!(ids.issued(), 1);
+        assert_eq!(ids.issued()?, 1);
         let _ = ids.generate()?;
-        assert_eq!(ids.issued(), 2);
+        assert_eq!(ids.issued()?, 2);
         Ok(())
     }
     #[test]
@@ -253,7 +255,7 @@ mod tests {
             UuidGenerator::from_issuer(UuidIssuer::empty()),
         ] {
             assert_eq!(refusal(&ids), Some(UCode::Unavailable));
-            assert_eq!(ids.issued(), 0);
+            assert_eq!(ids.issued(), Ok(0));
             assert_eq!(format!("{ids:?}"), "UuidGenerator(..)");
         }
     }
@@ -269,7 +271,7 @@ mod tests {
         let wall = Arc::new(Clock(Mutex::new(None)));
         let ids = UuidGenerator::with_providers(wall.clone(), Arc::new(Draws(AtomicUsize::new(0))));
         assert_eq!(refusal(&ids), Some(UCode::FailedPrecondition));
-        assert_eq!(ids.issued(), 0);
+        assert_eq!(ids.issued()?, 0);
         wall.set(Some(0));
         assert_eq!(ids.generate()?.lsb() & ENTROPY_MASK, 1);
         let vendor = UStatus::with_details(
@@ -284,7 +286,7 @@ mod tests {
         for (bad, expected) in failures {
             let ids = UuidGenerator::with_providers(wall.clone(), Arc::new(Draw(Err(bad))));
             assert_eq!(ids.generate(), Err(expected));
-            assert_eq!(ids.issued(), 0);
+            assert_eq!(ids.issued()?, 0);
         }
         Ok(())
     }
@@ -310,13 +312,13 @@ mod tests {
         );
         prior = ids.generate()?;
         assert!(prior.is_uprotocol());
-        assert_eq!(ids.issued(), 4096);
+        assert_eq!(ids.issued()?, 4096);
         assert_eq!(refusal(&ids), Some(UCode::ResourceExhausted));
         clock.set(Some(999));
         assert_eq!(refusal(&ids), Some(UCode::FailedPrecondition));
         clock.set(Some(1 << 48));
         assert_eq!(refusal(&ids), Some(UCode::OutOfRange));
-        assert_eq!(ids.issued(), 4096);
+        assert_eq!(ids.issued()?, 4096);
         let ids = UuidGenerator::from_issuer_with_providers(
             ids.into_issuer()?,
             clock.clone(),
@@ -324,12 +326,12 @@ mod tests {
         );
         clock.set(Some(1001));
         assert!(ids.generate()? > prior);
-        assert_eq!(ids.issued(), 4097);
+        assert_eq!(ids.issued()?, 4097);
         let state = up_core::uuid::UuidV7State::new(1001, 0, 0)?;
         let issuer = UuidIssuer::resume(state, u64::MAX)?;
         let full = UuidGenerator::from_issuer_with_providers(issuer, clock, draw);
         assert!(full.generate().is_err());
-        assert_eq!(full.issued(), u64::MAX);
+        assert_eq!(full.issued()?, u64::MAX);
         Ok(())
     }
     #[test]
@@ -343,8 +345,26 @@ mod tests {
         let ids = UuidGenerator::with_providers(Arc::new(SystemWallClock), Arc::new(Broken));
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ids.generate())).is_err());
         assert_eq!(refusal(&ids), Some(UCode::Internal));
-        assert_eq!(ids.issued(), 0);
+        assert_eq!(ids.issued(), Ok(0));
         assert!(ids.into_issuer().is_err());
+    }
+
+    #[test]
+    fn poisoned_state_lock_fails_closed_everywhere() {
+        let ids = UuidGenerator::with_providers(
+            Arc::new(Clock(Mutex::new(Some(100)))),
+            Arc::new(Draw(Ok(5))),
+        );
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = ids.state.lock().expect("unpoisoned");
+            std::panic::resume_unwind(Box::new("poison state lock"));
+        }));
+        assert_eq!(ids.issued(), Err(UStatus::from(UCode::Internal)));
+        assert_eq!(refusal(&ids), Some(UCode::Internal));
+        assert_eq!(
+            ids.into_issuer().err().and_then(|s| s.canonical_code()),
+            Some(UCode::Internal)
+        );
     }
 
     #[cfg(not(miri))]
@@ -359,7 +379,7 @@ mod tests {
             assert!(next > prev);
             prev = next;
         }
-        assert_eq!(ids.issued(), 200);
+        assert_eq!(ids.issued()?, 200);
         Ok(())
     }
 }

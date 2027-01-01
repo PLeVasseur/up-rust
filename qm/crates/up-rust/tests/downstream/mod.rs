@@ -14,7 +14,7 @@ pub(crate) mod waiting_loan;
 use std::error::Error;
 use std::future::Future;
 use std::pin::{Pin, pin};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
@@ -41,6 +41,10 @@ impl Wake for ThreadWake {
 }
 
 /// Private single-future executor so default-feature tests never depend on `test-util`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only single-future executor explicitly parks the calling thread"
+)]
 pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::from(Arc::new(ThreadWake(thread::current())));
     let mut context = Context::from_waker(&waker);
@@ -53,8 +57,12 @@ pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "test fixture helper fails loudly on poisoned mutex"
+)]
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    mutex.lock().expect("test mutex not poisoned")
 }
 
 pub(crate) fn topic() -> Result<UUri, Box<dyn Error>> {

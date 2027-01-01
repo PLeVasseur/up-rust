@@ -26,6 +26,10 @@ fn block_on_drives_ready_and_self_waking_futures() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "verifies rt::block_on wakes when signaled from another OS thread"
+)]
 fn block_on_wakes_from_another_thread() {
     let ready = Arc::new(AtomicBool::new(false));
     let slot: Arc<std::sync::Mutex<Option<Waker>>> = Arc::default();
@@ -33,10 +37,7 @@ fn block_on_wakes_from_another_thread() {
     let slot_bg = Arc::clone(&slot);
     let handle = thread::spawn(move || {
         loop {
-            let maybe = slot_bg
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+            let maybe = slot_bg.lock().expect("test mutex not poisoned").take();
             if let Some(waker) = maybe {
                 ready_bg.store(true, Ordering::SeqCst);
                 waker.wake();
@@ -49,9 +50,7 @@ fn block_on_wakes_from_another_thread() {
         if ready.load(Ordering::SeqCst) {
             Poll::Ready(7u32)
         } else {
-            *slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cx.waker().clone());
+            *slot.lock().expect("test mutex not poisoned") = Some(cx.waker().clone());
             if ready.load(Ordering::SeqCst) {
                 Poll::Ready(7u32)
             } else {

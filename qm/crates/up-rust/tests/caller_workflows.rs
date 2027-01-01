@@ -8,25 +8,27 @@
 mod downstream;
 mod support;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use downstream::network::{Link, NetworkTransport};
-use downstream::waiting_loan::WaitingLoanTransport;
-use downstream::{RAW, Recorder, TestResult, block_on, code, header, id, message, topic};
+use downstream::waiting_loan::{TestPool, WaitingLoanTransport};
+use downstream::{
+    RAW, Recorder, TestResult, block_on, code, header, id, message, poll_once, topic,
+};
 use up_core::UStatusCode;
-use up_core::wire::{UNativeWire, write_checked};
+use up_core::wire::{NoEnvelope, WireCodec, encode_framed};
 use up_rust::{
     AdmissionPath, AuthorityName, Capability, EncodingId, Exposure, FillCause, ForwardPath,
-    InMemoryTransport, LayoutIdentity, LoanRequest, LocalAuthority, LocalAuthorityError,
-    OwnedBudget, OwnedFrame, OwnedPayload, OwnedRouteConfig, PayloadSizing, RouteBinding,
-    RouteDirection, RouteHandle, RouteSetup, TransportHandle, TransportId, TransportIdentity,
-    TransportOrigin, TypedRoute, UAttributes, UCode, UMessage, UOwnedTransport, UStatus,
-    UTransport, UTypedZeroCopyTransport, UUri, UZeroCopyByteTransport, UpNativeLayout, WireDecoder,
-    WireEncoder, WireFormatId, ZeroCopyPool, forward_loan,
+    LayoutIdentity, LoanRequest, LocalAuthority, LocalAuthorityError, OwnedBudget, OwnedFrame,
+    OwnedPayload, OwnedRouteConfig, PayloadSizing, RouteBinding, RouteDirection, RouteHandle,
+    RouteSetup, TransportHandle, TransportId, TransportIdentity, TransportOrigin, TypedRoute,
+    UAttributes, UCode, UMessage, UOwnedTransport, UStatus, UTransport, UTypedZeroCopyTransport,
+    UUri, UZeroCopyByteTransport, UpNativeLayout, WireDecoder, WireEncoder, WireFormatId,
+    forward_loan,
 };
 
 fn loan_setup(max_payload_len: u32) -> Result<RouteSetup, UStatus> {
@@ -71,7 +73,10 @@ impl WireDecoder<String> for Text {
 
 #[test]
 fn an_application_publishes_and_listens() -> TestResult {
-    let bus = Arc::new(InMemoryTransport::try_new(TransportId(1))?);
+    let bus = Arc::new(NetworkTransport::new(
+        TransportId(1),
+        LocalAuthority::unnamed(),
+    )?);
     let handle = TransportHandle::new(TransportId(1)).with_classic(bus.clone())?;
     let (ids, text, topic) = (support::generator(), Text::default(), topic()?);
 
@@ -113,8 +118,8 @@ impl Error for SensorFault {}
 
 #[test]
 fn a_failed_write_is_never_published_and_can_be_retried() -> TestResult {
-    let bus = InMemoryTransport::try_with_pool(TransportId(1), 4, ZeroCopyPool::try_new(1, 8)?)?;
-    let route = bus.prepare_loan_route(loan_setup(8)?)?;
+    let bus = WaitingLoanTransport::non_blocking(TransportId(1), TestPool::try_new(1, 8)?);
+    let route = bus.prepare_route(loan_setup(8)?)?;
     let header = header(1, true)?;
 
     let loan = block_on(bus.reserve_loan(LoanRequest::new(route, &header, Some(8))?))?;
@@ -193,49 +198,55 @@ fn a_refused_owned_commit_returns_the_exact_frame() -> TestResult {
     Ok(())
 }
 
-/// A native type with three bytes of padding, written field by field. No unsafe code is needed.
+/// A native type with three bytes of padding, written field by field via `up_core::WireCodec`.
 struct Speed;
 
-impl UNativeWire for Speed {
-    type Native = (u8, u32);
+impl WireCodec for Speed {
+    type Message = (u8, u32);
 
-    fn layout_id(&self) -> u32 {
-        0x5EED
+    fn wire_format(&self) -> WireFormatId {
+        WireFormatId(0x5EED)
     }
 
-    fn inspect(&self, bytes: &[u8]) -> Result<(u8, u32), UStatusCode> {
-        let bytes: &[u8; 8] = bytes.try_into().map_err(|_| UCode::InvalidArgument)?;
-        let [unit, _, _, _, value @ ..] = *bytes;
-        Ok((unit, u32::from_le_bytes(value)))
-    }
-
-    fn write_into(&self, value: &(u8, u32), out: &mut [u8]) -> Result<usize, UStatusCode> {
+    fn encode(&self, value: &(u8, u32), out: &mut [u8]) -> Result<usize, UStatusCode> {
         let out = out.get_mut(..8).ok_or(UCode::InvalidArgument)?;
         out[0] = value.0;
         out[4..].copy_from_slice(&value.1.to_le_bytes());
         Ok(8)
     }
+
+    fn decode_into(&self, bytes: &[u8], out: &mut (u8, u32)) -> Result<(), UStatusCode> {
+        let bytes: &[u8; 8] = bytes.try_into().map_err(|_| UCode::InvalidArgument)?;
+        let [unit, _, _, _, value @ ..] = *bytes;
+        *out = (unit, u32::from_le_bytes(value));
+        Ok(())
+    }
 }
 
 #[test]
 fn native_values_go_straight_into_the_slot() -> TestResult {
-    let bus = InMemoryTransport::try_with_pool(TransportId(1), 4, ZeroCopyPool::try_new(1, 8)?)?;
-    let route = bus.prepare_loan_route(loan_setup(8)?)?;
+    let bus = WaitingLoanTransport::non_blocking(TransportId(1), TestPool::try_new(1, 8)?);
+    let route = bus.prepare_route(loan_setup(8)?)?;
     let header = header(1, true)?;
     publish(&bus, route, &header, &[0xFF; 8])?;
     drop(block_on(bus.receive_loan(route))?);
 
     // The codec's refusal is an ordinary writer error.
     let short = block_on(bus.reserve_loan(LoanRequest::new(route, &header, Some(7))?))?;
-    let refused = short.fill(|slot| write_checked(&Speed, &(1, 65), slot));
+    let refused = short.fill(|slot| encode_framed(&Speed, &NoEnvelope, &(1, 65), slot));
     let cause = refused.err().ok_or("7 bytes are too few")?.abandon();
     assert_eq!(cause, FillCause::Writer(UCode::InvalidArgument.into()));
 
     let loan = block_on(bus.reserve_loan(LoanRequest::new(route, &header, Some(8))?))?;
-    let filled = loan.fill(|slot| write_checked(&Speed, &(1, 65), slot));
+    let filled = loan.fill(|slot| encode_framed(&Speed, &NoEnvelope, &(1, 65), slot));
     block_on(filled.map_err(|refused| refused.abandon())?.commit()?)?;
     let loan = block_on(bus.receive_loan(route))?;
-    let seen = loan.with_payload(|payload| payload.map(|bytes| Speed.inspect(bytes)))?;
+    let seen = loan.with_payload(|payload| {
+        payload.map(|bytes| {
+            let mut decoded = (0u8, 0u32);
+            Speed.decode_into(bytes, &mut decoded).map(|()| decoded)
+        })
+    })?;
     assert_eq!(seen, Some(Ok((1, 65))));
     // The padding shows nothing of the frame that was in the slot before.
     let padding = loan.with_payload(|payload| payload.map(|bytes| bytes[1..4].to_vec()))?;
@@ -248,24 +259,25 @@ fn native_values_go_straight_into_the_slot() -> TestResult {
 #[test]
 fn the_integrator_picks_every_capacity() -> TestResult {
     // A queue of zero refuses everything and loses nothing silently.
-    let none = InMemoryTransport::try_with_pool(TransportId(1), 0, ZeroCopyPool::try_new(0, 0)?)?;
-    let refused = block_on(none.send(message(1, None)?)).map_err(|e| e.into_parts().0);
+    let net_none = NetworkTransport::with_depth(TransportId(1), LocalAuthority::unnamed(), 0)?;
+    let refused = block_on(net_none.send(message(1, None)?)).map_err(|e| e.into_parts().0);
     assert_eq!(code(refused), Some(UCode::ResourceExhausted));
 
     // A pool without slots, and a pool whose slots hold no payload byte.
+    let none = WaitingLoanTransport::non_blocking(TransportId(1), TestPool::try_new(0, 0)?);
     let absent = header(1, false)?;
-    let route = none.prepare_loan_route(loan_setup(0)?)?;
+    let route = none.prepare_route(loan_setup(0)?)?;
     let refused = block_on(none.reserve_loan(LoanRequest::new(route, &absent, None)?));
     assert_eq!(code(refused), Some(UCode::ResourceExhausted));
     assert_eq!(
-        code(none.prepare_loan_route(loan_setup(1)?)),
+        code(none.prepare_route(loan_setup(1)?)),
         Some(UCode::InvalidArgument)
     );
 
-    let bus = InMemoryTransport::try_with_pool(TransportId(2), 1, ZeroCopyPool::try_new(2, 32)?)?;
+    let bus = WaitingLoanTransport::non_blocking(TransportId(2), TestPool::try_new(2, 32)?);
     let present = header(2, true)?;
     let setup = loan_setup(16)?.with_sizing(PayloadSizing::Fixed);
-    let route = bus.prepare_loan_route(setup)?;
+    let route = bus.prepare_route(setup)?;
 
     // A payload beyond the route is a mistake, a full pool is not.
     let request = |len| LoanRequest::new(route, &present, Some(len));
@@ -290,14 +302,16 @@ fn the_integrator_picks_every_capacity() -> TestResult {
     assert_eq!(refused.exposure(), Exposure::NotExposed);
     assert_eq!(bus.pool().free_slots(), 2);
 
-    // Owned routes count reservations and queued frames.
-    let route = bus.prepare_owned_route(owned_route(1, 8)?)?;
-    let held = block_on(bus.reserve_owned(route, None))?;
-    let full = block_on(bus.reserve_owned(route, None));
-    assert_eq!(code(full), Some(UCode::ResourceExhausted));
+    // Owned routes enforce sender limit and payload bounds.
+    let net = NetworkTransport::new(TransportId(2), LocalAuthority::unnamed())?;
+    let route = net.prepare_owned_route(owned_route(1, 8)?);
+    let held = block_on(net.reserve_owned(route, None))?;
+    let mut full_fut = net.reserve_owned(route, None);
+    assert!(poll_once(full_fut.as_mut()).is_pending());
+    drop(full_fut);
     held.abort();
-    block_on(bus.reserve_owned(route, Some(8)))?.abort();
-    let too_long = block_on(bus.reserve_owned(route, Some(9)));
+    block_on(net.reserve_owned(route, Some(8)))?.abort();
+    let too_long = block_on(net.reserve_owned(route, Some(9)));
     assert_eq!(code(too_long), Some(UCode::InvalidArgument));
     Ok(())
 }
@@ -306,9 +320,10 @@ fn the_integrator_picks_every_capacity() -> TestResult {
 
 #[test]
 fn absent_and_empty_payloads_stay_apart() -> TestResult {
-    let bus = InMemoryTransport::try_new(TransportId(1))?;
-    let owned = bus.prepare_owned_route(owned_route(2, 8)?)?;
-    let loans = bus.prepare_loan_route(loan_setup(8)?)?;
+    let net = NetworkTransport::new(TransportId(1), LocalAuthority::unnamed())?;
+    let owned = net.prepare_owned_route(owned_route(2, 8)?);
+    let bus = WaitingLoanTransport::non_blocking(TransportId(1), TestPool::try_new(2, 8)?);
+    let loans = bus.prepare_route(loan_setup(8)?)?;
     let topic = topic()?;
 
     for payload in [None, Some(&b""[..]), Some(&b"\0"[..])] {
@@ -316,8 +331,8 @@ fn absent_and_empty_payloads_stay_apart() -> TestResult {
         let len = payload.map(<[u8]>::len);
 
         // Classic. The decoder runs only when there is something to decode.
-        block_on(bus.send(sent.clone()))?;
-        let received = block_on(bus.receive(&topic, None))?;
+        block_on(net.send(sent.clone()))?;
+        let received = block_on(net.receive(&topic, None))?;
         assert_eq!(received.try_payload()?, payload);
         let text = Text::default();
         let decoded = received.decode_optional(&text)?;
@@ -330,11 +345,11 @@ fn absent_and_empty_payloads_stay_apart() -> TestResult {
         let frame = OwnedFrame::from(sent.clone());
         assert_eq!(frame.payload_len(), len);
         block_on(
-            block_on(bus.reserve_owned(owned, len))?
+            block_on(net.reserve_owned(owned, len))?
                 .commit(frame)
                 .map_err(|e| e.abandon())?,
         )?;
-        let frame = block_on(bus.receive_owned(owned))?;
+        let frame = block_on(net.receive_owned(owned))?;
         assert_eq!(frame.payload_len(), len);
         assert_eq!(frame.try_into_message()?, sent);
 
@@ -377,7 +392,7 @@ fn absent_and_empty_payloads_stay_apart() -> TestResult {
     assert_eq!(refused.cause(), &FillCause::PayloadExpected { reserved: 0 });
 
     // An owned reservation without a payload does not take an empty one.
-    let room = block_on(bus.reserve_owned(owned, None))?;
+    let room = block_on(net.reserve_owned(owned, None))?;
     let frame = OwnedFrame::from(message(3, Some(b""))?);
     assert!(room.commit(frame).is_err());
     Ok(())
@@ -389,11 +404,10 @@ fn absent_and_empty_payloads_stay_apart() -> TestResult {
 fn pump(
     from: &dyn UZeroCopyByteTransport,
     to: &dyn UZeroCopyByteTransport,
-    routes: &HashMap<RouteHandle, RouteHandle>,
+    routes: &BTreeMap<RouteHandle, RouteHandle>,
 ) -> Result<Vec<ForwardPath>, Box<dyn Error>> {
     let mut paths = Vec::new();
-    let ordered: BTreeMap<_, _> = routes.iter().collect();
-    for (input, output) in ordered {
+    for (input, output) in routes {
         let loan = block_on(from.receive_loan(*input))?;
         let forwarded = block_on(forward_loan(loan, to, *output));
         paths.push(forwarded.map_err(|refused| refused.abandon())?);
@@ -419,22 +433,22 @@ fn publish(
 
 #[test]
 fn a_generic_layer_forwards_header_and_payload() -> TestResult {
-    let shared = ZeroCopyPool::try_new(2, 64)?;
-    let a = InMemoryTransport::try_with_pool(TransportId(1), 4, shared.clone())?;
-    let b = InMemoryTransport::try_with_pool(TransportId(2), 4, shared)?;
-    let far = InMemoryTransport::try_new(TransportId(3))?;
+    let shared = TestPool::try_new(2, 64)?;
+    let a = WaitingLoanTransport::non_blocking(TransportId(1), shared.clone());
+    let b = WaitingLoanTransport::non_blocking(TransportId(2), shared);
+    let far = WaitingLoanTransport::non_blocking(TransportId(3), TestPool::try_new(2, 64)?);
     let (at_a, at_b, at_far) = (
-        a.prepare_loan_route(loan_setup(64)?)?,
-        b.prepare_loan_route(loan_setup(64)?)?,
-        far.prepare_loan_route(loan_setup(64)?)?,
+        a.prepare_route(loan_setup(64)?)?,
+        b.prepare_route(loan_setup(64)?)?,
+        far.prepare_route(loan_setup(64)?)?,
     );
     let header = header(1, true)?;
     publish(&a, at_a, &header, b"frame")?;
 
     // One pool: the slot changes hands. Two pools: one copy, and the result says so.
-    let adopted = pump(&a, &b, &HashMap::from([(at_a, at_b)]))?;
+    let adopted = pump(&a, &b, &BTreeMap::from([(at_a, at_b)]))?;
     assert_eq!(adopted, [ForwardPath::Adopted]);
-    let copied = pump(&b, &far, &HashMap::from([(at_b, at_far)]))?;
+    let copied = pump(&b, &far, &BTreeMap::from([(at_b, at_far)]))?;
     assert_eq!(copied.iter().map(|path| path.copies()).sum::<u32>(), 1);
     assert_eq!(a.pool().free_slots(), 2);
 
@@ -457,10 +471,8 @@ fn a_generic_layer_forwards_header_and_payload() -> TestResult {
 fn addresses_mean_the_same_on_every_transport() -> TestResult {
     // Wildcard local authority is refused at both boundaries.
     assert_eq!(
-        InMemoryTransport::try_new(TransportId(9))?
-            .try_with_local_authority(AuthorityName::wildcard())
-            .err(),
-        Some(LocalAuthorityError::Wildcard)
+        LocalAuthority::new(AuthorityName::wildcard()),
+        Err(LocalAuthorityError::Wildcard)
     );
     assert_eq!(
         "*".parse::<LocalAuthority>(),
@@ -468,7 +480,7 @@ fn addresses_mean_the_same_on_every_transport() -> TestResult {
     );
 
     // "up:/EF/3/4/0" is an entity on this device, whichever way its address is written.
-    let bus = InMemoryTransport::try_new(TransportId(1))?.with_local_authority("device1".parse()?);
+    let bus = NetworkTransport::new(TransportId(1), "device1".parse()?)?;
     let any: UUri = "//*/FFFF/FFFF/FF/FFFF".parse()?;
     let (short, full, wild): (UUri, UUri, UUri) = (
         "up:/EF/3/4/0".parse()?,
@@ -500,9 +512,10 @@ fn addresses_mean_the_same_on_every_transport() -> TestResult {
     let id_short = block_on(bus.register_listener(&any, Some(&short), listener.clone()))?;
     let id_full = block_on(bus.register_listener(&any, Some(&full), listener.clone()))?;
     let id_wild = block_on(bus.register_listener(&any, Some(&wild), listener.clone()))?;
-    assert_eq!(id_short, id_full);
-    assert_ne!(id_short, id_wild);
+    assert_eq!(id_short.id(), id_full.id());
+    assert_ne!(id_short.id(), id_wild.id());
     block_on(id_short.unregister())?;
+    block_on(id_full.unregister())?;
     block_on(id_wild.unregister())?;
 
     // Swapping the two addresses of a request is refused, and never sent.
@@ -561,7 +574,7 @@ fn two_capabilities_on_one_type_need_no_disambiguation() -> TestResult {
 
 // Typed loans and durable bindings
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
 struct Sample(u64);
 
 impl UpNativeLayout for Sample {
@@ -574,41 +587,59 @@ impl UpNativeLayout for Sample {
 }
 
 struct SampleCodec {
-    layout_id: u32,
+    format: WireFormatId,
     reported_written: Option<usize>,
 }
 
 impl SampleCodec {
     fn normal() -> Self {
         Self {
-            layout_id: Sample::LAYOUT_ID,
+            format: WireFormatId(41),
             reported_written: None,
         }
     }
 }
 
-impl UNativeWire for SampleCodec {
-    type Native = Sample;
+impl WireCodec for SampleCodec {
+    type Message = Sample;
 
-    fn layout_id(&self) -> u32 {
-        self.layout_id
+    fn wire_format(&self) -> WireFormatId {
+        self.format
     }
 
-    fn inspect(&self, bytes: &[u8]) -> Result<Sample, UStatusCode> {
-        let arr: [u8; 8] = bytes.try_into().map_err(|_| UCode::InvalidArgument)?;
-        Ok(Sample(u64::from_ne_bytes(arr)))
-    }
-
-    fn write_into(&self, sample: &Sample, out: &mut [u8]) -> Result<usize, UStatusCode> {
+    fn encode(&self, sample: &Sample, out: &mut [u8]) -> Result<usize, UStatusCode> {
         out.get_mut(..8)
             .ok_or(UCode::InvalidArgument)?
             .copy_from_slice(&sample.0.to_ne_bytes());
         Ok(self.reported_written.unwrap_or(8))
     }
+
+    fn decode_into(&self, bytes: &[u8], out: &mut Sample) -> Result<(), UStatusCode> {
+        let arr: [u8; 8] = bytes.try_into().map_err(|_| UCode::InvalidArgument)?;
+        *out = Sample(u64::from_ne_bytes(arr));
+        Ok(())
+    }
 }
 
-fn typed_bus() -> Result<InMemoryTransport, UStatus> {
-    InMemoryTransport::try_with_pool(TransportId(91), 4, ZeroCopyPool::try_new(2, 64)?)
+fn typed_bus() -> Result<WaitingLoanTransport, UStatus> {
+    Ok(WaitingLoanTransport::non_blocking(
+        TransportId(91),
+        TestPool::try_new(2, 64)?,
+    ))
+}
+
+fn prepare_typed<'a>(
+    bus: &'a WaitingLoanTransport,
+    template: &UAttributes,
+    format: WireFormatId,
+    encoding: EncodingId,
+    layout: LayoutIdentity,
+) -> Result<TypedRoute<'a, WaitingLoanTransport>, UStatus> {
+    let size = u32::try_from(layout.size).map_err(|_| UCode::InvalidArgument)?;
+    let setup = loan_setup(size)?.with_sizing(PayloadSizing::Fixed);
+    let handle = bus.prepare_typed_route(setup, template, format, layout)?;
+    let binding = RouteBinding::new(handle, setup, template, format, encoding, layout)?;
+    TypedRoute::try_from_binding(bus, binding)
 }
 
 fn typed_header(seq: u64, encoding: EncodingId) -> Result<UAttributes, Box<dyn Error>> {
@@ -619,7 +650,7 @@ fn typed_header(seq: u64, encoding: EncodingId) -> Result<UAttributes, Box<dyn E
 fn typed_zero_copy_multi_frame_per_frame_uuid_and_binding() -> TestResult {
     let bus = typed_bus()?;
     let template = typed_header(1, RAW)?;
-    let route = TypedRoute::prepare(
+    let route = prepare_typed(
         &bus,
         &template,
         WireFormatId(41),
@@ -659,7 +690,7 @@ fn typed_zero_copy_multi_frame_per_frame_uuid_and_binding() -> TestResult {
 
     // Format and codec mismatches refuse BEFORE dequeuing the frame.
     let bad_codec = SampleCodec {
-        layout_id: Sample::LAYOUT_ID + 1,
+        format: WireFormatId(52),
         reported_written: None,
     };
     assert_eq!(
@@ -701,7 +732,7 @@ fn typed_zero_copy_multi_frame_per_frame_uuid_and_binding() -> TestResult {
     assert_eq!(bus.pool().free_slots(), 2);
 
     // Direction enforcement via `RouteBinding`: SendOnly refuses inspect, ReceiveOnly refuses loan_uninit.
-    let typed_dir = |dir| -> Result<TypedRoute<'_>, UStatus> {
+    let typed_dir = |dir| -> Result<TypedRoute<'_, WaitingLoanTransport>, UStatus> {
         let setup = RouteSetup::new(AdmissionPath::DirectTrustedSealed, dir, 64, 8)?
             .with_sizing(PayloadSizing::Fixed);
         let binding = RouteBinding::new(
@@ -728,14 +759,14 @@ fn typed_zero_copy_multi_frame_per_frame_uuid_and_binding() -> TestResult {
     );
 
     // Adoption requires matching typed identity (format 42 refused; matching format 41 succeeds).
-    let wrong_fmt = TypedRoute::prepare(
+    let wrong_fmt = prepare_typed(
         &bus,
         &template,
         WireFormatId(42),
         RAW,
         LayoutIdentity::of::<Sample>(),
     )?;
-    let peer = TypedRoute::prepare(
+    let peer = prepare_typed(
         &bus,
         &template,
         WireFormatId(41),
@@ -778,7 +809,7 @@ fn typed_contract_and_unpublished_drop_checks() -> TestResult {
     // Layout generation mismatch precedes reservation.
     let mut bumped = LayoutIdentity::of::<Sample>();
     bumped.generation += 1;
-    let route = TypedRoute::prepare(&bus, &template, WireFormatId(41), RAW, bumped)?;
+    let route = prepare_typed(&bus, &template, WireFormatId(41), RAW, bumped)?;
     assert_eq!(
         code(block_on(route.loan_uninit::<Sample>(&frame))),
         Some(UCode::InvalidArgument)
@@ -787,7 +818,7 @@ fn typed_contract_and_unpublished_drop_checks() -> TestResult {
 
     // Mismatched encoding, non-Fixed sizing, and <64 alignment are refused before installing.
     assert_eq!(
-        code(TypedRoute::prepare(
+        code(prepare_typed(
             &bus,
             &template,
             WireFormatId(41),
@@ -821,7 +852,7 @@ fn typed_contract_and_unpublished_drop_checks() -> TestResult {
     }
 
     // Short written count and unpublished drops all free credit.
-    let valid_route = TypedRoute::prepare(
+    let valid_route = prepare_typed(
         &bus,
         &template,
         WireFormatId(41),
@@ -829,7 +860,7 @@ fn typed_contract_and_unpublished_drop_checks() -> TestResult {
         LayoutIdentity::of::<Sample>(),
     )?;
     let short_codec = SampleCodec {
-        layout_id: Sample::LAYOUT_ID,
+        format: WireFormatId(41),
         reported_written: Some(4),
     };
     let slot = block_on(valid_route.loan_uninit::<Sample>(&frame))?;
@@ -851,16 +882,16 @@ fn typed_contract_and_unpublished_drop_checks() -> TestResult {
 #[test]
 fn decode_error_survives_failed_return_and_debt_recovery() -> TestResult {
     struct BadCodec;
-    impl UNativeWire for BadCodec {
-        type Native = Sample;
-        fn layout_id(&self) -> u32 {
-            Sample::LAYOUT_ID
+    impl WireCodec for BadCodec {
+        type Message = Sample;
+        fn wire_format(&self) -> WireFormatId {
+            WireFormatId(41)
         }
-        fn inspect(&self, _: &[u8]) -> Result<Sample, UStatusCode> {
+        fn encode(&self, value: &Sample, out: &mut [u8]) -> Result<usize, UStatusCode> {
+            SampleCodec::normal().encode(value, out)
+        }
+        fn decode_into(&self, _: &[u8], _: &mut Sample) -> Result<(), UStatusCode> {
             Err(UCode::DataLoss.into())
-        }
-        fn write_into(&self, value: &Sample, out: &mut [u8]) -> Result<usize, UStatusCode> {
-            SampleCodec::normal().write_into(value, out)
         }
     }
     let bus = WaitingLoanTransport::with_capacity(TransportId(93), 1, 64)?;
@@ -907,7 +938,7 @@ fn native_abi_and_reopened_generation_are_checked_before_io() -> TestResult {
     let header = typed_header(1, RAW)?;
     let format = WireFormatId(41);
     let layout = LayoutIdentity::of::<Sample>().with_native_abi(0x51);
-    let route = TypedRoute::prepare(&bus, &header, format, RAW, layout)?;
+    let route = prepare_typed(&bus, &header, format, RAW, layout)?;
     let binding = route.binding();
     let old = binding.handle();
     assert_eq!(binding.native_abi(), Some(0x51));
@@ -920,7 +951,7 @@ fn native_abi_and_reopened_generation_are_checked_before_io() -> TestResult {
     assert_eq!(code(bus.close_route(old)), Some(UCode::FailedPrecondition));
     assert_eq!(block_on(route.inspect_frame(format, &codec))?.1, Sample(73));
     bus.close_route(old)?;
-    let next = TypedRoute::prepare(&bus, &header, format, RAW, layout)?;
+    let next = prepare_typed(&bus, &header, format, RAW, layout)?;
     assert_eq!(next.binding().handle().index(), old.index());
     assert_ne!(next.binding().handle().generation(), old.generation());
     assert_eq!(code(bus.validate_binding(binding)), Some(UCode::NotFound));
@@ -939,8 +970,8 @@ fn native_abi_and_reopened_generation_are_checked_before_io() -> TestResult {
 #[test]
 fn fixed_destination_refuses_absent_and_short_adoption_without_losing_credit() -> TestResult {
     let bus = typed_bus()?;
-    let source = bus.prepare_loan_route(loan_setup(8)?)?;
-    let target = bus.prepare_loan_route(loan_setup(8)?.with_sizing(PayloadSizing::Fixed))?;
+    let source = bus.prepare_route(loan_setup(8)?)?;
+    let target = bus.prepare_route(loan_setup(8)?.with_sizing(PayloadSizing::Fixed))?;
     for len in [None, Some(0), Some(7), Some(8)] {
         let attrs = header(2, len.is_some())?;
         let tx = bus.try_reserve_loan(LoanRequest::new(source, &attrs, len)?)?;
@@ -973,7 +1004,6 @@ fn fixed_destination_refuses_absent_and_short_adoption_without_losing_credit() -
 
 #[test]
 fn native_preparation_and_binding_agree_before_installing_a_route() -> TestResult {
-    let bus = typed_bus()?;
     let adapter = WaitingLoanTransport::with_capacity(TransportId(5), 2, 128)?;
     let header = typed_header(1, RAW)?;
     let format = WireFormatId(41);
@@ -1025,10 +1055,6 @@ fn native_preparation_and_binding_agree_before_installing_a_route() -> TestResul
         let setup = loan_setup(u32::try_from(layout.size)?)?.with_sizing(PayloadSizing::Fixed);
         let invalid = Some(UCode::InvalidArgument);
         assert_eq!(
-            code(TypedRoute::prepare(&bus, &header, format, RAW, layout)),
-            invalid
-        );
-        assert_eq!(
             code(adapter.prepare_typed_route(setup, &header, format, layout)),
             invalid
         );
@@ -1038,7 +1064,7 @@ fn native_preparation_and_binding_agree_before_installing_a_route() -> TestResul
             )),
             invalid
         );
-        assert_eq!((bus.pool().free_slots(), adapter.free_slots()), (2, 2));
+        assert_eq!(adapter.free_slots(), 2);
     }
     for (index, align) in [1, 2, 4, 8, 16, 32, 64].into_iter().enumerate() {
         let size = 8.max(align);
@@ -1048,10 +1074,8 @@ fn native_preparation_and_binding_agree_before_installing_a_route() -> TestResul
             initialized: size,
             ..base
         };
-        let local = TypedRoute::prepare(&bus, &header, format, RAW, layout)?;
-        let setup = local.binding().setup();
+        let setup = loan_setup(u32::try_from(size)?)?.with_sizing(PayloadSizing::Fixed);
         let handle = adapter.prepare_typed_route(setup, &header, format, layout)?;
-        assert_eq!(local.binding().handle().index(), u32::try_from(index)?);
         assert_eq!(handle.index(), u32::try_from(index)?);
         adapter.validate_binding(&RouteBinding::new(
             handle, setup, &header, format, RAW, layout,
@@ -1073,7 +1097,7 @@ fn native_preparation_and_binding_agree_before_installing_a_route() -> TestResul
             assert_eq!(binding?.layout(), layout);
         }
     }
-    assert_eq!((bus.pool().free_slots(), adapter.free_slots()), (2, 2));
+    assert_eq!(adapter.free_slots(), 2);
     Ok(())
 }
 
@@ -1154,7 +1178,6 @@ fn check_live_native_peers<B: UZeroCopyByteTransport>(
 
 #[test]
 fn native_peer_agreement_precedes_charge_and_dequeue_on_both_transports() -> TestResult {
-    let bus = typed_bus()?;
     let adapter = WaitingLoanTransport::with_capacity(TransportId(5), 2, 64)?;
     let header = typed_header(1, RAW)?;
     let format = WireFormatId(41);
@@ -1163,9 +1186,7 @@ fn native_peer_agreement_precedes_charge_and_dequeue_on_both_transports() -> Tes
             native_abi,
             ..LayoutIdentity::of::<Sample>()
         };
-        let local = TypedRoute::prepare(&bus, &header, format, RAW, layout)?;
-        check_live_native_peers(&bus, &local, || bus.pool().free_slots())?;
-        let setup = local.binding().setup();
+        let setup = loan_setup(8)?.with_sizing(PayloadSizing::Fixed);
         let handle = adapter.prepare_typed_route(setup, &header, format, layout)?;
         let binding = RouteBinding::new(handle, setup, &header, format, RAW, layout)?;
         let external = TypedRoute::try_from_binding(&adapter, binding)?;

@@ -12,13 +12,33 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use up_core::platform::{Endian, NativeAbiDescriptor, PowerOfTwoAlign, TargetProfile, WordWidth};
-use up_core::wire::{UNativeWire, inspect_checked, write_checked};
+use up_core::wire::{NoEnvelope, WireCodec, decode_framed, encode_framed};
 
 use crate::{
-    AdmissionPath, BoxFuture, EncodingId, FilledLoan, InMemoryTransport, LoanRequest,
-    PayloadSizing, RouteDirection, RouteHandle, RouteSetup, UAttributes, UCode, UMessageType,
-    UStatus, UUri, UZeroCopyByteTransport, UpNativeLayout, WireFormatId, WriteLoan,
+    AdmissionPath, BoxFuture, EncodingId, FilledLoan, LoanRequest, PayloadSizing, RouteDirection,
+    RouteHandle, RouteSetup, UAttributes, UCode, UMessageType, UStatus, UUri,
+    UZeroCopyByteTransport, WireFormatId, WriteLoan,
 };
+
+/// Static host layout contract for a native zero-copy payload type.
+///
+/// Implementers declare the layout identifier, generation, endianness, byte size, power-of-two
+/// alignment (at most `64`), and initialized prefix checked against [`NativeAbiDescriptor`] when
+/// binding a [`TypedRoute`].
+pub trait UpNativeLayout {
+    /// Stable non-zero layout identifier.
+    const LAYOUT_ID: u32;
+    /// Non-zero layout generation.
+    const GENERATION: u32;
+    /// `true` for little-endian byte order, `false` for big-endian.
+    const LITTLE_ENDIAN: bool;
+    /// Exact serialized byte extent.
+    const SIZE: usize;
+    /// Required power-of-two alignment in bytes (at most `64`).
+    const ALIGN: usize;
+    /// Initialized byte prefix (must equal [`Self::SIZE`] for sealed native slots).
+    const INITIALIZED: usize;
+}
 
 /// Host and deployment layout properties of one immutable native deployment agreement.
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
@@ -175,10 +195,6 @@ impl RouteBinding {
         })
     }
 
-    pub(crate) fn identity(&self) -> &BindingIdentity {
-        &self.identity
-    }
-
     /// Returns the issued transport route handle.
     pub fn handle(&self) -> RouteHandle {
         self.handle
@@ -286,11 +302,10 @@ impl BindingIdentity {
 /// Static typed zero-copy route over one [`UZeroCopyByteTransport`] and one durable
 /// [`RouteBinding`].
 ///
-/// Defaults to [`InMemoryTransport`] for in-process callers and tests, and works with any
-/// [`UZeroCopyByteTransport`] through [`TypedRoute::try_from_binding`] without creating a second
-/// custody ledger.
+/// Works with any [`UZeroCopyByteTransport`] through [`TypedRoute::try_from_binding`] or
+/// [`TypedRoute::try_from_shared`] without creating a second custody ledger.
 #[must_use]
-pub struct TypedRoute<'a, B: UZeroCopyByteTransport + ?Sized = InMemoryTransport> {
+pub struct TypedRoute<'a, B: UZeroCopyByteTransport + ?Sized> {
     bus: crate::transport::PortRef<'a, B>,
     binding: Arc<RouteBinding>,
 }
@@ -298,47 +313,6 @@ pub struct TypedRoute<'a, B: UZeroCopyByteTransport + ?Sized = InMemoryTransport
 impl<B: UZeroCopyByteTransport + ?Sized> fmt::Debug for TypedRoute<'_, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("TypedRoute").field(&self.binding).finish()
-    }
-}
-
-impl<'a> TypedRoute<'a, InMemoryTransport> {
-    /// Checks `template` and `layout`, prepares a bidirectional 64-byte-aligned fixed-extent loan
-    /// route on `bus`, and returns the bound typed session.
-    ///
-    /// `template`'s `UUID` is validated but not frozen: callers pass a fresh per-frame header to
-    /// [`UTypedZeroCopyTransport::loan_uninit`].
-    ///
-    /// # Errors
-    ///
-    /// `INVALID_ARGUMENT` if `template` or `layout` fails validation or `bus`'s pool cannot admit
-    /// the fixed slot extent, or `RESOURCE_EXHAUSTED` if `bus` cannot allocate route state.
-    pub fn prepare(
-        bus: &'a InMemoryTransport,
-        template: &UAttributes,
-        format: WireFormatId,
-        encoding: EncodingId,
-        layout: LayoutIdentity,
-    ) -> Result<Self, UStatus> {
-        let (identity, size) = BindingIdentity::checked(template, format, encoding, layout)?;
-        let setup = RouteSetup::new(
-            AdmissionPath::DirectTrustedSealed,
-            RouteDirection::Bidirectional,
-            64,
-            size,
-        )
-        .map_err(UStatus::from_code)?
-        .with_sizing(PayloadSizing::Fixed);
-        let identity = Arc::new(identity);
-        let handle = bus.prepare_route(setup, Some(Arc::clone(&identity)))?;
-        let binding = RouteBinding {
-            handle,
-            setup,
-            identity,
-        };
-        Ok(Self {
-            bus: crate::transport::PortRef::Borrowed(bus),
-            binding: Arc::new(binding),
-        })
     }
 }
 
@@ -365,28 +339,30 @@ impl<'a, B: UZeroCopyByteTransport + ?Sized> TypedRoute<'a, B> {
         &self.binding
     }
 
-    /// Checks direction, wire format, layout identity, and codec identity, receives one loan,
-    /// validates the frame header and 64-byte-aligned extent, decodes `T`, and returns the loan
-    /// along with the frame's [`UAttributes`] (preserving its per-frame `UUID`).
+    /// Checks direction, wire format, layout identity, and codec wire format, receives one loan,
+    /// validates the frame header and 64-byte-aligned extent, decodes `T` in place into `out` via
+    /// [`WireCodec`], and returns the loan along with the frame's [`UAttributes`] (preserving its
+    /// per-frame `UUID`).
     ///
     /// # Errors
     ///
     /// `FAILED_PRECONDITION` if the route does not allow receiving, `INVALID_ARGUMENT` if `format`,
-    /// `T`'s layout, `wire`'s layout ID, the received frame header, or the slot extent/alignment
+    /// `T`'s layout, `codec.wire_format()`, the received frame header, or the slot extent/alignment
     /// mismatch the route contract, or any receive/decode/return refusal from the transport or
     /// codec.
-    pub async fn inspect_frame<T: UpNativeLayout + Copy>(
+    pub async fn inspect_frame_into<T: UpNativeLayout + Copy>(
         &self,
         format: WireFormatId,
-        wire: &impl UNativeWire<Native = T>,
-    ) -> Result<(UAttributes, T), UStatus> {
+        codec: &impl WireCodec<Message = T>,
+        out: &mut T,
+    ) -> Result<UAttributes, UStatus> {
         let b = &self.binding;
         if !b.setup.direction().allows_receive() {
             return Err(direction_refused());
         }
         if b.identity.format != format
+            || codec.wire_format() != format
             || !b.identity.layout.matches_type::<T>()
-            || wire.layout_id() != b.identity.layout.id
         {
             return Err(invalid());
         }
@@ -405,15 +381,15 @@ impl<'a, B: UZeroCopyByteTransport + ?Sized> TypedRoute<'a, B> {
                 if image.len() != T::SIZE || image.as_ptr().align_offset(64) != 0 {
                     return Err(invalid());
                 }
-                inspect_checked(wire, b.identity.layout.id, image)
+                decode_framed(codec, &NoEnvelope, image, out)
                     .map_err(|code| UStatus::from_code(code).for_refusal())
             })
             .map_err(UStatus::for_refusal)
             .and_then(|decoded| decoded)
-            .map(|value| (attrs, value))
+            .map(|()| attrs)
         };
         match (result, rx.return_loan()) {
-            (Ok(frame), Ok(())) => Ok(frame),
+            (Ok(attrs), Ok(())) => Ok(attrs),
             (Ok(_), Err(err)) => Err(err.abandon()),
             // Preserve the primary validation/decode error while letting `err` drop and record
             // return debt via `defer_return_slot` if return was retryable.
@@ -421,17 +397,33 @@ impl<'a, B: UZeroCopyByteTransport + ?Sized> TypedRoute<'a, B> {
         }
     }
 
+    /// As [`TypedRoute::inspect_frame_into`], decoding into a default-initialized `T` and
+    /// returning `(UAttributes, T)`.
+    ///
+    /// # Errors
+    ///
+    /// As [`TypedRoute::inspect_frame_into`].
+    pub async fn inspect_frame<T: UpNativeLayout + Copy + Default>(
+        &self,
+        format: WireFormatId,
+        codec: &impl WireCodec<Message = T>,
+    ) -> Result<(UAttributes, T), UStatus> {
+        let mut value = T::default();
+        let attrs = self.inspect_frame_into(format, codec, &mut value).await?;
+        Ok((attrs, value))
+    }
+
     /// As [`TypedRoute::inspect_frame`], returning only the decoded native value.
     ///
     /// # Errors
     ///
     /// As [`TypedRoute::inspect_frame`].
-    pub async fn inspect<T: UpNativeLayout + Copy>(
+    pub async fn inspect<T: UpNativeLayout + Copy + Default>(
         &self,
         format: WireFormatId,
-        wire: &impl UNativeWire<Native = T>,
+        codec: &impl WireCodec<Message = T>,
     ) -> Result<T, UStatus> {
-        self.inspect_frame(format, wire)
+        self.inspect_frame(format, codec)
             .await
             .map(|(_, value)| value)
     }
@@ -487,6 +479,7 @@ impl<B: UZeroCopyByteTransport + ?Sized> UTypedZeroCopyTransport for TypedRoute<
             self.bus.validate_binding(b).map_err(UStatus::for_refusal)?;
             Ok(TypedWrite {
                 loan,
+                format: b.identity.format,
                 marker: PhantomData,
                 _not_sync: PhantomData,
             })
@@ -524,6 +517,7 @@ impl<B: UZeroCopyByteTransport + ?Sized> UTypedZeroCopyTransport for TypedRoute<
 #[must_use = "dropping a typed write aborts the reserved slot"]
 pub struct TypedWrite<'a, T: UpNativeLayout> {
     loan: WriteLoan<'a>,
+    format: WireFormatId,
     marker: PhantomData<fn() -> T>,
     _not_sync: PhantomData<Cell<()>>,
 }
@@ -532,6 +526,7 @@ impl<T: UpNativeLayout> fmt::Debug for TypedWrite<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TypedWrite")
             .field("loan", &self.loan)
+            .field("format", &self.format)
             .field("layout_id", &T::LAYOUT_ID)
             .finish()
     }
@@ -539,7 +534,7 @@ impl<T: UpNativeLayout> fmt::Debug for TypedWrite<'_, T> {
 
 impl<T: UpNativeLayout> PartialEq for TypedWrite<'_, T> {
     fn eq(&self, other: &Self) -> bool {
-        self.loan == other.loan
+        self.loan == other.loan && self.format == other.format
     }
 }
 
@@ -552,15 +547,16 @@ impl<'a, T: UpNativeLayout> TypedWrite<'a, T> {
     ///
     /// # Errors
     ///
-    /// `INVALID_ARGUMENT` if `codec`'s layout ID disagrees with `T::LAYOUT_ID`, if the slot extent
-    /// or 64-byte alignment fails verification, or if `codec` writes fewer or more than `T::SIZE`
-    /// bytes; or any refusal returned by `codec` or the underlying transport.
+    /// `INVALID_ARGUMENT` if `codec`'s wire format disagrees with the route binding, if the slot
+    /// extent or 64-byte alignment fails verification, or if `codec` writes fewer or more than
+    /// `T::SIZE` bytes; or any refusal returned by `codec` or the underlying transport.
     pub fn write(
         self,
         value: &T,
-        codec: &impl UNativeWire<Native = T>,
+        codec: &impl WireCodec<Message = T>,
     ) -> Result<FilledLoan<'a>, UStatus> {
-        if codec.layout_id() != T::LAYOUT_ID {
+        let format = self.format;
+        if codec.wire_format() != format {
             return Err(invalid());
         }
         self.loan
@@ -569,7 +565,7 @@ impl<'a, T: UpNativeLayout> TypedWrite<'a, T> {
                     return Err(invalid());
                 }
                 // `WriteLoan::fill` already guarantees `slot` is zeroed before invoking the writer.
-                let used = write_checked(codec, value, slot)
+                let used = encode_framed(codec, &NoEnvelope, value, slot)
                     .map_err(|code| UStatus::from_code(code).for_refusal())?;
                 if used != T::SIZE {
                     return Err(invalid());
@@ -585,24 +581,6 @@ impl<'a, T: UpNativeLayout> TypedWrite<'a, T> {
     }
 }
 
-impl TypedRoute<'static, InMemoryTransport> {
-    /// Prepare a route owned by a shared in-memory transport.
-    /// # Errors
-    /// As [`TypedRoute::prepare`].
-    pub fn prepare_shared(
-        bus: Arc<InMemoryTransport>,
-        template: &UAttributes,
-        format: WireFormatId,
-        encoding: EncodingId,
-        layout: LayoutIdentity,
-    ) -> Result<Self, UStatus> {
-        let binding = TypedRoute::prepare(&bus, template, format, encoding, layout)?.binding;
-        Ok(Self {
-            bus: crate::transport::PortRef::Shared(bus),
-            binding,
-        })
-    }
-}
 impl<B: UZeroCopyByteTransport + 'static> TypedRoute<'static, B> {
     /// Bind a live route to its shared issuer.
     /// # Errors
@@ -634,6 +612,7 @@ impl<B: UZeroCopyByteTransport + 'static> TypedRoute<'static, B> {
             let grant = route.loan_uninit::<T>(&header).await?;
             Ok(TypedWrite {
                 loan: grant.loan.share(owner)?,
+                format: grant.format,
                 marker: PhantomData,
                 _not_sync: PhantomData,
             })

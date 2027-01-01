@@ -13,17 +13,21 @@ use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
 
-use downstream::{RAW, Recorder, TestResult, block_on, code, header, id, lock, message, topic};
+use downstream::network::NetworkTransport;
+use downstream::waiting_loan::{TestPool, WaitingLoanTransport};
+use downstream::{
+    RAW, Recorder, TestResult, block_on, code, header, id, lock, message, poll_once, topic,
+};
 use up_rust::transport::spi::{
     self, FillRefused, LoanPort, LoanToken, ReservationPort, ReservationTicket, TokenRefused,
 };
 use up_rust::{
     AdmissionPath, AuthToken, BoxFuture, CommitError, Exposure, FillCause, ForwardPath,
-    InMemoryTransport, LoanRequest, LocalAuthority, MessageFilter, MessageFilterError, OwnedBudget,
-    OwnedFrame, OwnedRouteConfig, ReadLoan, RouteDirection, RouteHandle, RouteSetup, TransportId,
-    TransportIdentity, TransportOrigin, UAttributes, UCode, UMessage, UOwnedTransport, UStatus,
-    UTransport, UUID, UUri, UZeroCopyByteTransport, WriteLoan, ZeroCopyDomain, ZeroCopyPool,
-    forward_loan, forward_loan_into,
+    LoanRequest, LocalAuthority, MessageFilter, MessageFilterError, NoEnvelope, OwnedBudget,
+    OwnedFrame, OwnedRouteConfig, ReadLoan, RouteDirection, RouteHandle, RouteSetup, RouteSpec, Rx,
+    TransportId, TransportIdentity, TransportOrigin, Tx, UAttributes, UCode, UMessage,
+    UOwnedTransport, UStatus, UTransport, UUID, UUri, UZeroCopyByteTransport, WireCodec,
+    WireEnvelope, WireFormatId, WriteLoan, ZeroCopyDomain, forward_loan, forward_loan_into,
 };
 
 fn setup(align: u32, max_payload_len: u32) -> Result<RouteSetup, UStatus> {
@@ -33,10 +37,9 @@ fn setup(align: u32, max_payload_len: u32) -> Result<RouteSetup, UStatus> {
 }
 
 /// One transport with a pool of `slots`, and a route on it.
-fn bus(slots: usize) -> Result<(InMemoryTransport, RouteHandle), UStatus> {
-    let bus =
-        InMemoryTransport::try_with_pool(TransportId(1), 4, ZeroCopyPool::try_new(slots, 64)?)?;
-    let route = bus.prepare_loan_route(setup(8, 64)?)?;
+fn bus(slots: usize) -> Result<(WaitingLoanTransport, RouteHandle), UStatus> {
+    let bus = WaitingLoanTransport::non_blocking(TransportId(1), TestPool::try_new(slots, 64)?);
+    let route = bus.prepare_route(setup(8, 64)?)?;
     Ok((bus, route))
 }
 
@@ -141,6 +144,10 @@ fn no_byte_of_an_earlier_frame_is_visible() -> TestResult {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "multi-threaded contention test for concurrent ReadLoan::with_payload reads"
+)]
 fn nested_and_concurrent_reads_see_the_whole_payload() -> TestResult {
     let iters = 128;
     let (bus, route) = bus(1)?;
@@ -174,10 +181,10 @@ fn nested_and_concurrent_reads_see_the_whole_payload() -> TestResult {
 
 #[test]
 fn slots_have_the_alignment_of_their_route() -> TestResult {
-    let bus = InMemoryTransport::try_with_pool(TransportId(1), 4, ZeroCopyPool::try_new(2, 100)?)?;
+    let bus = WaitingLoanTransport::non_blocking(TransportId(1), TestPool::try_new(2, 100)?);
     let header = header(1, true)?;
     for align in [1, 8, 64, 4096] {
-        let route = bus.prepare_loan_route(setup(align, 100)?)?;
+        let route = bus.prepare_route(setup(align, 100)?)?;
         let _other = block_on(bus.reserve_loan(LoanRequest::new(route, &header, Some(1))?))?;
         let loan = block_on(bus.reserve_loan(LoanRequest::new(route, &header, Some(100))?))?;
         let filled = loan.fill(|slot| {
@@ -193,13 +200,13 @@ fn slots_have_the_alignment_of_their_route() -> TestResult {
 
 #[test]
 fn a_loan_is_adopted_only_where_it_fits() -> TestResult {
-    let shared = ZeroCopyPool::try_new(2, 64)?;
-    let a = InMemoryTransport::try_with_pool(TransportId(1), 4, shared.clone())?;
-    let b = InMemoryTransport::try_with_pool(TransportId(2), 4, shared.clone())?;
+    let shared = TestPool::try_new(2, 64)?;
+    let a = WaitingLoanTransport::non_blocking(TransportId(1), shared.clone());
+    let b = WaitingLoanTransport::non_blocking(TransportId(2), shared.clone());
     let (at_a, short, wide) = (
-        a.prepare_loan_route(setup(1, 64)?)?,
-        b.prepare_loan_route(setup(1, 4)?)?,
-        b.prepare_loan_route(setup(1, 64)?)?,
+        a.prepare_route(setup(1, 64)?)?,
+        b.prepare_route(setup(1, 4)?)?,
+        b.prepare_route(setup(1, 64)?)?,
     );
     publish(&a, at_a, b"eight b.")?;
     let loan = block_on(a.receive_loan(at_a))?;
@@ -214,8 +221,8 @@ fn a_loan_is_adopted_only_where_it_fits() -> TestResult {
         .try_adopt(&b, at_a);
     let refused = refused.err().ok_or("`b` does not know the route")?;
     assert_eq!(refused.status().canonical_code(), Some(UCode::NotFound));
-    let elsewhere = InMemoryTransport::try_new(TransportId(3))?;
-    let far = elsewhere.prepare_loan_route(setup(1, 64)?)?;
+    let elsewhere = WaitingLoanTransport::non_blocking(TransportId(3), TestPool::try_new(1, 64)?);
+    let far = elsewhere.prepare_route(setup(1, 64)?)?;
     let refused = refused
         .into_loan()
         .ok_or("lost custody")?
@@ -266,12 +273,12 @@ fn invented_tokens_match_nothing() -> TestResult {
     drop(read);
     assert_eq!(bus.pool().free_slots(), 1);
 
-    let (other, _) = self::bus(1)?;
+    let other = WaitingLoanTransport::non_blocking(TransportId(2), TestPool::try_new(1, 64)?);
     assert_eq!(
         code(block_on(other.reserve_loan(request))),
         Some(UCode::NotFound)
     );
-    let guessed = RouteHandle::new(TransportOrigin(1), 0, 0);
+    let guessed = RouteHandle::new(TransportOrigin(99), 0, 0);
     assert_eq!(
         code(block_on(bus.receive_loan(guessed))),
         Some(UCode::NotFound)
@@ -280,26 +287,9 @@ fn invented_tokens_match_nothing() -> TestResult {
 }
 
 #[test]
-fn invented_tickets_match_nothing_and_precede_clock_faults() -> TestResult {
-    let clock = downstream::Clock::at(id(1).timestamp_ms());
-    let bus = InMemoryTransport::try_new_with_clock(TransportId(1), clock.clone())?;
-    for now in [Some(id(1).timestamp_ms() + 51), None] {
-        clock.set(now);
-        let msg = UMessage::from_parts(header(1, false)?.with_ttl(50), None)?;
-        let before = bus.metrics();
-        let err = bus
-            .commit_reserved(ReservationTicket::try_issue(None)?, msg.into())
-            .err()
-            .ok_or("accepted unknown reservation")?;
-        assert_eq!(
-            err.status().canonical_code(),
-            Some(UCode::FailedPrecondition)
-        );
-        assert_eq!(err.frame().id(), id(1));
-        assert_eq!(bus.metrics(), before);
-    }
-    clock.set(Some(id(1).timestamp_ms()));
-    let route = bus.prepare_owned_route(owned_route(1, 1, 4)?)?;
+fn invented_tickets_match_nothing() -> TestResult {
+    let bus = NetworkTransport::new(TransportId(1), LocalAuthority::unnamed())?;
+    let route = bus.prepare_owned_route(owned_route(1, 1, 4)?);
     let live = block_on(bus.reserve_owned(route, Some(4)))?;
     let frame = OwnedFrame::from(message(1, Some(b"live"))?);
     let refused = bus
@@ -311,10 +301,7 @@ fn invented_tickets_match_nothing_and_precede_clock_faults() -> TestResult {
         Some(UCode::FailedPrecondition)
     );
     bus.abort_reserved(ReservationTicket::try_issue(Some(4))?);
-    assert_eq!(
-        (bus.outstanding_reservations(), bus.queued_frames()),
-        (1, 0)
-    );
+    assert_eq!((bus.open_reservations(), bus.queued_frames()), (1, 0));
 
     let elsewhere = UAttributes::publish(id(2), "//vehicle-1/10AB/1/1/9000".parse()?)?;
     drop(live);
@@ -781,73 +768,8 @@ fn reciprocal_saturated_one_slot_pools_never_deadlock_and_forward_loan_into_work
 }
 
 #[test]
-fn owned_and_loan_route_handles_are_disjoint_in_both_orders() -> TestResult {
-    let owned_cfg = owned_route(2, 2, 16)?;
-    let loan_cfg = setup(8, 16)?;
-    let hdr = header(1, true)?;
-
-    for owned_first in [true, false] {
-        let bus =
-            InMemoryTransport::try_with_pool(TransportId(11), 4, ZeroCopyPool::try_new(2, 32)?)?;
-        let (owned, loan) = if owned_first {
-            (
-                bus.prepare_owned_route(owned_cfg.clone())?,
-                bus.prepare_loan_route(loan_cfg)?,
-            )
-        } else {
-            let loan = bus.prepare_loan_route(loan_cfg)?;
-            (bus.prepare_owned_route(owned_cfg.clone())?, loan)
-        };
-        assert_ne!(owned, loan);
-        assert_eq!(
-            code(block_on(bus.reserve_owned(loan, Some(4)))),
-            Some(UCode::NotFound)
-        );
-        assert_eq!(
-            code(block_on(bus.receive_owned(loan))),
-            Some(UCode::NotFound)
-        );
-        let bad_req = LoanRequest::new(owned, &hdr, Some(4))?;
-        assert_eq!(
-            code(block_on(bus.reserve_loan(bad_req.clone()))),
-            Some(UCode::NotFound)
-        );
-        assert_eq!(code(bus.try_reserve_loan(bad_req)), Some(UCode::NotFound));
-        assert_eq!(
-            code(block_on(bus.receive_loan(owned))),
-            Some(UCode::NotFound)
-        );
-
-        publish(&bus, loan, b"ok")?;
-        let adopt_err = block_on(bus.receive_loan(loan))?
-            .try_adopt(&bus, owned)
-            .err()
-            .ok_or("adopt onto owned handle")?;
-        assert_eq!(adopt_err.status().canonical_code(), Some(UCode::NotFound));
-        adopt_err
-            .into_loan()
-            .ok_or("missing readable loan")?
-            .return_loan()
-            .map_err(|r| r.abandon())?;
-
-        assert_eq!(
-            (bus.pool().free_slots(), bus.outstanding_reservations()),
-            (2, 0)
-        );
-        let frame = OwnedFrame::from(message(2, Some(b"own"))?);
-        block_on(
-            block_on(bus.reserve_owned(owned, frame.payload_len()))?
-                .commit(frame)
-                .map_err(|e| e.abandon())?,
-        )?;
-        assert_eq!(block_on(bus.receive_owned(owned))?.id(), id(2));
-    }
-    Ok(())
-}
-
-#[test]
 fn owned_reservations_enforce_backing_bytes_and_repayment() -> TestResult {
-    let bus = InMemoryTransport::try_new(TransportId(12))?;
+    let bus = NetworkTransport::new(TransportId(12), LocalAuthority::unnamed())?;
     let budget = OwnedBudget::new()
         .with_sender_limit(2)
         .with_receiver_limit(2)
@@ -860,23 +782,16 @@ fn owned_reservations_enforce_backing_bytes_and_repayment() -> TestResult {
         &topic()?,
         None,
         budget,
-    )?)?;
-    let sibling = bus.prepare_owned_route(owned_route(4, 4, 4)?)?;
-    let mut sibling_held = Vec::new();
-    for _ in 0..4 {
-        sibling_held.push(block_on(bus.reserve_owned(sibling, Some(4)))?);
-    }
+    )?);
 
     let first = block_on(bus.reserve_owned(route, Some(8)))?;
-    assert_eq!(
-        code(block_on(bus.reserve_owned(route, Some(8)))),
-        Some(UCode::ResourceExhausted)
-    );
+    let mut over_backing = bus.reserve_owned(route, Some(8));
+    assert!(poll_once(over_backing.as_mut()).is_pending());
+    drop(over_backing);
     let absent = block_on(bus.reserve_owned(route, None))?;
-    assert_eq!(
-        code(block_on(bus.reserve_owned(route, Some(0)))),
-        Some(UCode::ResourceExhausted)
-    );
+    let mut over_slots = bus.reserve_owned(route, Some(0));
+    assert!(poll_once(over_slots.as_mut()).is_pending());
+    drop(over_slots);
     absent.abort();
     drop(block_on(bus.reserve_owned(route, Some(0)))?);
 
@@ -903,58 +818,25 @@ fn owned_reservations_enforce_backing_bytes_and_repayment() -> TestResult {
 
     let a = block_on(bus.reserve_owned(route, Some(5)))?;
     let b = block_on(bus.reserve_owned(route, Some(3)))?;
-    assert_eq!(
-        code(block_on(bus.reserve_owned(route, Some(1)))),
-        Some(UCode::ResourceExhausted)
-    );
+    let mut over = bus.reserve_owned(route, Some(1));
+    assert!(poll_once(over.as_mut()).is_pending());
+    drop(over);
     b.abort();
-    assert_eq!(
-        code(block_on(bus.reserve_owned(route, Some(4)))),
-        Some(UCode::ResourceExhausted)
-    );
+    let mut still_over = bus.reserve_owned(route, Some(4));
+    assert!(poll_once(still_over.as_mut()).is_pending());
+    drop(still_over);
     let c = block_on(bus.reserve_owned(route, Some(3)))?;
-    drop((a, c, sibling_held));
-    assert_eq!(bus.outstanding_reservations(), 0);
-    Ok(())
-}
-
-#[test]
-fn pool_dimensions_fail_closed_without_panicking() -> TestResult {
-    let empty = ZeroCopyPool::try_new(0, 0)?;
-    assert_eq!(
-        (empty.slot_count(), empty.slot_size(), empty.free_slots()),
-        (0, 0, 0)
-    );
-
-    for (slots, slot_size) in [
-        (1, usize::MAX),
-        (1, usize::MAX - 10),
-        (usize::MAX, 16),
-        (1, isize::MAX as usize),
-    ] {
-        let err = ZeroCopyPool::try_new(slots, slot_size);
-        assert_eq!(
-            code(err),
-            Some(UCode::InvalidArgument),
-            "slots={slots} slot_size={slot_size}"
-        );
-    }
-
+    drop((a, c));
+    assert_eq!(bus.open_reservations(), 0);
+    assert_eq!(bus.reserved_bytes(), 0);
     assert_ne!(TransportId::try_issue()?, TransportId::try_issue()?);
     Ok(())
 }
 
 #[test]
 fn fanout_shares_single_auth_token_allocation() -> TestResult {
-    // The issuer and both admission checks share one deterministic clock domain.
     let clock = downstream::Clock::at(id(1).timestamp_ms());
-    let bus = InMemoryTransport::try_with_pool_and_clocks(
-        TransportId(15),
-        InMemoryTransport::DEFAULT_CAPACITY,
-        ZeroCopyPool::try_new(0, 0)?,
-        clock.clone(),
-        Arc::new(up_rust::platform::StdMonotonicClock::new()),
-    )?;
+    let bus = NetworkTransport::new(TransportId(15), LocalAuthority::unnamed())?;
     let (first_recorder, second_recorder) =
         (Arc::new(Recorder::default()), Arc::new(Recorder::default()));
     let caller: UUri = "/A/1/1/0".parse()?;
@@ -968,7 +850,6 @@ fn fanout_shares_single_auth_token_allocation() -> TestResult {
             Ok(42)
         }
     }
-    // Example only. Supply a vetted entropy source in production.
     let ids = up_rust::UuidGenerator::with_providers(clock, Arc::new(ExampleDraw));
     let fresh_id = ids.generate()?;
     let req = UAttributes::request(fresh_id, caller, method, 60_000)?
@@ -1104,7 +985,7 @@ fn faulty_loan_port_refusals_write_once_and_guard_clearing() -> TestResult {
 
 #[test]
 fn pulls_take_the_oldest_match_and_leave_the_rest() -> TestResult {
-    let bus = InMemoryTransport::try_new(TransportId(1))?;
+    let bus = NetworkTransport::new(TransportId(1), LocalAuthority::unnamed())?;
     let other: UUri = "//vehicle-1/10AB/1/1/9000".parse()?;
     let on = |number, topic: &UUri| -> Result<UMessage, Box<dyn std::error::Error>> {
         Ok(UMessage::from_parts(
@@ -1221,6 +1102,10 @@ fn headers_and_explicit_core_profiles_round_trip_without_truncation() -> TestRes
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "multi-threaded contention test for concurrent UuidGenerator issuance"
+)]
 fn concurrent_uuid_generation_never_reports_a_clock_rollback() {
     const THREADS: usize = 4;
     let each: usize = 32;
@@ -1247,7 +1132,7 @@ fn concurrent_uuid_generation_never_reports_a_clock_rollback() {
         }
     });
     assert_eq!(all.len(), THREADS * each);
-    assert_eq!(generator.issued(), (THREADS * each) as u64);
+    assert_eq!(generator.issued(), Ok((THREADS * each) as u64));
 }
 
 #[test]
@@ -1556,59 +1441,6 @@ fn refusals_preserve_parts_and_uncertainty() -> TestResult {
 }
 
 #[test]
-fn ttl_matrix_all_paths() -> TestResult {
-    let base = id(1).timestamp_ms();
-    for offset in [Some(49), Some(50), Some(51), None] {
-        let fresh = offset.is_some_and(|t| t <= 50);
-        let now = offset.and_then(|t| base.checked_add(t));
-        for delayed in [false, true] {
-            let clock = downstream::Clock::at(base);
-            let bus = InMemoryTransport::try_new_with_clock(TransportId(55), clock.clone())?;
-            let hdr = header(1, false)?.with_ttl(50);
-            let msg = UMessage::from_parts(hdr.clone(), None)?;
-            let owned = bus.prepare_owned_route(owned_route(1, 1, 8)?)?;
-            let loan = bus.prepare_loan_route(setup(8, 8)?)?;
-            if !delayed {
-                clock.set(now);
-            }
-            let sent = block_on(bus.send(msg.clone()));
-            let committed = block_on(bus.reserve_owned(owned, None))?.commit(msg.into());
-            let write = bus.try_reserve_loan(LoanRequest::new(loan, &hdr, None)?)?;
-            let published = write.without_payload().map_err(|e| e.abandon())?.commit();
-            let accept = delayed || fresh;
-            assert_eq!(
-                (sent.is_ok(), committed.is_ok(), published.is_ok()),
-                (accept, accept, accept)
-            );
-            if let Ok(r) = committed {
-                block_on(r)?;
-            }
-            if let Ok(r) = published {
-                block_on(r)?;
-            }
-            clock.set(now);
-            assert_eq!(
-                (
-                    block_on(bus.receive(&topic()?, None)).is_ok(),
-                    block_on(bus.receive_owned(owned)).is_ok(),
-                    block_on(bus.receive_loan(loan)).is_ok(),
-                ),
-                (fresh, fresh, fresh)
-            );
-            let metrics = bus.metrics();
-            assert_eq!(
-                metrics.expired_messages,
-                if offset == Some(51) { 3 } else { 0 }
-            );
-            assert_eq!(metrics.clock_faults, if offset.is_none() { 3 } else { 0 });
-            block_on(bus.send(message(2, None)?))?;
-            assert_eq!(block_on(bus.receive(&topic()?, None))?.id(), id(2));
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn cursor_region_parity_overflow_and_unwind() {
     use up_rust::UninitWriteCursor;
     for n in [0, 1, 4, 5, usize::MAX] {
@@ -1651,58 +1483,61 @@ fn cursor_region_parity_overflow_and_unwind() {
 }
 
 #[test]
-fn destination_clock_unwind_returns_original_keyed_read() -> TestResult {
-    use up_rust::platform::{StdMonotonicClock, WallClock};
-    struct Clock(u8);
-    impl WallClock for Clock {
-        fn now_ms(&self) -> Option<u64> {
-            match self.0 {
-                0 => Some(id(1).timestamp_ms()),
-                1 => None,
-                _ => resume_unwind(Box::new("destination clock")),
-            }
+fn up_core_v2_tx_rx_wire_codec_envelope_umessage_and_lease_error() -> TestResult {
+    use up_rust::up_core::lease::TxReservation;
+    use up_rust::up_core::profiles::compact::Loopback;
+    use up_rust::wire::{decode_framed, encode_framed};
+    use up_rust::{LeaseError, UStatusCode};
+
+    // WireCodec + WireEnvelope framing round-trip.
+    struct BeU32;
+    impl WireCodec for BeU32 {
+        type Message = u32;
+        fn wire_format(&self) -> WireFormatId {
+            WireFormatId(7)
+        }
+        fn encode(&self, msg: &u32, out: &mut [u8]) -> Result<usize, UStatusCode> {
+            let dst = out.get_mut(..4).ok_or(UStatusCode::RESOURCE_EXHAUSTED)?;
+            dst.copy_from_slice(&msg.to_be_bytes());
+            Ok(4)
+        }
+        fn decode_into(&self, bytes: &[u8], out: &mut u32) -> Result<(), UStatusCode> {
+            let raw: [u8; 4] = bytes
+                .try_into()
+                .map_err(|_| UStatusCode::INVALID_ARGUMENT)?;
+            *out = u32::from_be_bytes(raw);
+            Ok(())
         }
     }
-    for mode in 0..3 {
-        let pool = ZeroCopyPool::try_new(1, 8)?;
-        let make = |n, mode| {
-            InMemoryTransport::try_with_pool_and_clocks(
-                TransportId(n),
-                1,
-                pool.clone(),
-                Arc::new(Clock(mode)),
-                Arc::new(StdMonotonicClock::new()),
-            )
-        };
-        let from = make(1, 0)?;
-        let to = make(2, mode)?;
-        let source = from.prepare_loan_route(setup(8, 8)?)?;
-        let target = to.prepare_loan_route(setup(8, 8)?)?;
-        let hdr = header(1, false)?.with_ttl(50);
-        let request = LoanRequest::new(source, &hdr, None)?;
-        let write = from.try_reserve_loan(request.clone())?;
-        block_on(write.without_payload().map_err(|e| e.abandon())?.commit()?)?;
-        let read = block_on(from.receive_loan(source))?;
-        let outcome = catch_unwind(AssertUnwindSafe(|| read.try_adopt(&to, target)));
-        match (mode, outcome) {
-            (0, Ok(Ok(()))) => drop(block_on(to.receive_loan(target))?),
-            (1, Ok(Err(refusal))) => {
-                assert_eq!(pool.free_slots(), 0);
-                assert_eq!(
-                    refusal.status().canonical_code(),
-                    Some(UCode::FailedPrecondition)
-                );
-                drop(refusal.into_loan());
-            }
-            (2, Err(_)) => {}
-            _ => return Err("incorrect clock disposition".into()),
-        }
-        assert_eq!((pool.free_slots(), pool.pending_returns()), (1, 0));
-        from.try_reserve_loan(request)?.abort();
-        from.close_route(source)?;
-        to.close_route(target)?;
-        assert_eq!(pool.service_returns(1), 0);
-        assert_eq!((pool.free_slots(), pool.pending_returns()), (1, 0));
-    }
+    let mut framed = [0u8; 8];
+    let n = encode_framed(&BeU32, &NoEnvelope, &0xCAFE_BABEu32, &mut framed)?;
+    assert_eq!(n, 4);
+    let mut decoded = 0u32;
+    decode_framed(&BeU32, &NoEnvelope, &framed[..n], &mut decoded)?;
+    assert_eq!(decoded, 0xCAFE_BABE);
+    assert_eq!((NoEnvelope.header_len(), NoEnvelope.trailer_len()), (0, 0));
+
+    // Owned up-rust UMessage <-> borrowed up-core first-class UMessage over Tx/Rx Loopback.
+    let sent = message(42, Some(b"v2-payload"))?;
+    let mut core_bus = Loopback::<2, 64>::new(TransportOrigin(9));
+    let route = core_bus.prepare_tx(
+        RouteSpec::new(sent.attributes().source(), None, WireFormatId(1)),
+        setup(8, 64)?,
+    )?;
+    core_bus.send(route, &sent.try_as_core_message()?, WireFormatId(1))?;
+    let mark = core_bus.drain_mark();
+    let seen = core_bus
+        .recv(route, mark, |rx| Ok(UMessage::try_from(rx)))?
+        .ok_or("missing frame")??;
+    assert_eq!(seen, sent);
+
+    // Empty up-core UMessage (missing attributes) is refused fail-closed.
+    assert!(UMessage::try_from(&up_rust::up_core::UMessage::empty()).is_err());
+
+    // LeaseError preserves foreign tokens for recovery.
+    let foreign = TxReservation::issue(TransportOrigin(99), 0, 0, 8);
+    let err = LeaseError::returned(UStatusCode::FAILED_PRECONDITION, foreign);
+    assert_eq!(err.status(), UStatusCode::FAILED_PRECONDITION);
+    assert!(err.into_token().is_some());
     Ok(())
 }

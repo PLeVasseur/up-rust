@@ -10,42 +10,25 @@
 //! | report success or failure | [`UStatus`] |
 //! | issue message IDs | [`UuidGenerator`] |
 //! | build a message | [`AuthToken`], [`UAttributes`], [`UMessage`] |
-//! | plug in a wire format | [`WireEncoder`], [`WireDecoder`], [`AttributesCodec`] |
+//! | plug in a wire format | [`WireEncoder`], [`WireDecoder`], [`AttributesCodec`], [`WireCodec`], [`WireEnvelope`] |
 //! | send and receive | a transport capability: [`UTransport`], [`UOwnedTransport`], [`UZeroCopyByteTransport`] or static [`UTypedZeroCopyTransport`] |
 //! | bind a typed native route | [`LayoutIdentity`], [`RouteBinding`], [`TypedRoute`], [`TypedWrite`] |
 //! | pass a transport around | [`TransportHandle`] |
 //! | validate local device identity | [`LocalAuthority`], [`MessageFilter`] |
-//! | test without a network | [`InMemoryTransport`] |
 //! | write a transport | [`transport`] and [`transport::spi`] |
 //!
-//! No wire format, codec or async runtime is a dependency, not even behind a feature. Wire crates and
-//! transports depend on this crate, and the application picks them.
+//! No wire format, codec, transport, or async runtime is a dependency, not even behind a feature.
+//! Wire crates and transports (such as `up-transport-inmemory`) depend on this crate, and the
+//! application picks them.
 //!
 //! # Example
 //!
 //! ```
 //! use std::sync::Arc;
-//! use up_rust::{EncodingId, InMemoryTransport, TransportHandle, TransportId, UAttributes, UMessage};
-//! use up_rust::{UCode, UStatus, UUri, UuidGenerator};
-//! # use std::future::Future;
-//! # use std::pin::pin;
-//! # use std::task::{Context, Poll, Wake, Waker};
-//! # struct ThreadWake(std::thread::Thread);
-//! # impl Wake for ThreadWake {
-//! #     fn wake(self: Arc<Self>) { self.0.unpark(); }
-//! #     fn wake_by_ref(self: &Arc<Self>) { self.0.unpark(); }
-//! # }
-//! # fn block_on<F: Future>(future: F) -> F::Output {
-//! #     let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
-//! #     let mut cx = Context::from_waker(&waker);
-//! #     let mut future = pin!(future);
-//! #     loop {
-//! #         match future.as_mut().poll(&mut cx) {
-//! #             Poll::Ready(out) => return out,
-//! #             Poll::Pending => std::thread::park(),
-//! #         }
-//! #     }
-//! # }
+//! use up_rust::{EncodingId, UAttributes, UCode, UMessage, UStatus, UUri, UuidGenerator};
+//! use up_rust::{Rx, Tx, WireFormatId};
+//! use up_rust::up_core::frame::{AdmissionPath, RouteDirection, RouteSetup, RouteSpec, TransportOrigin};
+//! use up_rust::up_core::profiles::compact::Loopback;
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! assert!(UStatus::ok().is_ok());
@@ -65,12 +48,20 @@
 //! let header = UAttributes::publish(ids.generate()?, topic.clone())?;
 //! let message = UMessage::from_parts(header.with_encoding(EncodingId(1)), Some(b"42".to_vec()))?;
 //!
-//! let bus = Arc::new(InMemoryTransport::try_new(TransportId(1))?);
-//! let handle = TransportHandle::new(TransportId(1)).with_classic(bus)?;
-//! block_on(handle.send_owned(message.clone()))?;
+//! // Borrow directly as a first-class `up_core::UMessage` for synchronous `Tx`/`Rx` cores.
+//! let mut bus = Loopback::<2, 64>::new(TransportOrigin(1));
+//! let setup = RouteSetup::new(
+//!     AdmissionPath::DirectTrustedSealed,
+//!     RouteDirection::Bidirectional,
+//!     8,
+//!     64,
+//! )?;
+//! let route = bus.prepare_tx(RouteSpec::new(&topic, None, WireFormatId(1)), setup)?;
+//! bus.send(route, &message.try_as_core_message()?, WireFormatId(1))?;
 //!
-//! let classic = handle.classic().ok_or("registered above")?;
-//! assert_eq!(block_on(classic.receive(&topic, None))?, message);
+//! let mark = bus.drain_mark();
+//! let roundtrip = bus.recv(route, mark, |rx| Ok(UMessage::try_from(rx)))?;
+//! assert_eq!(roundtrip.transpose()?, Some(message));
 //! # Ok(())
 //! # }
 //! ```
@@ -110,11 +101,6 @@ mod attributes;
     not(test),
     forbid(clippy::disallowed_methods, clippy::disallowed_types)
 )]
-pub mod local;
-#[cfg_attr(
-    not(test),
-    forbid(clippy::disallowed_methods, clippy::disallowed_types)
-)]
 mod message;
 pub mod platform;
 #[cfg(feature = "test-util")]
@@ -141,39 +127,37 @@ pub use attributes::{
     AuthToken, MAX_TOKEN_BYTES, MAX_TRACEPARENT_LEN, TokenInputError, UAttributes,
     UAttributesImportError,
 };
-pub use local::{
-    ClassicMetrics, InMemoryConfig, InMemoryTransport, ListenerLimit, QueueDepth, WaiterLimit,
-    ZeroCopyPool,
-};
 pub use message::UMessage;
 pub use status::UStatus;
 pub use transport::{
-    BoxFuture, ByteChunk, Capability, CommitError, CommitReceipt, ExposureWitness, FillCause,
-    FillError, FilledLoan, ForwardError, ForwardPath, HandleSendFuture, ListenerGuard, ListenerId,
-    LoanAdoptError, LoanRequest, LoanReturnError, LocalAuthority, LocalAuthorityError,
+    BoxFuture, ByteChunk, Capability, CommitError, CommitReceipt, Exposure, ExposureWitness,
+    FillCause, FillError, FilledLoan, ForwardError, ForwardPath, HandleSendFuture, ListenerGuard,
+    ListenerId, LoanAdoptError, LoanRequest, LoanReturnError, LocalAuthority, LocalAuthorityError,
     MessageFilter, MessageFilterError, OwnedBudget, OwnedFrame, OwnedFrameError, OwnedPayload,
     OwnedReservation, OwnedRouteConfig, OwnedRouteError, OwnedSendError, OwnedSendFailure,
     OwnedSendFuture, OwnedSendWitness, PayloadConversionError, ReadLoan, RouteForwardError,
-    RxLoanPoll, SendFuture, StableByteOwner, TransportHandle, TransportId, TransportIdentity,
-    UListener, UOwnedTransport, UOwnedTransportExt, UTransport, UZeroCopyByteTransport,
-    UninitWriteCursor, WriteLoan, ZeroCopyDomain, forward_loan, forward_loan_into, forward_route,
+    RxLoanPoll, SendFuture, ServiceReport, StableByteOwner, TransportHandle, TransportId,
+    TransportIdentity, UListener, UOwnedTransport, UOwnedTransportExt, UTransport,
+    UZeroCopyByteTransport, UninitWriteCursor, WriteLoan, ZeroCopyDomain, forward_loan,
+    forward_loan_into, forward_route,
 };
-pub use typed::{LayoutIdentity, RouteBinding, TypedRoute, TypedWrite, UTypedZeroCopyTransport};
+pub use typed::{
+    LayoutIdentity, RouteBinding, TypedRoute, TypedWrite, UTypedZeroCopyTransport, UpNativeLayout,
+};
 pub use uuid::UuidGenerator;
 pub use wire::{AttributesCodec, WireDecoder, WireEncoder};
 
 /// The proved safety core, for its borrowed types and synchronous transport cores.
 pub use up_core;
 pub use up_core::hex;
-// The value types of the core, unchanged. The QM workspace defines none of them again.
+// The value types and core traits of `up-core`, unchanged. The QM workspace defines none of them again.
 pub use up_core::attributes::UAttributesValidationError;
 pub use up_core::frame::{AdmissionPath, PayloadSizing, TransportOrigin};
 pub use up_core::hex::HexError;
-pub use up_core::transport::{Exposure, ServiceReport};
 pub use up_core::uri::UUriError;
 pub use up_core::uuid::{UuidError, UuidV7State};
-pub use up_core::wire::UpNativeLayout;
 pub use up_core::{
-    AuthorityName, EncodingId, EntityId, RefusalCode, RouteDirection, RouteHandle, RouteSetup,
-    UCode, UMessageType, UPriority, UStatusCode, UUID, UUri, UuidIssuer, WireFormatId,
+    AuthorityName, EncodingId, EntityId, LeaseError, NoEnvelope, RefusalCode, RouteDirection,
+    RouteHandle, RouteSetup, RouteSpec, Rx, Tx, UCode, UMessageType, UPriority, UStatusCode, UUID,
+    UUri, UuidIssuer, WireCodec, WireEnvelope, WireFormatId,
 };

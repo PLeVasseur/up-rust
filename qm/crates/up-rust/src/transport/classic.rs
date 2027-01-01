@@ -8,14 +8,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
-use up_core::transport::Exposure;
 use up_core::{UCode, UUri};
 
 use super::BoxFuture;
-use super::error::CommitError;
+use super::error::{CommitError, Exposure};
 use super::handle::TransportIdentity;
+use super::spi::{CounterU64, issue_nonzero_u64};
 use crate::message::UMessage;
 use crate::status::UStatus;
+
+/// Monotonic allocator for process-unique listener IDs issued via [`ListenerId::try_issue`].
+static NEXT_LISTENER_ID: CounterU64 = CounterU64::new(1);
 
 /// A read-only observation of transport handoff, retained even after cancellation.
 /// Read this after dropping the send so the transport has finished cancelling it.
@@ -156,6 +159,23 @@ pub trait UListener: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ListenerId(pub(crate) u64);
 
+impl ListenerId {
+    /// Issues a fresh non-zero listener ID without wrapping.
+    ///
+    /// # Errors
+    ///
+    /// `RESOURCE_EXHAUSTED` once the `u64` identity space is exhausted.
+    pub fn try_issue() -> Result<Self, UStatus> {
+        issue_nonzero_u64(&NEXT_LISTENER_ID).map(ListenerId)
+    }
+
+    /// Returns the underlying monotonic identifier value.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
 /// The classic transport capability: complete owned [`UMessage`] values.
 ///
 /// It suits network transports such as Zenoh, MQTT 5 and SOME/IP.
@@ -172,8 +192,9 @@ pub struct ListenerId(pub(crate) u64);
 /// registered, or, on a network, as far as the network takes it. A message never reaches only some of
 /// the registrations because its sender went away.
 ///
-/// Retain the returned guard for the subscription lifetime. Last release closes
-/// admission. Await [`super::ListenerGuard::drain`] independently for quiescence.
+/// Retain the returned guard for the subscription lifetime. Dropping or calling
+/// [`super::ListenerGuard::revoke`] closes admission; awaiting
+/// [`super::ListenerGuard::unregister`] unregisters asynchronously.
 pub trait UTransport: TransportIdentity {
     /// Sends one message, preserving [`Exposure`] on both refusal and drop/cancellation.
     ///

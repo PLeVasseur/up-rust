@@ -13,24 +13,127 @@
 //! process. A token of another transport, a stale one and an invented one therefore never match a
 //! record. `Debug` always redacts live token keys.
 
-mod listener;
-mod waiter;
-pub use listener::{ListenerDelivery, ListenerGuard, ListenerMailbox, ServiceOwner};
 use std::fmt;
 use std::mem::MaybeUninit;
-#[cfg(target_has_atomic = "64")]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 #[cfg(not(target_has_atomic = "64"))]
-use std::sync::{Mutex, PoisonError};
-pub use waiter::{WaiterGuard, WaiterSlab, WakeTicket};
+use std::sync::Mutex;
+#[cfg(target_has_atomic = "64")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use up_core::{RouteHandle, UCode};
 
+use super::BoxFuture;
+use super::classic::ListenerId;
 use super::error::{CommitError, OwnedSendError};
 use super::owned::{CommitReceipt, OwnedFrame, OwnedReservation, UOwnedTransport};
 use super::zero_copy::{LoanRequest, ReadLoan, UZeroCopyByteTransport, WriteLoan, ZeroCopyDomain};
 use crate::attributes::UAttributes;
 use crate::status::UStatus;
+
+/// Transport-owned revocation hook backing a [`ListenerGuard`].
+///
+/// Transports implementing [`UTransport::register_listener`](super::UTransport::register_listener)
+/// supply an `Arc<dyn ListenerHandle>` to [`listener_guard`]. No cooperative async scheduler lives
+/// in `up-rust`; transports manage their own delivery and cleanup.
+pub trait ListenerHandle: Send + Sync {
+    /// Synchronously revokes registration `id`.
+    ///
+    /// # Errors
+    ///
+    /// `NOT_FOUND` when `id` is already revoked, or another transport refusal.
+    fn revoke(&self, id: ListenerId) -> Result<(), UStatus>;
+
+    /// Asynchronously unregisters `id` and waits for transport-side teardown if applicable.
+    ///
+    /// Defaults to calling [`Self::revoke`] synchronously.
+    fn unregister(&self, id: ListenerId) -> BoxFuture<'_, Result<(), UStatus>> {
+        let result = self.revoke(id);
+        Box::pin(async move { result })
+    }
+}
+
+/// RAII handle for one listener registration returned by
+/// [`UTransport::register_listener`](super::UTransport::register_listener).
+///
+/// Dropping the guard invokes [`ListenerHandle::revoke`] once. Explicit [`Self::revoke`] or
+/// [`Self::unregister`] revokes early; subsequent calls return `NOT_FOUND`.
+///
+/// ```compile_fail,E0599
+/// fn duplicate(guard: up_rust::ListenerGuard) -> (up_rust::ListenerGuard, up_rust::ListenerGuard) {
+///     (guard.clone(), guard)
+/// }
+/// ```
+#[must_use = "dropping a listener guard unregisters the listener"]
+pub struct ListenerGuard {
+    id: ListenerId,
+    active: AtomicBool,
+    handle: Arc<dyn ListenerHandle>,
+}
+
+impl ListenerGuard {
+    /// Returns the diagnostic registration identifier.
+    #[must_use]
+    pub const fn id(&self) -> ListenerId {
+        self.id
+    }
+
+    /// Synchronously revokes the registration.
+    ///
+    /// # Errors
+    ///
+    /// `NOT_FOUND` if this guard was already revoked or unregistered, otherwise the transport's
+    /// refusal.
+    pub fn revoke(&self) -> Result<(), UStatus> {
+        if !self.active.swap(false, Ordering::AcqRel) {
+            return Err(UStatus::from_code(UCode::NotFound));
+        }
+        self.handle.revoke(self.id).map_err(UStatus::for_refusal)
+    }
+
+    /// Asynchronously unregisters the listener.
+    ///
+    /// # Errors
+    ///
+    /// `NOT_FOUND` if this guard was already revoked or unregistered, otherwise the transport's
+    /// refusal.
+    pub async fn unregister(&self) -> Result<(), UStatus> {
+        if !self.active.swap(false, Ordering::AcqRel) {
+            return Err(UStatus::from_code(UCode::NotFound));
+        }
+        self.handle
+            .unregister(self.id)
+            .await
+            .map_err(UStatus::for_refusal)
+    }
+}
+
+impl Drop for ListenerGuard {
+    fn drop(&mut self) {
+        if self.active.swap(false, Ordering::AcqRel) {
+            let _ = self.handle.revoke(self.id);
+        }
+    }
+}
+
+impl fmt::Debug for ListenerGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ListenerGuard")
+            .field("id", &self.id)
+            .field("active", &self.active.load(Ordering::Acquire))
+            .finish()
+    }
+}
+
+/// Wraps a transport-issued [`ListenerId`] and revocation handle into a [`ListenerGuard`].
+pub fn listener_guard(id: ListenerId, handle: Arc<dyn ListenerHandle>) -> ListenerGuard {
+    ListenerGuard {
+        id,
+        active: AtomicBool::new(true),
+        handle,
+    }
+}
 
 /// Identity issuance never recycles a value.
 #[derive(Debug)]
@@ -66,15 +169,28 @@ impl<U> CounterU64<U> {
         )
     }
     /// Reads the current value without publishing unrelated data.
-    #[must_use]
-    pub fn load(&self) -> u64 {
+    ///
+    /// # Errors
+    ///
+    /// `INTERNAL` if the fallback mutex on targets without 64-bit atomics is poisoned.
+    #[cfg_attr(
+        target_has_atomic = "64",
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "targets without 64-bit atomics refuse a poisoned mutex fail-closed"
+        )
+    )]
+    pub fn load(&self) -> Result<u64, UStatus> {
         #[cfg(target_has_atomic = "64")]
         {
-            self.0.load(Ordering::Relaxed)
+            Ok(self.0.load(Ordering::Relaxed))
         }
         #[cfg(not(target_has_atomic = "64"))]
         {
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+            self.0
+                .lock()
+                .map(|guard| *guard)
+                .map_err(|_| UStatus::from(UCode::Internal))
         }
     }
 }
@@ -85,9 +201,13 @@ impl CounterU64<Metric> {
         Self::from_value(initial)
     }
     /// Increases this metric without wrapping.
-    pub fn saturating_add(&self, delta: u64) {
+    ///
+    /// # Errors
+    ///
+    /// `INTERNAL` if the fallback mutex on targets without 64-bit atomics is poisoned.
+    pub fn saturating_add(&self, delta: u64) -> Result<(), UStatus> {
         if delta == 0 {
-            return;
+            return Ok(());
         }
         #[cfg(target_has_atomic = "64")]
         {
@@ -100,15 +220,16 @@ impl CounterU64<Metric> {
                     Ordering::Relaxed,
                     Ordering::Relaxed,
                 ) {
-                    Ok(_) => return,
+                    Ok(_) => return Ok(()),
                     Err(observed) => cur = observed,
                 }
             }
         }
         #[cfg(not(target_has_atomic = "64"))]
         {
-            let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut guard = self.0.lock().map_err(|_| UStatus::from(UCode::Internal))?;
             *guard = guard.saturating_add(delta);
+            Ok(())
         }
     }
 }
@@ -782,7 +903,7 @@ mod tests {
             Some(UCode::ResourceExhausted)
         );
         // Exhaustion is sticky and never wraps to 0 or 1.
-        assert_eq!(counter.load(), 0);
+        assert_eq!(counter.load(), Ok(0));
         assert_eq!(
             issue_nonzero_u64(&counter)
                 .err()
@@ -796,13 +917,17 @@ mod tests {
 mod counter_tests {
     use super::*;
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "multi-threaded contention test for CounterU64 identity uniqueness"
+    )]
     fn identity_never_revives() -> Result<(), UStatus> {
         let counter = CounterU64::new(u64::MAX - 1);
         assert_eq!(counter.issue_nonzero()?, u64::MAX - 1);
         assert_eq!(counter.issue_nonzero()?, u64::MAX);
         for _ in 0..2 {
             assert!(counter.issue_nonzero().is_err());
-            assert_eq!(counter.load(), 0);
+            assert_eq!(counter.load()?, 0);
         }
         let counter = CounterU64::new(1);
         std::thread::scope(|scope| {
@@ -825,8 +950,8 @@ mod counter_tests {
             Ok::<(), UStatus>(())
         })?;
         let metric = CounterU64::metric(u64::MAX - 1);
-        metric.saturating_add(4);
-        assert_eq!(metric.load(), u64::MAX);
+        metric.saturating_add(4)?;
+        assert_eq!(metric.load()?, u64::MAX);
         Ok(())
     }
 }

@@ -25,6 +25,7 @@ test-util = []
 # Library crate enforces `#![forbid(unsafe_code)]` in `src/lib.rs`; workspace-level `deny`
 # lets the release-only `tests/zeroize_probe.rs` global allocator harness opt in narrowly.
 unsafe_code = "deny"
+dead_code = "deny"
 missing_docs = "deny"
 missing_debug_implementations = "deny"
 unused_must_use = "deny"
@@ -48,6 +49,7 @@ todo = "deny"
 unimplemented = "deny"
 unreachable = "deny"
 dbg_macro = "deny"
+ignore_without_reason = "deny"
 # Async custody: no lock is held across a suspension.
 await_holding_lock = "deny"
 # Public API shape. `clippy.toml` makes these apply to exported items.

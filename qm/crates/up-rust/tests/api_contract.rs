@@ -16,20 +16,22 @@ use downstream::network::NetworkTransport;
 use downstream::waiting_loan::WaitingLoanTransport;
 use downstream::{RAW, TestCodec, TestResult, block_on, header, id, topic};
 use up_rust::transport::spi::{
-    FillRefused, LoanPort, LoanToken, ReservationPort, ReservationTicket, TokenRefused,
+    FillRefused, ListenerHandle, LoanPort, LoanToken, ReservationPort, ReservationTicket,
+    TokenRefused,
 };
 use up_rust::{
-    AdmissionPath, AttributesCodec, AuthToken, BoxFuture, Capability, ClassicMetrics, CommitError,
-    EncodingId, FillCause, FillError, FilledLoan, ForwardError, ForwardPath, InMemoryTransport,
-    LayoutIdentity, ListenerId, LoanAdoptError, LoanRequest, LoanReturnError, LocalAuthority,
-    LocalAuthorityError, MessageFilter, MessageFilterError, OwnedBudget, OwnedFrame,
+    AdmissionPath, AttributesCodec, AuthToken, BoxFuture, Capability, CommitError, EncodingId,
+    Exposure, FillCause, FillError, FilledLoan, ForwardError, ForwardPath, LayoutIdentity,
+    LeaseError, ListenerId, LoanAdoptError, LoanRequest, LoanReturnError, LocalAuthority,
+    LocalAuthorityError, MessageFilter, MessageFilterError, NoEnvelope, OwnedBudget, OwnedFrame,
     OwnedFrameError, OwnedPayload, OwnedReservation, OwnedRouteConfig, OwnedRouteError,
     OwnedSendError, PayloadSizing, ReadLoan, RouteBinding, RouteDirection, RouteForwardError,
-    RouteHandle, RouteSetup, TokenInputError, TransportHandle, TransportId, TransportIdentity,
-    TypedRoute, TypedWrite, UAttributes, UAttributesImportError, UCode, UListener, UMessage,
-    UMessageType, UOwnedTransport, UStatus, UTransport, UTypedZeroCopyTransport, UUri,
-    UZeroCopyByteTransport, UpNativeLayout, UuidGenerator, WireDecoder, WireEncoder, WireFormatId,
-    WriteLoan, ZeroCopyDomain, ZeroCopyPool,
+    RouteHandle, RouteSetup, RouteSpec, Rx, ServiceReport, TokenInputError, TransportHandle,
+    TransportId, TransportIdentity, Tx, TypedRoute, TypedWrite, UAttributes,
+    UAttributesImportError, UCode, UListener, UMessage, UMessageType, UOwnedTransport, UStatus,
+    UTransport, UTypedZeroCopyTransport, UUri, UZeroCopyByteTransport, UpNativeLayout,
+    UuidGenerator, WireCodec, WireDecoder, WireEncoder, WireEnvelope, WireFormatId, WriteLoan,
+    ZeroCopyDomain,
 };
 
 /// Fails to compile unless each type meets every listed bound.
@@ -86,12 +88,13 @@ impl UpNativeLayout for OneByteLayout {
 assert_impl!(
     AuthToken, TokenInputError, UAttributesImportError, UStatus, UAttributes, UMessage,
     OwnedPayload, OwnedFrame, OwnedReservation<'static>, OwnedBudget, OwnedRouteConfig,
-    LocalAuthority, LocalAuthorityError, MessageFilter, ClassicMetrics, TransportId, ListenerId,
-    Capability, ZeroCopyDomain, ForwardPath, TransportHandle, LoanRequest<'static>, LoanToken,
-    ReservationTicket, InMemoryTransport, ZeroCopyPool, UuidGenerator, OwnedFrameError,
+    LocalAuthority, LocalAuthorityError, MessageFilter, TransportId, ListenerId,
+    Capability, Exposure, ServiceReport, ZeroCopyDomain, ForwardPath, TransportHandle,
+    LoanRequest<'static>, LoanToken, ReservationTicket, UuidGenerator, OwnedFrameError,
     OwnedSendError, CommitError, FillCause<Infallible>, MessageFilterError, OwnedRouteError,
-    TokenRefused, FillRefused, LayoutIdentity, RouteBinding, TypedRoute<'static>,
-    up_rust::OwnedSendFailure
+    TokenRefused, FillRefused, LayoutIdentity, RouteBinding,
+    TypedRoute<'static, WaitingLoanTransport>, NoEnvelope, RouteSpec<'static>,
+    LeaseError<up_rust::up_core::lease::TxReservation>, up_rust::OwnedSendFailure
     => Send + Sync + Debug
 );
 // Zero-copy loan handles and Tier-1 loan-carrying errors are `Send + !Sync`.
@@ -111,14 +114,14 @@ assert_not_impl!(
 assert_impl!(
     AuthToken, TokenInputError, UAttributesImportError, UStatus, UAttributes, UMessage,
     OwnedPayload, OwnedFrame, OwnedBudget, OwnedRouteConfig, LocalAuthority, LocalAuthorityError,
-    MessageFilter, ClassicMetrics, TransportId, ListenerId, Capability, ZeroCopyDomain, ForwardPath,
-    LoanRequest<'static>, WriteLoan<'static>, FilledLoan<'static>, ReadLoan<'static>, LoanToken,
-    ReservationTicket, OwnedFrameError, OwnedSendError, CommitError, FillCause<Infallible>,
-    FillError<'static, Infallible>, FillError<'static, UCode>, LoanReturnError<'static>,
-    LoanAdoptError<'static>, ForwardError<'static>, RouteForwardError<'static>,
-    MessageFilterError, OwnedRouteError, TokenRefused, FillRefused,
+    MessageFilter, TransportId, ListenerId, Capability, Exposure, ServiceReport, ZeroCopyDomain,
+    ForwardPath, LoanRequest<'static>, WriteLoan<'static>, FilledLoan<'static>, ReadLoan<'static>,
+    LoanToken, ReservationTicket, OwnedFrameError, OwnedSendError, CommitError,
+    FillCause<Infallible>, FillError<'static, Infallible>, FillError<'static, UCode>,
+    LoanReturnError<'static>, LoanAdoptError<'static>, ForwardError<'static>,
+    RouteForwardError<'static>, MessageFilterError, OwnedRouteError, TokenRefused, FillRefused,
     LayoutIdentity, RouteBinding, TypedWrite<'static, OneByteLayout>,
-    up_rust::OwnedSendFailure, up_rust::InMemoryConfig
+    up_rust::OwnedSendFailure
     => PartialEq + Eq
 );
 // Names are keys.
@@ -151,10 +154,11 @@ assert_small_copy!(
     TransportId,
     ListenerId,
     Capability,
+    Exposure,
+    ServiceReport,
     ZeroCopyDomain,
     ForwardPath,
     OwnedBudget,
-    ClassicMetrics,
     LocalAuthorityError,
     MessageFilterError,
     OwnedRouteError,
@@ -162,6 +166,7 @@ assert_small_copy!(
     LayoutIdentity,
     TokenInputError,
     UAttributesImportError,
+    NoEnvelope,
 );
 assert_impl!(
     UStatus, UAttributes, UMessage, OwnedRouteConfig, LocalAuthority, MessageFilter,
@@ -171,7 +176,7 @@ assert_impl!(
 );
 assert_not_impl!(
     AuthToken, UStatus, UAttributes, UMessage, OwnedRouteConfig, LocalAuthority, MessageFilter,
-    RouteBinding, TypedRoute<'static>, TypedWrite<'static, OneByteLayout>
+    RouteBinding, TypedRoute<'static, WaitingLoanTransport>, TypedWrite<'static, OneByteLayout>
     => Copy
 );
 
@@ -181,8 +186,8 @@ assert_not_impl!(
     FilledLoan<'static>, ReadLoan<'static>, LoanToken, ReservationTicket, OwnedFrameError,
     OwnedSendError, FillError<'static, Infallible>, LoanReturnError<'static>,
     LoanAdoptError<'static>, ForwardError<'static>, RouteForwardError<'static>, TokenRefused,
-    InMemoryTransport, ZeroCopyPool, UuidGenerator, RouteBinding, TypedRoute<'static>,
-    TypedWrite<'static, OneByteLayout>
+    UuidGenerator, RouteBinding, TypedRoute<'static, WaitingLoanTransport>,
+    TypedWrite<'static, OneByteLayout>, LeaseError<up_rust::up_core::lease::TxReservation>
     => Clone
 );
 
@@ -200,23 +205,24 @@ assert_not_impl!(UStatus => From<RouteForwardError<'static>>);
 assert_not_impl!(UStatus => From<FillCause<UCode>>);
 assert_not_impl!(UStatus => From<FillCause<UStatus>>);
 
-// The capability matrix, for one transport that offers all three and two that offer subsets.
-assert_impl!(InMemoryTransport => UTransport + UOwnedTransport + UZeroCopyByteTransport);
+// The capability matrix, for transports offering distinct subsets and up-core v2 traits.
 assert_impl!(NetworkTransport => UTransport + UOwnedTransport);
 assert_not_impl!(NetworkTransport => UZeroCopyByteTransport);
 assert_not_impl!(NetworkTransport => UTypedZeroCopyTransport);
 assert_impl!(WaitingLoanTransport => UZeroCopyByteTransport);
 assert_not_impl!(WaitingLoanTransport => UTransport);
 assert_not_impl!(WaitingLoanTransport => UOwnedTransport);
-assert_impl!(TypedRoute<'static> => UTypedZeroCopyTransport);
 assert_impl!(TypedRoute<'static, WaitingLoanTransport> => UTypedZeroCopyTransport);
+assert_impl!(up_rust::up_core::profiles::compact::Loopback<2, 32> => Tx + Rx);
+assert_impl!(NoEnvelope => WireEnvelope);
 
 // The traits are object safe, and a codec is any type that encodes and decodes a header.
 assert_impl!(
     Arc<dyn UTransport>, Arc<dyn UOwnedTransport>, Arc<dyn UZeroCopyByteTransport>,
-    Arc<dyn TransportIdentity>, Arc<dyn UListener>, Arc<dyn AttributesCodec>,
-    Arc<dyn ReservationPort>, Arc<dyn LoanPort>, Arc<dyn WireEncoder<str>>,
-    Arc<dyn WireDecoder<String>>
+    Arc<dyn TransportIdentity>, Arc<dyn UListener>, Arc<dyn ListenerHandle>,
+    Arc<dyn AttributesCodec>, Arc<dyn ReservationPort>, Arc<dyn LoanPort>,
+    Arc<dyn WireEncoder<str>>, Arc<dyn WireDecoder<String>>,
+    Arc<dyn WireCodec<Message = u32> + Send + Sync>, Arc<dyn WireEnvelope + Send + Sync>
     => Send + Sync
 );
 assert_impl!(TestCodec => AttributesCodec);
@@ -333,24 +339,32 @@ fn debug_reveals_neither_tokens_nor_payloads_nor_spi_keys() -> TestResult {
 
 #[test]
 fn transport_handle_rejects_foreign_id_and_duplicate_capability() -> TestResult {
-    let bus = Arc::new(InMemoryTransport::try_new(TransportId(10))?);
-    let foreign = Arc::new(InMemoryTransport::try_new(TransportId(11))?);
+    let net = Arc::new(NetworkTransport::new(
+        TransportId(10),
+        LocalAuthority::unnamed(),
+    )?);
+    let loan = Arc::new(WaitingLoanTransport::with_capacity(TransportId(10), 2, 64)?);
+    let foreign_net = Arc::new(NetworkTransport::new(
+        TransportId(11),
+        LocalAuthority::unnamed(),
+    )?);
+    let foreign_loan = Arc::new(WaitingLoanTransport::with_capacity(TransportId(11), 2, 64)?);
     let base = TransportHandle::new(TransportId(10));
     for err in [
-        base.clone().with_classic(foreign.clone()),
-        base.clone().with_owned(foreign.clone()),
-        base.clone().with_zero_copy(foreign),
+        base.clone().with_classic(foreign_net.clone()),
+        base.clone().with_owned(foreign_net),
+        base.clone().with_zero_copy(foreign_loan),
     ] {
         assert_eq!(downstream::code(err), Some(UCode::InvalidArgument));
     }
     let handle = base
-        .with_classic(bus.clone())?
-        .with_owned(bus.clone())?
-        .with_zero_copy(bus.clone())?;
+        .with_classic(net.clone())?
+        .with_owned(net.clone())?
+        .with_zero_copy(loan.clone())?;
     for err in [
-        handle.clone().with_classic(bus.clone()),
-        handle.clone().with_owned(bus.clone()),
-        handle.with_zero_copy(bus),
+        handle.clone().with_classic(net.clone()),
+        handle.clone().with_owned(net),
+        handle.with_zero_copy(loan),
     ] {
         assert_eq!(downstream::code(err), Some(UCode::AlreadyExists));
     }
@@ -467,18 +481,33 @@ fn typed_zero_copy_signatures_and_binding_match_are_pinned() -> TestResult {
     let _: fn(&RouteBinding) -> LayoutIdentity = RouteBinding::layout;
     let _: fn(&RouteBinding, &UAttributes) -> bool = RouteBinding::matches_header;
 
-    let bus = InMemoryTransport::try_with_pool(TransportId(99), 4, ZeroCopyPool::try_new(2, 64)?)?;
+    let bus = WaitingLoanTransport::with_capacity(TransportId(99), 2, 64)?;
     let src_a = topic()?;
     let src_b: UUri = "//vehicle1/3BA/1/3/9877".parse()?;
     let sink_a: UUri = "//vehicle1/FFFF/FFFF/FF/FFFF".parse()?;
     let template = UAttributes::publish(id(1), src_a.clone())?.with_encoding(RAW);
-    let route = TypedRoute::prepare(
-        &bus,
+    let setup = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        64,
+        1,
+    )?
+    .with_sizing(PayloadSizing::Fixed);
+    let handle = bus.prepare_typed_route(
+        setup,
+        &template,
+        WireFormatId(41),
+        LayoutIdentity::of::<OneByteLayout>(),
+    )?;
+    let binding = RouteBinding::new(
+        handle,
+        setup,
         &template,
         WireFormatId(41),
         RAW,
         LayoutIdentity::of::<OneByteLayout>(),
     )?;
+    let route = TypedRoute::try_from_binding(&bus, binding)?;
     let binding = route.binding();
     assert!(
         binding.matches_header(&UAttributes::publish(id(2), src_a.clone())?.with_encoding(RAW))
@@ -495,8 +524,8 @@ fn typed_zero_copy_signatures_and_binding_match_are_pinned() -> TestResult {
         assert!(!binding.matches_header(&bad));
     }
     typed_write_outlives_frame_header::<OneByteLayout, _>(&route)?.abort();
-    assert_eq!(bus.pool().free_slots(), 2);
-    let waiting = WaitingLoanTransport::try_new(TransportId(1), ZeroCopyPool::try_new(2, 64)?)?;
+    assert_eq!(bus.free_slots(), 2);
+    let waiting = WaitingLoanTransport::with_capacity(TransportId(1), 2, 64)?;
     let wait_route = waiting.prepare_route(RouteSetup::new(
         AdmissionPath::DirectTrustedSealed,
         RouteDirection::Bidirectional,
@@ -508,13 +537,13 @@ fn typed_zero_copy_signatures_and_binding_match_are_pinned() -> TestResult {
     Ok(())
 }
 
-assert_not_impl!(up_rust::ListenerGuard, up_rust::transport::spi::WakeTicket, up_rust::transport::spi::WaiterGuard, up_rust::OwnedSendFailure => Clone);
+assert_not_impl!(up_rust::ListenerGuard, up_rust::OwnedSendFailure => Clone);
 assert_impl!(up_rust::ListenerGuard, up_rust::OwnedSendFuture, up_rust::OwnedSendWitness, up_rust::OwnedSendFailure, up_rust::CommitReceipt<'static>, OwnedReservation<'static>, WriteLoan<'static>, ReadLoan<'static>, FilledLoan<'static> => Send + 'static);
 
 #[test]
 fn wrapper_cannot_promote_a_different_issuer() -> TestResult {
     #[repr(transparent)]
-    struct Wrapper(InMemoryTransport);
+    struct Wrapper(NetworkTransport);
     impl TransportIdentity for Wrapper {
         fn transport_id(&self) -> TransportId {
             self.0.transport_id()
@@ -555,7 +584,10 @@ fn wrapper_cannot_promote_a_different_issuer() -> TestResult {
             self.0.receive_owned(key)
         }
     }
-    let adapter = Arc::new(Wrapper(InMemoryTransport::try_new(TransportId(71))?));
+    let adapter = Arc::new(Wrapper(NetworkTransport::new(
+        TransportId(71),
+        LocalAuthority::unnamed(),
+    )?));
     let budget = OwnedBudget::new()
         .with_sender_limit(1)
         .with_receiver_limit(1)
@@ -567,13 +599,13 @@ fn wrapper_cannot_promote_a_different_issuer() -> TestResult {
         &topic()?,
         None,
         budget,
-    )?)?;
+    )?);
     let handle = TransportHandle::new(adapter.transport_id()).with_owned(adapter.clone())?;
     assert_eq!(
         downstream::code(block_on(handle.reserve_owned_static(key, None))),
         Some(UCode::FailedPrecondition)
     );
-    assert_eq!(adapter.0.outstanding_reservations(), 0);
+    assert_eq!(adapter.0.open_reservations(), 0);
     Ok(())
 }
 

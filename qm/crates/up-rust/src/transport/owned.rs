@@ -10,12 +10,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use up_core::transport::Exposure;
 use up_core::{RouteHandle, UCode, UUID};
 
 use super::BoxFuture;
 use super::classic::{ExposureWitness, SendFuture};
-use super::error::{CommitError, OwnedFrameError, OwnedSendError, PayloadConversionError};
+use super::error::{
+    CommitError, Exposure, OwnedFrameError, OwnedSendError, PayloadConversionError,
+};
 use super::handle::TransportIdentity;
 use super::spi::{ReservationPort, ReservationTicket};
 use crate::attributes::UAttributes;
