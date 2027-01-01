@@ -31,7 +31,26 @@ use up_rust::{
     AuthToken, BoxFuture, Capability, TransportHandle, TransportIdentity,
     UAttributes as HostedAttributes, UListener, UMessage as HostedMessage, UTransport,
 };
-use up_transport_inmemory::{InMemoryTransport, TransportConfig, TransportError};
+use up_transport_inmemory::{
+    InMemoryTransport, StdMonotonicClock, TransportConfig, TransportError, WallClock,
+};
+
+// Use the same epoch for message creation and UUIDv7 expiry checks.
+struct FixtureWall(EpochMs);
+
+impl WallClock for FixtureWall {
+    fn now_ms(&self) -> Option<u64> {
+        Some(self.0.as_millis())
+    }
+}
+
+fn transport_at(epoch: EpochMs) -> Arc<InMemoryTransport> {
+    Arc::new(InMemoryTransport::with_clocks(
+        TransportConfig::default(),
+        Arc::new(StdMonotonicClock::new()),
+        Arc::new(FixtureWall(epoch)),
+    ))
+}
 
 const TOPIC_URI: UUri = local_uuri!(0x10AB, 1, 1, 0x8001);
 const TOPIC_URI_2: UUri = local_uuri!(0x10AB, 1, 1, 0x8002);
@@ -224,7 +243,7 @@ pub fn run_walking_skeleton() -> Result<SkeletonReport, Box<dyn Error>> {
     let secrets_zeroized = session_token.is_empty() && safety_seed.to_be_bytes() == [0u8; 10];
 
     // 3. Hosted `up-transport-inmemory` publish + RPC + RAII guard drop closure.
-    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let transport = transport_at(now);
     let any_caller: UUri = "//*/FFFF/FFFF/FF/0".parse()?;
 
     let (pub_guard, pub_rx) = transport.register_listener(&TOPIC_URI, None)?;
@@ -370,7 +389,7 @@ pub fn run_multi_payload_workload(
     };
 
     // 2. Multi-listener pub/sub + UTransport trait push + overlapping authenticated RPC.
-    let transport = Arc::new(InMemoryTransport::new(TransportConfig::default()));
+    let transport = transport_at(now);
     let handle = TransportHandle::new(transport.transport_id())
         .with_classic(Arc::clone(&transport) as Arc<dyn UTransport>)?;
     let any_caller: UUri = "//*/FFFF/FFFF/FF/0".parse()?;
