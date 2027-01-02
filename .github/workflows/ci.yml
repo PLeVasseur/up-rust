@@ -687,11 +687,10 @@ jobs:
             >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
   mutants:
-    name: Mutation testing (cargo-mutants)
+    name: Mutation testing diff (cargo-mutants)
     if: >-
       github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch'
+      github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -719,44 +718,233 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! command -v cargo-mutants >/dev/null 2>&1; then
+          expected="cargo-mutants ${CARGO_MUTANTS_VERSION}"
+          if ! command -v cargo-mutants >/dev/null 2>&1 \
+            || [ "$(cargo "+${RUST_MAIN}" mutants --version 2>/dev/null || true)" != "$expected" ]; then
             cargo "+${RUST_MAIN}" install --locked cargo-mutants \
-              --version "${CARGO_MUTANTS_VERSION}"
+              --version "=${CARGO_MUTANTS_VERSION}" --force
           fi
+          test "$(cargo "+${RUST_MAIN}" mutants --version)" = "$expected"
 
-      - name: Run cargo-mutants on up-core, up-binding-core, and qm libs
+      - name: Run cargo-mutants on changed files in safety-core, safety-bindings, and qm
         shell: bash
         env:
           EVENT_NAME: "${{ github.event_name }}"
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+          BEFORE_SHA: "${{ github.event.before }}"
         run: |
           set -euo pipefail
-          out="$(mktemp -d)"
-          trap 'rm -rf -- "$out"' EXIT
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
-            for ws in safety-core safety-bindings qm; do
-              diff_file="$out/${ws}.diff"
-              git diff --relative="${ws}" "${BASE_SHA}...HEAD" -- "${ws}" >"$diff_file"
-              if [ -s "$diff_file" ]; then
-                cargo "+${RUST_MAIN}" mutants --manifest-path "${ws}/Cargo.toml" \
-                  --in-diff "$diff_file" --no-shuffle --timeout 60 \
-                  -o "$out/${ws}-out" --cargo-arg=--locked
+          export RUSTUP_AUTO_INSTALL=0
+          workspace="${GITHUB_WORKSPACE:?GITHUB_WORKSPACE must be set}"
+          runner_temp="${RUNNER_TEMP:?RUNNER_TEMP must be set}"
+          zero_sha="0000000000000000000000000000000000000000"
+
+          case "$EVENT_NAME" in
+            pull_request)
+              if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "$zero_sha" ]; then
+                echo "::error::Missing or all-zero pull_request base SHA; refusing to skip mutation diff"
+                exit 1
               fi
-            done
-          else
-            cargo "+${RUST_MAIN}" mutants --manifest-path safety-core/Cargo.toml \
-              --file "crates/up-core/src/wire.rs" --no-shuffle --timeout 60 \
-              -o "$out/wire-out" --cargo-arg=--locked
-            cargo "+${RUST_MAIN}" mutants --manifest-path qm/Cargo.toml \
-              --package up-transport-inmemory --no-shuffle --timeout 60 \
-              -o "$out/inmemory-out" --cargo-arg=--locked
-          fi
+              if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+                echo "::error::pull_request base commit ${BASE_SHA} is not present in checkout history"
+                exit 1
+              fi
+              diff_range="${BASE_SHA}...HEAD"
+              ;;
+            push)
+              if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "$zero_sha" ]; then
+                echo "::error::Missing or all-zero push before SHA; refusing to skip mutation diff"
+                exit 1
+              fi
+              if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+                echo "::error::push before commit ${BEFORE_SHA} is not present in checkout history"
+                exit 1
+              fi
+              diff_range="${BEFORE_SHA}..HEAD"
+              ;;
+            *)
+              echo "::error::Unsupported event for diff mutation testing: ${EVENT_NAME}"
+              exit 1
+              ;;
+          esac
+
+          out_dir="${runner_temp}/mutants-diff"
+          rm -rf -- "$out_dir"
+          mkdir -p "$out_dir"
+
+          # cargo-mutants 27.1.0 copies only the selected workspace directory into $TMPDIR
+          # and does not rewrite member-manifest relative paths (../../../safety-core/crates/up-core).
+          # Pointing TMPDIR at $GITHUB_WORKSPACE places each copy beside safety-core/ so those
+          # paths resolve; this relies on having no root Cargo.toml workspace at $GITHUB_WORKSPACE
+          # and must be re-verified on any CARGO_MUTANTS_VERSION bump.
+          for ws in safety-core safety-bindings qm; do
+            diff_file="${out_dir}/${ws}.diff"
+            git diff --relative="${ws}" "$diff_range" -- "${ws}" >"$diff_file"
+            if [ -s "$diff_file" ]; then
+              ws_out="${out_dir}/${ws}-out"
+              mkdir -p "$ws_out"
+              TMPDIR="$workspace" cargo "+${RUST_MAIN}" mutants \
+                --manifest-path "${ws}/Cargo.toml" \
+                --in-diff "$diff_file" --no-shuffle --timeout 60 -j 2 \
+                -o "$ws_out" --cargo-arg=--locked
+              outcomes="${ws_out}/mutants.out/outcomes.json"
+              if [ -f "$outcomes" ]; then
+                counts="$(jq -r '[.total_mutants, .caught, .missed, .timeout, .unviable] | @tsv' "$outcomes")"
+                IFS=$'\t' read -r total caught missed timeout unviable <<<"$counts"
+                printf 'mutants-diff (%s): total=%s caught=%s missed=%s timeout=%s unviable=%s\n' \
+                  "$ws" "$total" "$caught" "$missed" "$timeout" "$unviable"
+              fi
+            else
+              printf 'mutants-diff (%s): no changes in %s\n' "$ws" "$diff_range"
+            fi
+          done
+
+      - name: Upload mutation diff outcomes on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-diff-outcomes
+          path: ${{ runner.temp }}/mutants-diff
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Record mandatory disclosures
         if: always()
         shell: bash
         run: |
           printf '### ci (mutants)\n> %s\n' "$UP_DISCLOSURES" \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  mutants-fixed:
+    name: Mutation testing fixed selection (cargo-mutants)
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_MAIN}" --profile minimal
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-mutants
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: >-
+            cargo-mutants-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_MUTANTS_VERSION }}
+
+      - name: Install cargo-mutants
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="cargo-mutants ${CARGO_MUTANTS_VERSION}"
+          if ! command -v cargo-mutants >/dev/null 2>&1 \
+            || [ "$(cargo "+${RUST_MAIN}" mutants --version 2>/dev/null || true)" != "$expected" ]; then
+            cargo "+${RUST_MAIN}" install --locked cargo-mutants \
+              --version "=${CARGO_MUTANTS_VERSION}" --force
+          fi
+          test "$(cargo "+${RUST_MAIN}" mutants --version)" = "$expected"
+
+      - name: Run cargo-mutants on clean up-core and up-rust files
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RUSTUP_AUTO_INSTALL=0
+          workspace="${GITHUB_WORKSPACE:?GITHUB_WORKSPACE must be set}"
+          runner_temp="${RUNNER_TEMP:?RUNNER_TEMP must be set}"
+
+          out_dir="${runner_temp}/mutants-fixed"
+          rm -rf -- "$out_dir"
+          mkdir -p "${out_dir}/safety-core" "${out_dir}/qm"
+          printf '#### Mutation testing fixed selection outcomes\n' \
+            >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          check_outcomes() {
+            local label="$1"
+            local outcomes="$2"
+            shift 2
+            if [ ! -f "$outcomes" ]; then
+              echo "::error::${label}: missing outcomes file at ${outcomes}"
+              exit 1
+            fi
+            local counts total caught missed timeout unviable
+            counts="$(jq -r '[.total_mutants, .caught, .missed, .timeout, .unviable] | @tsv' "$outcomes")"
+            IFS=$'\t' read -r total caught missed timeout unviable <<<"$counts"
+            printf '%s: total=%s caught=%s missed=%s timeout=%s unviable=%s\n' \
+              "$label" "$total" "$caught" "$missed" "$timeout" "$unviable"
+            printf -- '- %s: total=%s caught=%s missed=%s timeout=%s unviable=%s\n' \
+              "$label" "$total" "$caught" "$missed" "$timeout" "$unviable" \
+              >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            if [ "$caught" -le 0 ] || [ "$missed" -ne 0 ] || [ "$timeout" -ne 0 ]; then
+              echo "::error::${label}: expected >0 caught and 0 missed/timeout (got caught=${caught}, missed=${missed}, timeout=${timeout})"
+              exit 1
+            fi
+            local f file_caught
+            for f in "$@"; do
+              file_caught="$(
+                jq -r --arg f "$f" \
+                  '[.outcomes[] | select(.summary == "CaughtMutant" and (.scenario | type == "object") and .scenario.Mutant.file == $f)] | length' \
+                  "$outcomes"
+              )"
+              printf '  %s: caught=%s\n' "$f" "$file_caught"
+              if [ "$file_caught" -le 0 ]; then
+                echo "::error::${label}: expected >0 caught mutants in ${f}, got ${file_caught}"
+                exit 1
+              fi
+            done
+          }
+
+          # cargo-mutants 27.1.0 copies only the selected workspace directory into $TMPDIR
+          # and does not rewrite member-manifest relative paths (../../../safety-core/crates/up-core).
+          # Pointing TMPDIR at $GITHUB_WORKSPACE places each copy beside safety-core/ so those
+          # paths resolve; this relies on having no root Cargo.toml workspace at $GITHUB_WORKSPACE
+          # and must be re-verified on any CARGO_MUTANTS_VERSION bump.
+          TMPDIR="$workspace" cargo "+${RUST_MAIN}" mutants \
+            --manifest-path safety-core/Cargo.toml \
+            --file crates/up-core/src/wire.rs \
+            --file crates/up-core/src/attributes/validate.rs \
+            --file crates/up-core/src/attributes/kind.rs \
+            --no-shuffle --timeout 60 -j 2 \
+            -o "${out_dir}/safety-core" --cargo-arg=--locked
+          check_outcomes "safety-core" "${out_dir}/safety-core/mutants.out/outcomes.json" \
+            "crates/up-core/src/wire.rs" \
+            "crates/up-core/src/attributes/validate.rs" \
+            "crates/up-core/src/attributes/kind.rs"
+
+          TMPDIR="$workspace" cargo "+${RUST_MAIN}" mutants \
+            --manifest-path qm/Cargo.toml \
+            --package up-rust \
+            --file crates/up-rust/src/platform.rs \
+            --no-shuffle --timeout 60 -j 2 \
+            -o "${out_dir}/qm" --cargo-arg=--locked
+          check_outcomes "qm (up-rust)" "${out_dir}/qm/mutants.out/outcomes.json" \
+            "crates/up-rust/src/platform.rs"
+
+      - name: Upload mutation fixed-selection outcomes on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-fixed-outcomes
+          path: ${{ runner.temp }}/mutants-fixed
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Record mandatory disclosures
+        if: always()
+        shell: bash
+        run: |
+          printf '### ci (mutants-fixed)\n> %s\n' "$UP_DISCLOSURES" \
             >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
   lean:
