@@ -32,6 +32,7 @@ env:
   CARGO_DENY_VERSION: "0.22.3"
   CARGO_MUTANTS_VERSION: "27.1.0"
   KANI_VERIFIER_VERSION: "0.69.0"
+  PUBLIC_API_VERSION: "0.53.0"
   UP_DISCLOSURES: >-
     PRODUCTION = NO-GO · SILICON_QUALIFICATION = NO-GO · ASIL-B = NO-GO ·
     QEMU_EMULATED_ONLY · PRODUCT_QUALIFICATION_PASS = false
@@ -434,7 +435,7 @@ jobs:
             >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
   rustdoc-api-parity:
-    name: Pinned nightly rustdoc JSON diff (default vs cfg(test) vs cfg(loom))
+    name: Rustdoc JSON API parity (default vs cfg(test) signatures; cfg(loom) names-only)
     if: github.event_name != 'pull_request_target'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -460,6 +461,26 @@ jobs:
           restore-keys: >-
             rustdoc-json-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_NIGHTLY }}-
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-public-api
+          key: >-
+            cargo-public-api-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_MAIN }}-${{
+            env.PUBLIC_API_VERSION }}
+
+      - name: Install pinned cargo-public-api
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="cargo-public-api ${PUBLIC_API_VERSION}"
+          if ! command -v cargo-public-api >/dev/null 2>&1 \
+            || [ "$(cargo "+${RUST_NIGHTLY}" public-api --version 2>/dev/null || true)" != "$expected" ]; then
+            rustup toolchain install "${RUST_MAIN}" --profile minimal
+            cargo "+${RUST_MAIN}" install --locked cargo-public-api \
+              --version "=${PUBLIC_API_VERSION}" --force
+          fi
+          test "$(cargo "+${RUST_NIGHTLY}" public-api --version)" = "$expected"
+
       - name: Pre-fetch locked crates into Cargo cache
         shell: bash
         run: |
@@ -468,7 +489,7 @@ jobs:
           cargo "+${RUST_NIGHTLY}" fetch --locked \
             --manifest-path verification/diagnostics/binding-loom/Cargo.toml
 
-      - name: Diff offline rustdoc JSON public API (default vs cfg(test) vs cfg(loom))
+      - name: Diff offline rustdoc JSON API (default vs cfg(test) signatures; cfg(loom) names-only)
         shell: bash
         run: verification/diagnostics/api-parity/check.sh
 

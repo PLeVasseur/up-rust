@@ -2,6 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 : "${RUST_NIGHTLY:=nightly-2026-12-01}"
+: "${PUBLIC_API_VERSION:=0.53.0}"
+export CARGO_NET_OFFLINE=true
+export RUSTUP_AUTO_INSTALL=0
+
+expected_pubapi="cargo-public-api ${PUBLIC_API_VERSION}"
+actual_pubapi="$(cargo "+${RUST_NIGHTLY}" public-api --version 2>/dev/null || true)"
+if [ "$actual_pubapi" != "$expected_pubapi" ]; then
+  printf 'error: expected %s on PATH, got %s\n' \
+    "$expected_pubapi" "${actual_pubapi:-<missing>}" >&2
+  exit 1
+fi
+
 out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 # jq filter uses literal $variables, not shell expansions.
@@ -65,13 +77,23 @@ emit_api() {
   jq -r "$jq_api" "$out/$name-$tag/$name.json" >"$out/$name-$tag.api"
 }
 
+diff_default_vs_test() {
+  local name="$1"
+  printf '=== %s (default vs cfg(test): names + signatures) ===\n' "$name"
+  diff -u "$out/${name}-default.api" "$out/${name}-test.api"
+  cargo "+${RUST_NIGHTLY}" public-api --color never --omit blanket-impls \
+    diff --deny=all \
+    "$out/${name}-default/${name}.json" \
+    "$out/${name}-test/${name}.json"
+}
+
 emit_api up_core default --edition=2021 \
   --check-cfg="cfg(docsrs,test)" --check-cfg="cfg(charon)" \
   safety-core/crates/up-core/src/lib.rs
 emit_api up_core test --edition=2021 \
   --check-cfg="cfg(docsrs,test)" --check-cfg="cfg(charon)" --cfg=test \
   safety-core/crates/up-core/src/lib.rs
-diff -u "$out/up_core-default.api" "$out/up_core-test.api"
+diff_default_vs_test up_core
 
 emit_api up_binding_core default --edition=2021 "${loom_lflags[@]}" \
   --extern="up_core=${core_loom}" \
@@ -88,7 +110,12 @@ emit_api up_binding_core loom --edition=2021 "${loom_lflags[@]}" \
   --check-cfg="cfg(docsrs,test)" --check-cfg="cfg(kani)" \
   --check-cfg="cfg(charon)" --check-cfg="cfg(loom)" --cfg=loom \
   safety-bindings/crates/up-binding-core/src/lib.rs
-diff -u "$out/up_binding_core-default.api" "$out/up_binding_core-test.api"
+diff_default_vs_test up_binding_core
+
+# `up_binding_core` default vs `cfg(loom)` is intentionally a names-only check:
+# Loom atomics cannot be constructed in a `const` context, so the 12
+# `maybe_const!` constructors drop `const` under `cfg(loom)` by design.
+printf '=== up_binding_core (default vs cfg(loom): names-only) ===\n'
 diff -u "$out/up_binding_core-default.api" "$out/up_binding_core-loom.api"
 
 emit_api up_rust default --edition=2024 "${qm_lflags[@]}" \
@@ -99,7 +126,7 @@ emit_api up_rust test --edition=2024 "${qm_lflags[@]}" \
   --extern="up_core=${core_qm}" --extern="zeroize=${zeroize_qm}" \
   --check-cfg="cfg(docsrs,test)" --check-cfg='cfg(feature, values("test-util"))' --cfg=test \
   qm/crates/up-rust/src/lib.rs
-diff -u "$out/up_rust-default.api" "$out/up_rust-test.api"
+diff_default_vs_test up_rust
 
 emit_api up_transport_inmemory default --edition=2024 "${qm_lflags[@]}" \
   --extern="up_core=${core_qm}" --extern="up_rust=${up_rust_qm}" \
@@ -109,4 +136,4 @@ emit_api up_transport_inmemory test --edition=2024 "${qm_lflags[@]}" \
   --extern="up_core=${core_qm}" --extern="up_rust=${up_rust_qm}" \
   --check-cfg="cfg(docsrs,test)" --cfg=test \
   qm/crates/up-transport-inmemory/src/lib.rs
-diff -u "$out/up_transport_inmemory-default.api" "$out/up_transport_inmemory-test.api"
+diff_default_vs_test up_transport_inmemory
