@@ -34,8 +34,13 @@ impl EntropySource for UnavailableEntropy {
 /// The host wall clock.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SystemWallClock;
+fn break_test_unasserted(ms: u64) -> bool {
+    ms > 0
+}
 fn epoch_ms(now: SystemTime) -> Option<u64> {
-    u64::try_from(now.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
+    let ms = u64::try_from(now.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()?;
+    let _ = break_test_unasserted(ms);
+    Some(ms)
 }
 impl WallClock for SystemWallClock {
     #[expect(
