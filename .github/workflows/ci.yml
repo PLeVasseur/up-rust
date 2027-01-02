@@ -876,7 +876,7 @@ jobs:
             echo "::error::up-lean-check produced zero Nanoda declaration roots"
             exit 1
           fi
-          LEAN_PATH="$export_lean_path" "$leanexport" UpCoreAllProofs -- "${decl_roots[@]}" >"$tmp/full.ndjson"
+          LEAN_ABORT_ON_PANIC=1 LEAN_PATH="$export_lean_path" "$leanexport" UpCoreAllProofs -- "${decl_roots[@]}" >"$tmp/full.ndjson"
           cat <<'EOF' >"$tmp/nanoda.json"
           {
             "use_stdin": true,
@@ -895,7 +895,7 @@ jobs:
           # GitHub ubuntu-24.04 AppArmor blocks unprivileged bwrap network loopback.
           # Run `--inadvisably-no-sandbox` inside the ephemeral GitHub runner VM only;
           # local runs keep default bwrap sandboxing.
-          LEAN_PATH="$export_lean_path" "$leanexport" UpCoreAllProofs -- \
+          LEAN_ABORT_ON_PANIC=1 LEAN_PATH="$export_lean_path" "$leanexport" UpCoreAllProofs -- \
             UpCoreTransport.encode_framed_spec \
             UpCoreTransport.decode_framed_spec \
             UpCoreTransport.encode_decode_framed_roundtrip \
@@ -937,10 +937,10 @@ jobs:
           )
           mapfile -t comp_thms < <(jq -r '.theorem_names[]' "$repo_proofs/comparator.json")
           mapfile -t comp_axioms < <(jq -r '.permitted_axioms[]' "$repo_proofs/comparator.json")
-          LEAN_PATH="$export_lean_path" "$leanexport" UpCoreContract -- \
+          LEAN_ABORT_ON_PANIC=1 LEAN_PATH="$export_lean_path" "$leanexport" UpCoreContract -- \
             "${comparator_builtins[@]}" "${comp_axioms[@]}" "${comp_thms[@]}" \
             >"$tmp/comparator-challenge.ndjson"
-          LEAN_PATH="$export_lean_path" "$leanexport" UpCoreAllProofs -- \
+          LEAN_ABORT_ON_PANIC=1 LEAN_PATH="$export_lean_path" "$leanexport" UpCoreAllProofs -- \
             "${comparator_builtins[@]}" "${comp_axioms[@]}" "${comp_thms[@]}" \
             >"$tmp/comparator-solution.ndjson"
           (
